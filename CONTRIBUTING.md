@@ -14,6 +14,21 @@ cargo fmt                                    # format the code
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
+## The website
+
+The website is in `site`, made with [Astro](https://astro.build). You need Node.js 22.
+
+```sh
+cd site
+npm ci
+npm run dev                                  # http://localhost:4321/Maximus/
+npm test                                     # links, and that it matches the engine
+```
+
+Go through the [website checklist](site/CHECKLIST.md) before calling a change to it done.
+[pages.yml](.github/workflows/pages.yml) publishes it from `main`. That needs one setting, once:
+**Settings → Pages → Source: GitHub Actions**.
+
 ## Making a change
 
 1. Make a branch and open a pull request to `main`.
@@ -29,6 +44,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 - [Testing before a merge](docs/checklists/testing.md)
 - [Reviewing a change](docs/checklists/reviewing-a-change.md)
+- [Changing the website](site/CHECKLIST.md)
 
 ## Releases
 

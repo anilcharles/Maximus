@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Maximus logo">
+  <rect width="512" height="512" rx="104" fill="#15161A"/>
+  <path fill="#FF7A00" d="M92 108 168 184V404H92Z"/>
+  <path fill="#FFA033" d="M168 184 256 272V380L168 292Z"/>
+  <path fill="#D95300" d="M344 184 256 272V380L344 292Z"/>
+  <path fill="#FF7A00" d="M420 108 344 184V404H420Z"/>
+</svg>

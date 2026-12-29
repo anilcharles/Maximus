@@ -1,0 +1,43 @@
+---
+import Site from '../layouts/Site.astro';
+import { PRESETS, REPO, TECHNIQUES } from '../engine';
+const controls = [['Left click', 'Capture the mouse'], ['Mouse', 'Look around'], ['W A S D', 'Move'], ['Space / Left Shift', 'Up / down'], ['E (hold)', 'Move faster'], ['P', 'Next preset: ' + PRESETS.map((p) => p.name).join(', ')], ['1 to 9', 'Switch a technique on or off'], ['Esc', 'Release the mouse']];
+---
+<Site title="Docs: Maximus" description="Build and run Maximus, fly through its scenes, choose a preset and measure your graphics card.">
+  <section class="hero wrap"><h1>Run Maximus</h1>
+    <div><p>There is no download yet, so you build it from the source code. The first build takes a few minutes.</p></div></section>
+
+  <section class="wrap block split"><div><h2 id="build">Build and start it</h2></div>
+    <div class="prose">
+      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows.</p>
+      <pre tabindex="0"><code>git clone {REPO}.git
+cd Maximus
+cargo run --release</code></pre>
+      <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
+    </div></section>
+
+  <section class="wrap block split"><div><h2 id="controls">Controls</h2></div>
+    <table><tbody>{controls.map(([key, what]) => <tr><th><kbd>{key}</kbd></th><td>{what}</td></tr>)}</tbody></table></section>
+
+  <section class="wrap block split"><div><h2 id="scenes">Scenes and presets</h2></div>
+    <div class="prose">
+      <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>.</p>
+      <pre tabindex="0"><code>cargo run --release -- --scene night
+cargo run --release -- --scene outdoor --with ultra
+cargo run --release -- --with high-gtao</code></pre>
+      <p>After <code>--with</code> comes a preset, and then techniques to add with <code>+</code> or remove with <code>-</code>.</p>
+      <table><thead><tr><th>Key</th><th>Technique</th><th>What it does</th></tr></thead>
+        <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td><kbd>{i + 1}</kbd></td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
+    </div></section>
+
+  <section class="wrap block split"><div><h2 id="measure">Measure your computer</h2></div>
+    <div class="prose">
+      <pre tabindex="0"><code>cargo run --release -- --gpu-info
+cargo run --release -- --bench --quick</code></pre>
+      <p><code>--gpu-info</code> lists what the graphics card supports. <code>--bench</code> times all four test scenes and saves a report and pictures in <code>target/bench</code>. Leave out <code>--quick</code> for final numbers, and close other apps first.</p>
+      <p>To score the pictures too, make the path-traced ones first. That needs a graphics card with ray queries, and can take 20 minutes or more, even on an M1 Max.</p>
+      <pre tabindex="0"><code>cargo run --release --features flip -- --reference --samples 512
+cargo run --release --features flip -- --bench</code></pre>
+      <p><code>--help</code> lists every option.</p>
+    </div></section>
+</Site>

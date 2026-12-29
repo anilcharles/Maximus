@@ -1,0 +1,56 @@
+---
+// One moment of a test scene, drawn by the engine and by the path tracer, with a divider to drag.
+import { SCENES, result, url } from '../engine';
+const widths = [960, 1920];
+const source = (scene: string, version: string) => widths.map((w) => `${url(`img/scenes/${scene}-${version}-${w}.webp`)} ${w}w`).join(', ');
+const sizes = '(max-width: 1280px) 100vw, 1200px';
+const scenes = SCENES.map((s) => ({ ...s, off: result(s.name, 'before'), high: result(s.name, 'high') }));
+const first = scenes[0];
+---
+<div class="compare" id="compare">
+  <div class="stage">
+    <img class="right" src={url(`img/scenes/${first.name}-reference-960.webp`)} srcset={source(first.name, 'reference')} sizes={sizes} width="1920" height="1080" alt="The same view, path traced" />
+    <img class="left" src={url(`img/scenes/${first.name}-high-960.webp`)} srcset={source(first.name, 'high')} sizes={sizes} width="1920" height="1080" alt={first.alt} fetchpriority="high" />
+    <i class="edge" aria-hidden="true"></i>
+    <span class="tag l">Maximus</span><span class="tag r" id="other">Path traced</span>
+    <input type="range" min="0" max="100" value="50" step="0.5" aria-label="Move the divider between the two pictures" />
+  </div>
+  <div class="controls">
+    <fieldset><legend>Scene</legend>
+      {scenes.map((s, i) => <label><input type="radio" name="scene" value={s.name} checked={!i} /><span>{s.title}</span></label>)}
+    </fieldset>
+    <fieldset><legend>Compare with</legend>
+      <label><input type="radio" name="other" value="reference" checked /><span>Path traced</span></label>
+      <label><input type="radio" name="other" value="off" /><span>Before</span></label>
+    </fieldset>
+  </div>
+  <p class="caption" id="caption" aria-live="polite">{first.about}. The High preset takes {first.high.gpu.toFixed(1)} ms per frame on the graphics card of an M1 Max.</p>
+</div>
+<script type="application/json" id="scenes" set:html={JSON.stringify(scenes.map((s) => ({ name: s.name, about: s.about, alt: s.alt, off: s.off.gpu, high: s.high.gpu })))}></script>
+<script>
+  const box = document.getElementById('compare')!;
+  const scenes = JSON.parse(document.getElementById('scenes')!.textContent!);
+  const [left, right] = ['.left', '.right'].map((c) => box.querySelector<HTMLImageElement>(c)!);
+  const range = box.querySelector<HTMLInputElement>('[type=range]')!;
+  const place = () => box.style.setProperty('--at', range.value + '%');
+  range.oninput = place;
+  place();
+  const show = (img: HTMLImageElement, scene: string, version: string) => {
+    for (const name of ['src', 'srcset'] as const) img[name] = img[name].replaceAll(/scenes\/[a-z]+-[a-z]+-/g, `scenes/${scene}-${version}-`);
+  };
+  const value = (name: string) => box.querySelector<HTMLInputElement>(`[name=${name}]:checked`)!.value;
+  const update = () => {
+    const scene = scenes.find((s: { name: string }) => s.name === value('scene'));
+    const off = value('other') === 'off';
+    show(left, scene.name, 'high');
+    show(right, scene.name, value('other'));
+    left.alt = scene.alt;
+    right.alt = off ? 'The same view before the techniques were added' : 'The same view, path traced';
+    document.getElementById('other')!.textContent = off ? 'Before' : 'Path traced';
+    document.getElementById('caption')!.textContent = `${scene.about}. The High preset takes ${scene.high.toFixed(1)} ms per frame on the graphics card of an M1 Max`
+      + (off ? `, and the picture before took ${scene.off.toFixed(1)} ms.` : '.');
+  };
+  for (const input of box.querySelectorAll<HTMLInputElement>('[type=radio]')) input.onchange = update;
+  // A browser may restore the choices when the page is opened again.
+  update();
+</script>

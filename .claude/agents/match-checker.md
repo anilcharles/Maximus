@@ -19,7 +19,9 @@ author's description and commit messages as claims to test.
    - `README.md`: controls, code table, next steps, commands
    - `CONTRIBUTING.md` and `docs/checklists`
    - `src`: comments, error messages, and structs that must match the shaders in `src/shaders`
-   - `assets/screenshot.png`: open it and compare it with what the engine draws now
+   - `site`: the text of its pages, and the comparison pictures
+   - `assets/screenshot.png` and `docs/images`: open them and compare them with what the engine
+     draws now
 4. **See it run.** Start the engine and use what changed. On Linux without a screen, use
    `xvfb-run` with `mesa-vulkan-drivers`, `xdotool` for input and `import -window root` for
    pictures. Keep scratch files outside the repository, and stop only what you started.
