@@ -23,8 +23,28 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
 ];
 
-/// What the engine draws when nothing else is asked for.
-const DEFAULT: &str = "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67";
+/// Ready-made choices, from the fastest to the best looking.
+pub const PRESETS: &[(&str, &str)] = &[
+    (
+        "low",
+        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+scale50",
+    ),
+    (
+        "medium",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale50",
+    ),
+    (
+        "high",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67",
+    ),
+    (
+        "ultra",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale100",
+    ),
+];
+
+/// The preset the engine uses when nothing else is asked for.
+const DEFAULT: &str = "high";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
@@ -44,9 +64,10 @@ impl Settings {
         Some(1 << index)
     }
 
-    /// Reads a list such as `default+gtao-sky`. The first name may be `none` or `default`, and
-    /// `scale67` draws at 67% of the final size.
+    /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
+    /// and `scale67` draws at 67% of the final size.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
         let mut settings = Self::NONE;
         let mut rest = text;
         let mut add = true;
@@ -61,6 +82,11 @@ impl Settings {
                 "default" => {
                     settings.scale = Self::default().scale;
                     Self::default().techniques
+                }
+                _ if let Some((_, list)) = preset(name) => {
+                    let preset = Self::parse(list)?;
+                    settings.scale = preset.scale;
+                    preset.techniques
                 }
                 _ if scale.is_some_and(|scale| (33..=100).contains(&scale)) => {
                     settings.scale = scale.unwrap_or(100);
@@ -91,6 +117,19 @@ impl Settings {
         let (name, _) = TECHNIQUES.get(index)?;
         self.techniques ^= 1 << index;
         Some((name, self.has(name)))
+    }
+
+    /// Changes to the preset after the current one, or to the first, and returns its name.
+    pub fn next_preset(&mut self) -> &'static str {
+        let presets = PRESETS.iter().map(|(name, _)| {
+            let settings = Self::parse(name).expect("presets name known techniques");
+            (*name, settings)
+        });
+        let presets: Vec<_> = presets.collect();
+        let current = presets.iter().position(|(_, settings)| settings == self);
+        let next = current.map_or(0, |index| (index + 1) % presets.len());
+        *self = presets[next].1;
+        presets[next].0
     }
 
     pub fn bits(self) -> u32 {
@@ -124,6 +163,17 @@ mod tests {
         assert_eq!(Settings::parse("none").unwrap(), Settings::NONE);
         assert_eq!(Settings::parse("sky").unwrap().bits(), 4);
         assert_eq!(Settings::parse("sky+scale50").unwrap().scale, 50);
+    }
+
+    #[test]
+    fn presets_follow_each_other() {
+        let mut settings = Settings::default();
+        let names: Vec<_> = (0..5).map(|_| settings.next_preset()).collect();
+        assert_eq!(names, ["ultra", "low", "medium", "high", "ultra"]);
+        // A choice that is no preset starts from the first.
+        settings.toggle(0);
+        assert_eq!(settings.next_preset(), "low");
+        assert!(!Settings::parse("ultra-gtao").unwrap().has("gtao"));
     }
 
     #[test]

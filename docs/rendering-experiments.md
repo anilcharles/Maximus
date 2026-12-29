@@ -32,7 +32,7 @@ What the experiments need:
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
 | Hardware feature report | `maximus --gpu-info` |
-| Switching techniques | `--with default-sky` on the command line, number keys in the window |
+| Switching techniques | `--with high-sky` on the command line, number keys in the window, P for the next preset |
 
 ## Test scenes
 
@@ -96,7 +96,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
     a design without 64-bit atomics on the M1 Max.
-13. **The winners together**, then the presets.
+13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
+    every new winner.
 
 ## Results so far
 
@@ -133,7 +134,8 @@ sent to the graphics card in one write instead of 600.
 
 ### Upscaling
 
-**Quick runs only:** shorter, and with one picture for each scene.
+**Quick runs only:** shorter, and with one picture for each scene. Full runs of the drawing sizes are
+under "Presets" below.
 
 | Drawn at | FLIP stress / outdoor | GPU ms stress / outdoor |
 |---|---|---|
@@ -148,18 +150,55 @@ up, edges are smooth instead of jagged. GPU memory rose from 217 to 301 MiB in t
 
 Ghosting, flicker and light leaking have not been measured yet.
 
-### Everything together
+### Presets
 
-**Quick runs.** "Before" has no shadows, culling, LOD, clusters, ambient occlusion or upscaling.
+Everything that was kept, together. Full runs on 29 December 2026. "Before" has no shadows, culling,
+LOD, clusters, ambient occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames
+reach or exceed.
 
-| Scene | FLIP before → now | GPU ms before → now | GPU 99% now | CPU ms now |
-|---|---|---|---|---|
-| indoor | 0.897 → 0.869 | 0.67 → 4.99 | 6.47 | 0.52 |
-| outdoor | 0.631 → 0.352 | 3.22 → 9.59 | 10.77 | 0.49 |
-| night | 0.211 → 0.212 | 5.49 → 5.31 | 6.60 | 0.46 |
-| stress | 0.271 → 0.214 | 9.09 → 5.38 | 6.60 | 0.75 |
+| Preset | Drawn at | GTAO | GPU memory in `outdoor` |
+|---|---|---|---|
+| Before | 100%, no antialiasing | no | 218 MiB |
+| Low | 50% | no | 302 MiB |
+| Medium | 50% | yes | 302 MiB |
+| High (default) | 67% | yes | 345 MiB |
+| Ultra | 100%, MetalFX as antialiasing | yes | 456 MiB |
 
-Every scene is within 16.6 ms, so there is room for GI and reflections.
+The rest is on in every preset. Change it with `--with ultra` or with the key P in the window. Without
+MetalFX, as on Windows and Linux, every preset draws at 100%, so only GTAO differs.
+
+| Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
+|---|---|---|---|---|---|
+| indoor | before | 0.878 | 0.72 | 1.20 | 0.14 |
+| indoor | low | 0.847 | 2.85 | 3.31 | 0.39 |
+| indoor | medium | 0.838 | 3.62 | 4.09 | 0.44 |
+| indoor | high | 0.838 | 4.80 | 6.05 | 0.45 |
+| indoor | ultra | 0.839 | 8.52 | 9.18 | 0.48 |
+| outdoor | before | 0.646 | 3.16 | 3.57 | 0.19 |
+| outdoor | low | 0.549 | 7.26 | 8.92 | 0.47 |
+| outdoor | medium | 0.361 | 8.25 | 9.37 | 0.52 |
+| outdoor | high | 0.363 | 9.89 | 11.28 | 0.52 |
+| outdoor | ultra | 0.360 | 14.66 | 15.77 | 0.54 |
+| night | before | 0.219 | 5.40 | 5.82 | 0.20 |
+| night | low | 0.220 | 3.15 | 3.60 | 0.39 |
+| night | medium | 0.220 | 3.87 | 4.31 | 0.44 |
+| night | high | 0.220 | 5.18 | 6.66 | 0.46 |
+| night | ultra | 0.220 | 9.56 | 10.31 | 0.48 |
+| stress | before | 0.266 | 9.11 | 9.51 | 0.44 |
+| stress | low | 0.236 | 3.57 | 4.04 | 0.69 |
+| stress | medium | 0.212 | 4.27 | 5.48 | 0.72 |
+| stress | high | 0.211 | 5.28 | 6.62 | 0.73 |
+| stress | ultra | 0.211 | 8.31 | 9.14 | 0.76 |
+
+Every preset stays within 16.6 ms in every scene. High leaves at least 5 ms, enough for the 4 ms
+planned for GI and reflections. Ultra leaves about 2 ms outdoors, so it can't take them as it is.
+
+The numbers for `night` and `stress` are from a second run. In the first, High was unsteady in
+`night`, and single frames took up to 17.1 ms. Neither happened again, so another program was
+probably using the graphics card.
+
+FLIP can't tell Medium, High and Ultra apart, because the wrong lighting outweighs everything else.
+They differ in how sharp fine detail is.
 
 Each picture shows, from left to right: before, now, and the reference.
 
@@ -204,7 +243,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 
 ## Known problems
 
-- The final numbers of upscaling and of everything together still need full runs.
+- Ghosting, flicker and light leaking have not been measured.
 - Lamps cast no shadows. In the night scene this is the largest remaining difference.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
@@ -213,7 +252,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 - Materials have no textures yet.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
-- There are no Low, Medium, High and Ultra presets yet. They come with the final combination.
+- The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.
 
 ## Next steps
 

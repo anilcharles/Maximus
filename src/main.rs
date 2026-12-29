@@ -161,6 +161,10 @@ impl ApplicationHandler for App {
                     self.keys.remove(&key);
                 } else if key == KeyCode::Escape {
                     self.set_mouse_captured(false);
+                } else if key == KeyCode::KeyP {
+                    if !event.repeat {
+                        println!("preset: {}", self.settings.next_preset());
+                    }
                 } else if let Some(index) = technique_key(key) {
                     if !event.repeat
                         && let Some((name, on)) = self.settings.toggle(index)
@@ -219,7 +223,8 @@ Commands:
 
 Options:
   --scene NAMES        the scene, or scenes to measure, separated by commas
-  --with TECHNIQUES    what to draw with, such as default-sky or none+sun.
+  --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
+                       such as high-sky or none+sun.
                        --bench measures several, separated by commas
   --out DIR            where --bench saves its results (default: target/bench)
   --pictures-only      let --bench skip the timing
@@ -298,6 +303,10 @@ impl Arguments {
                 println!("{USAGE}\n\nScenes:");
                 for (name, _) in scenes::SCENES {
                     println!("  {name}");
+                }
+                println!("\nPresets, changed with the key P in the window:");
+                for (name, techniques) in settings::PRESETS {
+                    println!("  {name:<8} {techniques}");
                 }
                 println!("\nTechniques, switched with the keys 1 to 9 in the window:");
                 for (name, purpose) in settings::TECHNIQUES {
