@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// How many scenes the start screen lists.
+/// How many scenes are remembered.
 const RECENT: usize = 8;
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
