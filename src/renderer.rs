@@ -4,7 +4,7 @@
 //! light into colors for the screen.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, UVec2, Vec3, Vec4};
+use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     scene_data::SceneData,
     settings::Settings,
     shadows::{self, Shadows},
+    upscaler::{self, Upscaler},
     visibility::{self, Visibility},
 };
 
@@ -42,6 +43,7 @@ pub struct FrameUniform {
     previous_view_projection: Mat4,
     view: Mat4,
     slopes: Vec4,
+    jitter: Vec4,
     camera_position: Vec4,
     sun_direction: Vec4,
     sun_color: Vec4,
@@ -72,7 +74,12 @@ struct Previous {
 
 /// The textures as large as the picture, and what depends on them.
 struct Targets {
+    /// The size that everything is drawn at. The finished picture can be larger.
     size: UVec2,
+    /// The settings that these were made for.
+    settings: Settings,
+    /// What makes the picture larger, and the result.
+    upscaler: Option<(Upscaler, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
@@ -110,6 +117,7 @@ pub struct Renderer {
     gbuffer_pipelines: [wgpu::RenderPipeline; 2],
     gbuffer_bindings: [wgpu::BindGroup; 2],
     targets: Targets,
+    output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
 }
@@ -191,7 +199,8 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_pipelines,
             gbuffer_bindings,
-            targets: Targets::new(device, size, &shared),
+            targets: Targets::new(device, size, Settings::NONE, &shared),
+            output_size: size,
             shared,
             previous: None,
             number: 0,
@@ -199,8 +208,19 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, size: UVec2) {
-        self.targets = Targets::new(&self.device, size, &self.shared);
+        let settings = self.targets.settings;
+        self.output_size = size;
+        self.targets = Targets::new(&self.device, size, settings, &self.shared);
         self.previous = None;
+    }
+
+    /// Makes new textures if the picture should be drawn at a different size.
+    fn fit(&mut self, settings: Settings) {
+        let known = self.targets.settings;
+        if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
+            self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
+            self.previous = None;
+        }
     }
 
     pub fn size(&self) -> UVec2 {
@@ -223,9 +243,11 @@ impl Renderer {
     /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
     pub fn prepare(&mut self, frame: &Frame) -> FrameUniform {
         let size = self.targets.size.as_vec2();
-        let view_projection = frame.camera.view_projection(size.x / size.y);
+        let clean = frame.camera.view_projection(size.x / size.y);
+        let jitter = self.jitter() * vec2(2.0, -2.0) / size;
+        let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
-            view_projection,
+            view_projection: clean,
             time: frame.time,
         });
         self.shared
@@ -242,6 +264,7 @@ impl Renderer {
                 .slopes(size.x / size.y)
                 .extend(NEAR)
                 .extend(0.0),
+            jitter: jitter.extend(0.0).extend(0.0),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
             sun_color: sky.sun_color.extend(0.0),
@@ -255,20 +278,29 @@ impl Renderer {
             sample: 0,
         };
         self.write_frame(&uniform);
-        // Errors smaller than a pixel, or than a texel of a shadow, can't be seen.
-        let pixel = frame.camera.slopes(size.x / size.y).y * 2.0 / size.y;
-        let mut views = [(view_projection, [pixel, 0.0]); visibility::VIEWS];
+        // Errors smaller than half a pixel of the finished picture, or than a texel of a
+        // shadow, can't be seen.
+        let half_pixel = frame.camera.slopes(size.x / size.y).y / self.output_size.y as f32;
+        let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
         }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
-            view_projection,
+            view_projection: clean,
             time: frame.time,
         });
         self.number = self.number.wrapping_add(1);
         uniform
+    }
+
+    /// How far to the side the next frame is drawn, in pixels to the right and down.
+    fn jitter(&self) -> Vec2 {
+        match self.targets.upscaler {
+            Some(_) => upscaler::jitter(self.number, self.targets.size, self.output_size),
+            None => Vec2::ZERO,
+        }
     }
 
     pub fn write_frame(&self, uniform: &FrameUniform) {
@@ -288,15 +320,18 @@ impl Renderer {
         }
     }
 
-    /// Records the commands that draw one frame to `output`.
+    /// Draws one frame to `output`.
     pub fn draw(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
         frame: &Frame,
         mut profiler: Option<&mut Profiler>,
     ) {
+        self.fit(frame.settings);
+        let (jitter, reset) = (self.jitter(), self.previous.is_none());
         self.prepare(frame);
+        let encoder = &mut self.device.create_command_encoder(&Default::default());
+        let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
@@ -337,10 +372,28 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some((upscaler, output)) = &self.targets.upscaler {
+            // Its commands don't go through `wgpu`, so they need an encoder of their own.
+            let next = self.device.create_command_encoder(&Default::default());
+            commands.push(std::mem::replace(encoder, next).finish());
+            let input = upscaler::Input {
+                color: &self.targets.hdr,
+                depth: &self.targets.depth,
+                motion: &self.targets.gbuffer[2],
+                output,
+                size: self.targets.size,
+                jitter,
+                reset,
+            };
+            commands.push(upscaler.encode(&self.device, &input));
+        }
         self.tonemap(encoder, output, &mut profiler);
         if let Some(profiler) = profiler {
             profiler.end_frame(encoder);
         }
+        let next = self.device.create_command_encoder(&Default::default());
+        commands.push(std::mem::replace(encoder, next).finish());
+        self.queue.submit(commands);
     }
 
     fn draw_gbuffer(
@@ -414,7 +467,22 @@ impl Renderer {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, size: UVec2, shared: &Shared) -> Self {
+    fn new(device: &wgpu::Device, output: UVec2, settings: Settings, shared: &Shared) -> Self {
+        let size = (output * settings.scale / 100).max(UVec2::ONE);
+        let upscaler = settings
+            .has("upscaling")
+            .then(|| Upscaler::new(device, size, output))
+            .flatten()
+            .map(|upscaler| {
+                let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
+                let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+                (upscaler, texture)
+            });
+        // Without an upscaler, a small picture would only be blurry.
+        let size = match upscaler {
+            None if settings.has("upscaling") => output,
+            _ => size,
+        };
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -470,12 +538,17 @@ impl Targets {
             &shared.tonemap_pipeline.get_bind_group_layout(0),
             &[
                 (0, frame_buffer.as_entire_binding()),
-                (1, view(&hdr)),
+                (
+                    1,
+                    view(upscaler.as_ref().map_or(&hdr, |(_, output)| output)),
+                ),
                 (2, sampler),
             ],
         );
         Self {
             size,
+            settings,
+            upscaler,
             gbuffer,
             depth,
             hdr,

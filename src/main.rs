@@ -15,6 +15,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod upscaler;
 mod visibility;
 mod window_target;
 
@@ -222,6 +223,7 @@ Options:
                        --bench measures several, separated by commas
   --out DIR            where --bench saves its results (default: target/bench)
   --pictures-only      let --bench skip the timing
+  --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
 
@@ -232,6 +234,7 @@ struct Arguments {
     settings: Vec<String>,
     out: String,
     pictures_only: bool,
+    quick: bool,
     samples: u32,
 }
 
@@ -243,6 +246,7 @@ impl Arguments {
             settings: Vec::new(),
             out: "target/bench".into(),
             pictures_only: false,
+            quick: false,
             samples: 1024,
         };
         while let Some(arg) = args.next() {
@@ -254,6 +258,7 @@ impl Arguments {
                 "--with" => parsed.settings = list(value()?),
                 "--out" => parsed.out = value()?,
                 "--pictures-only" => parsed.pictures_only = true,
+                "--quick" => parsed.quick = true,
                 "--samples" => {
                     let text = value()?;
                     parsed.samples = text
@@ -303,6 +308,7 @@ impl Arguments {
                     self.settings.clone()
                 },
                 pictures_only: self.pictures_only,
+                quick: self.quick,
             })?,
             Some("--reference") => {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;

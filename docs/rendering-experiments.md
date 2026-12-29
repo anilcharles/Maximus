@@ -2,8 +2,8 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: the foundations, the four test scenes and the path-traced reference are done. The
-techniques come next, in the order below.**
+**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, and step 5 apart
+from many-light sampling. Next is global illumination (step 8).**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -15,12 +15,13 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, then tone mapping |
-| Lighting | One sun, lamps, an even sky light and fog. Nothing casts a shadow |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
+| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes, all built in code |
 
-The first version was a forward renderer with 4× MSAA. The deferred one has no antialiasing until
-temporal upscaling is added, so edges are rougher than before for now.
+The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
+it, for example on Windows and Linux, edges are not smoothed yet.
 
 What the experiments need:
 
@@ -66,10 +67,11 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 
 | Library | License | Finding |
 |---|---|---|
-| `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | Uses the same `objc2-metal` 0.3 as wgpu 31, so it can probably share wgpu's textures. Not tried |
+| `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it needs a C++ compiler |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
+| `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
 | `png` 0.18 | MIT or Apache-2.0 | In use, for benchmark pictures |
 | `objc2-metal` 0.3 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory |
 
@@ -81,11 +83,12 @@ Foundations first, then techniques that others depend on, then the most complex.
 
 1. **Foundations.** Done.
 2. **Test scenes and the reference.** Done.
-3. **Cascaded shadow maps**, the baseline for shadows.
-4. **GPU-driven rendering, occlusion culling and LOD**, in the 10,000-object scene. Then impostors.
-5. **Clustered lighting**, in the 100-light scene. Then stochastic many-light sampling against it.
-6. **GTAO.**
-7. **Temporal upscaling** with MetalFX. Early, because it lowers the cost of everything after it.
+3. **Cascaded shadow maps.** Done.
+4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
+   are still to be tested.
+5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
+6. **GTAO.** Done.
+7. **Temporal upscaling** with MetalFX. Done.
 8. **Baked probes**, then a **shared distance field**, then **DDGI**, **SDFGI** and **hybrid GI** on it.
 9. **Screen-space reflections**, falling back to the probes.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
@@ -95,14 +98,86 @@ Foundations first, then techniques that others depend on, then the most complex.
     a design without 64-bit atomics on the M1 Max.
 13. **The winners together**, then the presets.
 
-## Results
+## Results so far
 
-| Technique | Quality score | GPU ms | CPU ms | Memory | Verdict |
-|---|---|---|---|---|---|
-| Demo scene (one cube), before any change | no reference yet | 0.12 to 0.20 | 0.08 to 0.15 | 131 MiB | starting point |
+Measured on the M1 Max on 29 December 2026, at 2560×1440 output. FLIP is the distance from the
+path-traced reference: lower is better.
 
-The range is the averages of the 3 runs, on AC power. The scene is so light that the runs differ by
-up to 70%, so small differences at this level mean nothing.
+### Each technique, on versus off
+
+Full runs at 100% scale, before upscaling was added. Every other technique was on. A plus means the
+technique costs time, and a minus that it saves time. Memory is how much the total grew when the
+technique was added.
+
+| Technique | Scene | FLIP off → on | GPU ms off → on | Cost | Memory | Verdict |
+|---|---|---|---|---|---|---|
+| Cascaded shadows | outdoor | 0.527 → 0.369 | 7.12 → 11.31 | +4.19 ms | +67 MiB | Keep |
+| | stress | 0.249 → 0.210 | 3.84 → 5.31 | +1.47 ms | | |
+| | indoor | 0.877 → 0.839 | 4.54 → 5.50 | +0.96 ms | | |
+| | night | 0.220 → 0.220 | 5.44 → 6.55 | +1.11 ms | | No use here: the moon is very weak |
+| Culling on the GPU | outdoor | same picture | 14.20 → 11.31 | −2.89 ms | small | Keep |
+| | stress | same picture | 7.06 → 5.31 | −1.75 ms | | |
+| LOD | stress | 0.208 → 0.210 | 20.96 → 5.31 | −15.65 ms | about 1 MiB | Keep |
+| | outdoor | 0.369 → 0.369 | 12.38 → 11.31 | −1.07 ms | | |
+| Clustered lighting | night | same picture | 10.14 → 6.55 | −3.59 ms | under 1 MiB | Keep |
+| | indoor, one lamp | same picture | 5.44 → 5.50 | +0.06 ms | | |
+| GTAO at 100% scale | outdoor | 0.550 → 0.369 | 6.49 → 11.31 | +4.82 ms | +28 MiB | Keep, but only with upscaling |
+| | stress | 0.234 → 0.210 | 2.29 → 5.31 | +3.02 ms | | |
+| | indoor | 0.846 → 0.839 | 1.74 → 5.50 | +3.76 ms | | Can't replace GI |
+
+The LOD pictures are close to the ones without it, but not the same. After these runs, LOD was made
+stricter (half a pixel instead of one) and cracks in it were fixed. A quick run gave 22.53 → 5.42 ms.
+
+CPU time per frame is 0.3 to 0.8 ms. The stress scene took 2.7 ms until all moving objects were
+sent to the graphics card in one write instead of 600.
+
+### Upscaling
+
+**Quick runs only:** shorter, and with one picture for each scene.
+
+| Drawn at | FLIP stress / outdoor | GPU ms stress / outdoor |
+|---|---|---|
+| 100%, no upscaling, no antialiasing | 0.212 / 0.358 | 5.41 / 11.05 |
+| 67%, MetalFX (default) | 0.216 / 0.353 | 5.32 / 9.22 |
+| 50%, MetalFX | 0.217 / 0.351 | 4.30 / 7.53 |
+| 67%, simple stretching | 0.214 / not measured | 3.17 / not measured |
+| 100%, MetalFX only as antialiasing | 0.215 / not measured | 8.18 / not measured |
+
+Verdict: keep, at 67%. FLIP hardly changes because wrong lighting outweighs everything else. Close
+up, edges are smooth instead of jagged. GPU memory rose from 217 to 301 MiB in these runs.
+
+Ghosting, flicker and light leaking have not been measured yet.
+
+### Everything together
+
+**Quick runs.** "Before" has no shadows, culling, LOD, clusters, ambient occlusion or upscaling.
+
+| Scene | FLIP before → now | GPU ms before → now | GPU 99% now | CPU ms now |
+|---|---|---|---|---|
+| indoor | 0.897 → 0.869 | 0.67 → 4.99 | 6.47 | 0.52 |
+| outdoor | 0.631 → 0.352 | 3.22 → 9.59 | 10.77 | 0.49 |
+| night | 0.211 → 0.212 | 5.49 → 5.31 | 6.60 | 0.46 |
+| stress | 0.271 → 0.214 | 9.09 → 5.38 | 6.60 | 0.75 |
+
+Every scene is within 16.6 ms, so there is room for GI and reflections.
+
+Each picture shows, from left to right: before, now, and the reference.
+
+![indoor](images/indoor.jpg)
+![outdoor](images/outdoor.jpg)
+![night](images/night.jpg)
+![stress](images/stress.jpg)
+
+The indoor scene is still far too bright. The sky lights every surface as if there were no roof,
+and ambient occlusion only sees what is close by. That is what GI has to solve.
+
+### Rejected or not tested
+
+- **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
+  0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
+  needs extra passes of its own.
+- **GI, reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
+  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -124,9 +199,32 @@ up to 70%, so small differences at this level mean nothing.
   techniques. It follows up to 8 bounces.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
+- To choose between options, add `--quick`: 120 frames for each run and one picture. Its results are
+  marked and are not final.
+
 ## Known problems
 
+- The final numbers of upscaling and of everything together still need full runs.
+- Lamps cast no shadows. In the night scene this is the largest remaining difference.
+- GTAO leaves faint streaks next to large objects indoors.
+- Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.
 - Materials have no textures yet.
-- The sun's shadow is slightly soft in the reference, as the real sun's is.
+- The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
+  softness at any distance.
+- There are no Low, Medium, High and Ultra presets yet. They come with the final combination.
+
+## Next steps
+
+1. GI: baked probes first, then a distance field with DDGI on it, measured in `indoor`. At most 4 ms
+   together with reflections. The sky light then has to come from the GI instead of everywhere.
+2. Shadows for lamps, through many-light sampling, measured in `night`.
+3. Screen-space reflections that fall back to the probes.
+
+To continue, make the reference pictures first (about 20 minutes). They are not in Git:
+
+```sh
+cargo run --release --features flip -- --reference --scene indoor,night,stress --samples 512
+cargo run --release --features flip -- --reference --scene outdoor --samples 192
+```

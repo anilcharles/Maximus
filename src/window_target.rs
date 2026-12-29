@@ -90,10 +90,8 @@ impl WindowTarget {
             Current::Timeout | Current::Occluded | Current::Validation => return false,
         };
 
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let view = output.texture.create_view(&Default::default());
-        self.renderer.draw(&mut encoder, &view, frame, None);
-        self.gpu.queue.submit([encoder.finish()]);
+        self.renderer.draw(&view, frame, None);
         self.window.pre_present_notify();
         self.gpu.queue.present(output);
 

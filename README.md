@@ -3,9 +3,10 @@
 # Maximus
 
 A small 3D game engine written in Rust. It is at a very early stage: it opens a
-window and draws a lit, spinning cube that you can fly around.
+window and draws a lit, spinning cube that you can fly around. Larger test scenes show its shadows,
+ambient occlusion, many lights and automatic detail.
 
-![A lit orange cube floating above the ground](assets/screenshot.png)
+![An orange cube floating above the ground and casting a shadow](assets/screenshot.png)
 
 ## Run it
 
@@ -56,6 +57,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
+| `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/shadows.rs` | The sun's shadow |
+| `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing frames in the window |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
@@ -65,7 +69,8 @@ Which rendering techniques are being tested, and the results so far:
 
 ## Next steps
 
-- [ ] Textures and shadows
+- [ ] Light that bounces, and shadows for lamps
+- [ ] Textures
 - [ ] Loading 3D models
 - [ ] Physics and sound
 - [ ] A small trench level to walk through

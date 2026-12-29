@@ -34,6 +34,8 @@ const MOST_RUNS: usize = 10;
 const AGREEMENT: (f64, f64) = (0.05, 0.05);
 /// Frames before measuring starts, and frames measured, in each run.
 const LENGTH: (u32, u32) = (120, 600);
+/// Shorter runs, to choose between options. Not for final results.
+const QUICK_LENGTH: (u32, u32) = (30, 120);
 /// Without a graphics card the times mean nothing, so only show that it works.
 const SOFTWARE_LENGTH: (u32, u32) = (2, 20);
 /// The frames that are compared with the reference.
@@ -70,6 +72,8 @@ pub struct Options {
     pub settings: Vec<String>,
     /// Only draw the pictures and compare them, which takes much less time.
     pub pictures_only: bool,
+    /// Short runs and one picture for each scene.
+    pub quick: bool,
 }
 
 /// The frame at a place on the scene's path. 60 frames are always one second.
@@ -125,11 +129,8 @@ impl Bench<'_> {
     /// Draws a frame and waits for it. Returns the processor time it took, in milliseconds.
     fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let profiler = self.profiler.as_mut().filter(|_| timed);
-        self.renderer
-            .draw(&mut encoder, &self.canvas.view, frame, profiler);
-        self.gpu.queue.submit([encoder.finish()]);
+        self.renderer.draw(&self.canvas.view, frame, profiler);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(cpu_time)
@@ -163,9 +164,10 @@ impl Bench<'_> {
         dir: &Path,
         name: &str,
         settings: Settings,
+        frames: &[u32],
     ) -> Result<Vec<f32>, Box<dyn Error>> {
         let mut scores = Vec::new();
-        for number in PICTURE_FRAMES {
+        for &number in frames {
             for number in number - LEAD_IN..=number {
                 self.draw(&frame(&self.renderer, number, settings), false)?;
             }
@@ -265,12 +267,22 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
     let length = if gpu.is_software() {
         SOFTWARE_LENGTH
+    } else if options.quick {
+        QUICK_LENGTH
     } else {
         LENGTH
+    };
+    let pictures = if options.quick {
+        &PICTURE_FRAMES[1..2]
+    } else {
+        &PICTURE_FRAMES[..]
     };
     let mut report = format!("# Benchmark\n\n{}\n", gpu.report());
     if gpu.is_software() {
         report += "**Not a valid measurement:** the processor stood in for a graphics card.\n\n";
+    }
+    if options.quick {
+        report += "**A quick look:** short runs and one picture. Not for final results.\n\n";
     }
     if cfg!(debug_assertions) {
         report += "**Not a valid measurement:** this is a debug build. Use `--release`.\n\n";
@@ -307,7 +319,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         };
         let mut passes = String::new();
         for ((text, settings), runs) in configurations.iter().zip(results) {
-            let scores = bench.pictures(&options.dir, text, *settings)?;
+            let scores = bench.pictures(&options.dir, text, *settings, pictures)?;
             let score = if scores.is_empty() {
                 "no reference".into()
             } else {

@@ -17,41 +17,64 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "gtao",
         "darken the sky's light where nearby things block it",
     ),
+    (
+        "upscaling",
+        "sharpen the picture with earlier frames (MetalFX)",
+    ),
 ];
 
 /// What the engine draws when nothing else is asked for.
-const DEFAULT: &str = "sun+lights+sky+culling+shadows+lod+clusters+gtao";
+const DEFAULT: &str = "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Settings(u32);
+pub struct Settings {
+    techniques: u32,
+    /// How large the picture is drawn, in percent of its final width and height.
+    pub scale: u32,
+}
 
 impl Settings {
-    pub const NONE: Self = Self(0);
+    pub const NONE: Self = Self {
+        techniques: 0,
+        scale: 100,
+    };
 
     fn bit(name: &str) -> Option<u32> {
         let index = TECHNIQUES.iter().position(|(known, _)| *known == name)?;
         Some(1 << index)
     }
 
-    /// Reads a list such as `default+gtao-sky`. The first name may be `none` or `default`.
+    /// Reads a list such as `default+gtao-sky`. The first name may be `none` or `default`, and
+    /// `scale67` draws at 67% of the final size.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut settings = Self::NONE;
         let mut rest = text;
         let mut add = true;
         while !rest.is_empty() {
             let end = rest.find(['+', '-']).unwrap_or(rest.len());
-            let bits = match &rest[..end] {
+            let name = &rest[..end];
+            let scale = name
+                .strip_prefix("scale")
+                .and_then(|text| text.parse().ok());
+            let bits = match name {
                 "none" => 0,
-                "default" => Self::default().0,
-                name => Self::bit(name).ok_or_else(|| {
+                "default" => {
+                    settings.scale = Self::default().scale;
+                    Self::default().techniques
+                }
+                _ if scale.is_some_and(|scale| (33..=100).contains(&scale)) => {
+                    settings.scale = scale.unwrap_or(100);
+                    0
+                }
+                _ => Self::bit(name).ok_or_else(|| {
                     let known: Vec<_> = TECHNIQUES.iter().map(|(name, _)| *name).collect();
                     format!("unknown technique: {name:?} (known: {})", known.join(", "))
                 })?,
             };
-            settings.0 = if add {
-                settings.0 | bits
+            settings.techniques = if add {
+                settings.techniques | bits
             } else {
-                settings.0 & !bits
+                settings.techniques & !bits
             };
             add = rest[end..].starts_with('+');
             rest = rest.get(end + 1..).unwrap_or("");
@@ -60,18 +83,18 @@ impl Settings {
     }
 
     pub fn has(self, name: &str) -> bool {
-        self.0 & Self::bit(name).expect("a known technique") != 0
+        self.techniques & Self::bit(name).expect("a known technique") != 0
     }
 
     /// Switches the technique at a place in `TECHNIQUES`, and returns its name and new state.
     pub fn toggle(&mut self, index: usize) -> Option<(&'static str, bool)> {
         let (name, _) = TECHNIQUES.get(index)?;
-        self.0 ^= 1 << index;
+        self.techniques ^= 1 << index;
         Some((name, self.has(name)))
     }
 
     pub fn bits(self) -> u32 {
-        self.0
+        self.techniques
     }
 
     /// The same bits as constants for the shaders, such as `const USE_SKY = 4u;`.
@@ -100,10 +123,12 @@ mod tests {
         assert!(settings.has("sun") && !settings.has("sky"));
         assert_eq!(Settings::parse("none").unwrap(), Settings::NONE);
         assert_eq!(Settings::parse("sky").unwrap().bits(), 4);
+        assert_eq!(Settings::parse("sky+scale50").unwrap().scale, 50);
     }
 
     #[test]
     fn unknown_techniques_are_refused() {
         assert!(Settings::parse("default+magic").is_err());
+        assert!(Settings::parse("default+scale5").is_err());
     }
 }

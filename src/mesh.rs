@@ -76,7 +76,7 @@ impl Mesh {
         let first = self.vertices.len() as u32;
         for (center, radius) in [(to, radii[1]), (from, radii[0])] {
             for side in 0..=sides {
-                let (sin, cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+                let (sin, cos) = around(side, sides);
                 let out = u * cos + v * sin;
                 self.vertex(center + out * radius, out);
             }
@@ -175,6 +175,12 @@ impl Mesh {
     }
 }
 
+/// The sine and cosine of one of the steps around a circle. The last step is exactly the
+/// first one again. If they differed at all, simpler versions of a mesh would have cracks.
+fn around(step: u32, steps: u32) -> (f32, f32) {
+    ((step % steps) as f32 / steps as f32 * TAU).sin_cos()
+}
+
 /// A cube with sides of length 1.
 pub fn cube() -> Mesh {
     let mut mesh = Mesh::default();
@@ -216,7 +222,11 @@ pub fn bumpy_sphere(rings: u32, radius: impl Fn(Vec3) -> f32) -> Mesh {
     for row in 0..=rings {
         for column in 0..=columns {
             let (r, c) = (row as f32, column as f32);
-            let position = point(r, c);
+            let position = match row {
+                0 => Vec3::Y * radius(Vec3::Y),
+                _ if row == rings => Vec3::NEG_Y * radius(Vec3::NEG_Y),
+                _ => point(r, (column % columns) as f32),
+            };
             // The surface direction from its neighbours, or straight out at the poles.
             let r = r.clamp(0.01, rings as f32 - 0.01);
             let down = point(r + 0.01, c) - point(r - 0.01, c);
@@ -234,10 +244,10 @@ pub fn torus(rings: u32, thickness: f32) -> Mesh {
     let mut mesh = Mesh::default();
     let sides = rings / 2;
     for ring in 0..=rings {
-        let (sin, cos) = (ring as f32 / rings as f32 * TAU).sin_cos();
+        let (sin, cos) = around(ring, rings);
         let out = vec3(cos, 0.0, sin);
         for side in 0..=sides {
-            let (side_sin, side_cos) = (side as f32 / sides as f32 * TAU).sin_cos();
+            let (side_sin, side_cos) = around(side, sides);
             let normal = out * side_cos + Vec3::Y * side_sin;
             mesh.vertex(out + normal * thickness, normal);
         }

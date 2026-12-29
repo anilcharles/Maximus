@@ -1,0 +1,151 @@
+//! Makes a small picture large, using earlier frames to fill in the details.
+//!
+//! Every frame is drawn a fraction of a pixel to the side of the one before, so together they
+//! show more than one frame could. This uses MetalFX, so for now it only works on macOS.
+
+use glam::{UVec2, Vec2, vec2};
+
+/// What is needed to upscale one frame.
+pub struct Input<'a> {
+    pub color: &'a wgpu::TextureView,
+    pub depth: &'a wgpu::TextureView,
+    pub motion: &'a wgpu::TextureView,
+    pub output: &'a wgpu::TextureView,
+    pub size: UVec2,
+    /// How far this frame is drawn to the side, in pixels.
+    pub jitter: Vec2,
+    /// True if there is no earlier frame to use.
+    pub reset: bool,
+}
+
+/// How far to the side a frame is drawn, from -0.5 to 0.5 pixels to the right and down.
+pub fn jitter(number: u32, input: UVec2, output: UVec2) -> Vec2 {
+    // Eight places for each pixel of the finished picture.
+    let scale = output.as_vec2() / input.as_vec2();
+    let count = (8.0 * scale.element_product()).ceil() as u32;
+    let index = number % count + 1;
+    vec2(halton(index, 2), halton(index, 3)) - 0.5
+}
+
+/// Spreads numbers evenly between 0 and 1, however many there are.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let (mut result, mut part) = (0.0, 1.0);
+    while index > 0 {
+        part /= base as f32;
+        result += part * (index % base) as f32;
+        index /= base;
+    }
+    result
+}
+
+#[cfg(target_os = "macos")]
+pub use metal::Upscaler;
+
+#[cfg(target_os = "macos")]
+mod metal {
+    use objc2::{rc::Retained, runtime::ProtocolObject};
+    use objc2_metal::MTLPixelFormat;
+    use objc2_metal_fx::{
+        MTLFXTemporalScaler, MTLFXTemporalScalerBase, MTLFXTemporalScalerDescriptor,
+    };
+    use wgpu::hal::api::Metal;
+
+    use super::{Input, UVec2};
+
+    pub struct Upscaler(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>);
+
+    impl Upscaler {
+        /// `None` if this computer can't do it.
+        pub fn new(device: &wgpu::Device, input: UVec2, output: UVec2) -> Option<Self> {
+            // SAFETY: the raw device is only used to create the scaler. The formats are those
+            // of the textures in renderer.rs, and the sizes are not zero.
+            unsafe {
+                let device = device.as_hal::<Metal>()?;
+                let device = device.raw_device();
+                if !MTLFXTemporalScalerDescriptor::supportsDevice(device) {
+                    return None;
+                }
+                let descriptor = MTLFXTemporalScalerDescriptor::new();
+                descriptor.setColorTextureFormat(MTLPixelFormat::RGBA16Float);
+                descriptor.setDepthTextureFormat(MTLPixelFormat::Depth32Float);
+                descriptor.setMotionTextureFormat(MTLPixelFormat::RG16Float);
+                descriptor.setOutputTextureFormat(MTLPixelFormat::RGBA16Float);
+                descriptor.setInputWidth(input.x as usize);
+                descriptor.setInputHeight(input.y as usize);
+                descriptor.setOutputWidth(output.x as usize);
+                descriptor.setOutputHeight(output.y as usize);
+                // Otherwise the first frames use a slower version, which would disturb timing.
+                descriptor.setRequiresSynchronousInitialization(true);
+                descriptor.newTemporalScalerWithDevice(device).map(Self)
+            }
+        }
+
+        /// Returns commands that must be submitted between those that draw the input and those
+        /// that use the output.
+        pub fn encode(&self, device: &wgpu::Device, input: &Input) -> wgpu::CommandBuffer {
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("upscale"),
+            });
+            let scaler = &self.0;
+            // SAFETY: the textures have the formats and sizes given to `new`. They stay alive
+            // because the command buffers around this one use them too. This encoder is used
+            // for nothing else.
+            unsafe {
+                let raw = |view: &wgpu::TextureView| {
+                    view.texture()
+                        .as_hal::<Metal>()
+                        .map(|texture| Retained::from(texture.raw_handle()))
+                };
+                scaler.setColorTexture(raw(input.color).as_deref());
+                scaler.setDepthTexture(raw(input.depth).as_deref());
+                scaler.setMotionTexture(raw(input.motion).as_deref());
+                scaler.setOutputTexture(raw(input.output).as_deref());
+                scaler.setInputContentWidth(input.size.x as usize);
+                scaler.setInputContentHeight(input.size.y as usize);
+                scaler.setJitterOffsetX(input.jitter.x);
+                scaler.setJitterOffsetY(input.jitter.y);
+                // MetalFX wants the way back to the previous frame, in pixels. The signs here
+                // and above gave the sharpest edges out of all combinations.
+                scaler.setMotionVectorScaleX(-(input.size.x as f32));
+                scaler.setMotionVectorScaleY(-(input.size.y as f32));
+                scaler.setDepthReversed(true);
+                scaler.setReset(input.reset);
+                encoder.as_hal_mut::<Metal, _, _>(|encoder| {
+                    if let Some(commands) = encoder.and_then(|e| e.raw_command_buffer()) {
+                        scaler.encodeToCommandBuffer(commands);
+                    }
+                });
+            }
+            encoder.finish()
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Upscaler(std::convert::Infallible);
+
+#[cfg(not(target_os = "macos"))]
+impl Upscaler {
+    pub fn new(_: &wgpu::Device, _: UVec2, _: UVec2) -> Option<Self> {
+        None
+    }
+
+    pub fn encode(&self, _: &wgpu::Device, _: &Input) -> wgpu::CommandBuffer {
+        match self.0 {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_spread_evenly_around_the_pixel() {
+        let (input, output) = (UVec2::splat(100), UVec2::splat(200));
+        let all: Vec<_> = (0..32).map(|i| jitter(i, input, output)).collect();
+        assert!(all.iter().all(|j| j.abs().max_element() <= 0.5));
+        let average = all.iter().sum::<Vec2>() / 32.0;
+        assert!(average.length() < 0.05, "{average}");
+        assert_eq!(jitter(0, input, output), jitter(32, input, output));
+    }
+}

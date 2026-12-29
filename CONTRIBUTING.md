@@ -2,7 +2,8 @@
 
 ## Develop
 
-You need [Rust](https://rustup.rs).
+You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On macOS
+both compilers come with Xcode's command line tools, on Windows with Visual Studio's C++ tools.
 
 ```sh
 cargo run --release                          # start the engine

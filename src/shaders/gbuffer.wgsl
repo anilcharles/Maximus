@@ -49,6 +49,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
     var out: FragmentOutput;
     out.color = vec4f(material.color, material.metallic);
     out.normal = vec4f(encode_direction(normal), material.roughness, material.emission);
-    out.motion = (in.now.xy / in.now.z - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
+    let now = in.now.xy / in.now.z - frame.jitter.xy;
+    out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
     return out;
 }

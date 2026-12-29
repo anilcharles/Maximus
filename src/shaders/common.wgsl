@@ -11,6 +11,8 @@ struct Frame {
     // xy: how far the edges of the picture are from its center, at a distance of 1.
     // z: the closest distance that is drawn.
     slopes: vec4f,
+    // xy: how far the whole picture is moved to the side, for temporal upscaling.
+    jitter: vec4f,
     camera_position: vec4f,
     // Towards the sun, normalized. w: the sun's radius as an angle.
     sun_direction: vec4f,
