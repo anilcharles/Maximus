@@ -13,6 +13,7 @@ const SENSITIVITY: f32 = 0.002;
 /// Stops just short of straight up or down, where the view would flip.
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
 
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub position: Vec3,
     yaw: f32,

@@ -26,6 +26,16 @@ cargo run --release
 | E (hold) | Move faster |
 | Esc | Release the mouse |
 
+## Measure it
+
+```bash
+cargo run --release -- --gpu-info   # what the graphics card supports
+cargo run --release -- --bench      # frame times, saved in target/bench
+```
+
+Which rendering techniques are being tested, and the results so far:
+[docs/rendering-experiments.md](docs/rendering-experiments.md).
+
 ## Code
 
 | File | Purpose |
@@ -33,7 +43,10 @@ cargo run --release
 | `src/main.rs` | Window, input and main loop |
 | `src/camera.rs` | Fly camera |
 | `src/mesh.rs` | Cube and ground shapes |
-| `src/renderer.rs` | Drawing with `wgpu` |
+| `src/gpu.rs` | Connecting to the graphics card and listing its features |
+| `src/renderer.rs` | Drawing the scene with `wgpu` |
+| `src/window_target.rs` | Showing frames in the window |
+| `src/bench.rs` | Benchmark |
 | `src/shader.wgsl` | Lighting and fog |
 
 ## Next steps

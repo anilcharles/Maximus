@@ -8,6 +8,10 @@ bytemuck = { version = "1", features = ["derive"] }
 env_logger = "0.11"
 glam = { version = "0.34", features = ["bytemuck"] }
 log = "0.4"
+png = "0.18"
 pollster = "1"
 wgpu = "31"
 winit = "0.30"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = "0.3"

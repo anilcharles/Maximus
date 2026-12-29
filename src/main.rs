@@ -1,12 +1,15 @@
 //! Maximus: a small 3D game engine.
 
+mod bench;
 mod camera;
+mod gpu;
 mod mesh;
 mod renderer;
+mod window_target;
 
 use std::{collections::HashSet, sync::Arc, time::Duration, time::Instant};
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -17,11 +20,13 @@ use winit::{
 };
 
 use camera::Camera;
-use renderer::Renderer;
+use gpu::Gpu;
+use renderer::Frame;
+use window_target::WindowTarget;
 
 struct App {
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    target: Option<WindowTarget>,
     camera: Camera,
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
@@ -34,7 +39,7 @@ impl App {
         let now = Instant::now();
         Self {
             window: None,
-            renderer: None,
+            target: None,
             camera: Camera::new(Vec3::new(3.0, 2.2, 5.0), Vec3::new(0.0, 1.0, 0.0)),
             keys: HashSet::new(),
             mouse_captured: false,
@@ -79,12 +84,9 @@ impl App {
         self.camera.fly(input, fast, dt);
 
         let time = (now - self.started).as_secs_f32();
-        let cube = Mat4::from_translation(Vec3::new(0.0, 1.2, 0.0))
-            * Mat4::from_rotation_y(time * 0.6)
-            * Mat4::from_rotation_x(time * 0.25);
-
-        if let Some(renderer) = &mut self.renderer
-            && !renderer.render(&self.camera, cube)
+        let frame = Frame::demo(self.camera, time);
+        if let Some(target) = &mut self.target
+            && !target.show(&frame)
         {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
@@ -105,7 +107,7 @@ impl ApplicationHandler for App {
                 .create_window(attributes)
                 .expect("could not open a window"),
         );
-        self.renderer = Some(pollster::block_on(Renderer::new(window.clone())));
+        self.target = Some(pollster::block_on(WindowTarget::new(window.clone())));
         self.window = Some(window);
         self.last_frame = Instant::now();
     }
@@ -114,8 +116,8 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size);
+                if let Some(target) = &mut self.target {
+                    target.resize(size);
                 }
             }
             WindowEvent::Focused(false) => {
@@ -160,8 +162,42 @@ impl ApplicationHandler for App {
     }
 }
 
+const USAGE: &str = "\
+Usage: maximus [OPTION]
+
+  (no option)      open the window
+  --gpu-info       describe the graphics card and what it supports
+  --bench [DIR]    measure rendering, and save the results in DIR
+                   (default: target/bench)
+  --help           show this text";
+
 fn main() {
     env_logger::init();
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        None => open_window(),
+        Some("--gpu-info") => {
+            print!(
+                "{}",
+                pollster::block_on(Gpu::new(Gpu::instance(), None)).report()
+            );
+        }
+        Some("--bench") => {
+            let dir = args.next().unwrap_or_else(|| "target/bench".into());
+            if let Err(error) = bench::run(dir.as_ref()) {
+                eprintln!("the benchmark failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("--help") => println!("{USAGE}"),
+        Some(other) => {
+            eprintln!("unknown option: {other}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn open_window() {
     let event_loop = EventLoop::new().expect("could not start the event loop");
     event_loop
         .run_app(&mut App::new())
