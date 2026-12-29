@@ -93,7 +93,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, runner: macos-15 }
+          # GitHub often has no free Apple silicon Macs, and then the job is cancelled.
+          - { name: macOS, runner: macos-15-intel }
           - { name: Windows, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     steps:

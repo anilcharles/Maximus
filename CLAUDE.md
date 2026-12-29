@@ -3,6 +3,12 @@
 A 3D game engine in Rust. How to build, test and release it:
 [CONTRIBUTING.md](CONTRIBUTING.md). Follow the checklists listed there that fit the change.
 
+## How work is done
+
+Follow [.claude/skills/how-we-work/SKILL.md](.claude/skills/how-we-work/SKILL.md): the size of the
+process, the steps to a merge, and who does what. Merge finished pull requests once every check has
+passed. Release pull requests (`chore: release ...`) are only merged by the owner.
+
 ## Before a change is done
 
 Every change to a feature or to behaviour is checked by the `match-checker` subagent
