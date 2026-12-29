@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: Step 1 (inspection) is done. No technique has been built or measured yet.**
+**Status: the inspection is done and checked on the Mac. No technique has been built or measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -37,16 +37,18 @@ None of the candidate techniques exists yet. What the experiments need:
 
 ## What the M1 Max supports
 
-Not measured on the Mac yet. This is read from the rules in wgpu-hal 31's Metal backend
-(`src/metal/adapter.rs`), where the M1 Max is GPU family Apple7. Confirm it with
-`maximus --gpu-info` on the Mac.
+Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 December 2026.
 
 | Feature | M1 Max | Effect |
 |---|---|---|
 | 64-bit atomics | No. They need Apple8 (M2) or newer | Nanite's usual software rasterizer can't be used as published |
 | Ray queries | Reported on macOS 15 or newer, but **the chip has no ray tracing hardware**, so they run in software | The flag must never be read as "has hardware ray tracing" |
-| Bindless textures, subgroups, 16-bit floats, 32-bit float atomics | Allowed by the rules for this family | GPU-driven rendering and compute passes are possible |
-| Timers at pass boundaries | Asked from the driver at run time | Needed for every GPU measurement |
+| Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
+| Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
+| Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
+| Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
+| Timers at pass boundaries | Yes | Every pass can be timed |
+| Timers inside a pass | No | A single draw can't be timed, only a whole pass |
 | Variable rate shading | wgpu 31's Metal backend has no support | Needs Metal calls outside wgpu, or lower-resolution passes instead |
 
 ## Libraries
@@ -87,10 +89,10 @@ Foundations first, then techniques that others depend on, then the most complex.
 
 | Technique | Quality score | GPU ms | CPU ms | Memory | Verdict |
 |---|---|---|---|---|---|
-| Baseline | not measured | not measured | not measured | not measured | |
+| Demo scene (one cube), before any change | no reference yet | 0.12 to 0.20 | 0.08 to 0.15 | 131 MiB | starting point |
 
-The benchmark has only been run on a cloud machine without a graphics card. It works there, but its
-times say nothing about the M1 Max, so they are not listed.
+The range is the averages of the 3 runs, on AC power. The scene is so light that the runs differ by
+up to 70%, so small differences at this level mean nothing.
 
 ## How it is measured
 
