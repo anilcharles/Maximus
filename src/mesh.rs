@@ -20,7 +20,23 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
+    /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
+    piece: Option<usize>,
+    /// Simpler versions, each simpler than the one before it.
+    pub lods: Vec<Lod>,
 }
+
+/// A simpler version of a mesh. It uses the vertices of that mesh.
+pub struct Lod {
+    pub indices: Vec<u32>,
+    /// How far its surface can be from the real one.
+    pub error: f32,
+}
+
+/// The simpler versions a mesh can have.
+pub const MAX_LODS: usize = 5;
+/// Simplifying even smaller meshes gains nothing.
+const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
     fn vertex(&mut self, position: Vec3, normal: Vec3) -> u32 {
@@ -66,6 +82,86 @@ impl Mesh {
             }
         }
         self.grid(first, 1, sides);
+    }
+
+    /// Adds simpler versions for when the mesh is far away, each with half the triangles.
+    pub fn with_lods(mut self) -> Self {
+        match self.piece {
+            Some(piece) => self.thin_out(piece),
+            None => self.simplify(),
+        }
+        self
+    }
+
+    fn simplify(&mut self) {
+        let positions: &[u8] = bytemuck::cast_slice(&self.vertices);
+        let adapter = meshopt::VertexDataAdapter::new(positions, size_of::<Vertex>(), 0)
+            .expect("vertices start with their position");
+        let mut count = self.indices.len();
+        while self.lods.len() < MAX_LODS && count / 6 >= FEWEST_TRIANGLES {
+            let mut error = 0.0;
+            // Always from the original, so that errors don't add up.
+            let indices = meshopt::simplify(
+                &self.indices,
+                &adapter,
+                count / 6 * 3,
+                f32::MAX,
+                meshopt::SimplifyOptions::ErrorAbsolute,
+                Some(&mut error),
+            );
+            // Some shapes can't get much simpler.
+            if indices.is_empty() || indices.len() * 4 > count * 3 {
+                break;
+            }
+            count = indices.len();
+            self.lods.push(Lod { indices, error });
+        }
+    }
+
+    /// Keeps half of the pieces each time, and makes them larger so that they cover as much as
+    /// before. From "Stochastic Simplification of Aggregate Detail" (Cook et al., 2007).
+    fn thin_out(&mut self, piece: usize) {
+        let pieces = self.vertices.len() / piece;
+        let indices_each = self.indices.len() / pieces;
+        let size = (0..pieces).map(|i| self.piece_size(i, piece)).sum::<f32>() / pieces as f32;
+        for level in 1..=MAX_LODS {
+            let step = 1 << level;
+            if pieces / step < FEWEST_TRIANGLES {
+                break;
+            }
+            let growth = (step as f32).sqrt();
+            let mut indices = Vec::new();
+            for kept in (0..pieces).step_by(step) {
+                let first = self.vertices.len() as u32;
+                let old = kept * piece;
+                let center = self.piece_center(kept, piece);
+                for i in old..old + piece {
+                    let vertex = self.vertices[i];
+                    let position = Vec3::from(vertex.position);
+                    let larger = center + (position - center) * growth;
+                    self.vertex(larger, vertex.normal.into());
+                }
+                let range = kept * indices_each..(kept + 1) * indices_each;
+                let moved = |index: &u32| index - old as u32 + first;
+                indices.extend(self.indices[range].iter().map(moved));
+            }
+            // Single pieces are hard to tell apart once they are only a few pixels large.
+            let error = size * growth * 0.3;
+            self.lods.push(Lod { indices, error });
+        }
+    }
+
+    fn piece_center(&self, index: usize, piece: usize) -> Vec3 {
+        let corners = &self.vertices[index * piece..(index + 1) * piece];
+        corners.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / piece as f32
+    }
+
+    /// How far the corners of a piece are from its center.
+    fn piece_size(&self, index: usize, piece: usize) -> f32 {
+        let center = self.piece_center(index, piece);
+        let corners = &self.vertices[index * piece..(index + 1) * piece];
+        let distance = |v: &Vertex| center.distance(v.position.into());
+        corners.iter().map(distance).fold(0.0, f32::max)
     }
 
     /// The center and radius of a ball around the mesh.
@@ -168,6 +264,7 @@ pub fn tree(random: &mut Random, leaves: u32) -> (Mesh, Mesh) {
     let mut wood = Mesh::default();
     let mut crown = Mesh {
         two_sided: true,
+        piece: Some(4),
         ..Default::default()
     };
     wood.tube(Vec3::ZERO, vec3(0.0, 4.6, 0.0), [0.2, 0.07], 10);
@@ -203,6 +300,7 @@ fn leaf(mesh: &mut Mesh, center: Vec3, random: &mut Random) {
 pub fn grass(random: &mut Random, blades: u32) -> Mesh {
     let mut mesh = Mesh {
         two_sided: true,
+        piece: Some(3),
         ..Default::default()
     };
     for _ in 0..blades {
@@ -222,6 +320,22 @@ pub fn grass(random: &mut Random, blades: u32) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simpler_versions_get_smaller_and_less_exact() {
+        let (_, crown) = tree(&mut Random::new(1), 1000);
+        for mesh in [sphere(24).with_lods(), crown.with_lods()] {
+            assert!(mesh.lods.len() >= 3);
+            let mut previous = (mesh.indices.len(), 0.0);
+            for lod in &mesh.lods {
+                assert!(lod.indices.len() < previous.0 && lod.error > previous.1);
+                let count = mesh.vertices.len() as u32;
+                assert!(lod.indices.iter().all(|index| *index < count));
+                previous = (lod.indices.len(), lod.error);
+            }
+        }
+        assert!(cube().with_lods().lods.is_empty());
+    }
 
     #[test]
     fn triangles_face_the_way_their_normals_point() {

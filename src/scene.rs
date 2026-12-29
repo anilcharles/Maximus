@@ -182,7 +182,7 @@ impl Scene {
     }
 
     pub fn mesh(&mut self, mesh: Mesh) -> usize {
-        self.meshes.push(mesh);
+        self.meshes.push(mesh.with_lods());
         self.meshes.len() - 1
     }
 

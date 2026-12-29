@@ -52,7 +52,7 @@ impl Reference {
         let starts: Vec<[u32; 2]> = data
             .meshes
             .iter()
-            .map(|mesh| [mesh.indices.start, mesh.vertices.start])
+            .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
             .collect();
         let meshes = gfx::buffer(device, "mesh starts", &starts, wgpu::BufferUsages::STORAGE);
         let total = device.create_buffer(&wgpu::BufferDescriptor {
@@ -142,11 +142,12 @@ fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
         .meshes
         .iter()
         .map(|mesh| {
+            let indices = &mesh.lods[0].0;
             let size = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
                 vertex_count: mesh.vertices.len() as u32,
                 index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(mesh.indices.len() as u32),
+                index_count: Some(indices.len() as u32),
                 flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
             };
             let blas = gpu.device.create_blas(
@@ -169,7 +170,7 @@ fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
                             first_vertex: mesh.vertices.start,
                             vertex_stride: size_of::<crate::mesh::Vertex>() as u64,
                             index_buffer: Some(&data.indices),
-                            first_index: Some(mesh.indices.start),
+                            first_index: Some(indices.start),
                             transform_buffer: None,
                             transform_buffer_offset: None,
                         },

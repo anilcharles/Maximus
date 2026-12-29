@@ -8,6 +8,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ("sky", "light from the sky, without anything blocking it"),
     ("culling", "only draw what is in view"),
     ("shadows", "cascaded shadow maps for the sun"),
+    ("lod", "draw simpler meshes where nobody can tell"),
     (
         "clusters",
         "only light a pixel with the lamps that reach it",
@@ -19,7 +20,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
 ];
 
 /// What the engine draws when nothing else is asked for.
-const DEFAULT: &str = "sun+lights+sky+culling+shadows+clusters+gtao";
+const DEFAULT: &str = "sun+lights+sky+culling+shadows+lod+clusters+gtao";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings(u32);

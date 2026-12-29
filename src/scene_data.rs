@@ -42,7 +42,8 @@ struct LightData {
 
 /// Where a mesh is in the shared buffers.
 pub struct MeshRange {
-    pub indices: Range<u32>,
+    /// The full mesh first, then its simpler versions, with how far each is from the full one.
+    pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
     /// A ball around the mesh.
     pub center: Vec3,
@@ -68,6 +69,8 @@ pub struct SceneData {
     pub light_count: u32,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
+    /// A copy of `objects`, so that everything that changed can be sent at once.
+    object_copy: Vec<ObjectData>,
     lights_move: bool,
 }
 
@@ -106,14 +109,20 @@ impl SceneData {
         let mut indices = Vec::new();
         let mut meshes = Vec::new();
         for mesh in &scene.meshes {
-            let (first_vertex, first_index) = (vertices.len() as u32, indices.len() as u32);
+            let first_vertex = vertices.len() as u32;
             vertices.extend_from_slice(&mesh.vertices);
-            indices.extend_from_slice(&mesh.indices);
+            let mut add = |new: &[u32], error| {
+                let first = indices.len() as u32;
+                indices.extend_from_slice(new);
+                (first..indices.len() as u32, error)
+            };
+            let mut lods = vec![add(&mesh.indices, 0.0)];
+            lods.extend(mesh.lods.iter().map(|lod| add(&lod.indices, lod.error)));
             let (center, radius) = mesh.bounds();
             meshes.push(MeshRange {
                 center,
                 radius,
-                indices: first_index..indices.len() as u32,
+                lods,
                 vertices: first_vertex..vertices.len() as u32,
             });
         }
@@ -164,16 +173,22 @@ impl SceneData {
             moving: (0..scene.objects.len())
                 .filter(|&index| scene.objects[index].motion.is_some())
                 .collect(),
+            object_copy: objects,
             lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
         }
     }
 
     /// Moves everything that moves to where it is at `time`.
-    pub fn update(&self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
+    pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
         for &index in &self.moving {
-            let data = object_data(scene, index, time, previous_time);
-            let offset = (index * size_of::<ObjectData>()) as u64;
-            queue.write_buffer(&self.objects, offset, bytemuck::bytes_of(&data));
+            self.object_copy[index] = object_data(scene, index, time, previous_time);
+        }
+        // One large write is much faster than many small ones, even with unchanged objects
+        // in between.
+        if let (Some(&first), Some(&last)) = (self.moving.first(), self.moving.last()) {
+            let offset = (first * size_of::<ObjectData>()) as u64;
+            let changed = bytemuck::cast_slice(&self.object_copy[first..=last]);
+            queue.write_buffer(&self.objects, offset, changed);
         }
         if self.lights_move {
             let lights = light_data(scene, time);

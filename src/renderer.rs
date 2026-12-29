@@ -255,9 +255,13 @@ impl Renderer {
             sample: 0,
         };
         self.write_frame(&uniform);
-        let [first, second, third, fourth] =
-            shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
-        let views = [view_projection, first, second, third, fourth];
+        // Errors smaller than a pixel, or than a texel of a shadow, can't be seen.
+        let pixel = frame.camera.slopes(size.x / size.y).y * 2.0 / size.y;
+        let mut views = [(view_projection, [pixel, 0.0]); visibility::VIEWS];
+        let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
+        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
+            *view = (from_sun, [0.0, texel]);
+        }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
             view_projection,

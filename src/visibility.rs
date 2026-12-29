@@ -23,7 +23,9 @@ struct ViewData {
     view_projection: Mat4,
     /// Pointing inwards. An object behind any of them can't be seen.
     planes: [Vec4; 6],
-    padding: [Vec4; 6],
+    /// The largest error that can't be seen: x for each meter from the camera, plus y.
+    detail: Vec4,
+    padding: [Vec4; 5],
 }
 
 /// Must match `MeshInfo` in cull.wgsl.
@@ -32,18 +34,25 @@ struct ViewData {
 struct MeshInfo {
     center: [f32; 3],
     radius: f32,
-    /// Which indirect draw this mesh has, and where its list of objects starts.
+    /// Which indirect draw this mesh has, and where its list of objects starts. Its simpler
+    /// versions have the draws and lists after that.
     draw: u32,
     first_slot: u32,
-    padding: [u32; 2],
+    /// How many objects have this mesh, and so how long each list is.
+    object_count: u32,
+    lod_count: u32,
+    /// How far each version is from the full mesh.
+    errors: [f32; 8],
 }
 
 pub struct Visibility {
     views: wgpu::Buffer,
-    draws: wgpu::Buffer,
-    /// `draws` before any object has been found to be visible.
+    draw_buffer: wgpu::Buffer,
+    /// `draw_buffer` before any object has been found to be visible.
     empty_draws: Vec<u32>,
     draws_per_view: usize,
+    /// The first draw of each batch, and how many versions its mesh has.
+    batch_draws: Vec<(usize, usize)>,
     pub visible: wgpu::Buffer,
     object_count: u32,
     pipeline: wgpu::ComputePipeline,
@@ -67,28 +76,46 @@ fn planes(view_projection: Mat4) -> [Vec4; 6] {
 
 impl Visibility {
     pub fn new(device: &wgpu::Device, frame_buffer: &wgpu::Buffer, data: &SceneData) -> Self {
-        let object_count = data.object_count;
         let mut infos = vec![MeshInfo::zeroed(); data.meshes.len()];
-        let mut empty_draws = Vec::new();
-        for view in 0..VIEWS as u32 {
-            for (draw, batch) in data.batches.iter().enumerate() {
-                let mesh = &data.meshes[batch.mesh];
-                infos[batch.mesh] = MeshInfo {
-                    center: mesh.center.to_array(),
-                    radius: mesh.radius,
-                    draw: draw as u32,
-                    first_slot: batch.objects.start,
-                    padding: [0; 2],
-                };
-                empty_draws.extend([
-                    mesh.indices.len() as u32,
-                    0,
-                    mesh.indices.start,
-                    mesh.vertices.start,
-                    view * object_count + batch.objects.start,
-                ]);
+        let mut batch_draws = Vec::new();
+        // For one view: the mesh, the version and the first slot of each draw.
+        let mut draws = Vec::new();
+        let mut slots = 0;
+        for batch in &data.batches {
+            let mesh = &data.meshes[batch.mesh];
+            let object_count = batch.objects.len() as u32;
+            let mut errors = [0.0; 8];
+            for (error, (_, known)) in errors.iter_mut().zip(&mesh.lods) {
+                *error = *known;
+            }
+            infos[batch.mesh] = MeshInfo {
+                center: mesh.center.to_array(),
+                radius: mesh.radius,
+                draw: draws.len() as u32,
+                first_slot: slots,
+                object_count,
+                lod_count: mesh.lods.len() as u32,
+                errors,
+            };
+            batch_draws.push((draws.len(), mesh.lods.len()));
+            for (indices, _) in &mesh.lods {
+                draws.push((indices.clone(), mesh.vertices.start, slots));
+                slots += object_count;
             }
         }
+        let empty_draws: Vec<u32> = (0..VIEWS as u32)
+            .flat_map(|view| draws.iter().map(move |draw| (view, draw)))
+            .flat_map(|(view, (indices, first_vertex, first_slot))| {
+                let count = indices.len() as u32;
+                [
+                    count,
+                    0,
+                    indices.start,
+                    *first_vertex,
+                    view * slots + first_slot,
+                ]
+            })
+            .collect();
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
         let views = gfx::buffer(
             device,
@@ -96,7 +123,7 @@ impl Visibility {
             &[ViewData::zeroed(); VIEWS],
             Usage::UNIFORM | Usage::COPY_DST,
         );
-        let draws = gfx::buffer(
+        let draw_buffer = gfx::buffer(
             device,
             "draws",
             &empty_draws,
@@ -104,7 +131,7 @@ impl Visibility {
         );
         let visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("visible objects"),
-            size: (u64::from(object_count) * VIEWS as u64 * 4).max(4),
+            size: (u64::from(slots) * VIEWS as u64 * 4).max(4),
             usage: Usage::STORAGE,
             mapped_at_creation: false,
         });
@@ -118,17 +145,18 @@ impl Visibility {
                 (1, data.objects.as_entire_binding()),
                 (2, infos.as_entire_binding()),
                 (3, views.as_entire_binding()),
-                (4, draws.as_entire_binding()),
+                (4, draw_buffer.as_entire_binding()),
                 (5, visible.as_entire_binding()),
             ],
         );
         Self {
             views,
-            draws,
+            draw_buffer,
             empty_draws,
-            draws_per_view: data.batches.len(),
+            draws_per_view: draws.len(),
+            batch_draws,
             visible,
-            object_count,
+            object_count: data.object_count,
             pipeline,
             bindings,
         }
@@ -149,14 +177,21 @@ impl Visibility {
         })
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, views: [Mat4; VIEWS]) {
-        let views = views.map(|view_projection| ViewData {
+    /// Each view has the largest error that can't be seen in it: for each meter from the
+    /// camera, and in addition to that.
+    pub fn update(&self, queue: &wgpu::Queue, views: [(Mat4, [f32; 2]); VIEWS]) {
+        let views = views.map(|(view_projection, [per_meter, always])| ViewData {
             view_projection,
             planes: planes(view_projection),
-            padding: [Vec4::ZERO; 6],
+            detail: Vec4::new(per_meter, always, 0.0, 0.0),
+            padding: [Vec4::ZERO; 5],
         });
         queue.write_buffer(&self.views, 0, bytemuck::cast_slice(&views));
-        queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(&self.empty_draws));
+        queue.write_buffer(
+            &self.draw_buffer,
+            0,
+            bytemuck::cast_slice(&self.empty_draws),
+        );
     }
 
     /// Makes the lists of visible objects.
@@ -180,10 +215,12 @@ impl Visibility {
     ) {
         pass.set_vertex_buffer(0, data.vertices.slice(..));
         pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (index, batch) in data.batches.iter().enumerate() {
+        for (batch, (first, count)) in data.batches.iter().zip(&self.batch_draws) {
             if choose(batch) {
-                let draw = view * self.draws_per_view + index;
-                pass.draw_indexed_indirect(&self.draws, (draw * DRAW_LENGTH * 4) as u64);
+                for draw in *first..first + count {
+                    let offset = (view * self.draws_per_view + draw) * DRAW_LENGTH * 4;
+                    pass.draw_indexed_indirect(&self.draw_buffer, offset as u64);
+                }
             }
         }
     }

@@ -41,7 +41,9 @@ const VIEWS = 1u + CASCADES;
 struct View {
     view_projection: mat4x4f,
     planes: array<vec4f, 6>,
-    padding: array<vec4f, 6>,
+    // The largest error that can't be seen: x for each meter from the camera, plus y.
+    detail: vec4f,
+    padding: array<vec4f, 5>,
 }
 
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.

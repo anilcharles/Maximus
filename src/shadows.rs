@@ -32,7 +32,9 @@ fn split(index: usize) -> f32 {
 }
 
 /// The view from the sun for each part.
-pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [Mat4; CASCADES] {
+///
+/// Each comes with the size of its texels in the world.
+pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCADES] {
     let up = if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let from_sun = rh::view::look_to_mat4(Vec3::ZERO, -sun, up);
     let mut near = 0.0;
@@ -50,14 +52,15 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [Mat4; CASCADES] {
         let texel = radius * 2.0 / SIZE as f32;
         let x = (center.x / texel).round() * texel;
         let y = (center.y / texel).round() * texel;
-        rh::proj::directx::orthographic(
+        let projection = rh::proj::directx::orthographic(
             x - radius,
             x + radius,
             y - radius,
             y + radius,
             -center.z - radius - REACH,
             -center.z + radius,
-        ) * from_sun
+        );
+        (projection * from_sun, texel)
     })
 }
 
@@ -193,7 +196,7 @@ mod tests {
         let camera = Camera::new(Vec3::new(5.0, 2.0, -3.0), Vec3::new(9.0, 1.0, 4.0));
         let views = cascades(&camera, 16.0 / 9.0, Vec3::new(0.5, 0.8, 0.3).normalize());
         let mut near = 0.0;
-        for (index, view) in views.into_iter().enumerate() {
+        for (index, (view, _)) in views.into_iter().enumerate() {
             let far = split(index + 1);
             for distance in [near, (near + far) / 2.0, far] {
                 let point = camera.position + camera.forward() * distance;
