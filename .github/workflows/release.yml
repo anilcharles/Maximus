@@ -1,0 +1,77 @@
+name: Release
+
+# Every push to main runs release-please. It keeps one release PR open. Merging
+# that PR creates the tag (v0.2.0) and the GitHub Release, and the job below
+# builds the engine and attaches it:
+#   maximus-macos-arm64.tar.gz, maximus-windows-x64.zip, maximus-linux-x64.tar.gz
+#
+# To rebuild the files of an existing release:
+#   gh workflow run release.yml --ref v0.2.0 -f tag=v0.2.0
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release to rebuild, e.g. v0.2.0
+        required: true
+        type: string
+
+# Least privilege: nothing by default, each job asks for what it needs.
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      issues: write # the labels on the release PR
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.rp.outputs.tag_name || inputs.tag }}
+    steps:
+      - id: rp
+        if: github.event_name == 'push'
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    if: needs.release-please.outputs.tag != ''
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, runner: macos-15 }
+          - { name: windows-x64, runner: windows-latest }
+          - { name: linux-x64, runner: ubuntu-22.04 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    defaults: { run: { shell: bash } }
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.release-please.outputs.tag }}
+      NAME: maximus-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.release-please.outputs.tag }}" }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { toolchain: stable }
+      - run: cargo build --locked --release
+      - name: Pack and attach to the release
+        run: |
+          mkdir "$NAME"
+          cp README.md "$NAME/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/maximus.exe "$NAME/"
+            7z a "$NAME.zip" "$NAME"
+            gh release upload "$TAG" "$NAME.zip" --clobber
+          else
+            cp target/release/maximus "$NAME/"
+            tar czf "$NAME.tar.gz" "$NAME"
+            gh release upload "$TAG" "$NAME.tar.gz" --clobber
+          fi
