@@ -1,0 +1,206 @@
+//! Which rendering techniques are on. They can be changed while the engine runs.
+
+/// Every technique that can be switched, with the name used on the command line.
+/// A technique's bit in `Settings` is its place in this list.
+pub const TECHNIQUES: &[(&str, &str)] = &[
+    ("sun", "direct light from the sun"),
+    ("lights", "direct light from lamps"),
+    ("sky", "light from the sky, without anything blocking it"),
+    ("culling", "only draw what is in view"),
+    ("shadows", "cascaded shadow maps for the sun"),
+    ("lod", "draw simpler meshes where nobody can tell"),
+    (
+        "clusters",
+        "only light a pixel with the lamps that reach it",
+    ),
+    (
+        "gtao",
+        "darken the sky's light where nearby things block it",
+    ),
+    (
+        "upscaling",
+        "sharpen the picture with earlier frames (MetalFX)",
+    ),
+];
+
+/// Ready-made choices, from the fastest to the best looking.
+pub const PRESETS: &[(&str, &str)] = &[
+    (
+        "low",
+        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+scale50",
+    ),
+    (
+        "medium",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale50",
+    ),
+    (
+        "high",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67",
+    ),
+    (
+        "ultra",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale100",
+    ),
+];
+
+/// The sizes a picture can be drawn at, in percent of its final width and height.
+pub const SCALES: std::ops::RangeInclusive<u32> = 33..=100;
+
+/// The preset the engine uses when nothing else is asked for.
+const DEFAULT: &str = "high";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Settings {
+    techniques: u32,
+    /// How large the picture is drawn, in percent of its final width and height.
+    pub scale: u32,
+}
+
+impl Settings {
+    pub const NONE: Self = Self {
+        techniques: 0,
+        scale: 100,
+    };
+
+    fn bit(name: &str) -> Option<u32> {
+        let index = TECHNIQUES.iter().position(|(known, _)| *known == name)?;
+        Some(1 << index)
+    }
+
+    /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
+    /// and `scale67` draws at 67% of the final size.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
+        let mut settings = Self::NONE;
+        let mut rest = text;
+        let mut add = true;
+        while !rest.is_empty() {
+            let end = rest.find(['+', '-']).unwrap_or(rest.len());
+            let name = &rest[..end];
+            let scale = name
+                .strip_prefix("scale")
+                .and_then(|text| text.parse().ok());
+            let bits = match name {
+                "none" => 0,
+                "default" => {
+                    settings.scale = Self::default().scale;
+                    Self::default().techniques
+                }
+                _ if let Some((_, list)) = preset(name) => {
+                    let preset = Self::parse(list)?;
+                    settings.scale = preset.scale;
+                    preset.techniques
+                }
+                _ if scale.is_some_and(|scale| SCALES.contains(&scale)) => {
+                    settings.scale = scale.unwrap_or(100);
+                    0
+                }
+                _ => Self::bit(name).ok_or_else(|| {
+                    let names = |list: &[(&'static str, &str)]| {
+                        let names: Vec<_> = list.iter().map(|(name, _)| *name).collect();
+                        names.join(", ")
+                    };
+                    format!(
+                        "unknown preset or technique: {name:?} (presets: {}, default, none; \
+                         techniques: {}, scale33 to scale100)",
+                        names(PRESETS),
+                        names(TECHNIQUES)
+                    )
+                })?,
+            };
+            settings.techniques = if add {
+                settings.techniques | bits
+            } else {
+                settings.techniques & !bits
+            };
+            add = rest[end..].starts_with('+');
+            rest = rest.get(end + 1..).unwrap_or("");
+        }
+        Ok(settings)
+    }
+
+    pub fn has(self, name: &str) -> bool {
+        self.techniques & Self::bit(name).expect("a known technique") != 0
+    }
+
+    /// Switches the technique at a place in `TECHNIQUES`, and returns its name and new state.
+    pub fn toggle(&mut self, index: usize) -> Option<(&'static str, bool)> {
+        let (name, _) = TECHNIQUES.get(index)?;
+        self.techniques ^= 1 << index;
+        Some((name, self.has(name)))
+    }
+
+    /// Only what changes a path-traced picture, which is always drawn at the final size.
+    pub fn path_traced(self) -> Self {
+        let lights = ["sun", "lights", "sky"].map(|name| Self::bit(name).expect("a known name"));
+        Self {
+            techniques: self.techniques & lights.iter().sum::<u32>(),
+            scale: 100,
+        }
+    }
+
+    /// The name of the preset that these settings are, if any.
+    pub fn preset(self) -> Option<&'static str> {
+        let mut names = PRESETS.iter().map(|(name, _)| *name);
+        names.find(|name| Self::parse(name) == Ok(self))
+    }
+
+    /// Changes to the preset after the current one, or to the first, and returns its name.
+    pub fn next_preset(&mut self) -> &'static str {
+        let current = self.preset();
+        let place = PRESETS.iter().position(|(name, _)| Some(*name) == current);
+        let (next, _) = PRESETS[place.map_or(0, |index| (index + 1) % PRESETS.len())];
+        *self = Self::parse(next).expect("presets name known techniques");
+        next
+    }
+
+    pub fn bits(self) -> u32 {
+        self.techniques
+    }
+
+    /// The same bits as constants for the shaders, such as `const USE_SKY = 4u;`.
+    pub fn shader_constants() -> String {
+        TECHNIQUES
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1 << i))
+            .collect()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::parse(DEFAULT).expect("the default names known techniques")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn techniques_can_be_added_and_removed() {
+        let settings = Settings::parse("default-sky").unwrap();
+        assert!(settings.has("sun") && !settings.has("sky"));
+        assert_eq!(Settings::parse("none").unwrap(), Settings::NONE);
+        assert_eq!(Settings::parse("sky").unwrap().bits(), 4);
+        assert_eq!(Settings::parse("sky+scale50").unwrap().scale, 50);
+    }
+
+    #[test]
+    fn presets_follow_each_other() {
+        let mut settings = Settings::default();
+        let names: Vec<_> = (0..5).map(|_| settings.next_preset()).collect();
+        assert_eq!(names, ["ultra", "low", "medium", "high", "ultra"]);
+        // A choice that is no preset starts from the first.
+        settings.toggle(0);
+        assert_eq!(settings.next_preset(), "low");
+        assert!(!Settings::parse("ultra-gtao").unwrap().has("gtao"));
+    }
+
+    #[test]
+    fn unknown_techniques_are_refused() {
+        assert!(Settings::parse("default+magic").is_err());
+        assert!(Settings::parse("default+scale5").is_err());
+    }
+}

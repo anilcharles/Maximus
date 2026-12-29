@@ -1,0 +1,301 @@
+//! What a scene is made of. The same time always gives the same scene.
+
+use glam::{Mat4, Vec3};
+
+use crate::{camera::Camera, mesh::Mesh};
+
+#[derive(Clone, Copy)]
+pub struct Material {
+    pub color: Vec3,
+    pub roughness: f32,
+    pub metallic: f32,
+    /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
+    /// light inside it.
+    pub emission: f32,
+}
+
+impl Material {
+    /// Neither metal nor glowing.
+    pub const fn plain(color: [f32; 3], roughness: f32) -> Self {
+        Self {
+            color: Vec3::from_array(color),
+            roughness,
+            metallic: 0.0,
+            emission: 0.0,
+        }
+    }
+
+    pub const fn metal(color: [f32; 3], roughness: f32) -> Self {
+        Self {
+            metallic: 1.0,
+            ..Self::plain(color, roughness)
+        }
+    }
+
+    pub fn glowing(color: Vec3, emission: f32) -> Self {
+        Self {
+            color,
+            roughness: 1.0,
+            metallic: 0.0,
+            emission,
+        }
+    }
+}
+
+/// How something moves around the place it was put.
+#[derive(Clone, Copy)]
+pub enum Motion {
+    /// Turns around the vertical axis and a horizontal one, in radians per second.
+    Spin { vertical: f32, horizontal: f32 },
+    /// Turns around an upright line through the object, in radians per second. Unlike `Spin`, this
+    /// keeps the shape of an object that is longer in one direction.
+    Turn { speed: f32 },
+    /// Goes around a level ellipse.
+    Circle {
+        radii: [f32; 2],
+        speed: f32,
+        phase: f32,
+    },
+}
+
+impl Motion {
+    fn at(self, time: f32) -> Mat4 {
+        match self {
+            Self::Spin {
+                vertical,
+                horizontal,
+            } => Mat4::from_rotation_y(time * vertical) * Mat4::from_rotation_x(time * horizontal),
+            Self::Turn { speed } => Mat4::from_rotation_y(time * speed),
+            Self::Circle {
+                radii: [x, z],
+                speed,
+                phase,
+            } => {
+                let (sin, cos) = (time * speed + phase).sin_cos();
+                Mat4::from_translation(Vec3::new(cos * x, 0.0, sin * z))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Object {
+    pub mesh: usize,
+    pub material: usize,
+    pub transform: Mat4,
+    pub motion: Option<Motion>,
+}
+
+impl Object {
+    pub fn transform_at(&self, time: f32) -> Mat4 {
+        match self.motion {
+            None => self.transform,
+            // A spin turns the object where it stands. A circle moves it through the world.
+            Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
+            Some(motion @ Motion::Turn { .. }) => {
+                let place = Mat4::from_translation(self.transform.w_axis.truncate());
+                place * motion.at(time) * place.inverse() * self.transform
+            }
+            Some(motion @ Motion::Circle { .. }) => motion.at(time) * self.transform,
+        }
+    }
+}
+
+/// A lamp that shines in every direction.
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub position: Vec3,
+    /// Radiant intensity, so the light at distance d is `color / d²`.
+    pub color: Vec3,
+    /// Beyond this distance it lights nothing.
+    pub range: f32,
+    pub motion: Option<Motion>,
+}
+
+impl Light {
+    pub fn position_at(&self, time: f32) -> Vec3 {
+        match self.motion {
+            None => self.position,
+            Some(motion) => motion.at(time).transform_point3(Vec3::ZERO) + self.position,
+        }
+    }
+}
+
+/// The light from far away.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Sky {
+    /// Towards the sun, normalized.
+    pub sun_direction: Vec3,
+    /// The light on a surface that faces the sun.
+    pub sun_color: Vec3,
+    pub zenith: Vec3,
+    pub horizon: Vec3,
+    /// How quickly distant things fade into the sky. 0 is never.
+    pub fog: f32,
+    /// Everything is multiplied by this before it is shown.
+    pub exposure: f32,
+}
+
+impl Sky {
+    /// The sky's brightness in a direction. Must match `sky` in common.wgsl.
+    fn color(&self, up: f32) -> Vec3 {
+        self.horizon.lerp(self.zenith, up.max(0.0).sqrt())
+    }
+
+    /// The light from the whole sky on surfaces facing down, sideways and up.
+    ///
+    /// The sky only changes with height, so a curve through these three gives the rest.
+    pub fn irradiance(&self) -> [Vec3; 3] {
+        const STEPS: u32 = 32;
+        [-1.0, 0.0, 1.0].map(|normal_y: f32| {
+            let normal_x = (1.0 - normal_y * normal_y).sqrt();
+            let mut sum = Vec3::ZERO;
+            for i in 0..STEPS {
+                let up = (i as f32 + 0.5) / STEPS as f32 * 2.0 - 1.0;
+                let side = (1.0 - up * up).sqrt();
+                for j in 0..STEPS {
+                    let angle = (j as f32 + 0.5) / STEPS as f32 * std::f32::consts::TAU;
+                    let cosine = normal_y * up + normal_x * side * angle.cos();
+                    sum += self.color(up) * cosine.max(0.0);
+                }
+            }
+            sum * (4.0 * std::f32::consts::PI / (STEPS * STEPS) as f32)
+        })
+    }
+}
+
+pub struct Scene {
+    pub name: &'static str,
+    pub meshes: Vec<Mesh>,
+    pub materials: Vec<Material>,
+    /// In order of mesh, so that all objects with one mesh are drawn together.
+    pub objects: Vec<Object>,
+    pub lights: Vec<Light>,
+    pub sky: Box<dyn Fn(f32) -> Sky>,
+    /// Where the camera is at each moment when measuring.
+    pub path: fn(f32) -> Camera,
+}
+
+impl Scene {
+    /// True if nothing in the scene, or its sky, is different at the two times.
+    pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        a == b
+            || self.objects.iter().all(|object| object.motion.is_none())
+                && self.lights.iter().all(|light| light.motion.is_none())
+                && (self.sky)(a) == (self.sky)(b)
+    }
+
+    pub fn new(
+        name: &'static str,
+        sky: impl Fn(f32) -> Sky + 'static,
+        path: fn(f32) -> Camera,
+    ) -> Self {
+        Self {
+            name,
+            meshes: Vec::new(),
+            materials: Vec::new(),
+            objects: Vec::new(),
+            lights: Vec::new(),
+            sky: Box::new(sky),
+            path,
+        }
+    }
+
+    pub fn mesh(&mut self, mesh: Mesh) -> usize {
+        self.meshes.push(mesh.with_lods());
+        self.meshes.len() - 1
+    }
+
+    pub fn material(&mut self, material: Material) -> usize {
+        self.materials.push(material);
+        self.materials.len() - 1
+    }
+
+    pub fn add(&mut self, mesh: usize, material: usize, transform: Mat4) -> &mut Object {
+        self.objects.push(Object {
+            mesh,
+            material,
+            transform,
+            motion: None,
+        });
+        self.objects.last_mut().expect("just added")
+    }
+
+    /// Call once everything has been added.
+    pub fn finish(mut self) -> Self {
+        self.objects.sort_by_key(|object| object.mesh);
+        self
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.objects
+            .iter()
+            .map(|object| self.meshes[object.mesh].indices.len() / 3)
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    #[test]
+    fn an_even_sky_lights_every_side_the_same() {
+        let sky = Sky {
+            sun_direction: Vec3::Y,
+            sun_color: Vec3::ZERO,
+            zenith: Vec3::ONE,
+            horizon: Vec3::ONE,
+            fog: 0.0,
+            exposure: 1.0,
+        };
+        for light in sky.irradiance() {
+            assert!((light.x - PI).abs() < 0.02, "{light}");
+        }
+    }
+
+    #[test]
+    fn only_time_that_moves_something_counts() {
+        let scene = |name| crate::scenes::by_name(name).unwrap();
+        assert!(!scene("demo").is_same_at(0.0, 1.0));
+        assert!(!scene("outdoor").is_same_at(0.0, 1.0));
+        let mut still = scene("demo");
+        still
+            .objects
+            .iter_mut()
+            .for_each(|object| object.motion = None);
+        still
+            .lights
+            .iter_mut()
+            .for_each(|light| light.motion = None);
+        assert!(still.is_same_at(0.0, 1.0));
+    }
+
+    #[test]
+    fn a_circle_moves_and_a_spin_does_not() {
+        let object = |motion| Object {
+            mesh: 0,
+            material: 0,
+            transform: Mat4::from_translation(Vec3::X),
+            motion: Some(motion),
+        };
+        let spin = object(Motion::Spin {
+            vertical: 1.0,
+            horizontal: 1.0,
+        });
+        assert!(
+            spin.transform_at(2.0)
+                .w_axis
+                .truncate()
+                .abs_diff_eq(Vec3::X, 1e-6)
+        );
+        let circle = object(Motion::Circle {
+            radii: [2.0, 2.0],
+            speed: 1.0,
+            phase: 0.0,
+        });
+        let position = circle.transform_at(0.0).w_axis.truncate();
+        assert!(position.abs_diff_eq(Vec3::X * 3.0, 1e-6));
+    }
+}

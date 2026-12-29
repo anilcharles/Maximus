@@ -1,0 +1,210 @@
+//! The connection to the graphics card, shared by the window and the measurements.
+
+use std::{error::Error, fmt::Write};
+
+use wgpu::Features;
+
+/// Features the engine or a planned technique uses, and what for. Only the indirect draws are
+/// needed to run.
+const FEATURES: &[(Features, &str, &str)] = &[
+    (Features::TIMESTAMP_QUERY, "GPU pass timers", "measuring"),
+    (
+        Features::TIMESTAMP_QUERY_INSIDE_PASSES,
+        "GPU timers inside a pass",
+        "measuring single draws",
+    ),
+    (
+        Features::INDIRECT_FIRST_INSTANCE,
+        "indirect draws with first instance",
+        "GPU-driven rendering",
+    ),
+    (
+        Features::MULTI_DRAW_INDIRECT_COUNT,
+        "multi-draw with a GPU count",
+        "GPU-driven rendering",
+    ),
+    (
+        Features::TEXTURE_BINDING_ARRAY,
+        "texture arrays (bindless)",
+        "GPU-driven rendering, virtual texturing",
+    ),
+    (Features::SUBGROUP, "subgroups", "faster compute passes"),
+    (Features::SHADER_F16, "16-bit floats", "faster denoising"),
+    (
+        Features::TEXTURE_ATOMIC,
+        "32-bit texture atomics",
+        "software rasterizing",
+    ),
+    (
+        Features::TEXTURE_INT64_ATOMIC,
+        "64-bit texture atomics",
+        "Nanite-style software rasterizing",
+    ),
+    (
+        Features::SHADER_INT64_ATOMIC_MIN_MAX,
+        "64-bit buffer atomics",
+        "Nanite-style software rasterizing",
+    ),
+    (
+        Features::EXPERIMENTAL_MESH_SHADER,
+        "mesh shaders",
+        "virtualized geometry",
+    ),
+    (
+        Features::EXPERIMENTAL_RAY_QUERY,
+        "ray queries (may run in software)",
+        "path tracing",
+    ),
+];
+
+pub struct Gpu {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// Opens the graphics card. `surface` is the window to draw to, if any.
+    ///
+    /// `trace_rays` also turns on ray queries, if there are any. Only path tracing needs them, and
+    /// wgpu calls them experimental, so measurements of everything else leave them off.
+    pub async fn new(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        trace_rays: bool,
+    ) -> Self {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: surface,
+                ..Default::default()
+            })
+            .await
+            .expect("no compatible graphics card found");
+        let info = adapter.get_info();
+        log::info!("using {} ({:?})", info.name, info.backend);
+
+        // The graphics card decides what is drawn, and this is how it says which objects.
+        let needed = Features::INDIRECT_FIRST_INSTANCE;
+        assert!(
+            adapter.features().contains(needed),
+            "{} can't run Maximus: it has no indirect draws with a first instance",
+            info.name
+        );
+        let plain = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & (Features::TIMESTAMP_QUERY | needed),
+            ..Default::default()
+        };
+        let mut opened = None;
+        if trace_rays
+            && adapter
+                .features()
+                .contains(Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            let tracing = wgpu::DeviceDescriptor {
+                required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
+                required_limits: wgpu::Limits {
+                    // The light of every pixel of a very large window needs more than usual.
+                    max_buffer_size: adapter.limits().max_buffer_size,
+                    max_storage_buffer_binding_size: adapter
+                        .limits()
+                        .max_storage_buffer_binding_size,
+                    ..wgpu::Limits::default().using_acceleration_structure_values(adapter.limits())
+                },
+                // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
+                // Nothing uses them until path tracing is turned on.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                ..Default::default()
+            };
+            let result = adapter.request_device(&tracing).await;
+            opened = result
+                .inspect_err(|error| log::warn!("continuing without ray queries: {error}"))
+                .ok();
+        }
+        let (device, queue) = match opened {
+            Some(opened) => opened,
+            None => adapter
+                .request_device(&plain)
+                .await
+                .expect("could not open the graphics device"),
+        };
+        Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        }
+    }
+
+    pub fn instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+    }
+
+    /// Waits for the graphics card, and copies a buffer that can be mapped.
+    pub fn read_buffer(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Box<dyn Error>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        receiver.recv()??;
+        let data = buffer.get_mapped_range(..)?.to_vec();
+        buffer.unmap();
+        Ok(data)
+    }
+
+    /// True if the processor is standing in for a graphics card.
+    pub fn is_software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+
+    /// Bytes of graphics memory this program has allocated, if it can be known.
+    #[cfg(target_os = "macos")]
+    pub fn allocated_memory(&self) -> Option<u64> {
+        use objc2_metal::MTLDevice;
+        // SAFETY: the device is only read from, and not kept.
+        let device = unsafe { self.device.as_hal::<wgpu::hal::api::Metal>() }?;
+        Some(device.raw_device().currentAllocatedSize() as u64)
+    }
+
+    /// Bytes of graphics memory this program has allocated, if it can be known.
+    #[cfg(not(target_os = "macos"))]
+    pub fn allocated_memory(&self) -> Option<u64> {
+        let report = self.device.generate_allocator_report()?;
+        Some(report.total_reserved_bytes)
+    }
+
+    /// Describes the graphics card and what it supports, as Markdown.
+    pub fn report(&self) -> String {
+        let info = self.adapter.get_info();
+        let features = self.adapter.features();
+        let limits = self.adapter.limits();
+        let mut out = String::new();
+        let mut line = |text: String| writeln!(out, "{text}").expect("writing to a string");
+        line(format!("- Graphics card: {}", info.name));
+        line(format!("- Kind: {:?}", info.device_type));
+        line(format!("- Graphics API: {:?}", info.backend));
+        line(format!("- Driver: {} {}", info.driver, info.driver_info));
+        line(format!(
+            "- Largest 2D / 3D texture: {} / {}",
+            limits.max_texture_dimension_2d, limits.max_texture_dimension_3d
+        ));
+        line(format!(
+            "- Largest storage buffer: {} MiB",
+            limits.max_storage_buffer_binding_size / (1024 * 1024)
+        ));
+        line(String::new());
+        line("| Feature | Supported | Used for |".into());
+        line("|---|---|---|".into());
+        for (feature, name, purpose) in FEATURES {
+            let supported = if features.contains(*feature) {
+                "yes"
+            } else {
+                "no"
+            };
+            line(format!("| {name} | {supported} | {purpose} |"));
+        }
+        out
+    }
+}

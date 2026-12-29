@@ -1,0 +1,58 @@
+// Checks the built site (npm test builds it first): links, and that it says what the engine does.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+const root = path.join(import.meta.dirname, '..');
+const repo = path.join(root, '..');
+const dist = path.join(root, 'dist');
+const BASE = '/Maximus/';
+const read = (file) => fs.readFileSync(path.join(repo, file), 'utf8');
+const pages = new Map(fs.readdirSync(dist, { recursive: true }).filter((f) => f.endsWith('.html'))
+  .map((f) => [BASE + f.replace(/index\.html$/, ''), fs.readFileSync(path.join(dist, f), 'utf8')]));
+const text = (html) => html.replace(/<(script|style)[\s\S]*?<\/\1>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const isFile = (pathname) => pathname.startsWith(BASE) && fs.statSync(path.join(dist, pathname.slice(BASE.length)), { throwIfNoEntry: false })?.isFile();
+
+function broken(link, page) {
+  const { pathname, hash } = new URL(link, 'http://site' + page);
+  const target = pages.get(pathname);
+  if (!target) return !isFile(pathname);
+  return hash && !target.includes(`id="${hash.slice(1)}"`);
+}
+
+test('links, pictures and anchors in the website exist', () => {
+  const bad = [];
+  for (const [page, html] of pages) {
+    const links = [...html.matchAll(/ (?:href|src)="([^"]+)"/g)].map((m) => m[1]);
+    for (const [, set] of html.matchAll(/ srcset="([^"]+)"/g)) links.push(...set.split(', ').map((s) => s.split(' ')[0]));
+    for (const link of links) if (!/^(https?|data):/.test(link) && broken(link, page)) bad.push(`${page}: ${link}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('links from the repository to the website exist', () => {
+  const git = spawnSync('git', ['grep', '-hIoE', '--untracked', 'https://anilcharles\\.github\\.io/Maximus/[A-Za-z0-9_./#-]*', '--', '.', ':!*CHANGELOG.md', ':!site/test'], { cwd: repo, encoding: 'utf8' });
+  const links = [...new Set(git.stdout.split('\n').filter(Boolean).map((u) => u.replace(/\.$/, '')))];
+  assert.ok(links.length, git.stderr);
+  assert.deepEqual(links.filter((link) => broken(new URL(link).pathname + new URL(link).hash, BASE)), []);
+});
+
+test('every scene has its pictures', () => {
+  for (const scene of ['indoor', 'outdoor', 'night', 'stress'])
+    for (const version of ['off', 'high', 'reference'])
+      for (const width of [960, 1920]) assert.ok(isFile(`${BASE}img/scenes/${scene}-${version}-${width}.webp`), `${scene} ${version} ${width}`);
+});
+
+test('the docs list every control of the README, and only options the engine has', () => {
+  const docs = text(pages.get(BASE + 'docs/'));
+  const controls = read('README.md').split('## Controls')[1].split('\n## ')[0];
+  const keys = [...controls.matchAll(/^\| ([^|]+?) \| /gm)].map((m) => m[1]).filter((key) => key !== 'Input');
+  assert.ok(keys.length > 5);
+  for (const key of keys) assert.ok(docs.includes(key), key);
+  const main = read('src/main.rs');
+  for (const [option] of docs.matchAll(/(?<= )--[a-z][a-z-]+/g)) {
+    if (!['--release', '--features'].includes(option)) assert.ok(main.includes(`"${option}"`), option);
+  }
+});

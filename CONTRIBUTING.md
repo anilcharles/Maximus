@@ -2,7 +2,8 @@
 
 ## Develop
 
-You need [Rust](https://rustup.rs).
+You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On
+macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 
 ```sh
 cargo run --release                          # start the engine
@@ -12,6 +13,21 @@ cargo fmt                                    # format the code
 ```
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
+
+## The website
+
+The website is in `site`, made with [Astro](https://astro.build). You need Node.js 22.
+
+```sh
+cd site
+npm ci
+npm run dev                                  # http://localhost:4321/Maximus/
+npm test                                     # links, and that it matches the engine
+```
+
+Go through the [website checklist](site/CHECKLIST.md) before calling a change to it done.
+[pages.yml](.github/workflows/pages.yml) publishes it from `main`. That needs one setting, once:
+**Settings → Pages → Source: GitHub Actions**.
 
 ## Making a change
 
@@ -28,6 +44,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 - [Testing before a merge](docs/checklists/testing.md)
 - [Reviewing a change](docs/checklists/reviewing-a-change.md)
+- [Changing the website](site/CHECKLIST.md)
 
 ## Releases
 
