@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-# Lets --bench compare its pictures with the references. Needs a C++ compiler.
+# Lets --bench compare its pictures with the references. Only needed for measuring.
 flip = ["dep:nv-flip"]
 
 [dependencies]

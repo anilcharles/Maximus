@@ -294,7 +294,20 @@ impl Arguments {
 
     fn run(&self) -> Result<(), Box<dyn Error>> {
         match self.command.as_deref() {
-            Some("--help") => println!("{USAGE}"),
+            Some("--help") => {
+                println!("{USAGE}\n\nScenes:");
+                for (name, _) in scenes::SCENES {
+                    println!("  {name}");
+                }
+                println!("\nTechniques, switched with the keys 1 to 9 in the window:");
+                for (name, purpose) in settings::TECHNIQUES {
+                    println!("  {name:<20} {purpose}");
+                }
+                println!(
+                    "  {:<20} draw at 67% of the final size, or any from 33 to 100",
+                    "scale67"
+                );
+            }
             Some("--gpu-info") => {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());

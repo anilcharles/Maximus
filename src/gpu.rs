@@ -4,8 +4,9 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
-/// Optional features the engine or a planned technique can use, and what for.
-const OPTIONAL_FEATURES: &[(Features, &str, &str)] = &[
+/// Features the engine or a planned technique uses, and what for. Only the indirect draws are
+/// needed to run.
+const FEATURES: &[(Features, &str, &str)] = &[
     (Features::TIMESTAMP_QUERY, "GPU pass timers", "measuring"),
     (
         Features::TIMESTAMP_QUERY_INSIDE_PASSES,
@@ -84,7 +85,14 @@ impl Gpu {
         let info = adapter.get_info();
         log::info!("using {} ({:?})", info.name, info.backend);
 
-        let mut wanted = Features::TIMESTAMP_QUERY | Features::INDIRECT_FIRST_INSTANCE;
+        // The graphics card decides what is drawn, and this is how it says which objects.
+        let needed = Features::INDIRECT_FIRST_INSTANCE;
+        assert!(
+            adapter.features().contains(needed),
+            "{} can't run Maximus: it has no indirect draws with a first instance",
+            info.name
+        );
+        let mut wanted = Features::TIMESTAMP_QUERY | needed;
         let mut required_limits = wgpu::Limits::default();
         let mut experimental_features = wgpu::ExperimentalFeatures::disabled();
         if trace_rays {
@@ -170,7 +178,7 @@ impl Gpu {
         line(String::new());
         line("| Feature | Supported | Used for |".into());
         line("|---|---|---|".into());
-        for (feature, name, purpose) in OPTIONAL_FEATURES {
+        for (feature, name, purpose) in FEATURES {
             let supported = if features.contains(*feature) {
                 "yes"
             } else {

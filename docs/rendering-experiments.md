@@ -69,11 +69,11 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
-| `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it needs a C++ compiler |
+| `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
 | `png` 0.18 | MIT or Apache-2.0 | In use, for benchmark pictures |
-| `objc2-metal` 0.3 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory |
+| `objc2-metal` 0.3 and `objc2` 0.6 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory and for MetalFX |
 
 No Unreal Engine source code is used.
 
@@ -206,7 +206,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 
 - The final numbers of upscaling and of everything together still need full runs.
 - Lamps cast no shadows. In the night scene this is the largest remaining difference.
-- GTAO leaves faint streaks next to large objects indoors.
+- GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.

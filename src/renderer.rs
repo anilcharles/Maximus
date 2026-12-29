@@ -1,7 +1,8 @@
 //! Draws a scene with `wgpu`.
 //!
-//! A frame has three steps: draw what each pixel shows (the G-buffer), light it, and turn the
-//! light into colors for the screen.
+//! A frame starts by listing what can be seen, and drawing the sun's shadow. Then it draws what
+//! each pixel shows (the G-buffer), and lights it. The result is made larger with the help of
+//! earlier frames, and turned into colors for the screen.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};

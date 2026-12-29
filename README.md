@@ -10,7 +10,7 @@ ambient occlusion, many lights and automatic detail.
 
 ## Run it
 
-Install [Rust](https://rustup.rs), then:
+Install [Rust](https://rustup.rs) and a C++ compiler, then:
 
 ```bash
 cargo run --release
@@ -26,6 +26,7 @@ cargo run --release
 | Space / Left Shift | Up / down |
 | E (hold) | Move faster |
 | Esc | Release the mouse |
+| 1 to 9 | Switch a technique on or off, in the order `--help` lists them |
 
 ## Measure it
 
@@ -36,8 +37,8 @@ cargo run --release --features flip -- --reference  # make the path-traced pictu
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
-The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option.
-In the window, the number keys switch techniques on and off.
+The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
+and technique.
 
 Which rendering techniques are being tested, and the results so far:
 [docs/rendering-experiments.md](docs/rendering-experiments.md).
