@@ -1,319 +1,520 @@
-//! What the editor looks like. The layout follows Blender: menus at the top, a viewport with
-//! tools, the outliner and the properties on the right, and a timeline and status bar below.
+//! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
+//! viewport in the middle, the inspector on the right, and assets and messages below.
 
 use egui::{
-    Align, Align2, Area, Button, CentralPanel, Color32, ComboBox, CornerRadius, DragValue, Event,
-    FontId, Frame, Grid, Id, Key, Layout, Margin, Modal, MouseWheelUnit, Panel, PointerButton,
-    Pos2, Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, UiBuilder,
+    Align, Align2, CentralPanel, Color32, Event, Frame, Id, Layout, Margin, MouseWheelUnit, Panel,
+    PointerButton, Popup, Pos2, Rect, Response, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
     pos2, vec2,
 };
-use glam::Vec3;
 
 use crate::{
-    document::{SHAPES, Shape},
-    editor::{Change, Command, Editor, Request, Tab, Tool, axes_in_view},
-    scenes::SCENES,
+    document::{Object, SHAPES, Shape, World},
+    editor::{Command, Editor, Handle, Level, Page, Play, Request, Tab, Tool, View, axes_in_view},
+    icons::{self, Icon},
+    scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
+    widgets::*,
     window_target::VIEWPORT,
 };
 
-const HEADER: Color32 = Color32::from_rgb(29, 29, 29);
-const PANEL: Color32 = Color32::from_rgb(48, 48, 48);
-const FIELD: Color32 = Color32::from_rgb(84, 84, 84);
-const HOVERED: Color32 = Color32::from_rgb(101, 101, 101);
-const INK: Color32 = Color32::from_rgb(230, 230, 230);
-const SOFT: Color32 = Color32::from_rgb(160, 160, 160);
-const BLUE: Color32 = Color32::from_rgb(71, 114, 179);
-const SELECTED: Color32 = Color32::from_rgb(255, 150, 40);
-/// The colors of x, y and z.
-const AXES: [Color32; 3] = [
-    Color32::from_rgb(235, 70, 85),
-    Color32::from_rgb(130, 190, 40),
-    Color32::from_rgb(60, 135, 230),
-];
-const COMMAND: &str = if cfg!(target_os = "macos") {
-    "Cmd "
+/// In front of keys in menus.
+pub const COMMAND: &str = if cfg!(target_os = "macos") {
+    "⌘ "
 } else {
     "Ctrl "
 };
+pub const SHIFT: &str = if cfg!(target_os = "macos") {
+    "⇧ "
+} else {
+    "Shift "
+};
 
-/// Every key and mouse button. The README and the website list the main ones.
-const CONTROLS: &[(&str, &str)] = &[
-    ("Middle mouse, or two fingers", "Turn around the scene"),
-    ("Alt + left mouse", "The same, without a middle button"),
-    ("Shift + the same", "Move the view"),
-    ("Mouse wheel, pinch, or Ctrl + the same", "Zoom"),
-    ("Left click", "Select"),
-    ("Alt A", "Select nothing"),
-    ("G / R / S", "Move / rotate / scale"),
-    (
-        "Drag with a tool",
-        "Move, rotate or scale. An arrow: along one axis",
-    ),
-    ("X / Y / Z", "While moving: only along this axis"),
-    (
-        "Numbers",
-        "While moving: an exact distance, angle or factor. - turns it around",
-    ),
-    ("Enter, or left click", "While moving: keep it"),
-    ("Esc, or right click", "While moving: put it back"),
-    ("Shift A", "Add an object"),
-    ("Shift D", "Duplicate"),
-    ("X / Delete", "Delete"),
-    ("H / Alt H", "Hide / show everything"),
-    (
-        "Alt G / Alt R / Alt S",
-        "Clear the location / rotation / scale",
-    ),
-    ("1 / 3 / 7", "Look from the front / right / top"),
-    (
-        "Period / Home",
-        "Look at the selected object / at everything",
-    ),
-    ("T / N", "Show the toolbar / the sidebar"),
-    ("Space", "Play or pause"),
-    ("F5", "Play the game"),
-    ("Shift F", "Walk through the scene"),
-    ("W A S D", "While walking: move"),
-    ("Q / E", "While walking: down / up"),
-    ("Shift", "While walking: faster"),
-    ("P", "While walking: next preset"),
-    ("1 to 9", "While walking: switch a technique on or off"),
-    ("Esc", "Stop walking, or the game"),
-    ("F11", "Fullscreen"),
-    ("Cmd or Ctrl + Z / Shift Z", "Undo / redo"),
-    (
-        "Cmd or Ctrl + N / O / S / Shift S",
-        "New / open / save / save as",
-    ),
-    ("Cmd or Ctrl + Q", "Quit"),
-    (
-        "Cmd or Ctrl + plus / minus / 0",
-        "Larger / smaller / normal text",
-    ),
+const TOOLS: [(Icon, &str, Tool); 4] = [
+    (icons::SELECT, "Select  Q", Tool::Select),
+    (icons::MOVE, "Move  W", Tool::Move),
+    (icons::ROTATE, "Rotate  E", Tool::Rotate),
+    (icons::SCALE, "Scale  R", Tool::Scale),
 ];
 
-pub fn apply_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        style.interaction.selectable_labels = false;
-        style.spacing.item_spacing = vec2(6.0, 4.0);
-        style.spacing.button_padding = vec2(8.0, 3.0);
-        style.spacing.interact_size.y = 21.0;
-        let visuals = &mut style.visuals;
-        visuals.panel_fill = PANEL;
-        visuals.window_fill = Color32::from_rgb(24, 24, 24);
-        visuals.window_stroke = Stroke::new(1.0, Color32::from_rgb(60, 60, 60));
-        visuals.extreme_bg_color = Color32::from_rgb(29, 29, 29);
-        visuals.selection.bg_fill = BLUE;
-        visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-        visuals.slider_trailing_fill = true;
-        let widgets = &mut visuals.widgets;
-        widgets.noninteractive.fg_stroke.color = INK;
-        widgets.noninteractive.bg_stroke.color = Color32::from_rgb(29, 29, 29);
-        for (widget, fill) in [
-            (&mut widgets.inactive, FIELD),
-            (&mut widgets.hovered, HOVERED),
-            (&mut widgets.active, BLUE),
-            (&mut widgets.open, BLUE),
-        ] {
-            widget.bg_fill = fill;
-            widget.weak_bg_fill = fill;
-            widget.fg_stroke.color = INK;
-            widget.bg_stroke = Stroke::NONE;
-            widget.corner_radius = CornerRadius::same(4);
-            widget.expansion = 0.0;
-        }
-    });
+pub fn shape_icon(shape: Shape) -> Icon {
+    match shape {
+        Shape::Plane => icons::PLANE,
+        Shape::Cube => icons::CUBE,
+        Shape::Sphere => icons::SPHERE,
+        Shape::Torus => icons::TORUS,
+        Shape::Post => icons::POST,
+        Shape::Rock => icons::ROCK,
+        Shape::Tree => icons::TREE,
+        Shape::Grass => icons::GRASS,
+        Shape::Lamp => icons::LAMP,
+    }
 }
 
 impl Editor {
     /// Draws everything. Returns what the window has to do.
-    pub fn show(&mut self, ui: &mut Ui, can_upscale: bool) -> Option<Request> {
-        if self.in_game {
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        if self.full_window {
             CentralPanel::no_frame().show(ui, |ui| {
                 let rect = ui.max_rect();
                 self.set_viewport(rect);
                 paint_scene(ui, rect);
-                let hint = "Esc to stop";
-                let place = rect.left_top() + vec2(12.0, 10.0);
-                label_at(ui, place, Align2::LEFT_TOP, hint, 13.0, SOFT);
+                label_at(
+                    ui,
+                    rect.left_top() + vec2(12.0, 10.0),
+                    Align2::LEFT_TOP,
+                    "Esc to stop",
+                );
             });
-            return None;
+        } else if self.show_start {
+            // Nothing of the scene is seen, so it is drawn as small as possible.
+            self.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(16.0, 9.0)));
+            self.start_screen(ui);
+        } else {
+            self.workspace(ui);
         }
-        let frame = |fill| {
-            Frame::new()
-                .fill(fill)
-                .inner_margin(Margin::symmetric(8, 4))
-        };
-        Panel::top("menus")
-            .frame(frame(HEADER))
-            .show(ui, |ui| self.menus(ui));
-        Panel::bottom("status")
-            .frame(frame(HEADER))
-            .show(ui, |ui| self.status(ui));
-        if self.show_timeline {
-            Panel::bottom("timeline")
-                .frame(frame(PANEL))
-                .show(ui, |ui| self.timeline(ui));
-        }
-        if self.show_sidebar {
-            Panel::right("sidebar")
-                .default_size(290.0)
-                .size_range(230.0..=480.0)
-                .frame(Frame::new().fill(PANEL))
-                .show(ui, |ui| {
-                    Panel::top("outliner")
-                        .resizable(true)
-                        .default_size(190.0)
-                        .size_range(80.0..=600.0)
-                        .frame(frame(Color32::from_rgb(40, 40, 40)))
-                        .show(ui, |ui| self.outliner(ui));
-                    CentralPanel::no_frame()
-                        .frame(frame(PANEL))
-                        .show(ui, |ui| self.properties(ui, can_upscale));
-                });
-        }
-        CentralPanel::no_frame().show(ui, |ui| {
-            Panel::top("viewport header")
-                .exact_size(30.0)
-                .frame(frame(PANEL))
-                .show(ui, |ui| self.viewport_header(ui));
-            CentralPanel::no_frame().show(ui, |ui| self.viewport_area(ui));
-        });
-        self.add_popup(ui.ctx());
+        self.settings_window(ui.ctx());
         self.dialogs(ui.ctx())
     }
 
+    fn workspace(&mut self, ui: &mut Ui) {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, GAP);
+        let panel = |margin: Margin| Frame::new().fill(PANEL).outer_margin(margin);
+        let none = Margin::ZERO;
+        Panel::top("top")
+            .exact_size(64.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { bottom: 2, ..none }))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.menus(ui);
+                self.toolbar(ui);
+            });
+        Panel::bottom("status")
+            .exact_size(24.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { top: 2, ..none }))
+            .show(ui, |ui| self.status(ui));
+        Panel::right("right")
+            .default_size(314.0)
+            .size_range(250.0..=520.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { left: 2, ..none }))
+            .show(ui, |ui| self.right_side(ui));
+        Panel::bottom("below")
+            .resizable(true)
+            .default_size(210.0)
+            .size_range(110.0..=460.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { top: 2, ..none }))
+            .show(ui, |ui| self.below(ui));
+        Panel::left("hierarchy")
+            .default_size(246.0)
+            .size_range(170.0..=460.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { right: 2, ..none }))
+            .show(ui, |ui| self.hierarchy(ui));
+        CentralPanel::no_frame()
+            .frame(panel(none))
+            .show(ui, |ui| self.middle(ui));
+    }
+
     fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, enabled: bool, command: Command) {
-        let button = Button::new(name).shortcut_text(RichText::new(keys).color(SOFT));
-        if ui.add_enabled(enabled, button).clicked() {
+        if menu_item(ui, name, keys, false, enabled) {
             self.commands.push(command);
-            ui.close();
         }
     }
 
     fn menus(&mut self, ui: &mut Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            let editable = self.example.is_none();
-            let command = |keys: &str| format!("{COMMAND}{keys}");
-            ui.label(RichText::new("Maximus").strong());
-            ui.menu_button("File", |ui| {
-                self.item(ui, "New", &command("N"), true, Command::New);
-                self.item(ui, "Open...", &command("O"), true, Command::Open);
-                ui.menu_button("Open Example", |ui| {
-                    for (name, about, _) in SCENES {
-                        let command = Command::OpenExample(name);
-                        self.item(ui, &capitalized(name), about, true, command);
+        let editable = self.can_edit();
+        let selected = editable && self.selected_object().is_some();
+        let playing = self.play != Play::Stopped;
+        let key = |key: &str| format!("{COMMAND}{key}");
+        let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
+        bar(ui, 26.0, STRIP, 6.0, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 16.0), Sense::hover());
+            logo(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)));
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+            ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+            ui.visuals_mut().widgets.open.bg_stroke = Stroke::NONE;
+            let style = |style: &mut egui::Style| {
+                egui::containers::menu::menu_style(style);
+                style.spacing.button_padding = vec2(9.0, 2.0);
+                style.visuals.widgets.open.weak_bg_fill = HOVER;
+                style.visuals.widgets.hovered.weak_bg_fill = HOVER;
+            };
+            egui::MenuBar::new().style(style).ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.menu_button("File", |ui| {
+                    let saves = self.example.is_none();
+                    self.item(ui, "New Scene", &key("N"), true, Command::New);
+                    self.item(ui, "Open Scene…", &key("O"), true, Command::Open);
+                    self.item(ui, "Start Screen", "", true, Command::ShowStart);
+                    menu_line(ui);
+                    self.item(ui, "Save", &key("S"), saves, Command::Save);
+                    self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
+                    menu_line(ui);
+                    self.recent_items(ui);
+                    let command = Command::ShowSettings(Page::Render);
+                    self.item(ui, "Settings…", &key(","), true, command);
+                    self.item(ui, "Quit", &key("Q"), true, Command::Quit);
+                });
+                ui.menu_button("Edit", |ui| {
+                    let undo = editable && self.can_undo();
+                    let redo = editable && self.can_redo();
+                    self.item(ui, "Undo", &key("Z"), undo, Command::Undo);
+                    self.item(ui, "Redo", &shift_key("Z"), redo, Command::Redo);
+                    menu_line(ui);
+                    self.item(ui, "Rename", "F2", selected, Command::Rename);
+                    self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
+                    self.item(ui, "Delete", "Delete", selected, Command::Delete);
+                    let any = self.selected.is_some();
+                    self.item(ui, "Select Nothing", "Esc", any, Command::Select(None));
+                });
+                ui.menu_button("View", |ui| {
+                    self.views(ui);
+                    menu_line(ui);
+                    self.item(ui, "Look at Selected", "F", true, Command::Focus);
+                    self.item(ui, "Show Hidden Objects", "", editable, Command::ShowAll);
+                    if menu_item(ui, "Grid", "", self.show_grid, true) {
+                        self.show_grid = !self.show_grid;
                     }
                 });
-                ui.separator();
-                self.item(ui, "Save", &command("S"), editable, Command::Save);
-                let keys = command("Shift S");
-                self.item(ui, "Save As...", &keys, editable, Command::SaveAs);
-                ui.separator();
-                self.item(ui, "Quit", &command("Q"), true, Command::Quit);
+                ui.menu_button("Object", |ui| self.shapes(ui, editable));
+                ui.menu_button("Render", |ui| {
+                    self.modes(ui);
+                    menu_line(ui);
+                    presets(ui, &mut self.settings);
+                    menu_line(ui);
+                    let command = Command::ShowSettings(Page::Render);
+                    self.item(ui, "Render Settings…", "", true, command);
+                });
+                ui.menu_button("Game", |ui| {
+                    let pause = if self.play == Play::Paused {
+                        "Continue"
+                    } else {
+                        "Pause"
+                    };
+                    self.item(ui, "Play", "F5", self.play != Play::Playing, Command::Play);
+                    let keys = format!("{SHIFT}F5");
+                    self.item(
+                        ui,
+                        "Play in Full Window",
+                        &keys,
+                        true,
+                        Command::PlayFullWindow,
+                    );
+                    self.item(ui, pause, "", playing, Command::Pause);
+                    self.item(ui, "Step One Frame", "", playing, Command::Step);
+                    self.item(ui, "Stop", "Esc", playing, Command::Stop);
+                });
+                ui.menu_button("Window", |ui| {
+                    if menu_item(ui, "Assets", "", !self.show_console, true) {
+                        self.show_console = false;
+                    }
+                    if menu_item(ui, "Console", "", self.show_console, true) {
+                        self.show_console = true;
+                    }
+                    menu_line(ui);
+                    self.item(ui, "Fullscreen", "F11", true, Command::ToggleFullscreen);
+                });
+                ui.menu_button("Help", |ui| {
+                    let command = Command::ShowSettings(Page::Controls);
+                    self.item(ui, "Keys and Mouse", "", true, command);
+                    if menu_item(ui, "About Maximus", "", false, true) {
+                        self.show_about = true;
+                    }
+                });
             });
-            ui.menu_button("Edit", |ui| {
-                let (undo, redo) = (editable && self.can_undo(), editable && self.can_redo());
-                self.item(ui, "Undo", &command("Z"), undo, Command::Undo);
-                self.item(ui, "Redo", &command("Shift Z"), redo, Command::Redo);
-                ui.separator();
-                let selected = self.selected.is_some();
-                self.item(ui, "Duplicate", "Shift D", selected, Command::Duplicate);
-                self.item(ui, "Delete", "X", selected, Command::Delete);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.0);
+                ui.label(soft(self.name()));
             });
-            ui.menu_button("Render", |ui| {
-                self.rendering(ui);
-                ui.separator();
-                ui.menu_button("Preset", |ui| presets(ui, &mut self.settings));
-                ui.menu_button("Techniques", |ui| techniques(ui, &mut self.settings));
-            });
-            ui.menu_button("Game", |ui| {
-                self.item(ui, "Play Game", "F5", true, Command::PlayGame);
-                self.item(ui, "Walk Through", "Shift F", true, Command::Walk);
-            });
-            ui.menu_button("Window", |ui| {
-                ui.checkbox(&mut self.show_toolbar, "Toolbar (T)");
-                ui.checkbox(&mut self.show_sidebar, "Sidebar (N)");
-                ui.checkbox(&mut self.show_timeline, "Timeline");
-                ui.separator();
-                let command = Command::ToggleFullscreen;
-                self.item(ui, "Toggle Fullscreen", "F11", true, command);
-            });
-            ui.menu_button("Help", |ui| {
-                if ui.button("Keys and Mouse").clicked() {
-                    self.show_shortcuts = true;
+        });
+    }
+
+    /// The last scenes, in the File menu.
+    fn recent_items(&mut self, ui: &mut Ui) {
+        let recent = self.preferences.recent.iter();
+        let recent: Vec<_> = recent.filter(|path| path.exists()).take(5).collect();
+        for path in &recent {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            if menu_item(ui, &name, "", false, true) {
+                self.commands.push(Command::OpenFile(path.to_path_buf()));
+            }
+        }
+        if !recent.is_empty() {
+            menu_line(ui);
+        }
+    }
+
+    fn views(&mut self, ui: &mut Ui) {
+        for view in View::ALL {
+            if menu_item(ui, view.name(), "", self.view == view, true) {
+                self.commands.push(Command::Look(view));
+            }
+        }
+    }
+
+    fn shapes(&mut self, ui: &mut Ui, enabled: bool) {
+        for (name, shape) in SHAPES {
+            let name = format!("Add {name}");
+            self.item(ui, &name, "", enabled, Command::Add(shape, None));
+        }
+    }
+
+    /// The choice between the fast picture and the path-traced one, in a menu.
+    fn modes(&mut self, ui: &mut Ui) {
+        for (name, on) in [("Realtime", false), ("Path Traced", true)] {
+            let enabled = !on || self.can_path_trace;
+            if menu_item(ui, name, "", self.is_path_tracing() == on, enabled) {
+                self.path_tracing = on;
+            }
+        }
+    }
+
+    /// The same choice as two buttons.
+    pub fn mode_buttons(&mut self, ui: &mut Ui) {
+        let chosen = usize::from(self.is_path_tracing());
+        if let Some(clicked) = choices(ui, &["Realtime", "Path Traced"], Some(chosen)) {
+            if clicked == 1 && !self.can_path_trace {
+                let text = "Path tracing needs a graphics card with ray queries and timers.";
+                self.alert = Some(text.into());
+            } else {
+                self.path_tracing = clicked == 1;
+            }
+        }
+    }
+
+    pub fn is_path_tracing(&self) -> bool {
+        self.path_tracing && self.can_path_trace
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let editable = self.can_edit();
+        let whole = bar(ui, 36.0, PANEL, 8.0, |ui| {
+            let buttons = [
+                (
+                    icons::SAVE,
+                    format!("Save  {COMMAND}S"),
+                    self.example.is_none(),
+                    Command::Save,
+                ),
+                (
+                    icons::UNDO,
+                    format!("Undo  {COMMAND}Z"),
+                    editable && self.can_undo(),
+                    Command::Undo,
+                ),
+                (
+                    icons::REDO,
+                    format!("Redo  {SHIFT}{COMMAND}Z"),
+                    editable && self.can_redo(),
+                    Command::Redo,
+                ),
+            ];
+            for (index, (icon, hint, enabled, command)) in buttons.into_iter().enumerate() {
+                if index == 1 {
+                    separator(ui);
                 }
-                if ui.button("About Maximus").clicked() {
-                    self.show_about = true;
+                if icon_button(ui, icon, &hint, Look::Plain, enabled).clicked() {
+                    self.commands.push(command);
+                }
+            }
+            let whole = ui.max_rect();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let name = preset_name(self.settings);
+                Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
+                ui.add_space(6.0);
+                ui.label(soft("Quality"));
+            });
+            whole
+        });
+        let playing = self.play != Play::Stopped;
+        let look = |on: bool| if on { Look::Selected } else { Look::Plain };
+        let rect = Rect::from_center_size(whole.center(), vec2(122.0, 28.0));
+        ui.painter().rect(
+            rect,
+            4.0,
+            STRIP,
+            Stroke::new(1.0, LINE),
+            egui::StrokeKind::Inside,
+        );
+        inside(ui, rect.shrink(2.0), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.horizontal_centered(|ui| {
+                let start = if playing {
+                    look(self.play == Play::Playing)
+                } else {
+                    Look::Filled(GO)
+                };
+                let paused = look(self.play == Play::Paused);
+                let stop = if playing {
+                    Look::Filled(HALT)
+                } else {
+                    Look::Plain
+                };
+                for (icon, hint, look, enabled, command) in [
+                    (icons::PLAY, "Play  F5", start, true, Command::Play),
+                    (icons::PAUSE, "Pause", paused, playing, Command::Pause),
+                    (
+                        icons::STEP,
+                        "Step one frame",
+                        Look::Plain,
+                        playing,
+                        Command::Step,
+                    ),
+                    (icons::STOP, "Stop  Esc", stop, playing, Command::Stop),
+                ] {
+                    if icon_button(ui, icon, hint, look, enabled).clicked() {
+                        self.commands.push(command);
+                    }
                 }
             });
         });
     }
 
-    fn viewport_header(&mut self, ui: &mut Ui) {
-        if let (Some(transform), Some(object)) = (&self.transform, self.selected_object()) {
-            ui.label(transform.describe(object));
+    fn hierarchy(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let editable = self.can_edit();
+        tabs(ui, &["Hierarchy"], 0);
+        bar(ui, 32.0, PANEL, 6.0, |ui| {
+            let add = icon_button(ui, icons::PLUS, "Add an object", Look::Plain, editable);
+            Popup::menu(&add).show(|ui| self.shapes(ui, true));
+            let width = ui.available_width();
+            search(ui, &mut self.searches[0], width);
+        });
+        if self.example.is_some() {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.label(soft(
+                    "This example is written in code, so its objects can't be listed or edited.",
+                ));
+                });
             return;
         }
-        egui::MenuBar::new().ui(ui, |ui| {
-            let editable = self.example.is_none();
-            let selected = self.selected.is_some();
-            ui.menu_button("View", |ui| {
-                let command = Command::FrameSelected;
-                self.item(ui, "Frame Selected", ".", selected, command);
-                self.item(ui, "Frame All", "Home", true, Command::FrameAll);
-                ui.separator();
-                for (name, keys, side) in [
-                    ("Front", "1", Vec3::Z),
-                    ("Right", "3", Vec3::X),
-                    ("Top", "7", Vec3::Y),
-                ] {
-                    self.item(ui, name, keys, true, Command::LookFrom(side));
-                }
+        bar(ui, 20.0, PANEL, 10.0, |ui| {
+            ui.label(soft("Name").size(SMALL));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(24.0);
+                ui.label(soft("Type").size(SMALL));
             });
-            ui.menu_button("Select", |ui| {
-                self.item(ui, "None", "Alt A", selected, Command::Select(None));
-                for index in 0..self.document.objects.len() * usize::from(editable) {
-                    let name = self.document.objects[index].name.clone();
-                    self.item(ui, &name, "", true, Command::Select(Some(index)));
-                }
-            });
-            ui.add_enabled_ui(editable, |ui| {
-                ui.menu_button("Add", |ui| self.shapes(ui));
-            });
-            ui.add_enabled_ui(selected, |ui| {
-                ui.menu_button("Object", |ui| {
-                    for (name, keys, command) in [
-                        ("Move", "G", Command::Transform(Change::Move)),
-                        ("Rotate", "R", Command::Transform(Change::Rotate)),
-                        ("Scale", "S", Command::Transform(Change::Scale)),
-                    ] {
-                        self.item(ui, name, keys, true, command);
+        });
+        let line = |ui: &Ui| {
+            let y = ui.cursor().top();
+            ui.painter()
+                .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, LINE));
+        };
+        line(ui);
+        let wanted = self.searches[0].to_lowercase();
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .max_height(ui.available_height() - 22.0)
+            .show(ui, |ui| {
+                for index in 0..self.document.objects.len() {
+                    if self.document.objects[index]
+                        .name
+                        .to_lowercase()
+                        .contains(&wanted)
+                    {
+                        self.object_row(ui, index, editable);
                     }
-                    ui.menu_button("Clear", |ui| {
-                        self.item(ui, "Location", "Alt G", true, Command::ClearLocation);
-                        self.item(ui, "Rotation", "Alt R", true, Command::ClearRotation);
-                        self.item(ui, "Scale", "Alt S", true, Command::ClearScale);
-                    });
-                    ui.separator();
-                    self.item(ui, "Duplicate", "Shift D", true, Command::Duplicate);
-                    self.item(ui, "Hide", "H", true, Command::Hide);
-                    self.item(ui, "Delete", "X", true, Command::Delete);
-                });
+                }
             });
-            self.item(ui, "Show Hidden", "", editable, Command::ShowAll);
+        line(ui);
+        bar(ui, 22.0, PANEL, 10.0, |ui| {
+            ui.label(soft(count(self.document.objects.len(), "object")).size(SMALL));
         });
     }
 
-    fn shapes(&mut self, ui: &mut Ui) {
-        for (name, shape) in SHAPES {
-            if shape == Shape::Lamp {
-                ui.separator();
-            }
-            self.item(ui, name, "", true, Command::Add(shape));
+    fn object_row(&mut self, ui: &mut Ui, index: usize, editable: bool) {
+        let object = &self.document.objects[index];
+        let hidden = object.hidden;
+        let selected = self.selected == Some(index);
+        let row = Row {
+            icon: Some(shape_icon(object.shape)),
+            text: &object.name,
+            right: object.shape.name(),
+            selected,
+            dim: hidden,
+        };
+        let response = row.show(ui, 22.0, 34.0);
+        if response.clicked() || response.secondary_clicked() {
+            self.commands.push(Command::Select(Some(index)));
         }
+        if response.double_clicked() {
+            self.commands.push(Command::Rename);
+        }
+        let eye = Rect::from_center_size(
+            response.rect.right_center() - vec2(17.0, 0.0),
+            vec2(28.0, 22.0),
+        );
+        let click = ui.interact(eye, response.id.with("eye"), Sense::click());
+        let icon = if hidden { icons::SHUT } else { icons::EYE };
+        let color = match selected {
+            _ if click.hovered() => BRIGHT,
+            true => ON_SELECTED,
+            false => SOFT,
+        };
+        icon.paint(
+            ui.painter(),
+            Rect::from_center_size(eye.center(), Vec2::splat(14.0)),
+            color,
+        );
+        let show = if hidden { "Show" } else { "Hide" };
+        if click.on_hover_text(show).clicked() {
+            self.commands.push(Command::ToggleHidden(index));
+        }
+        response.context_menu(|ui| {
+            self.item(ui, "Look at Selected", "F", true, Command::Focus);
+            menu_line(ui);
+            self.item(ui, "Rename", "F2", editable, Command::Rename);
+            let keys = format!("{COMMAND}D");
+            self.item(ui, "Duplicate", &keys, editable, Command::Duplicate);
+            self.item(ui, show, "H", editable, Command::ToggleHidden(index));
+            menu_line(ui);
+            self.item(ui, "Delete", "Delete", editable, Command::Delete);
+        });
+    }
+
+    fn middle(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let state = match self.play {
+            Play::Stopped if self.is_unsaved() => " *",
+            Play::Stopped => "",
+            Play::Playing => ", playing",
+            Play::Paused => ", paused",
+        };
+        tabs(ui, &[&format!("{}{state}", self.name())], 0);
+        bar(ui, 32.0, PANEL, 6.0, |ui| {
+            let editable = self.can_edit();
+            for (icon, hint, tool) in TOOLS {
+                let look = match self.tool == tool && editable {
+                    true => Look::Selected,
+                    false => Look::Plain,
+                };
+                if icon_button(ui, icon, hint, look, editable).clicked() {
+                    self.tool = tool;
+                }
+            }
+            separator(ui);
+            let look = if self.snapping {
+                Look::Selected
+            } else {
+                Look::Plain
+            };
+            let hint = format!("Snap to steps: 0.25 m, 15° and 0.1  (or hold {COMMAND})");
+            if icon_button(ui, icons::SNAP, &hint, look, editable).clicked() {
+                self.snapping = !self.snapping;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.mode_buttons(ui);
+                ui.add_space(6.0);
+                Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
+            });
+        });
+        self.viewport_area(ui);
     }
 
     fn viewport_area(&mut self, ui: &mut Ui) {
@@ -321,43 +522,60 @@ impl Editor {
         self.set_viewport(rect);
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         paint_scene(ui, rect);
-        self.navigate(ui, &response);
-        if self.transform.is_none() && self.example.is_none() {
+        // Before the camera, which only turns if no handle is held.
+        if self.can_edit() {
             self.select_or_drag(ui, &response);
         }
+        self.navigate(ui, &response);
         // The camera may have moved since.
         self.set_viewport(rect);
-        self.paint_selection(ui);
+        if self.can_edit() {
+            self.paint_selection(ui);
+        }
         self.paint_axes(ui, rect);
-        if self.show_toolbar {
-            self.toolbar(ui, rect);
+        if self.play != Play::Stopped {
+            let line = rect.with_max_y(rect.top() + 2.0);
+            ui.painter().rect_filled(line, 0.0, GO);
         }
-        if let Some((samples, enough)) = self.path_samples {
-            let place = rect.left_bottom() + vec2(12.0, -12.0);
-            let text = match samples {
-                _ if samples == enough => "Path traced".into(),
-                _ => format!("Path tracing: {samples} of {enough} samples"),
-            };
-            label_at(ui, place, Align2::LEFT_BOTTOM, &text, 13.0, INK);
-        }
-        if self.walking {
-            let hint = "W A S D to move, Q and E for down and up, Shift to go faster, Esc to stop";
-            let place = rect.center_bottom() - vec2(0.0, 14.0);
-            label_at(ui, place, Align2::CENTER_BOTTOM, hint, 13.0, INK);
-        }
+        let note = match self.path_samples {
+            _ if self.flying => {
+                "W A S D to move, Q and E for down and up, Shift to go faster".into()
+            }
+            None => return,
+            Some((samples, enough)) if samples == enough => "Path traced".into(),
+            Some((samples, enough)) => {
+                format!(
+                    "Path tracing: {} of {} samples",
+                    grouped(samples),
+                    grouped(enough)
+                )
+            }
+        };
+        label_at(
+            ui,
+            rect.left_bottom() + vec2(8.0, -8.0),
+            Align2::LEFT_BOTTOM,
+            &note,
+        );
     }
 
     fn navigate(&mut self, ui: &Ui, response: &Response) {
-        let (modifiers, moved) = ui.input(|input| (input.modifiers, input.pointer.delta()));
-        // Without a middle button, Alt and the left one do the same.
-        if response.dragged_by(PointerButton::Middle)
-            || modifiers.alt && response.dragged_by(PointerButton::Primary)
+        let moved = ui.input(|input| input.pointer.delta());
+        if response.dragged_by(PointerButton::Middle) {
+            self.pan(moved);
+        }
+        // The window sees when it is let go: until then, all keys are for flying.
+        if response.contains_pointer()
+            && ui.input(|input| {
+                // After a quick click, the button is up again already.
+                input.pointer.button_pressed(PointerButton::Secondary)
+                    && input.pointer.secondary_down()
+            })
         {
-            match (modifiers.shift, modifiers.ctrl) {
-                (true, _) => self.pan(moved),
-                (_, true) => self.zoom((-moved.y * 0.01).exp()),
-                _ => self.orbit(moved),
-            }
+            self.flying = true;
+        }
+        if response.dragged_by(PointerButton::Primary) && self.drag.is_none() {
+            self.orbit(moved);
         }
         if !response.contains_pointer() {
             return;
@@ -386,60 +604,74 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
-        let pointer = &ui.input(|input| input.pointer.clone());
+        let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
             && let Some(point) = pointer.interact_pos()
         {
-            self.selected = self.pick(point);
+            self.commands.push(Command::Select(self.pick(point)));
         }
         if response.drag_started_by(PointerButton::Primary)
-            && !ui.input(|input| input.modifiers.alt)
+            && !modifiers.alt
             && let Some(point) = pointer.press_origin()
-            && let Tool::Change(change) = self.tool
+            && let Some(handle) = self.handle_at(point)
         {
-            let arrow = self.arrow_at(point);
-            if arrow.is_none() {
-                self.selected = self.pick(point);
+            self.start_drag(handle, point);
+        }
+        if self.drag.is_some() {
+            if let Some(point) = pointer.latest_pos() {
+                self.drag_to(point, self.snapping != modifiers.command);
             }
-            self.start_transform(change, arrow, true);
+            if !pointer.primary_down() {
+                self.end_drag(true);
+            }
+        }
+        // Something from the assets.
+        if let Some(shape) = response.dnd_release_payload::<Shape>() {
+            let point = pointer.latest_pos();
+            self.commands.push(Command::Add(*shape, point));
+        }
+        if response.dnd_hover_payload::<Shape>().is_some() {
+            let stroke = Stroke::new(2.0, FOCUS);
+            let inside = egui::StrokeKind::Inside;
+            ui.painter().rect_stroke(response.rect, 0.0, stroke, inside);
         }
     }
 
     fn paint_selection(&self, ui: &Ui) {
         let painter = ui.painter_at(self.viewport.rect);
-        let Some(corners) = self.selected_box() else {
-            return;
-        };
-        for corner in 0..8 {
-            for axis in 0..3 {
-                let other = corner | 1 << axis;
-                if other != corner
-                    && let Some(line) = self.viewport.line(corners[corner], corners[other])
-                {
-                    painter.line_segment(line, Stroke::new(1.5, SELECTED));
+        let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
+        if let Some(outline) = self.outline() {
+            for (width, color) in edges {
+                let stroke = Stroke::new(width, color);
+                painter.add(egui::Shape::closed_line(outline.clone(), stroke));
+            }
+        } else if let Some(corners) = self.selected_box() {
+            // Too close to see all of it, so only the edges of its box are cut off correctly.
+            for corner in 0..8 {
+                for other in [1, 2, 4].map(|side| corner | side) {
+                    if other != corner
+                        && let Some(line) = self.viewport.line(corners[corner], corners[other])
+                    {
+                        painter.line_segment(line, Stroke::new(1.5, OUTLINE));
+                    }
                 }
             }
         }
-        if let Some(axis) = self.transform.as_ref().and_then(|t| t.axis)
-            && let Some(object) = self.selected_object()
-        {
-            let far = Vec3::AXES[axis] * 1000.0;
-            for side in [-far, far] {
-                let end = object.position + side;
-                if let Some(line) = self.viewport.line(object.position, end) {
-                    painter.line_segment(line, Stroke::new(1.0, AXES[axis]));
-                }
+        let held = self.drag.as_ref().map(|drag| drag.handle);
+        let hovered = || self.handle_at(ui.input(|input| input.pointer.hover_pos())?);
+        let lit = held.or_else(hovered);
+        let color = |axis: usize| match lit == Some(Handle::Axis(axis)) {
+            true => Color32::WHITE,
+            false => AXES[axis],
+        };
+        for axis in 0..3 {
+            if let Some(ring) = self.ring(axis) {
+                painter.add(egui::Shape::closed_line(
+                    ring,
+                    Stroke::new(2.2, color(axis)),
+                ));
             }
         }
-        let Tool::Change(change) = self.tool else {
-            return;
-        };
-        if self.transform.is_some() {
-            return;
-        }
-        let hovered = ui
-            .input(|input| input.pointer.hover_pos())
-            .and_then(|point| self.arrow_at(point));
         let Some((center, ends)) = self.arrows() else {
             return;
         };
@@ -447,397 +679,519 @@ impl Editor {
             let Some([from, to]) = self.viewport.line(center, end) else {
                 continue;
             };
-            let color = if hovered == Some(axis) {
-                Color32::WHITE
-            } else {
-                AXES[axis]
-            };
-            let stroke = Stroke::new(2.5, color);
-            match change {
-                Change::Move => painter.arrow(from, to - from, stroke),
-                Change::Rotate => {
-                    painter.line_segment([from, to], stroke);
-                    painter.circle_stroke(to, 5.0, stroke);
-                }
-                Change::Scale => {
-                    painter.line_segment([from, to], stroke);
-                    let end = Rect::from_center_size(to, vec2(9.0, 9.0));
-                    painter.rect_filled(end, 0.0, color);
-                }
+            let color = color(axis);
+            painter.line_segment([from, to], Stroke::new(2.4, color));
+            let along = (to - from).normalized();
+            // Seen from its end, an arrow has no direction.
+            if (to - from).length() < 8.0 {
+                continue;
             }
+            let side = along.rot90();
+            let points = if self.tool == Tool::Scale {
+                let side = side * 5.0;
+                vec![
+                    to - side,
+                    to + side,
+                    to + side + along * 10.0,
+                    to - side + along * 10.0,
+                ]
+            } else {
+                vec![
+                    to + along * 13.0,
+                    to - along * 2.0 + side * 6.0,
+                    to - along * 2.0 - side * 6.0,
+                ]
+            };
+            painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        if let Some(middle) = self.viewport.project(center) {
+            let lit = lit == Some(Handle::Middle);
+            let color = if lit { Color32::WHITE } else { OUTLINE };
+            painter.circle_filled(middle, if lit { 6.0 } else { 4.5 }, color);
         }
     }
 
     /// Small axes that show where the camera looks. A click looks along one of them.
     fn paint_axes(&mut self, ui: &mut Ui, rect: Rect) {
-        let center = rect.right_top() + vec2(-52.0, 52.0);
+        let center = rect.right_top() + vec2(-46.0, 46.0);
         let mut axes: Vec<_> = axes_in_view(&self.camera).into_iter().enumerate().collect();
         // The one that points away is behind the others.
         axes.sort_by(|(_, a), (_, b)| a.z.total_cmp(&b.z));
         for (index, axis) in axes {
-            let end = center + vec2(axis.x, -axis.y) * 32.0;
-            let area = Rect::from_center_size(end, vec2(18.0, 18.0));
+            let end = center + vec2(axis.x, -axis.y) * 26.0;
+            let area = Rect::from_center_size(end, Vec2::splat(16.0));
+            let view = [View::Right, View::Top, View::Front][index];
             let response = ui.interact(area, Id::unique(("axis", index)), Sense::click());
-            if response.clicked() {
-                self.commands.push(Command::LookFrom(Vec3::AXES[index]));
+            if response.on_hover_text(view.name()).clicked() {
+                self.commands.push(Command::Look(view));
             }
             let painter = ui.painter_at(rect);
             painter.line_segment([center, end], Stroke::new(2.0, AXES[index]));
-            painter.circle_filled(end, 9.0, AXES[index]);
+            painter.circle_filled(end, 7.5, AXES[index]);
             let name = ["X", "Y", "Z"][index];
-            let font = FontId::proportional(12.0);
-            painter.text(end, Align2::CENTER_CENTER, name, font, Color32::BLACK);
+            painter.text(end, Align2::CENTER_CENTER, name, bold(11.0), GAP);
         }
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, rect: Rect) {
-        let place = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(72.0, 130.0));
-        ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
-            for (name, tool) in [
-                ("Select", Tool::Select),
-                ("Move", Tool::Change(Change::Move)),
-                ("Rotate", Tool::Change(Change::Rotate)),
-                ("Scale", Tool::Change(Change::Scale)),
-            ] {
-                let button = Button::new(name).selected(self.tool == tool);
-                if ui.add(button.min_size(vec2(66.0, 26.0))).clicked() {
-                    self.tool = tool;
+    fn right_side(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        const TABS: [Tab; 3] = [Tab::Inspector, Tab::World, Tab::Render];
+        let chosen = TABS.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        if let Some(clicked) = tabs(ui, &["Inspector", "World", "Render"], chosen) {
+            self.tab = TABS[clicked];
+        }
+        let editable = self.can_edit();
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| match self.tab {
+                Tab::Render => self.render_tab(ui),
+                _ if self.example.is_some() => empty(ui, "An example is written in code."),
+                Tab::World => {
+                    ui.add_enabled_ui(editable, |ui| self.world_tab(ui));
                 }
-            }
-        });
-    }
-
-    fn outliner(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Outliner").color(SOFT));
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if let Some(name) = self.example {
-                ui.label(format!("{} (example)", capitalized(name)));
-                ui.label(RichText::new("Written in code, so it can't be edited.").color(SOFT));
-                return;
-            }
-            for index in 0..self.document.objects.len() {
-                let object = &mut self.document.objects[index];
-                ui.horizontal(|ui| {
-                    let eye = if object.hidden { "Show" } else { "Hide" };
-                    let width = ui.available_width() - 52.0;
-                    let mut text = RichText::new(&object.name);
-                    if object.hidden {
-                        text = text.color(SOFT);
-                    }
-                    let row = Button::selectable(self.selected == Some(index), text)
-                        .truncate()
-                        .right_text("")
-                        .min_size(vec2(width, 0.0));
-                    if ui.add(row).clicked() {
-                        self.selected = Some(index);
-                    }
-                    let eye = Button::new(RichText::new(eye).small().color(SOFT)).frame(false);
-                    if ui.add(eye).clicked() {
-                        object.hidden = !object.hidden;
-                    }
-                });
-            }
-        });
-    }
-
-    fn properties(&mut self, ui: &mut Ui, can_upscale: bool) {
-        ui.horizontal(|ui| {
-            for (name, tab) in [
-                ("Object", Tab::Object),
-                ("Material", Tab::Material),
-                ("World", Tab::World),
-                ("Render", Tab::Render),
-            ] {
-                ui.selectable_value(&mut self.tab, tab, name);
-            }
-        });
-        ui.separator();
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let editable = self.example.is_none();
-            match self.tab {
-                Tab::Render => self.render_tab(ui, can_upscale),
-                _ if !editable => {
-                    ui.label(RichText::new("An example can't be edited.").color(SOFT));
+                Tab::Inspector => {
+                    ui.add_enabled_ui(editable, |ui| self.inspector(ui));
                 }
-                Tab::World => self.world_tab(ui),
-                Tab::Object => self.object_tab(ui),
-                Tab::Material => self.material_tab(ui),
-            }
-        });
+            });
     }
 
-    fn object_tab(&mut self, ui: &mut Ui) {
+    fn inspector(&mut self, ui: &mut Ui) {
+        let rename = std::mem::take(&mut self.rename);
         let Some(object) = self.selected.and_then(|i| self.document.objects.get_mut(i)) else {
-            ui.label(RichText::new("Nothing is selected.").color(SOFT));
-            return;
-        };
-        ui.add(TextEdit::singleline(&mut object.name).desired_width(f32::INFINITY));
-        ui.add_space(4.0);
-        Grid::new("object").num_columns(2).show(ui, |ui| {
-            ui.label("Shape");
-            ComboBox::from_id_salt("shape")
-                .selected_text(object.shape.name())
-                .show_ui(ui, |ui| {
-                    for (name, shape) in SHAPES {
-                        ui.selectable_value(&mut object.shape, shape, name);
-                    }
-                });
-            ui.end_row();
-            vector(ui, "Location", &mut object.position, 0.02, -1e5..=1e5, " m");
-            vector(
+            return empty(
                 ui,
-                "Rotation",
-                &mut object.rotation,
-                0.5,
-                -3600.0..=3600.0,
-                "°",
+                "Nothing is selected. Click an object to see and change it here.",
             );
-            vector(ui, "Scale", &mut object.scale, 0.01, 0.001..=1e4, "");
-            ui.label("Turning");
-            let turning = DragValue::new(&mut object.turning).speed(0.5);
-            ui.add(turning.range(-3600.0..=3600.0).suffix("° / s"));
-            ui.end_row();
-        });
-    }
-
-    fn material_tab(&mut self, ui: &mut Ui) {
-        let Some(object) = self.selected.and_then(|i| self.document.objects.get_mut(i)) else {
-            ui.label(RichText::new("Nothing is selected.").color(SOFT));
-            return;
         };
-        Grid::new("material").num_columns(2).show(ui, |ui| {
-            color(ui, "Color", &mut object.color);
-            if object.shape == Shape::Lamp {
-                number(ui, "Power", &mut object.power, 0.0..=1000.0, true);
-                number(ui, "Reach", &mut object.reach, 0.1..=200.0, true);
-            } else {
-                number(ui, "Roughness", &mut object.roughness, 0.03..=1.0, false);
-                number(ui, "Glow", &mut object.glow, 0.0..=50.0, true);
-                ui.label("Metallic");
-                ui.checkbox(&mut object.metallic, "");
-                ui.end_row();
-            }
+        let usual = Object::new(object.shape);
+        bar(ui, 36.0, PANEL, 10.0, |ui| {
+            let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            shape_icon(object.shape).paint(ui.painter(), square, TEXT);
+            ui.add_space(5.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(soft(object.shape.name()).size(SMALL));
+                ui.add_space(5.0);
+                let field = TextEdit::singleline(&mut object.name)
+                    .font(bold(13.0))
+                    .text_color(BRIGHT)
+                    .margin(Margin::symmetric(7, 4))
+                    .desired_width(ui.available_width());
+                let response = ui.add(field);
+                if rename {
+                    response.request_focus();
+                }
+                if response.lost_focus() && object.name.trim().is_empty() {
+                    object.name = object.shape.name().into();
+                }
+            });
+        });
+        let meters = Range {
+            limits: -1e5..=1e5,
+            speed: 0.02,
+            unit: "In meters. Drag, or click and type.",
+        };
+        let degrees = Range {
+            limits: -3600.0..=3600.0,
+            speed: 0.5,
+            unit: "In degrees. Drag, or click and type.",
+        };
+        let factor = Range {
+            limits: 0.001..=1e4,
+            speed: 0.01,
+            unit: "Drag, or click and type.",
+        };
+        section(ui, "Transform", |ui| {
+            let zero = glam::Vec3::ZERO;
+            vector(ui, "Location", &mut object.position, zero, &meters);
+            vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
+            vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+        });
+        if object.shape == Shape::Lamp {
+            section(ui, "Light", |ui| {
+                color(ui, "Color", &mut object.color, usual.color);
+                number(
+                    ui,
+                    "Power",
+                    &mut object.power,
+                    usual.power,
+                    0.0..=1000.0,
+                    true,
+                );
+                number(
+                    ui,
+                    "Reach",
+                    &mut object.reach,
+                    usual.reach,
+                    0.1..=200.0,
+                    true,
+                );
+            });
+        } else {
+            section(ui, "Material", |ui| {
+                color(ui, "Color", &mut object.color, usual.color);
+                number(
+                    ui,
+                    "Rough",
+                    &mut object.roughness,
+                    usual.roughness,
+                    0.03..=1.0,
+                    false,
+                );
+                number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
+                property(ui, "Metal", false, |ui| {
+                    check(ui, &mut object.metallic, "");
+                });
+            });
+        }
+        section(ui, "Object", |ui| {
+            property(ui, "Shape", false, |ui| {
+                Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
+                    for (name, shape) in SHAPES {
+                        if menu_item(ui, name, "", object.shape == shape, true) {
+                            object.shape = shape;
+                        }
+                    }
+                });
+            });
+            number(
+                ui,
+                "Turning",
+                &mut object.turning,
+                0.0,
+                -360.0..=360.0,
+                false,
+            );
+            property(ui, "Visible", false, |ui| {
+                let mut visible = !object.hidden;
+                check(ui, &mut visible, "");
+                object.hidden = !visible;
+            });
         });
     }
 
     fn world_tab(&mut self, ui: &mut Ui) {
         let world = &mut self.document.world;
-        Grid::new("world").num_columns(2).show(ui, |ui| {
-            number(ui, "Sun height", &mut world.sun_height, -10.0..=90.0, false);
-            let direction = &mut world.sun_direction;
-            number(ui, "Sun direction", direction, 0.0..=360.0, false);
+        let usual = World::default();
+        section(ui, "Sun", |ui| {
             number(
                 ui,
-                "Sun strength",
-                &mut world.sun_strength,
+                "Height",
+                &mut world.sun_height,
+                usual.sun_height,
+                -10.0..=90.0,
+                false,
+            );
+            let direction = &mut world.sun_direction;
+            number(
+                ui,
+                "Direction",
+                direction,
+                usual.sun_direction,
+                0.0..=360.0,
+                false,
+            );
+            let strength = &mut world.sun_strength;
+            number(
+                ui,
+                "Strength",
+                strength,
+                usual.sun_strength,
                 0.0..=20.0,
                 true,
             );
-            color(ui, "Sun color", &mut world.sun_color);
-            color(ui, "Sky above", &mut world.zenith);
-            color(ui, "Sky at horizon", &mut world.horizon);
-            number(ui, "Fog", &mut world.fog, 0.0..=0.5, true);
-            number(ui, "Exposure", &mut world.exposure, 0.05..=10.0, true);
+            color(ui, "Color", &mut world.sun_color, usual.sun_color);
+        });
+        section(ui, "Sky", |ui| {
+            color(ui, "Above", &mut world.zenith, usual.zenith);
+            color(ui, "Horizon", &mut world.horizon, usual.horizon);
+            number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
+        });
+        section(ui, "Camera", |ui| {
+            number(
+                ui,
+                "Exposure",
+                &mut world.exposure,
+                usual.exposure,
+                0.05..=10.0,
+                true,
+            );
         });
     }
 
-    /// The choice between the fast picture and the path-traced one.
-    fn rendering(&mut self, ui: &mut Ui) {
-        for (name, on) in [("Realtime", false), ("Path Traced", true)] {
-            let button = Button::selectable(self.path_tracing == on, name);
-            let response = ui
-                .add_enabled(!on || self.can_path_trace, button)
-                .on_disabled_hover_text(
-                    "Path tracing needs a graphics card with ray queries and timers.",
-                );
-            if response.clicked() {
-                self.path_tracing = on;
+    fn render_tab(&mut self, ui: &mut Ui) {
+        section(ui, "Picture", |ui| {
+            property(ui, "Mode", false, |ui| self.mode_buttons(ui));
+            property(ui, "Quality", false, |ui| {
+                let name = preset_name(self.settings);
+                Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
+            });
+            property(ui, "Drawn at", false, |ui| self.scale(ui));
+        });
+        section(ui, "Techniques", |ui| {
+            for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
+                let mut on = self.settings.has(name);
+                let text = technique(name).title;
+                if check(ui, &mut on, text).on_hover_text(*about).changed() {
+                    self.settings.toggle(index);
+                }
             }
+        });
+        Frame::new()
+            .inner_margin(Margin::symmetric(8, 8))
+            .show(ui, |ui| {
+                if self.is_path_tracing() {
+                    let text = "The path-traced picture only follows Sun, Lamps and Sky.";
+                    ui.label(soft(text));
+                    ui.add_space(6.0);
+                }
+                if ui.button("Render Settings…").clicked() {
+                    self.commands.push(Command::ShowSettings(Page::Render));
+                }
+            });
+    }
+
+    /// The size that the picture is drawn at.
+    pub fn scale(&mut self, ui: &mut Ui) {
+        if self.settings.has("upscaling") && !self.can_upscale {
+            let text = "Upscaling needs MetalFX, which this computer doesn't have.";
+            ui.label(soft("100%")).on_hover_text(text);
+            return;
+        }
+        // Every new size needs new textures, so it changes when the slider is let go.
+        let id = Id::unique("dragged scale");
+        let dragged = ui.data(|data| data.get_temp::<f32>(id));
+        let mut scale = dragged.unwrap_or(self.settings.scale as f32);
+        let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
+        let response = slider(ui, &mut scale, limits, false, "%");
+        if response.is_pointer_button_down_on() {
+            ui.data_mut(|data| data.insert_temp(id, scale));
+        } else if dragged.is_some() || response.changed() {
+            ui.data_mut(|data| data.remove::<f32>(id));
+            self.settings.scale = scale.round() as u32;
         }
     }
 
-    fn render_tab(&mut self, ui: &mut Ui, can_upscale: bool) {
-        ui.label("Rendering");
-        ui.horizontal_wrapped(|ui| self.rendering(ui));
-        if self.path_tracing {
-            let text = "Shows light that bounces. The picture starts out rough, and gets better \
-                        while nothing moves. Of the choices below, only Sun, Lights and Sky change it.";
-            ui.label(RichText::new(text).color(SOFT));
+    fn below(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let chosen = usize::from(self.show_console);
+        if let Some(clicked) = tabs(ui, &["Assets", "Console"], chosen) {
+            self.show_console = clicked == 1;
         }
-        ui.add_space(6.0);
-        ui.label("Preset");
-        ui.horizontal_wrapped(|ui| presets(ui, &mut self.settings));
-        ui.add_space(6.0);
-        ui.label("Drawn at");
-        if self.settings.has("upscaling") && !can_upscale {
-            let text = "100%, because upscaling needs MetalFX, which this computer doesn't have.";
-            ui.label(RichText::new(text).color(SOFT));
+        if self.show_console {
+            self.console(ui);
         } else {
-            // Every new size needs new textures, so it changes when the slider is let go.
-            let id = Id::unique("dragged scale");
-            let dragged = ui.data(|data| data.get_temp::<u32>(id));
-            let mut scale = dragged.unwrap_or(self.settings.scale);
-            let slider = ui.add(Slider::new(&mut scale, SCALES).suffix("%"));
-            if slider.dragged() {
-                ui.data_mut(|data| data.insert_temp(id, scale));
-            } else {
-                ui.data_mut(|data| data.remove::<u32>(id));
-                self.settings.scale = scale;
-            }
+            self.assets(ui);
         }
-        ui.add_space(6.0);
-        ui.label("Techniques");
-        techniques(ui, &mut self.settings);
     }
 
-    fn timeline(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if ui.button("Rewind").clicked() {
-                self.commands.push(Command::Rewind);
-            }
-            let play = if self.playing { "Pause" } else { "Play" };
-            if ui
-                .add(Button::new(play).min_size(vec2(56.0, 0.0)))
-                .clicked()
-            {
-                self.commands.push(Command::TogglePlay);
-            }
-            let end = (self.time / 10.0).floor() * 10.0 + 10.0;
-            ui.label(format!("{:.2} s", self.time));
-            ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
-            let slider = Slider::new(&mut self.time, 0.0..=end).show_value(false);
-            if ui.add(slider).dragged() {
-                self.playing = false;
-            }
-            ui.label(format!("{end:.0} s"));
+    fn assets(&mut self, ui: &mut Ui) {
+        const FOLDERS: [&str; 3] = ["All", "Shapes", "Examples"];
+        bar(ui, 32.0, PANEL, 11.0, |ui| {
+            ui.label("Assets");
+            ui.label(soft("  /  "));
+            ui.label(FOLDERS[self.folder]);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                search(ui, &mut self.searches[1], 200.0);
+            });
         });
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, Sense::hover());
+        let line = Stroke::new(1.0, LINE);
+        ui.painter().hline(rect.x_range(), rect.top(), line);
+        let left = rect.with_max_x(rect.left() + 148.0);
+        ui.painter().vline(left.right(), left.y_range(), line);
+        inside(ui, left.shrink2(vec2(0.0, 4.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let sizes = [SHAPES.len() + SCENES.len(), SHAPES.len(), SCENES.len()];
+            for (index, name) in FOLDERS.into_iter().enumerate() {
+                let row = Row {
+                    icon: Some(icons::FOLDER),
+                    text: name,
+                    right: &sizes[index].to_string(),
+                    selected: self.folder == index,
+                    dim: false,
+                };
+                if row.show(ui, 22.0, 10.0).clicked() {
+                    self.folder = index;
+                }
+            }
+        });
+        let wanted = self.searches[1].to_lowercase();
+        let found = |name: &str| name.to_lowercase().contains(&wanted);
+        let editable = self.can_edit();
+        inside(ui, rect.with_min_x(left.right() + 1.0).shrink(8.0), |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (name, shape) in SHAPES {
+                        if self.folder == 2 || !found(name) {
+                            continue;
+                        }
+                        let response = tile(ui, name, Some(shape_icon(shape)), editable);
+                        if response.clicked() {
+                            self.commands.push(Command::Add(shape, None));
+                        }
+                        if editable {
+                            response.dnd_set_drag_payload(shape);
+                        }
+                        if response.dragged()
+                            && let Some(point) = ui.ctx().pointer_latest_pos()
+                        {
+                            let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
+                            let painter = ui.ctx().layer_painter(layer);
+                            let square = Rect::from_center_size(point, Vec2::splat(28.0));
+                            shape_icon(shape).paint(&painter, square, Color32::WHITE);
+                        }
+                        response.on_hover_text("Click to add, or drag into the scene");
+                    }
+                    for (id, about, _) in SCENES {
+                        let name = scenes::title(id);
+                        if self.folder == 1 || !found(&name) {
+                            continue;
+                        }
+                        let response = tile(ui, &name, None, true);
+                        let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
+                        example_picture(ui, id, picture);
+                        if response.on_hover_text(about).clicked() {
+                            self.commands.push(Command::OpenExample(id));
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn console(&mut self, ui: &mut Ui) {
+        const LEVELS: [(Level, Icon, &str, Color32); 3] = [
+            (
+                Level::Info,
+                icons::INFO,
+                "Messages",
+                Color32::from_rgb(157, 180, 208),
+            ),
+            (Level::Warning, icons::WARN, "Warnings", WARNING),
+            (Level::Error, icons::ERROR, "Errors", HALT),
+        ];
+        bar(ui, 32.0, PANEL, 6.0, |ui| {
+            for (index, (level, icon, name, color)) in LEVELS.into_iter().enumerate() {
+                let number = self
+                    .messages
+                    .iter()
+                    .filter(|line| line.level == level)
+                    .count();
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(format!("{name}  {number}"), font(13.0), TEXT);
+                let size = vec2(galley.size().x + 36.0, 24.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let on = self.levels[index];
+                let fill = match on {
+                    true => BAR,
+                    false if response.hovered() => HOVER,
+                    false => Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(rect, 3.0, fill);
+                let middle = rect.left_center() + vec2(15.0, 0.0);
+                icon.paint(
+                    ui.painter(),
+                    Rect::from_center_size(middle, Vec2::splat(14.0)),
+                    color,
+                );
+                let place = pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0);
+                let color = if on { TEXT } else { SOFT };
+                ui.painter()
+                    .galley_with_override_text_color(place, galley, color);
+                if response.clicked() {
+                    self.levels[index] = !on;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                search(ui, &mut self.searches[2], 200.0);
+                ui.add_space(4.0);
+                if ui.button("Clear").clicked() {
+                    self.messages.clear();
+                }
+            });
+        });
+        let top = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), top, Stroke::new(1.0, LINE));
+        let wanted = self.searches[2].to_lowercase();
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                let mut dark = true;
+                for message in &self.messages {
+                    let index = message.level as usize;
+                    if !self.levels[index] || !message.text.to_lowercase().contains(&wanted) {
+                        continue;
+                    }
+                    dark = !dark;
+                    let fill = if dark {
+                        Color32::from_rgb(39, 41, 44)
+                    } else {
+                        PANEL
+                    };
+                    bar(ui, 22.0, fill, 10.0, |ui| {
+                        let (_, icon, _, color) = LEVELS[index];
+                        let (square, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        icon.paint(ui.painter(), square, color);
+                        ui.add_space(8.0);
+                        ui.label(soft(format!(
+                            "{}:{:02}",
+                            message.time / 60,
+                            message.time % 60
+                        )));
+                        ui.add_space(12.0);
+                        ui.label(&message.text).on_hover_text(&message.text);
+                    });
+                }
+            });
     }
 
     fn status(&mut self, ui: &mut Ui) {
-        let text = |text: &str| RichText::new(text.to_owned()).size(12.0).color(SOFT);
-        ui.horizontal(|ui| {
-            ui.label(text(if self.transform.is_some() {
-                "Click or Enter: keep    Right click or Esc: put back    X Y Z: axis    Numbers: exact"
-            } else if self.walking {
-                "Esc: stop"
-            } else if self.example.is_some() {
-                "F5: play    Shift F: walk    Middle mouse: turn    Shift + middle: move the view"
-            } else if self.selected.is_some() {
-                "G R S: move, rotate, scale    Shift D: duplicate    X: delete    Middle mouse: turn"
-            } else {
-                "Click: select    Shift A: add    Middle mouse: turn    Shift + middle: move the view"
-            }));
+        let time = self.time;
+        let left = match self.play {
+            Play::Playing => format!("Playing {time:.1} s. Stop puts everything back."),
+            Play::Paused => format!("Paused at {time:.1} s. Stop puts everything back."),
+            Play::Stopped => {
+                let selected = match self.selected_object() {
+                    Some(object) => format!("{} selected", object.name),
+                    None if self.example.is_some() => "Example, only to look at".into(),
+                    None => "Nothing selected".into(),
+                };
+                let unsaved = if self.is_unsaved() { ", not saved" } else { "" };
+                selected + unsaved
+            }
+        };
+        let mut right = match self.example {
+            Some(_) => String::new(),
+            None => count(self.document.objects.len(), "object") + ", ",
+        };
+        right += &format!("{} triangles, ", grouped(self.triangles));
+        right += &if self.is_path_tracing() {
+            "path traced".into()
+        } else {
+            let scale = match self.settings.has("upscaling") && !self.can_upscale {
+                true => 100,
+                false => self.settings.scale,
+            };
+            format!("{} quality, drawn at {scale}%", preset_name(self.settings))
+        };
+        bar(ui, 22.0, STRIP, 10.0, |ui| {
+            ui.label(soft(left).size(SMALL));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(text(env!("CARGO_PKG_VERSION")));
-                let triangles = grouped(self.triangles);
-                let objects = self.document.objects.len();
-                ui.label(text(&match self.example {
-                    Some(_) => format!("Triangles {triangles}  |"),
-                    None => format!("Objects {objects}  |  Triangles {triangles}  |"),
-                }));
+                ui.label(soft(right).size(SMALL));
             });
         });
     }
+}
 
-    /// The menu of Shift+A, where the mouse is.
-    fn add_popup(&mut self, ctx: &egui::Context) {
-        let Some(place) = self.add_menu else { return };
-        let before = self.commands.len();
-        let area = Area::new(Id::unique("add"))
-            .fixed_pos(place)
-            .constrain(true)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.set_width(130.0);
-                    ui.label(RichText::new("Add").color(SOFT));
-                    ui.separator();
-                    ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
-                        egui::containers::menu::menu_style(ui.style_mut());
-                        self.shapes(ui);
-                    });
-                });
-            });
-        if self.commands.len() > before
-            || area.response.clicked_elsewhere()
-            || ctx.input(|input| input.key_pressed(Key::Escape))
-        {
-            self.add_menu = None;
-        }
-    }
-
-    fn dialogs(&mut self, ctx: &egui::Context) -> Option<Request> {
-        if self.show_shortcuts {
-            let mut open = true;
-            egui::Window::new("Keys and Mouse")
-                .open(&mut open)
-                .default_height(420.0)
-                .vscroll(true)
-                .show(ctx, |ui| {
-                    Grid::new("controls").striped(true).show(ui, |ui| {
-                        for (keys, what) in CONTROLS {
-                            ui.label(RichText::new(*keys).strong());
-                            ui.label(*what);
-                            ui.end_row();
-                        }
-                    });
-                });
-            self.show_shortcuts = open;
-        }
-        if self.show_about {
-            let modal = Modal::new(Id::unique("about")).show(ctx, |ui| {
-                ui.heading("Maximus");
-                ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
-                ui.label("A small 3D game engine in Rust.");
-                ui.add_space(8.0);
-                ui.button("Close").clicked()
-            });
-            self.show_about = !(modal.inner || modal.should_close());
-        }
-        if let Some(message) = self.message.clone() {
-            let modal = Modal::new(Id::unique("message")).show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                ui.label(message);
-                ui.add_space(8.0);
-                ui.button("OK").clicked()
-            });
-            if modal.inner || modal.should_close() {
-                self.message = None;
-            }
-            return None;
-        }
-        self.waiting.as_ref()?;
-        let modal = Modal::new(Id::unique("unsaved")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
-            ui.label("Save the changes to this scene first?");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let save = ui.button("Save").clicked().then_some(Some(true));
-                let discard = ui.button("Don't Save").clicked().then_some(Some(false));
-                let cancel = ui.button("Cancel").clicked().then_some(None);
-                save.or(discard).or(cancel)
-            })
-            .inner
-        });
-        match modal.inner {
-            Some(Some(save)) => self.answer(save),
-            Some(None) => {
-                self.waiting = None;
-                None
-            }
-            None => {
-                if modal.should_close() {
-                    self.waiting = None;
-                }
-                None
-            }
-        }
-    }
-
-    /// True while keys belong to a dialog or a menu.
-    pub fn is_asking(&self) -> bool {
-        self.waiting.is_some() || self.message.is_some() || self.show_about
-    }
+fn empty(ui: &mut Ui, text: &str) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(12, 14))
+        .show(ui, |ui| ui.label(soft(text)));
 }
 
 fn paint_scene(ui: &Ui, rect: Rect) {
@@ -845,90 +1199,164 @@ fn paint_scene(ui: &Ui, rect: Rect) {
     ui.painter().image(VIEWPORT, rect, whole, Color32::WHITE);
 }
 
-/// Text over the scene, with a dark edge so that it can be read on any color.
-fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
-    let font = FontId::proportional(size);
-    let shadow = Color32::from_black_alpha(180);
-    let painter = ui.painter();
-    painter.text(place + vec2(1.0, 1.0), align, text, font.clone(), shadow);
-    painter.text(place, align, text, font, color);
+/// Text over the scene, on a dark background so that it can be read on any color.
+fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
+    let galley = ui.painter().layout_no_wrap(text.into(), font(13.0), TEXT);
+    let rect = align.anchor_size(place, galley.size() + vec2(16.0, 6.0));
+    let fill = FIELD.gamma_multiply(0.9);
+    ui.painter().rect_filled(rect, 3.0, fill);
+    ui.painter().galley(rect.min + vec2(8.0, 3.0), galley, TEXT);
+}
+
+/// Something in the assets.
+fn tile(ui: &mut Ui, name: &str, icon: Option<Icon>, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(82.0, 76.0), sense);
+    let lit = enabled && response.hovered();
+    let fill = if lit {
+        Color32::from_rgb(60, 64, 68)
+    } else {
+        BAR
+    };
+    let color = match enabled {
+        false => DIM,
+        true if lit => BRIGHT,
+        true => TEXT,
+    };
+    ui.painter().rect_filled(rect, 3.0, fill);
+    let picture = rect.with_max_y(rect.bottom() - 22.0);
+    ui.painter()
+        .rect_filled(picture, 3.0, Color32::from_rgb(27, 29, 31));
+    if let Some(icon) = icon {
+        let square = Rect::from_center_size(picture.center(), Vec2::splat(26.0));
+        icon.paint(ui.painter(), square, color);
+    }
+    let place = rect.with_min_y(picture.bottom()).shrink2(vec2(4.0, 0.0));
+    text_in(ui, place, Align::Center, name, font(12.5), color);
+    response
+}
+
+/// A picture of an example, which is read when it is first needed.
+pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
+    let id = Id::unique(("picture of", name));
+    let known = ui.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = known.or_else(|| {
+        let picture = scenes::picture(name)?;
+        let options = egui::TextureOptions::LINEAR;
+        let texture = ui.ctx().load_texture(name, picture, options);
+        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    let Some(texture) = texture else { return };
+    // Fills the place, without the parts that don't fit.
+    let [width, height] = texture.resolution().map(|size| size as f32);
+    let shown = (rect.width() / rect.height()) / (width / height);
+    let size = vec2(shown.min(1.0), (1.0 / shown).min(1.0));
+    let part = Rect::from_center_size(pos2(0.5, 0.5), size);
+    ui.painter().image(texture.id(), rect, part, Color32::WHITE);
+}
+
+pub fn preset_name(settings: Settings) -> String {
+    settings.preset().map_or("Custom".into(), capitalized)
 }
 
 fn presets(ui: &mut Ui, settings: &mut Settings) {
     let current = settings.preset();
     for (name, _) in PRESETS {
-        let button = Button::selectable(current == Some(*name), capitalized(name));
-        if ui.add(button).clicked() {
-            *settings = Settings::parse(name).expect("presets are known");
+        let preset = Settings::parse(name).expect("presets are known");
+        let scale = format!("{}%", preset.scale);
+        if menu_item(ui, &capitalized(name), &scale, current == Some(*name), true) {
+            *settings = preset;
         }
     }
 }
 
-fn techniques(ui: &mut Ui, settings: &mut Settings) {
-    for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
-        let title = match *name {
-            "lod" | "gtao" => name.to_uppercase(),
-            _ => capitalized(name),
-        };
-        let mut on = settings.has(name);
-        if ui.checkbox(&mut on, title).on_hover_text(*about).changed() {
-            settings.toggle(index);
-        }
-    }
+/// How a technique is explained to people.
+pub struct Technique {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub about: &'static str,
+    pub more: &'static str,
+    pub is_light: bool,
 }
 
-fn vector(
-    ui: &mut Ui,
-    name: &str,
-    value: &mut Vec3,
-    speed: f32,
-    range: std::ops::RangeInclusive<f32>,
-    unit: &str,
-) {
-    for (index, axis) in ["X", "Y", "Z"].iter().enumerate() {
-        let title = if index == 0 { name } else { "" };
-        ui.horizontal(|ui| {
-            ui.set_min_width(72.0);
-            ui.label(title);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(*axis).color(AXES[index]));
-            });
-        });
-        let field = DragValue::new(&mut value[index])
-            .speed(speed)
-            .range(range.clone())
-            .max_decimals(3)
-            .suffix(unit);
-        ui.add_sized(vec2(130.0, 21.0), field);
-        ui.end_row();
-    }
+/// In the order of the settings window. It explains every one of `TECHNIQUES`.
+pub const EXPLAINED: [Technique; 9] = [
+    Technique {
+        name: "sun",
+        title: "Sun",
+        about: "Direct light from the sun.",
+        more: "Without it, only lamps and the sky light the scene.",
+        is_light: true,
+    },
+    Technique {
+        name: "lights",
+        title: "Lamps",
+        about: "Direct light from the lamps in the scene.",
+        more: "How strong and how far a lamp shines is set on each lamp.",
+        is_light: true,
+    },
+    Technique {
+        name: "sky",
+        title: "Sky",
+        about: "Light from the sky, without anything blocking it.",
+        more: "Fills the shadows. Contact shading darkens the corners.",
+        is_light: true,
+    },
+    Technique {
+        name: "shadows",
+        title: "Shadows",
+        about: "Shadows cast by the sun, sharper near the camera.",
+        more: "Uses cascaded shadow maps.",
+        is_light: true,
+    },
+    Technique {
+        name: "gtao",
+        title: "Contact shading",
+        about: "Darkens the light from the sky where nearby things block it.",
+        more: "Corners and the foot of objects look darker, as they do in real light.",
+        is_light: true,
+    },
+    Technique {
+        name: "culling",
+        title: "Skip what is out of view",
+        about: "Only draws what the camera can see.",
+        more: "Changes the speed, not the picture.",
+        is_light: false,
+    },
+    Technique {
+        name: "lod",
+        title: "Simpler meshes far away",
+        about: "Draws simpler meshes where nobody can tell.",
+        more: "Helps most in scenes with a great many objects.",
+        is_light: false,
+    },
+    Technique {
+        name: "clusters",
+        title: "Lamp clusters",
+        about: "Only lights a pixel with the lamps that reach it.",
+        more: "Helps in scenes with many lamps.",
+        is_light: false,
+    },
+    Technique {
+        name: "upscaling",
+        title: "Upscaling",
+        about: "Sharpens the picture with earlier frames.",
+        more: "Uses MetalFX. The engine can draw at a lower size and still show a sharp picture.",
+        is_light: false,
+    },
+];
+
+fn technique(name: &str) -> &'static Technique {
+    let known = EXPLAINED.iter().find(|technique| technique.name == name);
+    known.expect("every technique is explained")
 }
 
-fn number(
-    ui: &mut Ui,
-    name: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    logarithmic: bool,
-) {
-    ui.label(name);
-    ui.spacing_mut().slider_width = 90.0;
-    ui.add(
-        Slider::new(value, range)
-            .logarithmic(logarithmic)
-            .smallest_positive(0.001)
-            .max_decimals(3),
-    );
-    ui.end_row();
-}
-
-fn color(ui: &mut Ui, name: &str, value: &mut [f32; 3]) {
-    ui.label(name);
-    ui.color_edit_button_rgb(value);
-    ui.end_row();
-}
-
-fn capitalized(text: &str) -> String {
+pub fn capitalized(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or(String::new(), |first| {
         first.to_uppercase().chain(letters).collect()
@@ -936,9 +1364,26 @@ fn capitalized(text: &str) -> String {
 }
 
 /// A number with commas, such as 1,234,567.
-fn grouped(number: usize) -> String {
+fn grouped(number: impl ToString) -> String {
     let digits = number.to_string();
     let groups = digits.as_bytes().rchunks(3).rev();
     let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
     groups.join(",")
+}
+
+fn count(number: usize, name: &str) -> String {
+    let end = if number == 1 { "" } else { "s" };
+    format!("{} {name}{end}", grouped(number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_technique_is_explained() {
+        for (name, _) in TECHNIQUES {
+            assert_eq!(technique(name).name, *name);
+        }
+    }
 }

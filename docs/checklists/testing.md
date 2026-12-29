@@ -1,7 +1,7 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows, and a start of the engine on Linux. The Linux run uses a
+audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
@@ -9,16 +9,20 @@ screen too.
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
-2. Turn around the scene, press F5 and walk, resize the window, minimize it and bring it back.
-3. Switch to another app while walking and holding a key. The camera should stop, and the mouse
+2. Turn around the scene, fly with the right mouse button, press F5 and Shift F5, resize the window,
+   minimize it and bring it back.
+3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
-   all. Save the scene, open it again, and quit with unsaved changes.
+   all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
+   choices should still be there after a restart.
 6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
-   - `assets/screenshot.png`: the window of the editor as it opens, 1440 pixels wide
+   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
+   - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide

@@ -1,0 +1,92 @@
+//! What Maximus remembers from one start to the next.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// How many scenes are remembered.
+const RECENT: usize = 8;
+
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// The scenes that were opened or saved, the last one first.
+    pub recent: Vec<PathBuf>,
+    /// The techniques and the size to draw at, as `Settings` writes them.
+    pub rendering: Option<String>,
+    pub path_tracing: bool,
+    pub snapping: bool,
+}
+
+impl Preferences {
+    /// Where they are kept, if this computer has a place for that.
+    pub fn file() -> Option<PathBuf> {
+        let folder = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let home = || folder("HOME").map(PathBuf::from);
+        let base = if cfg!(target_os = "macos") {
+            home()?.join("Library/Application Support/Maximus")
+        } else if cfg!(windows) {
+            PathBuf::from(folder("APPDATA")?).join("Maximus")
+        } else {
+            let config = folder("XDG_CONFIG_HOME").map(PathBuf::from);
+            config
+                .or_else(|| Some(home()?.join(".config")))?
+                .join("maximus")
+        };
+        Some(base.join("preferences.json"))
+    }
+
+    /// Starts afresh if there is no file, or if it can't be read.
+    pub fn open(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        serde_json::from_str(&text)
+            .inspect_err(|error| log::warn!("could not read {}: {error}", path.display()))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        // Never leaves half a file behind.
+        let part = path.with_extension("json.part");
+        std::fs::write(&part, serde_json::to_string_pretty(self)? + "\n")?;
+        std::fs::rename(&part, path)
+    }
+
+    /// Puts a scene at the top of the list.
+    pub fn used(&mut self, scene: &Path) {
+        // The place where it is now, whatever folder Maximus starts in next time.
+        let scene = std::path::absolute(scene).unwrap_or_else(|_| scene.into());
+        self.recent.retain(|known| *known != scene);
+        self.recent.insert(0, scene);
+        self.recent.truncate(RECENT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_scene_comes_first_and_only_once() {
+        let mut preferences = Preferences::default();
+        for number in 0..20 {
+            preferences.used(Path::new(&format!("/scenes/{}.json", number % 10)));
+        }
+        assert_eq!(preferences.recent.len(), RECENT);
+        assert_eq!(preferences.recent[0], Path::new("/scenes/9.json"));
+        let text = serde_json::to_string(&preferences).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Preferences>(&text).unwrap(),
+            preferences
+        );
+        // A file from an older version may know less.
+        assert_eq!(
+            serde_json::from_str::<Preferences>("{}").unwrap(),
+            Preferences::default()
+        );
+    }
+}

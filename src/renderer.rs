@@ -64,6 +64,8 @@ pub struct Frame {
     pub camera: Camera,
     pub time: f32,
     pub settings: Settings,
+    /// Lines on the floor, to see where things are while editing.
+    pub grid: bool,
 }
 
 /// What the previous frame looked like, to know how far everything moved.
@@ -88,6 +90,7 @@ struct Targets {
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
     tonemap: wgpu::BindGroup,
+    grid: wgpu::BindGroup,
 }
 
 /// What stays the same when the size of the picture changes.
@@ -103,6 +106,7 @@ struct Shared {
     blur_pipeline: wgpu::ComputePipeline,
     lighting_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
+    grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
 }
@@ -185,7 +189,21 @@ impl Renderer {
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
-            tonemap_pipeline: create_tonemap_pipeline(device, format),
+            tonemap_pipeline: create_picture_pipeline(
+                device,
+                "tonemap",
+                include_str!("shaders/tonemap.wgsl"),
+                format.into(),
+            ),
+            grid_pipeline: create_picture_pipeline(
+                device,
+                "grid",
+                include_str!("shaders/grid.wgsl"),
+                wgpu::ColorTargetState {
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    ..format.into()
+                },
+            ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             data,
@@ -403,6 +421,9 @@ impl Renderer {
             commands.push(upscaler.encode(&self.device, &input));
         }
         self.tonemap(encoder, output, &mut profiler);
+        if frame.grid {
+            self.draw_grid(encoder, output);
+        }
         if let Some(profiler) = profiler {
             profiler.end_frame(encoder);
         }
@@ -477,6 +498,25 @@ impl Renderer {
         });
         pass.set_pipeline(&self.shared.tonemap_pipeline);
         pass.set_bind_group(0, &self.targets.tonemap, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    fn draw_grid(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("grid"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.shared.grid_pipeline);
+        pass.set_bind_group(0, &self.targets.grid, &[]);
         pass.draw(0..3, 0..1);
     }
 }
@@ -560,6 +600,11 @@ impl Targets {
                 (2, sampler),
             ],
         );
+        let grid = gfx::bind(
+            device,
+            &shared.grid_pipeline.get_bind_group_layout(0),
+            &[(0, frame_buffer.as_entire_binding()), (1, view(&depth))],
+        );
         Self {
             size,
             settings,
@@ -571,6 +616,7 @@ impl Targets {
             blur,
             lighting,
             tonemap,
+            grid,
         }
     }
 }
@@ -616,10 +662,16 @@ fn create_gbuffer_pipeline(
     })
 }
 
-fn create_tonemap_pipeline(device: &wgpu::Device, format: Format) -> wgpu::RenderPipeline {
-    let module = &gfx::shader(device, "tonemap", include_str!("shaders/tonemap.wgsl"));
+/// Draws over the whole picture.
+fn create_picture_pipeline(
+    device: &wgpu::Device,
+    name: &str,
+    source: &str,
+    target: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    let module = &gfx::shader(device, name, source);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("tonemap"),
+        label: Some(name),
         layout: None,
         vertex: wgpu::VertexState {
             module,
@@ -634,7 +686,7 @@ fn create_tonemap_pipeline(device: &wgpu::Device, format: Format) -> wgpu::Rende
             module,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(target)],
         }),
         multiview_mask: None,
         cache: None,

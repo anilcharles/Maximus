@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     camera::Camera,
-    mesh::{self, Mesh},
+    mesh::{self, Mesh, Vertex},
     random::Random,
     scene::{Light, Material, Motion, Scene, Sky},
 };
@@ -169,10 +169,11 @@ impl Default for World {
         Self {
             sun_height: 45.0,
             sun_direction: 40.0,
-            sun_strength: 1.0,
+            sun_strength: 0.45,
             sun_color: [1.0; 3],
-            zenith: [0.36, 0.42, 0.50],
-            horizon: [0.36, 0.42, 0.50],
+            // A neutral gray, so that it doesn't tint what is built in it.
+            zenith: [0.1, 0.103, 0.108],
+            horizon: [0.13, 0.133, 0.138],
             fog: 0.005,
             exposure: 1.0,
         }
@@ -209,12 +210,13 @@ impl Default for Document {
         let mut ground = Object::new(Shape::Plane);
         ground.name = "Ground".into();
         ground.scale = vec3(40.0, 1.0, 40.0);
-        ground.color = [0.22, 0.22, 0.21];
+        ground.color = [0.24; 3];
         ground.roughness = 0.9;
         let mut cube = Object::new(Shape::Cube);
         cube.position.y = 0.5;
         let mut lamp = Object::new(Shape::Lamp);
-        lamp.position = vec3(-1.6, 2.4, 1.6);
+        lamp.position = vec3(-1.6, 1.6, 1.0);
+        lamp.power = 2.0;
         Self {
             version: VERSION,
             world: World::default(),
@@ -279,6 +281,8 @@ impl Document {
 pub struct Library {
     meshes: Vec<Mesh>,
     corners: Vec<[Vec3; 2]>,
+    /// The points of each shape that can be at its edge, wherever it is seen from.
+    outer_points: Vec<Vec<Vec3>>,
 }
 
 impl Library {
@@ -303,9 +307,22 @@ impl Library {
         .map(Mesh::with_lods)
         .collect();
         Self {
+            outer_points: SHAPES
+                .iter()
+                .map(|(_, shape)| {
+                    let parts = shape.meshes().iter().map(|&mesh| &meshes[mesh]);
+                    outer_points(parts.flat_map(|mesh| &mesh.vertices))
+                })
+                .collect(),
             corners: meshes.iter().map(Mesh::corners).collect(),
             meshes,
         }
+    }
+
+    /// Before the object's own transform.
+    pub fn outer_points(&self, shape: Shape) -> &[Vec3] {
+        let index = SHAPES.iter().position(|(_, known)| *known == shape);
+        &self.outer_points[index.expect("every shape has a name")]
     }
 
     /// The box around a shape, before the object's own transform.
@@ -341,7 +358,7 @@ impl Library {
 
     pub fn scene(&self, document: &Document) -> Scene {
         let world = document.world.clone();
-        let path = |_| Camera::new(vec3(4.5, 3.4, 6.0), vec3(0.0, 0.6, 0.0));
+        let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
@@ -372,6 +389,27 @@ impl Library {
         }
         scene.finish()
     }
+}
+
+/// The vertices that are furthest away in many directions. Enough to draw a line around them all.
+fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
+    const DIRECTIONS: usize = 400;
+    let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
+    let mut points: Vec<Vec3> = Vec::new();
+    for index in 0..DIRECTIONS {
+        // Spread evenly over a ball.
+        let y = 1.0 - 2.0 * (index as f32 + 0.5) / DIRECTIONS as f32;
+        let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
+        let side = (1.0 - y * y).sqrt();
+        let direction = vec3(side * cos, y, side * sin);
+        let far = |a: &&Vec3, b: &&Vec3| a.dot(direction).total_cmp(&b.dot(direction));
+        if let Some(&point) = vertices.iter().max_by(far)
+            && !points.contains(&point)
+        {
+            points.push(point);
+        }
+    }
+    points
 }
 
 #[cfg(test)]

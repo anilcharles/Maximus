@@ -17,11 +17,7 @@ type Builder = fn() -> Scene;
 pub const SCENES: [(&str, &str, Builder); 5] = [
     ("demo", "A spinning cube", demo),
     ("indoor", "Two rooms and a window", indoor),
-    (
-        "outdoor",
-        "Trees, grass and rocks while the sun goes down",
-        outdoor,
-    ),
+    ("outdoor", "Trees, grass and rocks in the evening", outdoor),
     ("night", "160 lamps between houses", night),
     ("stress", "11,910 objects between high walls", stress),
 ];
@@ -36,6 +32,32 @@ pub fn exists(name: &str) -> bool {
 pub fn by_name(name: &str) -> Option<Scene> {
     let (_, _, build) = SCENES.iter().find(|(known, ..)| *known == name)?;
     Some(build())
+}
+
+/// The name of a scene as people read it.
+pub fn title(name: &str) -> String {
+    let (first, rest) = name.split_at(1);
+    first.to_uppercase() + rest
+}
+
+/// A small picture of a scene, to choose it by.
+pub fn picture(name: &str) -> Option<egui::ColorImage> {
+    let bytes: &[u8] = match name {
+        "demo" => include_bytes!("../assets/examples/demo.png"),
+        "indoor" => include_bytes!("../assets/examples/indoor.png"),
+        "outdoor" => include_bytes!("../assets/examples/outdoor.png"),
+        "night" => include_bytes!("../assets/examples/night.png"),
+        "stress" => include_bytes!("../assets/examples/stress.png"),
+        _ => return None,
+    };
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // Turns a list of colors into the colors themselves.
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgb = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgb).ok()?;
+    let size = [info.width as usize, info.height as usize];
+    (info.color_type == png::ColorType::Rgb).then(|| egui::ColorImage::from_rgb(size, &rgb))
 }
 
 fn place(position: Vec3, size: Vec3) -> Mat4 {
@@ -455,6 +477,7 @@ mod tests {
         for (name, _, build) in SCENES {
             let scene = build();
             assert_eq!(scene.name, name);
+            assert!(picture(name).is_some());
             assert!(scene.objects.is_sorted_by_key(|object| object.mesh));
             for object in &scene.objects {
                 assert!(object.mesh < scene.meshes.len());

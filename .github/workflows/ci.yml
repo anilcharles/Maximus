@@ -76,12 +76,14 @@ jobs:
         with: { toolchain: stable }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --locked
-      - name: The engine starts and is still running after 10 seconds
+      - name: The start screen and a scene are still running after 10 seconds
         run: |
-          code=0
-          xvfb-run -a timeout 10 target/debug/maximus || code=$?
-          # timeout exits with 124 when it had to stop the program itself.
-          [ "$code" = 124 ] || { echo "::error::the engine stopped on its own (exit code $code)"; exit 1; }
+          for start in "" "--scene demo"; do
+            code=0
+            xvfb-run -a timeout 10 target/debug/maximus $start || code=$?
+            # timeout exits with 124 when it had to stop the program itself.
+            [ "$code" = 124 ] || { echo "::error::the engine stopped on its own (exit code $code, options: $start)"; exit 1; }
+          done
         env:
           RUST_LOG: maximus=info,warn
 

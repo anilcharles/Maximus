@@ -20,7 +20,10 @@ description: What the owner of Maximus wants from its features and interface. Us
    called, which key it has. Use what they agree on.
 2. Look at how the editor does something similar:
    - `src/editor.rs`: every action is a `Command`, used by menus, buttons and keys alike
-   - `src/editor_ui.rs`: the panels, and `CONTROLS`, the list in Help > Keys and Mouse
+   - `src/editor_ui.rs`: the menus and panels
+   - `src/editor_windows.rs`: the start screen and settings, and `CONTROLS`, the list in Help >
+     Keys and Mouse
+   - `src/widgets.rs` and `src/icons.rs`: colors, controls and icons. Use these, don't make new ones
    - `src/document.rs`: what a scene file holds
 3. If the request can be read in two very different ways, ask one short question first.
 
@@ -32,10 +35,10 @@ description: What the owner of Maximus wants from its features and interface. Us
 - Follow their conventions, but don't copy their icons, logos or code.
 - Keys must work on a German Mac keyboard. Avoid the backtick, and keys that a Mac doesn't have.
 
-## The layout to build
+## The layout
 
-Decided on 29 December 2026 from the documentation of all three. Until it is built, the editor still
-has its Blender layout and keys.
+Decided on 29 December 2026 from the documentation of all three, and approved by the owner as a
+mockup. Keep to it.
 
 - **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
   quality on the right.
@@ -46,8 +49,10 @@ has its Blender layout and keys.
 - **Assets and Console** along the bottom. Assets can be dragged into the scene.
 - **Playing** happens inside the editor. Stop puts everything back as it was.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
-  the right mouse button and use W A S D to fly; Alt and the left button to turn around.
-- Dark, neutral grays, with one accent color. Render choices are remembered.
+  the right mouse button and use W A S D to fly; drag to turn around.
+- **Look:** a professional tool. Neutral dark grays, blue for what is selected in lists, orange
+  only for the logo and the outline in the viewport. No gold, no ornaments, no game-menu effects.
+- Render choices and recent scenes are remembered.
 
 ## Done means
 

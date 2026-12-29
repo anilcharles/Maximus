@@ -17,8 +17,8 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor laid out like Blender, where you build a scene, light
-it, save it and walk through it. It draws shadows, ambient occlusion and many lights, with automatic
+Maximus is at an early stage. It has an editor where you build a scene, light it, save it and play
+it. It draws shadows, ambient occlusion and many lights, with automatic
 detail and upscaling. A rendering technique stays only after it is
 measured: how long it takes, and how close it brings the picture to a path-traced one.
 
@@ -30,33 +30,34 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens the editor with a new scene. Larger ones are in **File > Open Example**. They are written
-in code, so they can be looked at but not edited.
+This opens a start screen with your recent scenes and the examples. The examples are written in code,
+so they can be looked at but not edited.
 
-<img src="assets/screenshot.png" width="720" alt="The Maximus editor: menus at the top, a cube and a lamp in the viewport, the outliner and properties on the right, and a timeline below">
+<img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
 ## Controls
 
 | Input | Action |
 |---|---|
-| Middle mouse, or two fingers | Turn around the scene. With Shift, move the view |
-| Mouse wheel, or pinch | Zoom |
+| Right mouse button, held | Fly: W A S D, Q and E for down and up, Shift for faster |
+| Drag, or two fingers | Turn around the scene |
+| Middle mouse, or Shift and two fingers | Move the view |
+| Mouse wheel, or pinch | Closer or further away |
 | Left click | Select |
-| G / R / S | Move / rotate / scale. Then X, Y or Z for one axis, and a number to be exact |
-| Shift A / Shift D / X | Add / duplicate / delete |
-| H / Alt H | Hide / show everything |
-| 1 / 3 / 7 | Look from the front / right / top |
-| Period / Home | Look at the selected object / at everything |
-| Space | Play or pause |
-| F5 | Play the game. Esc stops it |
-| Shift F | Walk through the scene: W A S D, Q and E for down and up, Shift for faster |
-| P, 1 to 9 | While walking: next preset, switch a technique on or off |
+| Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
+| F | Look at the selected object, or at everything |
+| Cmd or Ctrl D / Delete | Duplicate / delete |
+| F2 / H | Rename / hide or show |
+| F5 | Play in the viewport. Esc stops it and puts everything back |
+| Shift F5 | Play in the full window |
+| P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 
-The full list is in **Help > Keys and Mouse**. Unlike in Blender, y is up.
+The full list is in **Help > Keys and Mouse**. Y is up.
 
 ## Presets
 
-High is the default. Start with another one with `cargo run --release -- --with ultra`, or change it in the **Render** menu.
+High is the default. Change it in the **Render** menu, which is remembered for next time. To try
+another one without changing what is remembered: `cargo run --release -- --with ultra`.
 
 | Preset | Drawn at | Ambient occlusion | Slowest scene on an M1 Max, at 2560×1440 |
 |---|---|---|---|
@@ -95,6 +96,10 @@ Which rendering techniques are being tested, and the results so far:
 | `src/main.rs` | Window, input and main loop |
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
+| `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/widgets.rs` | The editor's colors, fonts and controls |
+| `src/icons.rs` | The editor's icons |
+| `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
