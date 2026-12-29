@@ -9,12 +9,16 @@ screen too.
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
-2. Fly around, resize the window, minimize it and bring it back.
-3. Switch to another app while holding a key. The camera should stop, and the mouse should be free.
-4. Press P until every preset was shown. The picture should change without a break.
-5. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+2. Turn around the scene, press F5 and walk, resize the window, minimize it and bring it back.
+3. Switch to another app while walking and holding a key. The camera should stop, and the mouse
+   should be free.
+4. Choose every preset in the Render menu. The picture should change without a break. Then choose
+   Path Traced: it should get clearer while nothing moves, and start again when something does.
+5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
+   all. Save the scene, open it again, and quit with unsaved changes.
+6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
-   - `assets/screenshot.png`: `--scene demo`, frame 270, 1280 pixels wide
+   - `assets/screenshot.png`: the window of the editor as it opens, 1440 pixels wide
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide

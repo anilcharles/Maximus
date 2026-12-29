@@ -14,7 +14,7 @@ pub struct Vertex {
     pub normal: [f32; 3],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -27,6 +27,7 @@ pub struct Mesh {
 }
 
 /// A simpler version of a mesh. It uses the vertices of that mesh.
+#[derive(Clone)]
 pub struct Lod {
     pub indices: Vec<u32>,
     /// How far its surface can be from the real one.
@@ -162,6 +163,15 @@ impl Mesh {
         let corners = &self.vertices[index * piece..(index + 1) * piece];
         let distance = |v: &Vertex| center.distance(v.position.into());
         corners.iter().map(distance).fold(0.0, f32::max)
+    }
+
+    /// The lowest and highest corner of a box around the mesh.
+    pub fn corners(&self) -> [Vec3; 2] {
+        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
+        self.vertices.iter().fold(start, |[low, high], vertex| {
+            let position = Vec3::from_array(vertex.position);
+            [low.min(position), high.max(position)]
+        })
     }
 
     /// The center and radius of a ball around the mesh.

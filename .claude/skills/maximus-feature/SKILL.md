@@ -1,0 +1,60 @@
+---
+name: maximus-feature
+description: What the owner of Maximus wants from its features and interface. Use when adding, changing or planning anything a person sees or uses in Maximus - menus, panels, tools, shortcuts, scenes, Play Game - and when suggesting what to build next.
+---
+
+# Building a feature for Maximus
+
+## What the owner asked for
+
+- **A game engine, not a tech demo.** Features are tools for making games. A title screen, a pause
+  menu or another test scene is not what "menus" means here.
+- **An interface like a real game engine.** Blender was an idea, not the plan. Research how Unity,
+  Unreal and Godot do it first, then make the change.
+- **Larger work split between subagents** that run in parallel, with small tests.
+- **The app in Applications is the one they open.** Update it when the work is done.
+
+## Before writing code
+
+1. Look up in the official documentation how Unity, Unreal and Godot do it: where it is, what it is
+   called, which key it has. Use what they agree on.
+2. Look at how the editor does something similar:
+   - `src/editor.rs`: every action is a `Command`, used by menus, buttons and keys alike
+   - `src/editor_ui.rs`: the panels, and `CONTROLS`, the list in Help > Keys and Mouse
+   - `src/document.rs`: what a scene file holds
+3. If the request can be read in two very different ways, ask one short question first.
+
+## Rules
+
+- A person can do it in the editor, without writing Rust or using the command line.
+- It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
+- It has a menu entry. If it has a key, the menu shows it and `CONTROLS` lists it.
+- Follow their conventions, but don't copy their icons, logos or code.
+- Keys must work on a German Mac keyboard. Avoid the backtick, and keys that a Mac doesn't have.
+
+## The layout to build
+
+Decided on 29 December 2026 from the documentation of all three. Until it is built, the editor still
+has its Blender layout and keys.
+
+- **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
+  quality on the right.
+- **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
+- **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime or Path Traced.
+- **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
+  one row, and an arrow that resets a changed value. World and Render are tabs beside it.
+- **Assets and Console** along the bottom. Assets can be dragged into the scene.
+- **Playing** happens inside the editor. Stop puts everything back as it was.
+- **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
+  the right mouse button and use W A S D to fly; Alt and the left button to turn around.
+- Dark, neutral grays, with one accent color. Render choices are remembered.
+
+## Done means
+
+1. Tried in the real window, not only in tests. Look at a screenshot.
+2. The checks in `CONTRIBUTING.md` pass, and the checklists that fit are followed.
+3. The `match-checker` subagent has run, as `CLAUDE.md` asks.
+4. The installed app is updated with the `update-app` skill.
+5. The answer says in plain words what works, what was not checked, and what is still missing.
+
+Then follow `how-we-work` to the merge.

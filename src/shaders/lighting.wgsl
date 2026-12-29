@@ -45,7 +45,8 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
         let clip = (*view * vec4f(start, 1.0)).xyz;
         let place = vec3f(clip.xy * vec2f(0.5, -0.5) + 0.5, clip.z);
         let inside = 0.5 - max(abs(place.x - 0.5), abs(place.y - 0.5));
-        if inside <= 0.004 {
+        // Beyond the far end of this part nothing was drawn, but the next one reaches further.
+        if inside <= 0.004 || place.z >= 1.0 {
             continue;
         }
         let part = weight * saturate((inside - 0.004) / edge);

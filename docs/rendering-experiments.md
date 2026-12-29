@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes, all built in code |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -32,7 +32,7 @@ What the experiments need:
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
 | Hardware feature report | `maximus --gpu-info` |
-| Switching techniques | `--with high-sky` on the command line, number keys in the window, P for the next preset |
+| Switching techniques | `--with high-sky` on the command line, the Render menu, or the number keys and P while walking |
 
 ## Test scenes
 
@@ -108,7 +108,8 @@ path-traced reference: lower is better.
 
 Full runs at 100% scale, before upscaling was added. Every other technique was on. A plus means the
 technique costs time, and a minus that it saves time. Memory is how much the total grew when the
-technique was added.
+technique was added. These runs are from before the fix to the sun's shadow described under
+"Presets", which changes FLIP in `outdoor` by about 0.002. The same goes for the table under "Upscaling".
 
 | Technique | Scene | FLIP off → on | GPU ms off → on | Cost | Memory | Verdict |
 |---|---|---|---|---|---|---|
@@ -165,7 +166,7 @@ reach or exceed.
 | High (default) | 67% | yes | 345 MiB |
 | Ultra | 100%, MetalFX as antialiasing | yes | 456 MiB |
 
-The rest is on in every preset. Change it with `--with ultra` or with the key P in the window. Without
+The rest is on in every preset. Change it with `--with ultra` or in the Render menu. Without
 MetalFX, as on Windows and Linux, every preset draws at 100%, so only GTAO differs.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
@@ -176,10 +177,10 @@ MetalFX, as on Windows and Linux, every preset draws at 100%, so only GTAO diffe
 | indoor | high | 0.838 | 4.80 | 6.05 | 0.45 |
 | indoor | ultra | 0.839 | 8.52 | 9.18 | 0.48 |
 | outdoor | before | 0.646 | 3.16 | 3.57 | 0.19 |
-| outdoor | low | 0.549 | 7.26 | 8.92 | 0.47 |
-| outdoor | medium | 0.361 | 8.25 | 9.37 | 0.52 |
-| outdoor | high | 0.363 | 9.89 | 11.28 | 0.52 |
-| outdoor | ultra | 0.360 | 14.66 | 15.77 | 0.54 |
+| outdoor | low | 0.550 | 7.26 | 8.92 | 0.47 |
+| outdoor | medium | 0.363 | 8.25 | 9.37 | 0.52 |
+| outdoor | high | 0.365 | 9.89 | 11.28 | 0.52 |
+| outdoor | ultra | 0.362 | 14.66 | 15.77 | 0.54 |
 | night | before | 0.219 | 5.40 | 5.82 | 0.20 |
 | night | low | 0.220 | 3.15 | 3.60 | 0.39 |
 | night | medium | 0.220 | 3.87 | 4.31 | 0.44 |
@@ -197,6 +198,11 @@ planned for GI and reflections. Ultra leaves about 2 ms outdoors, so it can't ta
 The numbers for `night` and `stress` are from a second run. In the first, High was unsteady in
 `night`, and its GPU 99% was 17.1 ms in `stress`. Neither happened again, so another program was
 probably using the graphics card.
+
+FLIP in `outdoor` was measured again after a fix to the sun's shadow, which put false shadows on
+some ground and trunks in the distance. The times were not. FLIP got up to 0.002 worse, because the
+false shadows hid some of the light that is too bright. In the places that changed, the shadows now
+match the reference.
 
 FLIP can't tell Medium, High and Ultra apart, because the wrong lighting outweighs everything else.
 They differ in how sharp fine detail is.
@@ -245,7 +251,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
-- Lamps cast no shadows. In the night scene this is the largest remaining difference.
+- Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.

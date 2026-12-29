@@ -13,24 +13,28 @@ use crate::{
 
 type Builder = fn() -> Scene;
 
-/// Every scene by name. The first is the one the window opens with.
-pub const SCENES: [(&str, Builder); 5] = [
-    ("demo", demo),
-    ("indoor", indoor),
-    ("outdoor", outdoor),
-    ("night", night),
-    ("stress", stress),
+/// Every scene by name, with what is in it. They are examples in the editor.
+pub const SCENES: [(&str, &str, Builder); 5] = [
+    ("demo", "A spinning cube", demo),
+    ("indoor", "Two rooms and a window", indoor),
+    (
+        "outdoor",
+        "Trees, grass and rocks while the sun goes down",
+        outdoor,
+    ),
+    ("night", "160 lamps between houses", night),
+    ("stress", "11,910 objects between high walls", stress),
 ];
 
 /// The scenes to measure techniques in.
 pub const TEST_SCENES: [&str; 4] = ["indoor", "outdoor", "night", "stress"];
 
 pub fn exists(name: &str) -> bool {
-    SCENES.iter().any(|(known, _)| *known == name)
+    SCENES.iter().any(|(known, ..)| *known == name)
 }
 
 pub fn by_name(name: &str) -> Option<Scene> {
-    let (_, build) = SCENES.iter().find(|(known, _)| *known == name)?;
+    let (_, _, build) = SCENES.iter().find(|(known, ..)| *known == name)?;
     Some(build())
 }
 
@@ -448,7 +452,7 @@ mod tests {
 
     #[test]
     fn every_scene_is_valid() {
-        for (name, build) in SCENES {
+        for (name, _, build) in SCENES {
             let scene = build();
             assert_eq!(scene.name, name);
             assert!(scene.objects.is_sorted_by_key(|object| object.mesh));

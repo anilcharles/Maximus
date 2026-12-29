@@ -43,6 +43,9 @@ pub const PRESETS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The sizes a picture can be drawn at, in percent of its final width and height.
+pub const SCALES: std::ops::RangeInclusive<u32> = 33..=100;
+
 /// The preset the engine uses when nothing else is asked for.
 const DEFAULT: &str = "high";
 
@@ -88,7 +91,7 @@ impl Settings {
                     settings.scale = preset.scale;
                     preset.techniques
                 }
-                _ if scale.is_some_and(|scale| (33..=100).contains(&scale)) => {
+                _ if scale.is_some_and(|scale| SCALES.contains(&scale)) => {
                     settings.scale = scale.unwrap_or(100);
                     0
                 }
@@ -127,17 +130,28 @@ impl Settings {
         Some((name, self.has(name)))
     }
 
+    /// Only what changes a path-traced picture, which is always drawn at the final size.
+    pub fn path_traced(self) -> Self {
+        let lights = ["sun", "lights", "sky"].map(|name| Self::bit(name).expect("a known name"));
+        Self {
+            techniques: self.techniques & lights.iter().sum::<u32>(),
+            scale: 100,
+        }
+    }
+
+    /// The name of the preset that these settings are, if any.
+    pub fn preset(self) -> Option<&'static str> {
+        let mut names = PRESETS.iter().map(|(name, _)| *name);
+        names.find(|name| Self::parse(name) == Ok(self))
+    }
+
     /// Changes to the preset after the current one, or to the first, and returns its name.
     pub fn next_preset(&mut self) -> &'static str {
-        let presets = PRESETS.iter().map(|(name, _)| {
-            let settings = Self::parse(name).expect("presets name known techniques");
-            (*name, settings)
-        });
-        let presets: Vec<_> = presets.collect();
-        let current = presets.iter().position(|(_, settings)| settings == self);
-        let next = current.map_or(0, |index| (index + 1) % presets.len());
-        *self = presets[next].1;
-        presets[next].0
+        let current = self.preset();
+        let place = PRESETS.iter().position(|(name, _)| Some(*name) == current);
+        let (next, _) = PRESETS[place.map_or(0, |index| (index + 1) % PRESETS.len())];
+        *self = Self::parse(next).expect("presets name known techniques");
+        next
     }
 
     pub fn bits(self) -> u32 {

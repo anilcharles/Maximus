@@ -47,6 +47,9 @@ impl Material {
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
     Spin { vertical: f32, horizontal: f32 },
+    /// Turns around an upright line through the object, in radians per second. Unlike `Spin`, this
+    /// keeps the shape of an object that is longer in one direction.
+    Turn { speed: f32 },
     /// Goes around a level ellipse.
     Circle {
         radii: [f32; 2],
@@ -62,6 +65,7 @@ impl Motion {
                 vertical,
                 horizontal,
             } => Mat4::from_rotation_y(time * vertical) * Mat4::from_rotation_x(time * horizontal),
+            Self::Turn { speed } => Mat4::from_rotation_y(time * speed),
             Self::Circle {
                 radii: [x, z],
                 speed,
@@ -88,6 +92,10 @@ impl Object {
             None => self.transform,
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
+            Some(motion @ Motion::Turn { .. }) => {
+                let place = Mat4::from_translation(self.transform.w_axis.truncate());
+                place * motion.at(time) * place.inverse() * self.transform
+            }
             Some(motion @ Motion::Circle { .. }) => motion.at(time) * self.transform,
         }
     }
@@ -114,7 +122,7 @@ impl Light {
 }
 
 /// The light from far away.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sky {
     /// Towards the sun, normalized.
     pub sun_direction: Vec3,
@@ -163,20 +171,32 @@ pub struct Scene {
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
-    pub sky: fn(f32) -> Sky,
+    pub sky: Box<dyn Fn(f32) -> Sky>,
     /// Where the camera is at each moment when measuring.
     pub path: fn(f32) -> Camera,
 }
 
 impl Scene {
-    pub fn new(name: &'static str, sky: fn(f32) -> Sky, path: fn(f32) -> Camera) -> Self {
+    /// True if nothing in the scene, or its sky, is different at the two times.
+    pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        a == b
+            || self.objects.iter().all(|object| object.motion.is_none())
+                && self.lights.iter().all(|light| light.motion.is_none())
+                && (self.sky)(a) == (self.sky)(b)
+    }
+
+    pub fn new(
+        name: &'static str,
+        sky: impl Fn(f32) -> Sky + 'static,
+        path: fn(f32) -> Camera,
+    ) -> Self {
         Self {
             name,
             meshes: Vec::new(),
             materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
-            sky,
+            sky: Box::new(sky),
             path,
         }
     }
@@ -233,6 +253,23 @@ mod tests {
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");
         }
+    }
+
+    #[test]
+    fn only_time_that_moves_something_counts() {
+        let scene = |name| crate::scenes::by_name(name).unwrap();
+        assert!(!scene("demo").is_same_at(0.0, 1.0));
+        assert!(!scene("outdoor").is_same_at(0.0, 1.0));
+        let mut still = scene("demo");
+        still
+            .objects
+            .iter_mut()
+            .for_each(|object| object.motion = None);
+        still
+            .lights
+            .iter_mut()
+            .for_each(|light| light.motion = None);
+        assert!(still.is_same_at(0.0, 1.0));
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub struct FrameUniform {
 }
 
 /// What to draw.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Frame {
     pub camera: Camera,
     pub time: f32,
@@ -208,6 +208,16 @@ impl Renderer {
         }
     }
 
+    /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer:
+    /// see `SceneData::edit`.
+    pub fn edit(&mut self, scene: Scene, time: f32) -> Option<Scene> {
+        if !self.shared.data.edit(&self.queue, &scene, time) {
+            return Some(scene);
+        }
+        self.scene = scene;
+        None
+    }
+
     pub fn resize(&mut self, size: UVec2) {
         let settings = self.targets.settings;
         self.output_size = size;
@@ -216,12 +226,16 @@ impl Renderer {
     }
 
     /// Makes new textures if the picture should be drawn at a different size.
-    fn fit(&mut self, settings: Settings) {
+    pub fn fit(&mut self, settings: Settings) {
         let known = self.targets.settings;
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
             self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
             self.previous = None;
         }
+    }
+
+    pub fn can_upscale(&self) -> bool {
+        Upscaler::is_possible(&self.device)
     }
 
     pub fn size(&self) -> UVec2 {

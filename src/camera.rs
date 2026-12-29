@@ -1,4 +1,4 @@
-//! A free-flying first-person camera.
+//! The camera, which flies freely or turns around a point.
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -17,7 +17,7 @@ pub const NEAR: f32 = 0.05;
 /// Stops just short of straight up or down, where the view would flip.
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Camera {
     pub position: Vec3,
     yaw: f32,
@@ -44,6 +44,19 @@ impl Camera {
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.yaw += dx * SENSITIVITY;
         self.pitch = (self.pitch - dy * SENSITIVITY).clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// To the right and up in the picture.
+    pub fn sides(&self) -> [Vec3; 2] {
+        let right = self.forward().cross(Vec3::Y).normalize();
+        [right, right.cross(self.forward())]
+    }
+
+    /// Turns like `look`, but around the point `distance` in front of the camera.
+    pub fn orbit(&mut self, dx: f32, dy: f32, distance: f32) {
+        let center = self.position + self.forward() * distance;
+        self.look(dx, dy);
+        self.position = center - self.forward() * distance;
     }
 
     /// Moves the camera. `input` is (right, up, forward), each from -1 to 1.

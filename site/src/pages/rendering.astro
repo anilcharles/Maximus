@@ -10,10 +10,10 @@ const versions = [['before', 'Before'], ...PRESETS.map((p) => [p.name, title(p.n
     <div><p>Measured on a Mac with an M1 Max, at 2560×1440. FLIP is the distance from a path-traced picture of the same moment: 0 is the same picture, 1 is the most different.</p></div></section>
 
   <section class="wrap block"><header><h2 id="presets">Presets</h2>
-    <p>Press P in the window to change the preset, or start with one: <code>--with ultra</code>.</p></header>
+    <p>Change the preset in the Render menu, or start with one: <code>--with ultra</code>.</p></header>
     <div class="scroll" tabindex="0" role="region" aria-label="Presets"><table>
       <thead><tr><th>Preset</th><th>Drawn at</th><th>Ambient occlusion</th></tr></thead>
-      <tbody>{PRESETS.map((p) => <tr><th>{title(p.name)}{p.name === 'high' && ' (default)'}</th><td>{p.scale}% of the window's size</td><td>{p.techniques.includes('gtao') ? 'On' : 'Off'}</td></tr>)}</tbody>
+      <tbody>{PRESETS.map((p) => <tr><th>{title(p.name)}{p.name === 'high' && ' (default)'}</th><td>{p.scale}% of the viewport's size</td><td>{p.techniques.includes('gtao') ? 'On' : 'Off'}</td></tr>)}</tbody>
     </table></div>
     <p>Everything else is on in all of them. On Windows and Linux, where there is no upscaling yet, every preset draws at full size, so only ambient occlusion differs.</p>
   </section>

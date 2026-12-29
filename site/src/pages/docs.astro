@@ -1,9 +1,9 @@
 ---
 import Site from '../layouts/Site.astro';
 import { PRESETS, REPO, TECHNIQUES } from '../engine';
-const controls = [['Left click', 'Capture the mouse'], ['Mouse', 'Look around'], ['W A S D', 'Move'], ['Space / Left Shift', 'Up / down'], ['E (hold)', 'Move faster'], ['P', 'Next preset: ' + PRESETS.map((p) => p.name).join(', ')], ['1 to 9', 'Switch a technique on or off'], ['Esc', 'Release the mouse']];
+const controls = [['Middle mouse, or two fingers','Turn around the scene. With Shift, move the view'],['Mouse wheel, or pinch','Zoom'],['Left click','Select'],['G / R / S','Move / rotate / scale. Then X, Y or Z for one axis, and a number to be exact'],['Shift A / Shift D / X','Add / duplicate / delete'],['H / Alt H','Hide / show everything'],['1 / 3 / 7','Look from the front / right / top'],['Period / Home','Look at the selected object / at everything'],['Space','Play or pause'],['F5','Play the game. Esc stops it'],['Shift F','Walk through the scene: W A S D, Q and E for down and up, Shift for faster'],['P, 1 to 9','While walking: next preset, switch a technique on or off']];
 ---
-<Site title="Docs: Maximus" description="Build and run Maximus, fly through its scenes, choose a preset and measure your graphics card.">
+<Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, choose a preset and measure your graphics card.">
   <section class="hero wrap"><h1>Run Maximus</h1>
     <div><p>There is no download yet, so you build it from the source code. The first build takes a few minutes.</p></div></section>
 
@@ -13,6 +13,7 @@ const controls = [['Left click', 'Capture the mouse'], ['Mouse', 'Look around'],
       <pre tabindex="0"><code>git clone {REPO}.git
 cd Maximus
 cargo run --release</code></pre>
+      <p>This opens the editor with a new scene. The layout and most keys follow Blender, except that y is up. <code>File</code> saves and opens scenes, and has the examples.</p>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 
@@ -21,12 +22,14 @@ cargo run --release</code></pre>
 
   <section class="wrap block split"><div><h2 id="scenes">Scenes and presets</h2></div>
     <div class="prose">
-      <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>.</p>
+      <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from <code>File</code>, or by name. A scene you saved opens with <code>--open</code>.</p>
       <pre tabindex="0"><code>cargo run --release -- --scene night
+cargo run --release -- --open my-scene.json
 cargo run --release -- --scene outdoor --with ultra
 cargo run --release -- --with high-gtao</code></pre>
-      <p>After <code>--with</code> comes a preset, and then techniques to add with <code>+</code> or remove with <code>-</code>. Start with <code>none</code> to choose every technique yourself. <code>scale75</code> draws at 75% of the window's size, or any number from 33 to 100.</p>
-      <table><thead><tr><th>Key</th><th>Technique</th><th>What it does</th></tr></thead>
+      <p>After <code>--with</code> comes a preset, and then techniques to add with <code>+</code> or remove with <code>-</code>. Start with <code>none</code> to choose every technique yourself. <code>scale75</code> draws at 75% of the viewport's size, or any number from 33 to 100.</p>
+      <p>Choose <code>Path Traced</code> in the <code>Render</code> menu to follow light as it bounces. The picture starts out rough and gets better while nothing moves. It needs a graphics card with ray queries and timers.</p>
+      <table><thead><tr><th>Key while walking</th><th>Technique</th><th>What it does</th></tr></thead>
         <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td><kbd>{i + 1}</kbd></td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
     </div></section>
 

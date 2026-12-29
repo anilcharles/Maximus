@@ -59,6 +59,16 @@ mod metal {
     pub struct Upscaler(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>);
 
     impl Upscaler {
+        pub fn is_possible(device: &wgpu::Device) -> bool {
+            // SAFETY: the raw device is only asked what it can do.
+            unsafe {
+                let device = device.as_hal::<Metal>();
+                device.is_some_and(|device| {
+                    MTLFXTemporalScalerDescriptor::supportsDevice(device.raw_device())
+                })
+            }
+        }
+
         /// `None` if this computer can't do it.
         pub fn new(device: &wgpu::Device, input: UVec2, output: UVec2) -> Option<Self> {
             // SAFETY: the raw device is only used to create the scaler. The formats are those
@@ -130,6 +140,10 @@ pub struct Upscaler(std::convert::Infallible);
 
 #[cfg(not(target_os = "macos"))]
 impl Upscaler {
+    pub fn is_possible(_: &wgpu::Device) -> bool {
+        false
+    }
+
     pub fn new(_: &wgpu::Device, _: UVec2, _: UVec2) -> Option<Self> {
         None
     }

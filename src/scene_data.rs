@@ -67,6 +67,7 @@ pub struct SceneData {
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
+    material_count: usize,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
     /// A copy of `objects`, so that everything that changed can be sent at once.
@@ -100,6 +101,26 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
             color: light.color.to_array(),
             padding: 0.0,
         })
+        .collect()
+}
+
+fn material_data(scene: &Scene) -> Vec<MaterialData> {
+    scene
+        .materials
+        .iter()
+        .map(|material| MaterialData {
+            color: material.color.to_array(),
+            roughness: material.roughness,
+            metallic: material.metallic,
+            emission: material.emission,
+            padding: [0.0; 2],
+        })
+        .collect()
+}
+
+fn moving(scene: &Scene) -> Vec<usize> {
+    (0..scene.objects.len())
+        .filter(|&index| scene.objects[index].motion.is_some())
         .collect()
 }
 
@@ -140,17 +161,7 @@ impl SceneData {
         let objects: Vec<_> = (0..scene.objects.len())
             .map(|index| object_data(scene, index, 0.0, 0.0))
             .collect();
-        let materials: Vec<_> = scene
-            .materials
-            .iter()
-            .map(|material| MaterialData {
-                color: material.color.to_array(),
-                roughness: material.roughness,
-                metallic: material.metallic,
-                emission: material.emission,
-                padding: [0.0; 2],
-            })
-            .collect();
+        let materials = material_data(scene);
 
         let mut geometry = Usage::STORAGE;
         if device
@@ -164,18 +175,42 @@ impl SceneData {
             vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
             indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
             objects: gfx::buffer(device, "objects", &objects, changing),
-            materials: gfx::buffer(device, "materials", &materials, Usage::STORAGE),
+            materials: gfx::buffer(device, "materials", &materials, changing),
             lights: gfx::buffer(device, "lights", &light_data(scene, 0.0), changing),
             meshes,
             batches,
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
-            moving: (0..scene.objects.len())
-                .filter(|&index| scene.objects[index].motion.is_some())
-                .collect(),
+            moving: moving(scene),
+            material_count: scene.materials.len(),
             object_copy: objects,
             lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
         }
+    }
+
+    /// Changes to an edited version of the scene. Returns false if that needs new buffers, because
+    /// something was added or removed, or has another mesh. The meshes themselves must be the same.
+    pub fn edit(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32) -> bool {
+        let same_objects = self.object_copy.len() == scene.objects.len()
+            && (self.object_copy.iter().zip(&scene.objects))
+                .all(|(known, object)| known.mesh as usize == object.mesh);
+        if !same_objects
+            || self.light_count as usize != scene.lights.len()
+            || self.material_count != scene.materials.len()
+        {
+            return false;
+        }
+        for (index, data) in self.object_copy.iter_mut().enumerate() {
+            *data = object_data(scene, index, time, time);
+        }
+        self.moving = moving(scene);
+        self.lights_move = scene.lights.iter().any(|light| light.motion.is_some());
+        queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
+        let materials = material_data(scene);
+        queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+        let lights = light_data(scene, time);
+        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+        true
     }
 
     /// Moves everything that moves to where it is at `time`.

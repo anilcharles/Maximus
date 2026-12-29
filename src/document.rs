@@ -1,0 +1,434 @@
+//! A scene as it is edited and saved.
+
+use std::{f32::consts::PI, path::Path};
+
+use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    camera::Camera,
+    mesh::{self, Mesh},
+    random::Random,
+    scene::{Light, Material, Motion, Scene, Sky},
+};
+
+/// Changes when older versions of the engine can't read the files any more.
+const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    Plane,
+    Cube,
+    Sphere,
+    Torus,
+    Post,
+    Rock,
+    Tree,
+    Grass,
+    Lamp,
+}
+
+/// Everything that can be added, by the name shown in menus.
+pub const SHAPES: [(&str, Shape); 9] = [
+    ("Plane", Shape::Plane),
+    ("Cube", Shape::Cube),
+    ("Sphere", Shape::Sphere),
+    ("Torus", Shape::Torus),
+    ("Post", Shape::Post),
+    ("Rock", Shape::Rock),
+    ("Tree", Shape::Tree),
+    ("Grass", Shape::Grass),
+    ("Lamp", Shape::Lamp),
+];
+
+impl Shape {
+    pub fn name(self) -> &'static str {
+        let known = SHAPES.iter().find(|(_, shape)| *shape == self);
+        known.map_or("", |(name, _)| name)
+    }
+
+    /// The meshes in `Library` that it is made of.
+    fn meshes(self) -> &'static [usize] {
+        match self {
+            Self::Plane => &[0],
+            Self::Cube => &[1],
+            Self::Sphere | Self::Lamp => &[2],
+            Self::Torus => &[3],
+            Self::Post => &[4],
+            Self::Rock => &[5],
+            // The crown, which has the object's color, and the trunk.
+            Self::Tree => &[7, 6],
+            Self::Grass => &[8],
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Object {
+    pub name: String,
+    pub shape: Shape,
+    pub position: Vec3,
+    /// Around x, y and z, in degrees.
+    pub rotation: Vec3,
+    pub scale: Vec3,
+    pub hidden: bool,
+    pub color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: bool,
+    /// How brightly it glows. This lights nothing else: that takes a lamp.
+    pub glow: f32,
+    /// Degrees per second around the upright axis, while the scene plays.
+    pub turning: f32,
+    /// How strong a lamp is, and how far its light reaches.
+    pub power: f32,
+    pub reach: f32,
+}
+
+impl Default for Object {
+    fn default() -> Self {
+        Self {
+            name: "Object".into(),
+            shape: Shape::Cube,
+            position: Vec3::ZERO,
+            rotation: Vec3::ZERO,
+            scale: Vec3::ONE,
+            hidden: false,
+            color: [0.6; 3],
+            roughness: 0.6,
+            metallic: false,
+            glow: 0.0,
+            turning: 0.0,
+            power: 8.0,
+            reach: 15.0,
+        }
+    }
+}
+
+impl Object {
+    pub fn new(shape: Shape) -> Self {
+        let mut object = Self {
+            name: shape.name().into(),
+            shape,
+            ..Self::default()
+        };
+        match shape {
+            Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
+            Shape::Cube | Shape::Torus | Shape::Sphere => {}
+            Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
+            Shape::Rock => object.color = [0.34, 0.33, 0.31],
+            Shape::Tree => object.color = [0.15, 0.26, 0.05],
+            Shape::Grass => object.color = [0.16, 0.27, 0.06],
+            Shape::Lamp => {
+                object.color = [1.0, 0.8, 0.55];
+                object.scale = Vec3::splat(0.1);
+            }
+        }
+        object
+    }
+
+    pub fn turn(&self) -> Quat {
+        let [x, y, z] = self.rotation.to_array().map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, y, x, z)
+    }
+
+    pub fn set_turn(&mut self, turn: Quat) {
+        let (y, x, z) = turn.to_euler(EulerRot::YXZ);
+        self.rotation = vec3(x, y, z).map(f32::to_degrees);
+    }
+
+    pub fn transform(&self) -> Mat4 {
+        self.transform_at(0.0)
+    }
+
+    /// Where it is while the scene plays. Must match `Motion::Turn`.
+    pub fn transform_at(&self, time: f32) -> Mat4 {
+        let turn = Quat::from_rotation_y(self.turning.to_radians() * time) * self.turn();
+        Mat4::from_scale_rotation_translation(self.scale, turn, self.position)
+    }
+}
+
+/// The sun and the sky.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct World {
+    /// Above the horizon and around it, in degrees.
+    pub sun_height: f32,
+    pub sun_direction: f32,
+    pub sun_strength: f32,
+    pub sun_color: [f32; 3],
+    pub zenith: [f32; 3],
+    pub horizon: [f32; 3],
+    pub fog: f32,
+    pub exposure: f32,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            sun_height: 45.0,
+            sun_direction: 40.0,
+            sun_strength: 1.0,
+            sun_color: [1.0; 3],
+            zenith: [0.36, 0.42, 0.50],
+            horizon: [0.36, 0.42, 0.50],
+            fog: 0.005,
+            exposure: 1.0,
+        }
+    }
+}
+
+impl World {
+    fn sky(&self) -> Sky {
+        let (up, level) = self.sun_height.to_radians().sin_cos();
+        let (x, z) = self.sun_direction.to_radians().sin_cos();
+        Sky {
+            sun_direction: vec3(level * x, up, level * z),
+            sun_color: Vec3::from_array(self.sun_color) * self.sun_strength * PI,
+            zenith: self.zenith.into(),
+            horizon: self.horizon.into(),
+            fog: self.fog,
+            exposure: self.exposure,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Document {
+    version: u32,
+    #[serde(default)]
+    pub world: World,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+}
+
+impl Default for Document {
+    /// What a new scene starts with.
+    fn default() -> Self {
+        let mut ground = Object::new(Shape::Plane);
+        ground.name = "Ground".into();
+        ground.scale = vec3(40.0, 1.0, 40.0);
+        ground.color = [0.22, 0.22, 0.21];
+        ground.roughness = 0.9;
+        let mut cube = Object::new(Shape::Cube);
+        cube.position.y = 0.5;
+        let mut lamp = Object::new(Shape::Lamp);
+        lamp.position = vec3(-1.6, 2.4, 1.6);
+        Self {
+            version: VERSION,
+            world: World::default(),
+            objects: vec![ground, cube, lamp],
+        }
+    }
+}
+
+impl Document {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let name = path.display();
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("Could not open {name}: {error}"))?;
+        Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if document.version > VERSION {
+            return Err("it was saved by a newer version of Maximus".into());
+        }
+        for object in &document.objects {
+            let numbers = [object.position, object.rotation, object.scale];
+            if !numbers.iter().all(|vector| vector.is_finite()) {
+                return Err(format!("{:?} has a number that is too large", object.name));
+            }
+            if object.scale.min_element() <= 0.0 {
+                return Err(format!("{:?} has a scale of zero or less", object.name));
+            }
+        }
+        Ok(document)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let failed = |error: String| format!("Could not save {}: {error}", path.display());
+        let text = serde_json::to_string_pretty(self).map_err(|error| failed(error.to_string()))?;
+        // Never leaves half a file behind.
+        let part = path.with_extension("json.part");
+        std::fs::write(&part, text + "\n")
+            .and_then(|()| std::fs::rename(&part, path))
+            .map_err(|error| failed(error.to_string()))
+    }
+
+    /// A name that no object has yet, such as `Cube.001`.
+    pub fn free_name(&self, name: &str) -> String {
+        let taken = |name: &str| self.objects.iter().any(|object| object.name == name);
+        if !taken(name) {
+            return name.into();
+        }
+        let base = match name.rsplit_once('.') {
+            Some((base, end)) if end.len() == 3 && end.parse::<u32>().is_ok() => base,
+            _ => name,
+        };
+        (1..)
+            .map(|number| format!("{base}.{number:03}"))
+            .find(|name| !taken(name))
+            .expect("there are more numbers than objects")
+    }
+}
+
+/// The meshes of every shape. Making them takes a moment, so it is done once.
+pub struct Library {
+    meshes: Vec<Mesh>,
+    corners: Vec<[Vec3; 2]>,
+}
+
+impl Library {
+    pub fn new() -> Self {
+        let random = &mut Random::new(7);
+        let (wood, crown) = mesh::tree(random, 2200);
+        let rock = mesh::bumpy_sphere(24, |d| {
+            1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
+        });
+        let meshes: Vec<_> = [
+            mesh::plane(),
+            mesh::cube(),
+            mesh::sphere(32),
+            mesh::torus(64, 0.25),
+            mesh::post(24),
+            rock,
+            wood,
+            crown,
+            mesh::grass(random, 60),
+        ]
+        .into_iter()
+        .map(Mesh::with_lods)
+        .collect();
+        Self {
+            corners: meshes.iter().map(Mesh::corners).collect(),
+            meshes,
+        }
+    }
+
+    /// The box around a shape, before the object's own transform.
+    pub fn corners(&self, shape: Shape) -> [Vec3; 2] {
+        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
+        shape.meshes().iter().fold(start, |[low, high], &mesh| {
+            let corners = self.corners[mesh];
+            [low.min(corners[0]), high.max(corners[1])]
+        })
+    }
+
+    /// How far a ray goes until it hits a shape, in lengths of `along`. From "Fast, Minimum Storage
+    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
+    pub fn hit(&self, shape: Shape, from: Vec3, along: Vec3) -> Option<f32> {
+        let mut nearest = None;
+        for mesh in shape.meshes().iter().map(|&mesh| &self.meshes[mesh]) {
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                let corner = |i: usize| Vec3::from(mesh.vertices[triangle[i] as usize].position);
+                let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
+                let across = along.cross(ac);
+                let scale = 1.0 / ab.dot(across);
+                let u = (from - a).dot(across) * scale;
+                let turned = (from - a).cross(ab);
+                let v = along.dot(turned) * scale;
+                let distance = ac.dot(turned) * scale;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0 {
+                    nearest = Some(distance.min(nearest.unwrap_or(f32::INFINITY)));
+                }
+            }
+        }
+        nearest
+    }
+
+    pub fn scene(&self, document: &Document) -> Scene {
+        let world = document.world.clone();
+        let path = |_| Camera::new(vec3(4.5, 3.4, 6.0), vec3(0.0, 0.6, 0.0));
+        let mut scene = Scene::new("scene", move |_| world.sky(), path);
+        scene.meshes = self.meshes.clone();
+        let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
+        for object in document.objects.iter().filter(|object| !object.hidden) {
+            let color = Vec3::from_array(object.color);
+            let is_lamp = object.shape == Shape::Lamp;
+            let material = scene.material(Material {
+                color,
+                roughness: object.roughness,
+                metallic: if object.metallic { 1.0 } else { 0.0 },
+                emission: if is_lamp { 9.0 } else { object.glow },
+            });
+            let motion = (object.turning != 0.0).then(|| Motion::Turn {
+                speed: object.turning.to_radians(),
+            });
+            for (index, &mesh) in object.shape.meshes().iter().enumerate() {
+                let material = if index == 0 { material } else { bark };
+                scene.add(mesh, material, object.transform()).motion = motion;
+            }
+            if is_lamp {
+                scene.lights.push(Light {
+                    position: object.position,
+                    color: color * object.power,
+                    range: object.reach,
+                    motion: None,
+                });
+            }
+        }
+        scene.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_scene_opens_the_same() {
+        let mut document = Document::default();
+        document
+            .objects
+            .extend(SHAPES.map(|(_, shape)| Object::new(shape)));
+        let text = serde_json::to_string(&document).unwrap();
+        assert_eq!(Document::parse(&text).unwrap(), document);
+        // Whatever a file leaves out has its usual value.
+        let short = Document::parse(r#"{"version": 1, "objects": [{"shape": "tree"}]}"#).unwrap();
+        assert_eq!(short.objects[0].scale, Vec3::ONE);
+    }
+
+    #[test]
+    fn broken_files_are_refused() {
+        assert!(Document::parse("{").is_err());
+        assert!(Document::parse(r#"{"version": 99}"#).is_err());
+        assert!(Document::parse(r#"{"version": 1, "objects": [{"scale": [1, 0, 1]}]}"#).is_err());
+    }
+
+    #[test]
+    fn names_are_numbered() {
+        let mut document = Document::default();
+        assert_eq!(document.free_name("Tree"), "Tree");
+        assert_eq!(document.free_name("Cube"), "Cube.001");
+        document.objects[1].name = "Cube.001".into();
+        assert_eq!(document.free_name("Cube.001"), "Cube.002");
+    }
+
+    #[test]
+    fn the_editor_and_the_renderer_turn_alike() {
+        let mut document = Document::default();
+        let object = &mut document.objects[1];
+        (object.turning, object.scale) = (70.0, vec3(3.0, 0.5, 1.0));
+        object.rotation = vec3(20.0, 30.0, 40.0);
+        let expected = object.transform_at(1.7);
+        let scene = Library::new().scene(&document);
+        let moving = scene.objects.iter().find(|object| object.motion.is_some());
+        assert!(
+            moving
+                .unwrap()
+                .transform_at(1.7)
+                .abs_diff_eq(expected, 1e-4)
+        );
+    }
+
+    #[test]
+    fn a_turn_survives_the_way_through_degrees() {
+        let mut object = Object::new(Shape::Cube);
+        let turn = Quat::from_rotation_x(0.4) * Quat::from_rotation_z(-1.1);
+        object.set_turn(turn);
+        assert!(object.turn().angle_between(turn) < 1e-3);
+    }
+}

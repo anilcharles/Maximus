@@ -53,7 +53,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::EXPERIMENTAL_RAY_QUERY,
         "ray queries (may run in software)",
-        "optional ray tracing",
+        "path tracing",
     ),
 ];
 
@@ -67,8 +67,8 @@ pub struct Gpu {
 impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
     ///
-    /// `trace_rays` also turns on ray queries, if there are any. Only the reference pictures
-    /// need them, and wgpu calls them experimental.
+    /// `trace_rays` also turns on ray queries, if there are any. Only path tracing needs them, and
+    /// wgpu calls them experimental, so measurements of everything else leave them off.
     pub async fn new(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -92,24 +92,43 @@ impl Gpu {
             "{} can't run Maximus: it has no indirect draws with a first instance",
             info.name
         );
-        let mut wanted = Features::TIMESTAMP_QUERY | needed;
-        let mut required_limits = wgpu::Limits::default();
-        let mut experimental_features = wgpu::ExperimentalFeatures::disabled();
-        if trace_rays {
-            wanted |= Features::EXPERIMENTAL_RAY_QUERY;
-            required_limits = required_limits.using_acceleration_structure_values(adapter.limits());
-            // SAFETY: this only makes the reference pictures, which are made by a developer.
-            experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
-        }
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features: adapter.features() & wanted,
-                required_limits,
-                experimental_features,
+        let plain = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & (Features::TIMESTAMP_QUERY | needed),
+            ..Default::default()
+        };
+        let mut opened = None;
+        if trace_rays
+            && adapter
+                .features()
+                .contains(Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            let tracing = wgpu::DeviceDescriptor {
+                required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
+                required_limits: wgpu::Limits {
+                    // The light of every pixel of a very large window needs more than usual.
+                    max_buffer_size: adapter.limits().max_buffer_size,
+                    max_storage_buffer_binding_size: adapter
+                        .limits()
+                        .max_storage_buffer_binding_size,
+                    ..wgpu::Limits::default().using_acceleration_structure_values(adapter.limits())
+                },
+                // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
+                // Nothing uses them until path tracing is turned on.
+                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
-            })
-            .await
-            .expect("could not open the graphics device");
+            };
+            let result = adapter.request_device(&tracing).await;
+            opened = result
+                .inspect_err(|error| log::warn!("continuing without ray queries: {error}"))
+                .ok();
+        }
+        let (device, queue) = match opened {
+            Some(opened) => opened,
+            None => adapter
+                .request_device(&plain)
+                .await
+                .expect("could not open the graphics device"),
+        };
         Self {
             instance,
             adapter,

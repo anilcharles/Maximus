@@ -1,4 +1,4 @@
-//! Shows frames in a window.
+//! Shows the editor in a window, with the scene in its viewport.
 
 use std::sync::Arc;
 
@@ -8,8 +8,10 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
+    reference::Live,
     renderer::{Frame, Renderer},
     scene::Scene,
+    ui_painter::{Picture, UiPainter},
 };
 
 pub struct WindowTarget {
@@ -18,7 +20,14 @@ pub struct WindowTarget {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pub renderer: Renderer,
+    /// Draws the viewport instead of the renderer while path tracing.
+    path_tracer: Option<Live>,
+    painter: UiPainter,
+    /// What the renderer draws to, and the interface shows as `VIEWPORT`.
+    viewport: wgpu::TextureView,
 }
+
+pub const VIEWPORT: egui::TextureId = egui::TextureId::User(0);
 
 impl WindowTarget {
     pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
@@ -26,7 +35,7 @@ impl WindowTarget {
         let surface = instance
             .create_surface(window.clone())
             .expect("could not create a drawing surface");
-        let gpu = Gpu::new(instance, Some(&surface), false).await;
+        let gpu = Gpu::new(instance, Some(&surface), true).await;
 
         let size = window.inner_size();
         let mut config = surface
@@ -44,13 +53,14 @@ impl WindowTarget {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
 
+        // The interface decides how large it really is.
+        let size = UVec2::new(config.width, config.height);
+        let mut painter = UiPainter::new(&gpu.device, config.format);
         Self {
-            renderer: Renderer::new(
-                &gpu,
-                scene,
-                config.format,
-                UVec2::new(config.width, config.height),
-            ),
+            renderer: Renderer::new(&gpu, scene, config.format, size),
+            viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
+            path_tracer: None,
+            painter,
             window,
             gpu,
             surface,
@@ -66,11 +76,71 @@ impl WindowTarget {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
-        self.renderer.resize(UVec2::new(size.width, size.height));
     }
 
-    /// Shows one frame. Returns false if there was nothing to draw to.
-    pub fn show(&mut self, frame: &Frame) -> bool {
+    /// The largest width and height a texture can have.
+    pub fn largest_texture(&self) -> u32 {
+        self.gpu.device.limits().max_texture_dimension_2d
+    }
+
+    /// Changes to another scene, or an edited version of this one.
+    pub fn set_scene(&mut self, scene: Scene, time: f32) {
+        if let Some(scene) = self.renderer.edit(scene, time) {
+            let size = self.viewport_size();
+            self.renderer = Renderer::new(&self.gpu, scene, self.config.format, size);
+            self.path_tracer = None;
+        } else if let Some(path_tracer) = &mut self.path_tracer {
+            path_tracer.scene_changed();
+        }
+    }
+
+    /// False if this computer can't trace rays, or can't time how long that takes.
+    pub fn can_path_trace(&self) -> bool {
+        Live::is_possible(&self.gpu)
+    }
+
+    /// How many samples the picture has, and how many it will get. `None` if not path tracing.
+    pub fn path_samples(&self) -> Option<(u32, u32)> {
+        self.path_tracer.as_ref().map(Live::samples)
+    }
+
+    fn viewport_size(&self) -> UVec2 {
+        let texture = self.viewport.texture();
+        UVec2::new(texture.width(), texture.height())
+    }
+
+    /// Shows one frame, with a viewport of `size` pixels. Returns false if there was nothing to
+    /// draw to.
+    pub fn show(
+        &mut self,
+        frame: &Frame,
+        mut interface: Picture,
+        size: UVec2,
+        path_trace: bool,
+    ) -> bool {
+        let device = &self.gpu.device;
+        let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
+        if size != self.viewport_size() {
+            self.viewport = create_viewport(device, &mut self.painter, self.config.format, size);
+            self.renderer.resize(size);
+        }
+        if !path_trace || !self.can_path_trace() {
+            self.path_tracer = None;
+        } else if self.path_tracer.is_none() {
+            self.path_tracer = Live::new(&self.gpu, &self.renderer)
+                .inspect_err(|error| log::warn!("could not start path tracing: {error}"))
+                .ok();
+        }
+        let device = &self.gpu.device;
+        let textures = &mut interface.textures;
+        self.painter
+            .update_textures(device, &self.gpu.queue, textures);
+        let shown = self.show_picture(frame, &interface);
+        self.painter.free_textures(&mut interface.textures);
+        shown
+    }
+
+    fn show_picture(&mut self, frame: &Frame, interface: &Picture) -> bool {
         let (output, reconfigure) = match self.surface.get_current_texture() {
             Current::Success(output) => (output, false),
             Current::Suboptimal(output) => (output, true),
@@ -91,7 +161,15 @@ impl WindowTarget {
         };
 
         let view = output.texture.create_view(&Default::default());
-        self.renderer.draw(&view, frame, None);
+        match &mut self.path_tracer {
+            Some(path_tracer) => {
+                path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame);
+            }
+            None => self.renderer.draw(&self.viewport, frame, None),
+        }
+        let size = UVec2::new(self.config.width, self.config.height);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        self.painter.draw(device, queue, &view, size, interface);
         self.window.pre_present_notify();
         self.gpu.queue.present(output);
 
@@ -100,4 +178,37 @@ impl WindowTarget {
         }
         true
     }
+}
+
+/// The renderer writes linear colors to it, and the interface reads it as sRGB, like its own
+/// pictures.
+fn create_viewport(
+    device: &wgpu::Device,
+    painter: &mut UiPainter,
+    format: wgpu::TextureFormat,
+    size: UVec2,
+) -> wgpu::TextureView {
+    let plain = format.remove_srgb_suffix();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("viewport"),
+        size: wgpu::Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[plain],
+        texture_binding_view_dimension: None,
+    });
+    let shown = texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(plain),
+        usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+        ..Default::default()
+    });
+    painter.show_texture(device, VIEWPORT, &shown);
+    texture.create_view(&Default::default())
 }

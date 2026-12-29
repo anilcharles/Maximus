@@ -1,14 +1,24 @@
-//! Makes the pictures that techniques are compared with, by following light through the scene.
+//! Draws by following light through the scene: the pictures that techniques are compared with,
+//! and the editor's viewport while it is path tracing.
 //!
 //! This uses ray queries. On a Mac without ray tracing hardware they run in software, which is
 //! slow but gives the same picture.
 
-use std::error::Error;
+use std::{
+    error::Error,
+    ops::Range,
+    sync::mpsc::{self, TryRecvError},
+};
+
+use bytemuck::{Pod, Zeroable};
+use glam::UVec2;
+use wgpu::BufferUsages as Usage;
 
 use crate::{
     gfx::{self, view},
     gpu::Gpu,
-    renderer::{Frame, Renderer},
+    renderer::{Frame, FrameUniform, Renderer},
+    scene::Scene,
     scene_data,
 };
 
@@ -16,9 +26,31 @@ use crate::{
 const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
 
+/// The part of the picture to draw. Must match `Part` in path_trace.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Part {
+    first_row: u32,
+    /// Follows one path for each block of this many pixels on a side.
+    block: u32,
+    padding: [u32; 2],
+}
+
+impl Part {
+    const EVERYTHING: Self = Self {
+        first_row: 0,
+        block: 1,
+        padding: [0; 2],
+    };
+}
+
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
+    meshes: wgpu::Buffer,
+    part: wgpu::Buffer,
     bindings: wgpu::BindGroup,
+    /// The texture in `bindings`. The renderer makes a new one for another size.
+    hdr: wgpu::TextureView,
     blases: Vec<wgpu::Blas>,
     tlas: wgpu::Tlas,
 }
@@ -30,7 +62,7 @@ impl Reference {
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
-            return Err("reference pictures need a graphics card with ray queries".into());
+            return Err("path tracing needs a graphics card with ray queries".into());
         }
         let data = renderer.data();
         let blases = create_blases(gpu, renderer);
@@ -38,7 +70,7 @@ impl Reference {
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("world"),
-            max_instances: renderer.scene.objects.len() as u32,
+            max_instances: renderer.scene.objects.len().max(1) as u32,
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
@@ -54,35 +86,44 @@ impl Reference {
             .iter()
             .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
             .collect();
-        let meshes = gfx::buffer(device, "mesh starts", &starts, wgpu::BufferUsages::STORAGE);
-        let total = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("total light"),
-            size: u64::from(renderer.size().element_product()) * 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let bindings = gfx::bind(
-            device,
-            &pipeline.get_bind_group_layout(0),
-            &[
-                (0, renderer.frame_buffer().as_entire_binding()),
-                (1, tlas.as_binding()),
-                (2, data.objects.as_entire_binding()),
-                (3, data.materials.as_entire_binding()),
-                (4, meshes.as_entire_binding()),
-                (5, data.vertices.as_entire_binding()),
-                (6, data.indices.as_entire_binding()),
-                (7, data.lights.as_entire_binding()),
-                (8, total.as_entire_binding()),
-                (9, view(renderer.hdr())),
-            ],
-        );
+        let meshes = gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE);
+        let part = Usage::UNIFORM | Usage::COPY_DST;
+        let part = gfx::buffer(device, "part", &[Part::EVERYTHING], part);
         Ok(Self {
+            bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part),
+            hdr: renderer.hdr().clone(),
             pipeline,
-            bindings,
+            meshes,
+            part,
             blases,
             tlas,
         })
+    }
+
+    /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
+    fn place_objects(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        time: f32,
+        only_moving: bool,
+    ) {
+        for (index, object) in scene.objects.iter().enumerate() {
+            if only_moving && object.motion.is_none() {
+                continue;
+            }
+            let glows = scene.materials[object.material].emission > 0.0;
+            let transform = scene_data::rows(object.transform_at(time));
+            self.tlas[index] = Some(wgpu::TlasInstance::new(
+                &self.blases[object.mesh],
+                bytemuck::cast(transform),
+                index as u32,
+                if glows { GLOWING } else { NOT_GLOWING },
+                0,
+                wgpu::AccelerationStructureInstanceFlags::empty(),
+            ));
+        }
+        encoder.build_acceleration_structures([], [&self.tlas]);
     }
 
     /// Draws a frame to `output`, following `samples` paths of light for each pixel.
@@ -96,19 +137,7 @@ impl Reference {
     ) -> Result<(), Box<dyn Error>> {
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for (index, object) in renderer.scene.objects.iter().enumerate() {
-            let glows = renderer.scene.materials[object.material].emission > 0.0;
-            let transform = scene_data::rows(object.transform_at(frame.time));
-            self.tlas[index] = Some(wgpu::TlasInstance::new(
-                &self.blases[object.mesh],
-                bytemuck::cast(transform),
-                index as u32,
-                if glows { GLOWING } else { NOT_GLOWING },
-                0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
-            ));
-        }
-        encoder.build_acceleration_structures([], [&self.tlas]);
+        self.place_objects(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
 
         // One submission for each sample, so that no command runs long enough to be stopped.
@@ -131,6 +160,337 @@ impl Reference {
         renderer.tonemap(&mut encoder, output, &mut None);
         gpu.queue.submit([encoder.finish()]);
         Ok(())
+    }
+}
+
+fn bind(
+    device: &wgpu::Device,
+    renderer: &Renderer,
+    pipeline: &wgpu::ComputePipeline,
+    tlas: &wgpu::Tlas,
+    meshes: &wgpu::Buffer,
+    part: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    let data = renderer.data();
+    let total = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("total light"),
+        size: u64::from(renderer.size().element_product()) * 16,
+        usage: Usage::STORAGE,
+        mapped_at_creation: false,
+    });
+    gfx::bind(
+        device,
+        &pipeline.get_bind_group_layout(0),
+        &[
+            (0, renderer.frame_buffer().as_entire_binding()),
+            (1, tlas.as_binding()),
+            (2, data.objects.as_entire_binding()),
+            (3, data.materials.as_entire_binding()),
+            (4, meshes.as_entire_binding()),
+            (5, data.vertices.as_entire_binding()),
+            (6, data.indices.as_entire_binding()),
+            (7, data.lights.as_entire_binding()),
+            (8, total.as_entire_binding()),
+            (9, view(renderer.hdr())),
+            (10, part.as_entire_binding()),
+        ],
+    )
+}
+
+/// The graphics card's time for one frame of a live picture, in milliseconds.
+const BUDGET: f32 = 20.0;
+/// How long a path is expected to take before any have been timed. Rather too long.
+const FIRST_COST: f32 = 0.0005;
+/// The parts of the picture, from top to bottom, whose speed is known separately.
+const STRIPS: usize = 32;
+/// The largest block of pixels that one path stands for in a preview.
+const LARGEST_BLOCK: u32 = 16;
+/// After this many samples the picture hardly changes, and the graphics card can rest.
+const ENOUGH: u32 = 1024;
+
+/// A picture for the editor, which gets better for as long as nothing changes.
+///
+/// Every frame does a small part of the work, so that the interface stays quick. A change is
+/// shown at once, in blocks of pixels. The blocks get smaller, and then samples are added up.
+pub struct Live {
+    reference: Reference,
+    timer: Timer,
+    /// How many milliseconds a path takes in each strip of the picture, from top to bottom.
+    /// The sky can be ten times as fast as a city below it.
+    costs: [f32; STRIPS],
+    /// The strips that are being timed, and how long they were expected to take.
+    timed: (Range<usize>, f32),
+    /// What the picture shows. `None` if the scene itself changed.
+    shown: Option<(Frame, FrameUniform)>,
+    /// What the objects were last placed for. `None` if the scene itself changed.
+    placed: Option<f32>,
+    /// What to draw next.
+    part: Part,
+    samples: u32,
+}
+
+impl Live {
+    pub fn is_possible(gpu: &Gpu) -> bool {
+        // Without timers there is no telling how much fits in a frame.
+        let needed = wgpu::Features::EXPERIMENTAL_RAY_QUERY | wgpu::Features::TIMESTAMP_QUERY;
+        gpu.device.features().contains(needed)
+    }
+
+    pub fn new(gpu: &Gpu, renderer: &Renderer) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            reference: Reference::new(gpu, renderer)?,
+            timer: Timer::new(&gpu.device),
+            costs: [FIRST_COST; STRIPS],
+            timed: (0..0, 0.0),
+            shown: None,
+            placed: None,
+            part: Part::EVERYTHING,
+            samples: 0,
+        })
+    }
+
+    /// Call when the renderer has an edited version of the scene.
+    pub fn scene_changed(&mut self) {
+        self.shown = None;
+        self.placed = None;
+    }
+
+    /// The samples in the picture, and how many it will get.
+    pub fn samples(&self) -> (u32, u32) {
+        (self.samples, ENOUGH)
+    }
+
+    /// Does the next part of the picture, and shows it in `output`, which must still have what
+    /// the last call left there.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        output: &wgpu::TextureView,
+        frame: &Frame,
+    ) {
+        let frame = Frame {
+            settings: frame.settings.path_traced(),
+            ..*frame
+        };
+        renderer.fit(frame.settings);
+        let resized = self.reference.hdr != *renderer.hdr();
+        if resized {
+            let known = &mut self.reference;
+            known.hdr = renderer.hdr().clone();
+            known.bindings = bind(
+                &gpu.device,
+                renderer,
+                &known.pipeline,
+                &known.tlas,
+                &known.meshes,
+                &known.part,
+            );
+            self.shown = None;
+        }
+        if let Some(time) = self.timer.read(gpu) {
+            let (rows, expected) = self.timed.clone();
+            // Slow down at once, but don't trust one fast time.
+            let change = (time / expected).max(0.7);
+            for cost in &mut self.costs[rows] {
+                *cost *= change;
+            }
+        }
+        // Work must not pile up, and `output` still has a whole picture, unless it is new.
+        if self.timer.is_busy() && !resized {
+            return;
+        }
+
+        let size = renderer.size();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        // Time alone changes nothing if nothing moves, so the samples stay right.
+        let frame = match self.shown {
+            Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => Frame {
+                time: known.time,
+                ..frame
+            },
+            _ => frame,
+        };
+        let known = self.shown.filter(|(known, _)| *known == frame);
+        let (uniform, rows) = match known {
+            Some(_) if self.samples == ENOUGH => return,
+            Some((_, uniform)) => (uniform, self.rows_in_budget(size)),
+            None => {
+                let uniform = renderer.prepare(&frame);
+                let scene = &renderer.scene;
+                let moves = || scene.objects.iter().any(|object| object.motion.is_some());
+                if self.placed.is_none_or(|time| time != frame.time && moves()) {
+                    let only_moving = self.placed.is_some();
+                    self.reference
+                        .place_objects(&mut encoder, scene, frame.time, only_moving);
+                    self.placed = Some(frame.time);
+                }
+                self.shown = Some((frame, uniform));
+                self.samples = 0;
+                // All of it at once, or it would show two moments.
+                self.part = Part {
+                    block: self.first_block(size),
+                    ..Part::EVERYTHING
+                };
+                (uniform, size.y)
+            }
+        };
+
+        let mut uniform = uniform;
+        uniform.sample = self.samples;
+        renderer.write_frame(&uniform);
+        let part = bytemuck::bytes_of(&self.part);
+        gpu.queue.write_buffer(&self.reference.part, 0, part);
+        let paths = UVec2::new(size.x, rows).map(|length| length.div_ceil(self.part.block));
+        let time = self.expected_time(size, self.part.first_row..self.part.first_row + rows);
+        let timed = !self.timer.is_busy();
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("path trace"),
+                timestamp_writes: timed.then(|| self.timer.writes()),
+            });
+            pass.set_pipeline(&self.reference.pipeline);
+            pass.set_bind_group(0, &self.reference.bindings, &[]);
+            pass.dispatch_workgroups(paths.x.div_ceil(8), paths.y.div_ceil(8), 1);
+        }
+        renderer.tonemap(&mut encoder, output, &mut None);
+        if timed {
+            self.timer.finish(&mut encoder);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        if timed {
+            self.timer.start_reading();
+            let last = strip(size, self.part.first_row + rows - 1);
+            self.timed = (strip(size, self.part.first_row)..last + 1, time);
+        }
+
+        self.part.first_row += rows;
+        if self.part.first_row >= size.y {
+            self.part.first_row = 0;
+            if self.part.block == 1 {
+                self.samples += 1;
+            } else {
+                self.part.block /= 2;
+            }
+        }
+    }
+
+    /// The time to draw `rows` with the current blocks, in milliseconds.
+    fn expected_time(&self, size: UVec2, rows: Range<u32>) -> f32 {
+        let paths_in_row = size.x.div_ceil(self.part.block) as f32;
+        rows.step_by(self.part.block as usize)
+            .map(|row| self.costs[strip(size, row)] * paths_in_row)
+            .sum()
+    }
+
+    /// How many of the next rows to draw in one frame.
+    fn rows_in_budget(&self, size: UVec2) -> u32 {
+        // The shader runs for groups of 8 x 8 paths.
+        let group = self.part.block * 8;
+        let mut end = self.part.first_row;
+        let mut time = 0.0;
+        loop {
+            let next = (end + group).min(size.y);
+            time += self.expected_time(size, end..next);
+            // At least one group, or there would be no end to it.
+            if end > self.part.first_row && time > BUDGET || end == size.y {
+                return end - self.part.first_row;
+            }
+            end = next;
+        }
+    }
+
+    /// The smallest blocks that let the whole picture be drawn in one frame.
+    fn first_block(&self, size: UVec2) -> u32 {
+        let average = self.costs.iter().sum::<f32>() / STRIPS as f32;
+        let paths = (BUDGET / average).max(1.0);
+        let block = (size.as_vec2().element_product() / paths).sqrt().ceil();
+        (block as u32).clamp(1, LARGEST_BLOCK)
+    }
+}
+
+/// The strip of `Live::costs` that a row of pixels is in.
+fn strip(size: UVec2, row: u32) -> usize {
+    row as usize * STRIPS / size.y as usize
+}
+
+/// Times one pass at a time, without waiting for it.
+struct Timer {
+    queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    /// Tells that the time of the last pass has arrived.
+    running: Option<mpsc::Receiver<bool>>,
+}
+
+impl Timer {
+    fn new(device: &wgpu::Device) -> Self {
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("path trace time"),
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("path trace time"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolved: buffer(Usage::QUERY_RESOLVE | Usage::COPY_SRC),
+            readback: buffer(Usage::MAP_READ | Usage::COPY_DST),
+            running: None,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    fn writes(&self) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: Some(0),
+            end_of_pass_write_index: Some(1),
+        }
+    }
+
+    fn finish(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, 16);
+    }
+
+    /// Call after submitting the pass.
+    fn start_reading(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        self.readback
+            .map_async(wgpu::MapMode::Read, .., move |result| {
+                let _ = sender.send(result.is_ok());
+            });
+        self.running = Some(receiver);
+    }
+
+    /// The time of the last pass in milliseconds, once it is done.
+    fn read(&mut self, gpu: &Gpu) -> Option<f32> {
+        let receiver = self.running.as_ref()?;
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        let arrived = match receiver.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            result => result == Ok(true),
+        };
+        self.running = None;
+        if !arrived {
+            return None;
+        }
+        let range = self.readback.get_mapped_range(..).ok()?;
+        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&range);
+        drop(range);
+        self.readback.unmap();
+        // Some graphics cards now and then give times that make no sense.
+        let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
+        Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)
     }
 }
 

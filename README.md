@@ -17,8 +17,9 @@
 
 </div>
 
-Maximus is at an early stage. You can fly through a demo and four test scenes with shadows, ambient
-occlusion, many lights, automatic detail and upscaling. A rendering technique stays only after it is
+Maximus is at an early stage. It has an editor laid out like Blender, where you build a scene, light
+it, save it and walk through it. It draws shadows, ambient occlusion and many lights, with automatic
+detail and upscaling. A rendering technique stays only after it is
 measured: how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -29,26 +30,33 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens the demo, a spinning cube. For a larger scene, add for example `-- --scene outdoor`.
+This opens the editor with a new scene. Larger ones are in **File > Open Example**. They are written
+in code, so they can be looked at but not edited.
 
-<img src="assets/screenshot.png" width="480" alt="An orange cube floating above the ground and casting a shadow">
+<img src="assets/screenshot.png" width="720" alt="The Maximus editor: menus at the top, a cube and a lamp in the viewport, the outliner and properties on the right, and a timeline below">
 
 ## Controls
 
 | Input | Action |
 |---|---|
-| Left click | Capture the mouse |
-| Mouse | Look around |
-| W A S D | Move |
-| Space / Left Shift | Up / down |
-| E (hold) | Move faster |
-| Esc | Release the mouse |
-| P | Next preset: low, medium, high, ultra |
-| 1 to 9 | Switch a technique on or off, in the order `--help` lists them |
+| Middle mouse, or two fingers | Turn around the scene. With Shift, move the view |
+| Mouse wheel, or pinch | Zoom |
+| Left click | Select |
+| G / R / S | Move / rotate / scale. Then X, Y or Z for one axis, and a number to be exact |
+| Shift A / Shift D / X | Add / duplicate / delete |
+| H / Alt H | Hide / show everything |
+| 1 / 3 / 7 | Look from the front / right / top |
+| Period / Home | Look at the selected object / at everything |
+| Space | Play or pause |
+| F5 | Play the game. Esc stops it |
+| Shift F | Walk through the scene: W A S D, Q and E for down and up, Shift for faster |
+| P, 1 to 9 | While walking: next preset, switch a technique on or off |
+
+The full list is in **Help > Keys and Mouse**. Unlike in Blender, y is up.
 
 ## Presets
 
-High is the default. Start with another one with `cargo run --release -- --with ultra`.
+High is the default. Start with another one with `cargo run --release -- --with ultra`, or change it in the **Render** menu.
 
 | Preset | Drawn at | Ambient occlusion | Slowest scene on an M1 Max, at 2560×1440 |
 |---|---|---|---|
@@ -59,11 +67,17 @@ High is the default. Start with another one with `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
+**Render > Path Traced** follows light as it bounces through the scene. The picture starts out rough
+and gets better while nothing moves, up to 1,024 samples for each pixel. It needs a graphics card with
+ray queries and timers. The one in an M1 Max works from about 10 ms on a sample in a new scene to about
+a second in `outdoor`.
+
 ## Measure it
 
 ```bash
 cargo run --release -- --gpu-info   # what the graphics card supports
-cargo run --release -- --scene night  # look around in another scene
+cargo run --release -- --scene night  # open an example
+cargo run --release -- --open my.json # open a scene you saved
 cargo run --release --features flip -- --reference  # make the path-traced pictures
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
@@ -79,7 +93,10 @@ Which rendering techniques are being tested, and the results so far:
 | File | Purpose |
 |---|---|
 | `src/main.rs` | Window, input and main loop |
-| `src/camera.rs` | Fly camera |
+| `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
+| `src/editor_ui.rs` | The editor's menus and panels |
+| `src/document.rs` | A scene as it is edited and saved |
+| `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
@@ -92,10 +109,11 @@ Which rendering techniques are being tested, and the results so far:
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing frames in the window |
+| `src/window_target.rs` | Showing the editor and the scene in the window |
+| `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
-| `src/reference.rs` | Path-traced pictures to compare with |
+| `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
 | `site` | The website |
@@ -106,7 +124,7 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Next steps
 
-- [ ] Light that bounces, and shadows for lamps
+- [ ] Light that bounces, and shadows for lamps, without path tracing
 - [ ] Textures
 - [ ] Loading 3D models
 - [ ] Physics and sound
