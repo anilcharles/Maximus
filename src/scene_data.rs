@@ -1,0 +1,173 @@
+//! A scene's data on the graphics card.
+
+use std::ops::Range;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec4};
+use wgpu::BufferUsages as Usage;
+
+use crate::{gfx, scene::Scene};
+
+/// Must match `Object` in common.wgsl. The transforms are stored as rows.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjectData {
+    model: [Vec4; 3],
+    previous_model: [Vec4; 3],
+    material: u32,
+    mesh: u32,
+    padding: [u32; 2],
+}
+
+/// Must match `Material` in common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaterialData {
+    color: [f32; 3],
+    roughness: f32,
+    metallic: f32,
+    emission: f32,
+    padding: [f32; 2],
+}
+
+/// Must match `Light` in common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightData {
+    position: [f32; 3],
+    range: f32,
+    color: [f32; 3],
+    padding: f32,
+}
+
+/// Where a mesh is in the shared buffers.
+pub struct MeshRange {
+    pub indices: Range<u32>,
+    pub vertices: Range<u32>,
+}
+
+/// Neighbouring objects with the same mesh, which are drawn together.
+pub struct Batch {
+    pub mesh: usize,
+    pub objects: Range<u32>,
+    pub two_sided: bool,
+}
+
+pub struct SceneData {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub objects: wgpu::Buffer,
+    pub materials: wgpu::Buffer,
+    pub lights: wgpu::Buffer,
+    pub meshes: Vec<MeshRange>,
+    pub batches: Vec<Batch>,
+    /// The objects that need new data on every frame.
+    moving: Vec<usize>,
+    lights_move: bool,
+}
+
+/// The first three rows of a transform. The fourth is always 0, 0, 0, 1.
+pub fn rows(transform: Mat4) -> [Vec4; 3] {
+    [transform.row(0), transform.row(1), transform.row(2)]
+}
+
+fn object_data(scene: &Scene, index: usize, time: f32, previous_time: f32) -> ObjectData {
+    let object = &scene.objects[index];
+    ObjectData {
+        model: rows(object.transform_at(time)),
+        previous_model: rows(object.transform_at(previous_time)),
+        material: object.material as u32,
+        mesh: object.mesh as u32,
+        padding: [0; 2],
+    }
+}
+
+fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
+    scene
+        .lights
+        .iter()
+        .map(|light| LightData {
+            position: light.position_at(time).to_array(),
+            range: light.range,
+            color: light.color.to_array(),
+            padding: 0.0,
+        })
+        .collect()
+}
+
+impl SceneData {
+    pub fn new(device: &wgpu::Device, scene: &Scene) -> Self {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let mut meshes = Vec::new();
+        for mesh in &scene.meshes {
+            let (first_vertex, first_index) = (vertices.len() as u32, indices.len() as u32);
+            vertices.extend_from_slice(&mesh.vertices);
+            indices.extend_from_slice(&mesh.indices);
+            meshes.push(MeshRange {
+                indices: first_index..indices.len() as u32,
+                vertices: first_vertex..vertices.len() as u32,
+            });
+        }
+
+        let mut batches = Vec::new();
+        for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
+            let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
+            batches.push(Batch {
+                mesh: group[0].mesh,
+                objects: first..first + group.len() as u32,
+                two_sided: scene.meshes[group[0].mesh].two_sided,
+            });
+        }
+
+        let objects: Vec<_> = (0..scene.objects.len())
+            .map(|index| object_data(scene, index, 0.0, 0.0))
+            .collect();
+        let materials: Vec<_> = scene
+            .materials
+            .iter()
+            .map(|material| MaterialData {
+                color: material.color.to_array(),
+                roughness: material.roughness,
+                metallic: material.metallic,
+                emission: material.emission,
+                padding: [0.0; 2],
+            })
+            .collect();
+
+        let mut geometry = Usage::STORAGE;
+        if device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            geometry |= Usage::BLAS_INPUT;
+        }
+        let changing = Usage::STORAGE | Usage::COPY_DST;
+        Self {
+            vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
+            indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
+            objects: gfx::buffer(device, "objects", &objects, changing),
+            materials: gfx::buffer(device, "materials", &materials, Usage::STORAGE),
+            lights: gfx::buffer(device, "lights", &light_data(scene, 0.0), changing),
+            meshes,
+            batches,
+            moving: (0..scene.objects.len())
+                .filter(|&index| scene.objects[index].motion.is_some())
+                .collect(),
+            lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
+        }
+    }
+
+    /// Moves everything that moves to where it is at `time`.
+    pub fn update(&self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
+        for &index in &self.moving {
+            let data = object_data(scene, index, time, previous_time);
+            let offset = (index * size_of::<ObjectData>()) as u64;
+            queue.write_buffer(&self.objects, offset, bytemuck::bytes_of(&data));
+        }
+        if self.lights_move {
+            let lights = light_data(scene, time);
+            queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+        }
+    }
+}

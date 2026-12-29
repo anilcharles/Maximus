@@ -3,11 +3,16 @@ name = "maximus"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Lets --bench compare its pictures with the references. Needs a C++ compiler.
+flip = ["dep:nv-flip"]
+
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 env_logger = "0.11"
 glam = { version = "0.34", features = ["bytemuck"] }
 log = "0.4"
+nv-flip = { version = "0.2", optional = true }
 png = "0.18"
 pollster = "1"
 wgpu = "31"

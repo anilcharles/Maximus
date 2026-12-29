@@ -1,6 +1,6 @@
-//! The connection to the graphics card, shared by the window and the benchmark.
+//! The connection to the graphics card, shared by the window and the measurements.
 
-use std::fmt::Write;
+use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
@@ -65,7 +65,14 @@ pub struct Gpu {
 
 impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
-    pub async fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Self {
+    ///
+    /// `trace_rays` also turns on ray queries, if there are any. Only the reference pictures
+    /// need them, and wgpu calls them experimental.
+    pub async fn new(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        trace_rays: bool,
+    ) -> Self {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -77,9 +84,20 @@ impl Gpu {
         let info = adapter.get_info();
         log::info!("using {} ({:?})", info.name, info.backend);
 
+        let mut wanted = Features::TIMESTAMP_QUERY | Features::INDIRECT_FIRST_INSTANCE;
+        let mut required_limits = wgpu::Limits::default();
+        let mut experimental_features = wgpu::ExperimentalFeatures::disabled();
+        if trace_rays {
+            wanted |= Features::EXPERIMENTAL_RAY_QUERY;
+            required_limits = required_limits.using_acceleration_structure_values(adapter.limits());
+            // SAFETY: this only makes the reference pictures, which are made by a developer.
+            experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+        }
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                required_features: adapter.features() & Features::TIMESTAMP_QUERY,
+                required_features: adapter.features() & wanted,
+                required_limits,
+                experimental_features,
                 ..Default::default()
             })
             .await
@@ -94,6 +112,19 @@ impl Gpu {
 
     pub fn instance() -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+    }
+
+    /// Waits for the graphics card, and copies a buffer that can be mapped.
+    pub fn read_buffer(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Box<dyn Error>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        receiver.recv()??;
+        let data = buffer.get_mapped_range(..)?.to_vec();
+        buffer.unmap();
+        Ok(data)
     }
 
     /// True if the processor is standing in for a graphics card.

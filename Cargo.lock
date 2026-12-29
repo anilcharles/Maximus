@@ -913,6 +913,7 @@ dependencies = [
  "env_logger",
  "glam",
  "log",
+ "nv-flip",
  "objc2-metal 0.3.2",
  "png",
  "pollster",
@@ -1053,6 +1054,24 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "nv-flip"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65379cbab89e7796ec084d77c4e0ac435290e7216895880d738cf67cdf1460a7"
+dependencies = [
+ "nv-flip-sys",
+]
+
+[[package]]
+name = "nv-flip-sys"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "956701f09ac6be87ed3f01c68286ae3210f9354162f585377f07abdc9ed565bd"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

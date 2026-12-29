@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use glam::UVec2;
 use wgpu::CurrentSurfaceTexture as Current;
 use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
     renderer::{Frame, Renderer},
+    scene::Scene,
 };
 
 pub struct WindowTarget {
@@ -15,16 +17,16 @@ pub struct WindowTarget {
     gpu: Gpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    renderer: Renderer,
+    pub renderer: Renderer,
 }
 
 impl WindowTarget {
-    pub async fn new(window: Arc<Window>) -> Self {
+    pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
         let instance = Gpu::instance();
         let surface = instance
             .create_surface(window.clone())
             .expect("could not create a drawing surface");
-        let gpu = Gpu::new(instance, Some(&surface)).await;
+        let gpu = Gpu::new(instance, Some(&surface), false).await;
 
         let size = window.inner_size();
         let mut config = surface
@@ -43,7 +45,12 @@ impl WindowTarget {
         surface.configure(&gpu.device, &config);
 
         Self {
-            renderer: Renderer::new(&gpu.device, config.format, config.width, config.height),
+            renderer: Renderer::new(
+                &gpu,
+                scene,
+                config.format,
+                UVec2::new(config.width, config.height),
+            ),
             window,
             gpu,
             surface,
@@ -59,8 +66,7 @@ impl WindowTarget {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
-        self.renderer
-            .resize(&self.gpu.device, size.width, size.height);
+        self.renderer.resize(UVec2::new(size.width, size.height));
     }
 
     /// Shows one frame. Returns false if there was nothing to draw to.
@@ -86,8 +92,7 @@ impl WindowTarget {
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let view = output.texture.create_view(&Default::default());
-        self.renderer
-            .draw(&self.gpu.queue, &mut encoder, &view, frame, None);
+        self.renderer.draw(&mut encoder, &view, frame, None);
         self.gpu.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.gpu.queue.present(output);

@@ -1,31 +1,46 @@
-//! Measures how long frames take, the same way every time.
+//! Measures how long frames take and how good they look, the same way every time.
 //!
-//! Each frame is drawn to a texture instead of a window, so the screen's refresh
-//! rate has no effect. The camera path and the scene depend only on the frame
-//! number. A frame starts when the graphics card has finished the one before it,
-//! so that their times never overlap. That also means that a very light scene may
-//! run the graphics card below its full clock speed.
+//! Each frame is drawn to a texture instead of a window, so the screen's refresh rate has no
+//! effect. The camera path and the scene depend only on the frame number. A frame starts when
+//! the graphics card has finished the one before it, so that their times never overlap. That
+//! also means that a very light scene may run the graphics card below its full clock speed.
 
-use std::{error::Error, f32::consts::TAU, fs, path::Path, time::Instant};
-
-use glam::Vec3;
-
-use crate::{
-    camera::Camera,
-    gpu::Gpu,
-    renderer::{Frame, Renderer},
+use std::{
+    error::Error,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
 };
 
-const WIDTH: u32 = 2560;
-const HEIGHT: u32 = 1440;
+use glam::{UVec2, uvec2};
+
+use crate::{
+    gpu::Gpu,
+    picture::{self, Canvas, Picture},
+    profiler::{PassTime, Profiler},
+    reference::Reference,
+    renderer::{Frame, Renderer},
+    scenes,
+    settings::Settings,
+};
+
+const SIZE: UVec2 = uvec2(2560, 1440);
 const RUNS: usize = 3;
+/// Other programs can only make a run slower. So runs are repeated, up to this many times,
+/// until `RUNS` of them agree.
+const MOST_RUNS: usize = 10;
+/// How far the averages of runs that agree may be apart: a fraction, or this many milliseconds.
+const AGREEMENT: (f64, f64) = (0.05, 0.05);
 /// Frames before measuring starts, and frames measured, in each run.
 const LENGTH: (u32, u32) = (120, 600);
 /// Without a graphics card the times mean nothing, so only show that it works.
 const SOFTWARE_LENGTH: (u32, u32) = (2, 20);
-/// Frames for one lap of the camera.
-const LAP: u32 = 600;
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The frames that are compared with the reference.
+const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
+/// Frames drawn before each picture, for techniques that build on earlier frames.
+const LEAD_IN: u32 = 60;
+const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
 #[derive(Debug, PartialEq)]
@@ -47,234 +62,309 @@ impl Stats {
     }
 }
 
-/// One lap around the cube every `LAP` frames.
-fn camera(frame: u32) -> Camera {
-    let angle = frame as f32 / LAP as f32 * TAU;
-    let position = Vec3::new(angle.sin() * 5.0, 2.2, angle.cos() * 5.0);
-    Camera::new(position, Vec3::Y)
+/// What to measure.
+pub struct Options {
+    pub dir: PathBuf,
+    pub scenes: Vec<String>,
+    /// Sets of techniques, as written on the command line.
+    pub settings: Vec<String>,
+    /// Only draw the pictures and compare them, which takes much less time.
+    pub pictures_only: bool,
 }
 
-struct Bench {
-    gpu: Gpu,
+/// The frame at a place on the scene's path. 60 frames are always one second.
+fn frame(renderer: &Renderer, number: u32, settings: Settings) -> Frame {
+    let time = number as f32 / 60.0;
+    Frame {
+        camera: (renderer.scene.path)(time),
+        time,
+        settings,
+    }
+}
+
+fn reference_path(scene: &str, number: u32) -> PathBuf {
+    Path::new(REFERENCE_DIR).join(format!("{scene}-{number}.png"))
+}
+
+fn renderer(gpu: &Gpu, scene: &str) -> Result<Renderer, Box<dyn Error>> {
+    let scene = scenes::by_name(scene).ok_or_else(|| format!("unknown scene: {scene:?}"))?;
+    Ok(Renderer::new(gpu, scene, picture::FORMAT, SIZE))
+}
+
+/// The times of one run.
+struct Run {
+    cpu: Stats,
+    /// `None` without GPU timers.
+    gpu: Option<Stats>,
+    /// The average time of each pass. Passes can overlap.
+    passes: Vec<(&'static str, f64)>,
+}
+
+impl Run {
+    /// What runs are compared by.
+    fn average(&self) -> f64 {
+        self.gpu.as_ref().unwrap_or(&self.cpu).average
+    }
+}
+
+/// True if the fastest `RUNS` runs agree. Expects the fastest run first.
+fn steady(averages: &[f64]) -> bool {
+    let (fraction, least) = AGREEMENT;
+    averages.len() >= RUNS
+        && averages[RUNS - 1] - averages[0] <= (averages[0] * fraction).max(least)
+}
+
+struct Bench<'a> {
+    gpu: &'a Gpu,
     renderer: Renderer,
-    output: wgpu::Texture,
-    timers: Option<Timers>,
-    warm_up_frames: u32,
-    frames: u32,
+    canvas: Canvas,
+    profiler: Option<Profiler>,
 }
 
-struct Timers {
-    queries: wgpu::QuerySet,
-    resolved: wgpu::Buffer,
-    readback: wgpu::Buffer,
-}
-
-impl Timers {
-    /// Makes room to time `frames` frames.
-    fn new(gpu: &Gpu, frames: u32) -> Option<Self> {
-        if !gpu
-            .device
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY)
-        {
-            return None;
-        }
-        let count = frames * 2; // Each frame has a start and an end.
-        let buffer = |label, usage| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: u64::from(count) * 8,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        Some(Self {
-            queries: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("frame times"),
-                ty: wgpu::QueryType::Timestamp,
-                count,
-            }),
-            resolved: buffer(
-                "frame times",
-                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            ),
-            readback: buffer(
-                "frame times readback",
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            ),
-        })
-    }
-
-    /// The time of each frame of the last run, in milliseconds.
-    fn read(&self, gpu: &Gpu) -> Result<Vec<f64>, Box<dyn Error>> {
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.resolve_query_set(&self.queries, 0..self.queries.count(), &self.resolved, 0);
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, self.resolved.size());
-        gpu.queue.submit([encoder.finish()]);
-        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&read_buffer(gpu, &self.readback)?);
-        let period = f64::from(gpu.queue.get_timestamp_period());
-        ticks
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|[start, end]| {
-                let ticks = end
-                    .checked_sub(*start)
-                    .filter(|_| *start != 0)
-                    .ok_or("the graphics card returned an invalid time")?;
-                Ok(ticks as f64 * period / 1.0e6)
-            })
-            .collect()
-    }
-}
-
-fn read_buffer(gpu: &Gpu, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Box<dyn Error>> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-        let _ = sender.send(result);
-    });
-    gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-    receiver.recv()??;
-    let data = buffer.get_mapped_range(..)?.to_vec();
-    buffer.unmap();
-    Ok(data)
-}
-
-impl Bench {
-    fn new() -> Self {
-        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None));
-        let (warm_up_frames, frames) = if gpu.is_software() {
-            SOFTWARE_LENGTH
-        } else {
-            LENGTH
-        };
-        Self {
-            renderer: Renderer::new(&gpu.device, FORMAT, WIDTH, HEIGHT),
-            output: gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("benchmark output"),
-                size: wgpu::Extent3d {
-                    width: WIDTH,
-                    height: HEIGHT,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            }),
-            timers: Timers::new(&gpu, frames),
-            warm_up_frames,
-            frames,
-            gpu,
-        }
-    }
-
+impl Bench<'_> {
     /// Draws a frame and waits for it. Returns the processor time it took, in milliseconds.
-    fn draw(&self, number: u32, timed: bool) -> Result<f64, Box<dyn Error>> {
+    fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
-        let view = self.output.create_view(&Default::default());
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let timestamps =
-            self.timers
-                .as_ref()
-                .filter(|_| timed)
-                .map(|timers| wgpu::RenderPassTimestampWrites {
-                    query_set: &timers.queries,
-                    beginning_of_pass_write_index: Some(number * 2),
-                    end_of_pass_write_index: Some(number * 2 + 1),
-                });
-        // A fixed 60 frames per second, however long a frame really takes.
-        let frame = Frame::demo(camera(number), number as f32 / 60.0);
+        let profiler = self.profiler.as_mut().filter(|_| timed);
         self.renderer
-            .draw(&self.gpu.queue, &mut encoder, &view, &frame, timestamps);
+            .draw(&mut encoder, &self.canvas.view, frame, profiler);
         self.gpu.queue.submit([encoder.finish()]);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(cpu_time)
     }
 
-    fn run(&self) -> Result<(Vec<f64>, Vec<f64>), Box<dyn Error>> {
-        for frame in 0..self.warm_up_frames {
-            self.draw(frame, false)?;
+    fn run(
+        &mut self,
+        settings: Settings,
+        (warm_up, frames): (u32, u32),
+    ) -> Result<Run, Box<dyn Error>> {
+        for number in 0..warm_up {
+            self.draw(&frame(&self.renderer, number, settings), false)?;
         }
-        let cpu = (0..self.frames)
-            .map(|frame| self.draw(frame, true))
+        let cpu = (0..frames)
+            .map(|number| self.draw(&frame(&self.renderer, number, settings), true))
             .collect::<Result<_, _>>()?;
-        let gpu = match &self.timers {
-            Some(timers) => timers.read(&self.gpu)?,
+        let frames = match &mut self.profiler {
+            Some(profiler) => profiler.read(self.gpu)?,
             None => Vec::new(),
         };
-        Ok((cpu, gpu))
+        Ok(Run {
+            cpu: Stats::new(cpu).ok_or("no frames were measured")?,
+            gpu: Stats::new(frames.iter().map(|passes| frame_time(passes)).collect()),
+            passes: average_passes(&frames),
+        })
     }
 
-    fn save_picture(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        self.draw(75, false)?;
-        let bytes_per_row = WIDTH * 4; // Already a multiple of 256, as copies require.
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("picture"),
-            size: u64::from(bytes_per_row * HEIGHT),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            self.output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: None,
-                },
-            },
-            self.output.size(),
-        );
-        self.gpu.queue.submit([encoder.finish()]);
-        let pixels = read_buffer(&self.gpu, &buffer)?;
-
-        let mut png = png::Encoder::new(fs::File::create(path)?, WIDTH, HEIGHT);
-        png.set_color(png::ColorType::Rgba);
-        png.set_depth(png::BitDepth::Eight);
-        png.write_header()?.write_image_data(&pixels)?;
-        Ok(())
+    /// Draws the frames that have a reference, and returns how far they are from it.
+    fn pictures(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        settings: Settings,
+    ) -> Result<Vec<f32>, Box<dyn Error>> {
+        let mut scores = Vec::new();
+        for number in PICTURE_FRAMES {
+            for number in number - LEAD_IN..=number {
+                self.draw(&frame(&self.renderer, number, settings), false)?;
+            }
+            let picture = self.canvas.read(self.gpu)?;
+            let scene = self.renderer.scene.name;
+            picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
+            let reference = reference_path(scene, number);
+            if let Some((score, map)) = compare(&picture, &reference)? {
+                map.save(&dir.join(format!("{scene}-{number}-{name}-difference.png")))?;
+                scores.push(score);
+            }
+        }
+        Ok(scores)
     }
 }
 
-/// Runs the benchmark, and writes `report.md` and `baseline.png` to `dir`.
-pub fn run(dir: &Path) -> Result<(), Box<dyn Error>> {
-    fs::create_dir_all(dir)?;
-    let bench = Bench::new();
-    let mut report = format!("# Benchmark\n\n{}\n", bench.gpu.report());
-    if bench.gpu.is_software() {
+/// From the start of the first pass to the end of the last.
+fn frame_time(passes: &[PassTime]) -> f64 {
+    passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
+}
+
+fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
+    let mut totals: Vec<(&'static str, f64)> = Vec::new();
+    for pass in frames.iter().flatten() {
+        let time = pass.end - pass.start;
+        match totals.iter_mut().find(|(name, _)| *name == pass.name) {
+            Some((_, total)) => *total += time,
+            None => totals.push((pass.name, time)),
+        }
+    }
+    for (_, total) in &mut totals {
+        *total /= frames.len() as f64;
+    }
+    totals
+}
+
+#[cfg(feature = "flip")]
+fn compare(picture: &Picture, reference: &Path) -> Result<Option<(f32, Picture)>, Box<dyn Error>> {
+    if !reference.exists() {
+        return Ok(None);
+    }
+    picture.flip(&Picture::load(reference)?).map(Some)
+}
+
+#[cfg(not(feature = "flip"))]
+fn compare(_: &Picture, _: &Path) -> Result<Option<(f32, Picture)>, Box<dyn Error>> {
+    Ok(None)
+}
+
+/// The middle of the averages with the lowest and highest, then the middle of the 99%.
+fn summary(mut stats: Vec<&Stats>) -> String {
+    if stats.is_empty() {
+        return "not measured | not measured".into();
+    }
+    let middle = stats.len() / 2;
+    stats.sort_by(|a, b| a.p99.total_cmp(&b.p99));
+    let p99 = stats[middle].p99;
+    stats.sort_by(|a, b| a.average.total_cmp(&b.average));
+    let (low, high) = (stats[0].average, stats[stats.len() - 1].average);
+    format!(
+        "{:.2} ({low:.2}–{high:.2}) | {p99:.2}",
+        stats[middle].average
+    )
+}
+
+/// Measures every configuration until its runs agree, and returns the fastest `RUNS` of each.
+fn measure(
+    bench: &mut Bench,
+    configurations: &[(&str, Settings)],
+    length: (u32, u32),
+) -> Result<Vec<Vec<Run>>, Box<dyn Error>> {
+    let mut results: Vec<Vec<Run>> = configurations.iter().map(|_| Vec::new()).collect();
+    for _ in 0..MOST_RUNS {
+        // Taking turns, so that a warmer computer slows all configurations equally.
+        for ((_, settings), runs) in configurations.iter().zip(&mut results) {
+            let averages: Vec<_> = runs.iter().map(Run::average).collect();
+            if !steady(&averages) {
+                runs.push(bench.run(*settings, length)?);
+                runs.sort_by(|a, b| a.average().total_cmp(&b.average()));
+            }
+        }
+    }
+    for runs in &mut results {
+        runs.truncate(RUNS);
+    }
+    Ok(results)
+}
+
+/// Runs the benchmark, and writes `report.md` and pictures to a directory.
+pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
+    let configurations = options
+        .settings
+        .iter()
+        .map(|text| Ok((text.as_str(), Settings::parse(text)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    fs::create_dir_all(&options.dir)?;
+    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+    let length = if gpu.is_software() {
+        SOFTWARE_LENGTH
+    } else {
+        LENGTH
+    };
+    let mut report = format!("# Benchmark\n\n{}\n", gpu.report());
+    if gpu.is_software() {
         report += "**Not a valid measurement:** the processor stood in for a graphics card.\n\n";
     }
     if cfg!(debug_assertions) {
         report += "**Not a valid measurement:** this is a debug build. Use `--release`.\n\n";
     }
-    report += &format!(
-        "{WIDTH}x{HEIGHT}, {} frames per run after {} warm-up frames.\n\n\
-         | Run | GPU average | GPU 99% | CPU average | CPU 99% |\n|---|---|---|---|---|\n",
-        bench.frames, bench.warm_up_frames
-    );
-    for run in 1..=RUNS {
-        let (cpu, gpu) = bench.run()?;
-        let [gpu, cpu] = [gpu, cpu].map(|times| match Stats::new(times) {
-            Some(stats) => format!("{:.3} ms | {:.3} ms", stats.average, stats.p99),
-            None => "not measured | not measured".into(),
-        });
-        report += &format!("| {run} | {gpu} | {cpu} |\n");
+    write!(
+        report,
+        "{}x{}. Runs of {} frames after {} warm-up frames, repeated until {RUNS} agree. Results\n\
+         marked as unsteady never did. Times are in milliseconds: the middle run, with the\n\
+         lowest and highest average in brackets. FLIP is the difference from the path-traced\n\
+         reference, where 0 is the same.\n",
+        SIZE.x, SIZE.y, length.1, length.0
+    )?;
+    for name in &options.scenes {
+        let mut bench = Bench {
+            renderer: renderer(&gpu, name)?,
+            canvas: Canvas::new(&gpu, SIZE),
+            profiler: Profiler::new(&gpu, length.1),
+            gpu: &gpu,
+        };
+        let scene = &bench.renderer.scene;
+        write!(
+            report,
+            "\n## {name}\n\n{} objects, {:.1} million triangles, {} lamps\n\n\
+             | Techniques | FLIP | GPU average | GPU 99% | CPU average | CPU 99% |\n\
+             |---|---|---|---|---|---|\n",
+            scene.objects.len(),
+            scene.triangles() as f64 / 1.0e6,
+            scene.lights.len(),
+        )?;
+        let results = if options.pictures_only {
+            configurations.iter().map(|_| Vec::new()).collect()
+        } else {
+            measure(&mut bench, &configurations, length)?
+        };
+        let mut passes = String::new();
+        for ((text, settings), runs) in configurations.iter().zip(results) {
+            let scores = bench.pictures(&options.dir, text, *settings)?;
+            let score = if scores.is_empty() {
+                "no reference".into()
+            } else {
+                format!("{:.4}", scores.iter().sum::<f32>() / scores.len() as f32)
+            };
+            let gpu = summary(runs.iter().filter_map(|run| run.gpu.as_ref()).collect());
+            let cpu = summary(runs.iter().map(|run| &run.cpu).collect());
+            let averages: Vec<_> = runs.iter().map(Run::average).collect();
+            let note = if runs.is_empty() || steady(&averages) {
+                ""
+            } else {
+                " **unsteady**"
+            };
+            writeln!(report, "| `{text}`{note} | {score} | {gpu} | {cpu} |")?;
+            if let Some(run) = runs.first().filter(|run| !run.passes.is_empty()) {
+                let list: Vec<_> = run
+                    .passes
+                    .iter()
+                    .map(|(name, time)| format!("{name} {time:.2}"))
+                    .collect();
+                writeln!(passes, "- `{text}`: {}", list.join(", "))?;
+            }
+        }
+        let memory = match gpu.allocated_memory() {
+            Some(bytes) => format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0)),
+            None => "not measured (the graphics API doesn't report it)".into(),
+        };
+        write!(report, "\nGPU memory with everything loaded: {memory}\n")?;
+        if !passes.is_empty() {
+            write!(report, "\nEach pass, which can overlap:\n\n{passes}")?;
+        }
     }
-    let memory = match bench.gpu.allocated_memory() {
-        Some(bytes) => format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
-        None => "not measured (the graphics API doesn't report it)".into(),
-    };
-    report += &format!("\nGPU memory: {memory}\n");
-    bench.save_picture(&dir.join("baseline.png"))?;
-    fs::write(dir.join("report.md"), &report)?;
-    println!("{report}\nSaved in {}", dir.display());
+    fs::write(options.dir.join("report.md"), &report)?;
+    println!("{report}\nSaved in {}", options.dir.display());
+    Ok(())
+}
+
+/// Draws the reference pictures.
+pub fn make_references(
+    scenes: &[String],
+    settings: Settings,
+    samples: u32,
+) -> Result<(), Box<dyn Error>> {
+    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+    for name in scenes {
+        let mut renderer = renderer(&gpu, name)?;
+        let mut reference = Reference::new(&gpu, &renderer)?;
+        let canvas = Canvas::new(&gpu, SIZE);
+        for number in PICTURE_FRAMES {
+            let start = Instant::now();
+            let frame = frame(&renderer, number, settings);
+            reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+            let path = reference_path(name, number);
+            canvas.read(&gpu)?.save(&path)?;
+            println!("{} ({:.0?})", path.display(), start.elapsed());
+        }
+    }
     Ok(())
 }
 
@@ -295,5 +385,23 @@ mod tests {
     #[test]
     fn no_times_give_no_stats() {
         assert_eq!(Stats::new(Vec::new()), None);
+    }
+
+    #[test]
+    fn runs_agree_only_when_enough_are_close() {
+        assert!(!steady(&[10.0, 10.1]));
+        assert!(steady(&[10.0, 10.1, 10.2, 30.0]));
+        assert!(!steady(&[10.0, 10.1, 12.0]));
+        assert!(steady(&[0.10, 0.11, 0.13]));
+    }
+
+    #[test]
+    fn a_frame_lasts_until_its_last_pass_ends() {
+        let pass = |start, end| PassTime {
+            name: "pass",
+            start,
+            end,
+        };
+        assert_eq!(frame_time(&[pass(0.0, 5.0), pass(1.0, 3.0)]), 5.0);
     }
 }

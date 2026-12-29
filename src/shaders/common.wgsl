@@ -1,0 +1,232 @@
+// Shared by every shader. Comes after the USE_ constants from settings.rs.
+
+// Must match `FrameUniform` in renderer.rs.
+struct Frame {
+    // From the world to the screen, now and in the previous frame.
+    view_projection: mat4x4f,
+    inverse_view_projection: mat4x4f,
+    previous_view_projection: mat4x4f,
+    camera_position: vec4f,
+    // Towards the sun, normalized. w: the sun's radius as an angle.
+    sun_direction: vec4f,
+    sun_color: vec4f,
+    // w: exposure
+    zenith: vec4f,
+    // w: how quickly fog hides things
+    horizon: vec4f,
+    // Light from the sky on surfaces facing down, sideways and up.
+    sky_irradiance: array<vec4f, 3>,
+    // The size in pixels, and 1 / size.
+    size: vec4f,
+    light_count: u32,
+    // The techniques that are on: USE_SKY and so on.
+    settings: u32,
+    number: u32,
+    // Only for the path tracer: the sample being drawn.
+    sample: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+
+// Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
+struct Object {
+    model: array<vec4f, 3>,
+    previous_model: array<vec4f, 3>,
+    material: u32,
+    mesh: u32,
+}
+
+// Must match `MaterialData` in scene_data.rs.
+struct Material {
+    color: vec3f,
+    roughness: f32,
+    metallic: f32,
+    emission: f32,
+}
+
+// Must match `LightData` in scene_data.rs.
+struct Light {
+    position: vec3f,
+    range: f32,
+    color: vec3f,
+}
+
+const PI = 3.14159265;
+
+struct Surface {
+    position: vec3f,
+    normal: vec3f,
+    // Towards the camera.
+    view: vec3f,
+    color: vec3f,
+    roughness: f32,
+    metallic: f32,
+}
+
+fn uses(technique: u32) -> bool {
+    return (frame.settings & technique) != 0u;
+}
+
+fn transform_point(rows: array<vec4f, 3>, point: vec3f) -> vec3f {
+    let p = vec4f(point, 1.0);
+    return vec3f(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p));
+}
+
+// Correct for any scaling. Not normalized.
+fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
+    let x = rows[0].xyz;
+    let y = rows[1].xyz;
+    let z = rows[2].xyz;
+    return vec3f(dot(cross(y, z), normal), dot(cross(z, x), normal), dot(cross(x, y), normal));
+}
+
+fn world_position(uv: vec2f, depth: f32) -> vec3f {
+    let clip = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let world = frame.inverse_view_projection * clip;
+    return world.xyz / world.w;
+}
+
+// Must match `Sky::color` in scene.rs.
+fn sky(direction: vec3f) -> vec3f {
+    return mix(frame.horizon.rgb, frame.zenith.rgb, sqrt(max(direction.y, 0.0)));
+}
+
+// All light from the sky on a surface, if nothing is in the way.
+fn sky_irradiance(normal: vec3f) -> vec3f {
+    let down = frame.sky_irradiance[0].rgb;
+    let side = frame.sky_irradiance[1].rgb;
+    let up = frame.sky_irradiance[2].rgb;
+    let y = normal.y;
+    return side + (up - down) * 0.5 * y + ((up + down) * 0.5 - side) * y * y;
+}
+
+// Hides distant things in the sky, so that the world has no visible edge.
+fn fog(color: vec3f, direction: vec3f, distance: f32) -> vec3f {
+    let amount = 1.0 - exp(-pow(distance * frame.horizon.w, 2.0));
+    return mix(color, sky(direction), amount);
+}
+
+// How much of a lamp's light arrives, reaching zero at its range.
+fn falloff(distance: f32, range: f32) -> f32 {
+    let window = saturate(1.0 - pow(distance / range, 4.0));
+    return window * window / max(distance * distance, 0.01);
+}
+
+fn reflectance(surface: Surface) -> vec3f {
+    return mix(vec3f(0.04), surface.color, surface.metallic);
+}
+
+fn fresnel(f0: vec3f, cosine: f32) -> vec3f {
+    return f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
+}
+
+// GGX, from "Microfacet Models for Refraction through Rough Surfaces" (Walter et al., 2007).
+fn ggx(n_h: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let d = n_h * n_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+// Shadowing divided by 4 (n.l) (n.v), from "Understanding the Masking-Shadowing Function in
+// Microfacet-Based BRDFs" (Heitz, 2014).
+fn ggx_visibility(n_l: f32, n_v: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let l = n_v * sqrt(n_l * n_l * (1.0 - a2) + a2);
+    let v = n_l * sqrt(n_v * n_v * (1.0 - a2) + a2);
+    return 0.5 / max(l + v, 1e-6);
+}
+
+fn ggx_alpha(roughness: f32) -> f32 {
+    return max(roughness * roughness, 0.002);
+}
+
+// How much light from `light` a surface sends to the camera, including the cosine.
+fn brdf(surface: Surface, light: vec3f) -> vec3f {
+    let n_l = dot(surface.normal, light);
+    if n_l <= 0.0 {
+        return vec3f(0.0);
+    }
+    let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    let half_way = normalize(light + surface.view);
+    let n_h = saturate(dot(surface.normal, half_way));
+    let v_h = saturate(dot(surface.view, half_way));
+    let alpha = ggx_alpha(surface.roughness);
+    let f = fresnel(reflectance(surface), v_h);
+    let specular = f * ggx(n_h, alpha) * ggx_visibility(n_l, n_v, alpha);
+    let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI;
+    return (diffuse + specular) * n_l;
+}
+
+// Stores a direction in two numbers, from "A Survey of Efficient Representations for
+// Independent Unit Vectors" (Cigolle et al., 2014).
+fn encode_direction(direction: vec3f) -> vec2f {
+    let p = direction.xy / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+    let folded = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    return select(folded, p, direction.z >= 0.0);
+}
+
+fn decode_direction(p: vec2f) -> vec3f {
+    let z = 1.0 - abs(p.x) - abs(p.y);
+    let folded = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    return normalize(vec3f(select(folded, p, z >= 0.0), z));
+}
+
+// Two directions at a right angle to `n` and to each other, from "Building an Orthonormal
+// Basis, Revisited" (Duff et al., 2017).
+fn basis(n: vec3f) -> mat3x3f {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    return mat3x3f(
+        vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x),
+        vec3f(b, s + n.y * n.y * a, -n.y),
+        n,
+    );
+}
+
+// The PCG hash, from "Hash Functions for GPU Rendering" (Jarzynski and Olano, 2020).
+var<private> random_state: u32;
+
+fn seed_random(pixel: vec2u, number: u32) {
+    random_state = pcg(pixel.x + pcg(pixel.y + pcg(number)));
+}
+
+fn pcg(value: u32) -> u32 {
+    let state = value * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn random() -> f32 {
+    random_state = pcg(random_state);
+    return f32(random_state >> 8u) / 16777216.0;
+}
+
+fn random2() -> vec2f {
+    let x = random();
+    return vec2f(x, random());
+}
+
+// A direction around `normal`, more often where a matte surface receives more light.
+fn cosine_direction(normal: vec3f, u: vec2f) -> vec3f {
+    let angle = u.x * 2.0 * PI;
+    let radius = sqrt(u.y);
+    let local = vec3f(radius * cos(angle), radius * sin(angle), sqrt(1.0 - u.y));
+    return normalize(basis(normal) * local);
+}
+
+// A small-scale normal that `view` can see, from "Sampling the GGX Distribution of Visible
+// Normals" (Heitz, 2018). Both directions are relative to the surface.
+fn visible_normal(view: vec3f, alpha: f32, u: vec2f) -> vec3f {
+    let v = normalize(vec3f(alpha * view.xy, view.z));
+    let length2 = dot(v.xy, v.xy);
+    let t1 = select(vec3f(1.0, 0.0, 0.0), vec3f(-v.y, v.x, 0.0) / sqrt(length2), length2 > 0.0);
+    let t2 = cross(v, t1);
+    let r = sqrt(u.x);
+    let angle = 2.0 * PI * u.y;
+    let p1 = r * cos(angle);
+    let s = 0.5 * (1.0 + v.z);
+    let p2 = (1.0 - s) * sqrt(1.0 - p1 * p1) + s * r * sin(angle);
+    let n = p1 * t1 + p2 * t2 + sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2)) * v;
+    return normalize(vec3f(alpha * n.xy, max(0.0, n.z)));
+}

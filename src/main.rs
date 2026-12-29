@@ -2,12 +2,21 @@
 
 mod bench;
 mod camera;
+mod gfx;
 mod gpu;
 mod mesh;
+mod picture;
+mod profiler;
+mod random;
+mod reference;
 mod renderer;
+mod scene;
+mod scene_data;
+mod scenes;
+mod settings;
 mod window_target;
 
-use std::{collections::HashSet, sync::Arc, time::Duration, time::Instant};
+use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
 
 use glam::Vec3;
 use winit::{
@@ -22,11 +31,16 @@ use winit::{
 use camera::Camera;
 use gpu::Gpu;
 use renderer::Frame;
+use scene::Scene;
+use settings::Settings;
 use window_target::WindowTarget;
 
 struct App {
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
+    /// What the window will show once it opens.
+    scene: Option<Scene>,
+    settings: Settings,
     camera: Camera,
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
@@ -35,12 +49,14 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(scene: Scene, settings: Settings) -> Self {
         let now = Instant::now();
         Self {
             window: None,
             target: None,
-            camera: Camera::new(Vec3::new(3.0, 2.2, 5.0), Vec3::new(0.0, 1.0, 0.0)),
+            camera: (scene.path)(0.9),
+            scene: Some(scene),
+            settings,
             keys: HashSet::new(),
             mouse_captured: false,
             started: now,
@@ -83,8 +99,11 @@ impl App {
         let fast = self.keys.contains(&KeyCode::KeyE);
         self.camera.fly(input, fast, dt);
 
-        let time = (now - self.started).as_secs_f32();
-        let frame = Frame::demo(self.camera, time);
+        let frame = Frame {
+            camera: self.camera,
+            time: (now - self.started).as_secs_f32(),
+            settings: self.settings,
+        };
         if let Some(target) = &mut self.target
             && !target.show(&frame)
         {
@@ -107,7 +126,8 @@ impl ApplicationHandler for App {
                 .create_window(attributes)
                 .expect("could not open a window"),
         );
-        self.target = Some(pollster::block_on(WindowTarget::new(window.clone())));
+        let scene = self.scene.take().expect("the window opens only once");
+        self.target = Some(pollster::block_on(WindowTarget::new(window.clone(), scene)));
         self.window = Some(window);
         self.last_frame = Instant::now();
     }
@@ -138,6 +158,12 @@ impl ApplicationHandler for App {
                     self.keys.remove(&key);
                 } else if key == KeyCode::Escape {
                     self.set_mouse_captured(false);
+                } else if let Some(index) = technique_key(key) {
+                    if !event.repeat
+                        && let Some((name, on)) = self.settings.toggle(index)
+                    {
+                        println!("{name}: {}", if on { "on" } else { "off" });
+                    }
                 } else {
                     self.keys.insert(key);
                 }
@@ -162,44 +188,145 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The place in the list of techniques that a number key switches.
+fn technique_key(key: KeyCode) -> Option<usize> {
+    const KEYS: [KeyCode; 9] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    KEYS.iter().position(|known| *known == key)
+}
+
 const USAGE: &str = "\
-Usage: maximus [OPTION]
+Usage: maximus [COMMAND] [OPTION]...
 
-  (no option)      open the window
-  --gpu-info       describe the graphics card and what it supports
-  --bench [DIR]    measure rendering, and save the results in DIR
-                   (default: target/bench)
-  --help           show this text";
+Commands:
+  (none)               open the window
+  --gpu-info           describe the graphics card and what it supports
+  --bench              measure speed, and compare with the reference pictures
+  --reference          make the reference pictures, in target/reference
+  --help               show this text
 
-fn main() {
-    env_logger::init();
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        None => open_window(),
-        Some("--gpu-info") => {
-            print!(
-                "{}",
-                pollster::block_on(Gpu::new(Gpu::instance(), None)).report()
-            );
-        }
-        Some("--bench") => {
-            let dir = args.next().unwrap_or_else(|| "target/bench".into());
-            if let Err(error) = bench::run(dir.as_ref()) {
-                eprintln!("the benchmark failed: {error}");
-                std::process::exit(1);
+Options:
+  --scene NAMES        the scene, or scenes to measure, separated by commas
+  --with TECHNIQUES    what to draw with, such as default-sky or none+sun.
+                       --bench measures several, separated by commas
+  --out DIR            where --bench saves its results (default: target/bench)
+  --pictures-only      let --bench skip the timing
+  --samples NUMBER     the paths of light for each pixel of a reference
+                       (default: 1024)";
+
+/// What was asked for on the command line.
+struct Arguments {
+    command: Option<String>,
+    scenes: Vec<String>,
+    settings: Vec<String>,
+    out: String,
+    pictures_only: bool,
+    samples: u32,
+}
+
+impl Arguments {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut parsed = Self {
+            command: None,
+            scenes: Vec::new(),
+            settings: Vec::new(),
+            out: "target/bench".into(),
+            pictures_only: false,
+            samples: 1024,
+        };
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+            let list = |text: String| text.split(',').map(String::from).collect();
+            match arg.as_str() {
+                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--scene" => parsed.scenes = list(value()?),
+                "--with" => parsed.settings = list(value()?),
+                "--out" => parsed.out = value()?,
+                "--pictures-only" => parsed.pictures_only = true,
+                "--samples" => {
+                    let text = value()?;
+                    parsed.samples = text
+                        .parse()
+                        .ok()
+                        .filter(|samples| *samples > 0)
+                        .ok_or(format!("not a number of samples: {text:?}"))?;
+                }
+                _ => return Err(format!("unknown option: {arg}")),
             }
         }
-        Some("--help") => println!("{USAGE}"),
-        Some(other) => {
-            eprintln!("unknown option: {other}\n\n{USAGE}");
-            std::process::exit(2);
+        if let Some(name) = parsed.scenes.iter().find(|name| !scenes::exists(name)) {
+            let known = scenes::SCENES.map(|(name, _)| name).join(", ");
+            return Err(format!("unknown scene: {name:?} (known: {known})"));
         }
+        Ok(parsed)
+    }
+
+    fn settings(&self) -> Result<Settings, String> {
+        self.settings
+            .first()
+            .map_or(Ok(Settings::default()), |text| Settings::parse(text))
+    }
+
+    /// The scenes that were named, or all test scenes.
+    fn scenes(&self) -> Vec<String> {
+        if self.scenes.is_empty() {
+            scenes::TEST_SCENES.map(String::from).to_vec()
+        } else {
+            self.scenes.clone()
+        }
+    }
+
+    fn run(&self) -> Result<(), Box<dyn Error>> {
+        match self.command.as_deref() {
+            Some("--help") => println!("{USAGE}"),
+            Some("--gpu-info") => {
+                let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+                print!("{}", gpu.report());
+            }
+            Some("--bench") => bench::run(&bench::Options {
+                dir: self.out.clone().into(),
+                scenes: self.scenes(),
+                settings: if self.settings.is_empty() {
+                    vec!["default".into()]
+                } else {
+                    self.settings.clone()
+                },
+                pictures_only: self.pictures_only,
+            })?,
+            Some("--reference") => {
+                bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
+            }
+            _ => {
+                let name = self.scenes.first().map_or("demo", String::as_str);
+                let scene = scenes::by_name(name).ok_or("unknown scene")?;
+                let event_loop = EventLoop::new()?;
+                event_loop.run_app(&mut App::new(scene, self.settings()?))?;
+            }
+        }
+        Ok(())
     }
 }
 
-fn open_window() {
-    let event_loop = EventLoop::new().expect("could not start the event loop");
-    event_loop
-        .run_app(&mut App::new())
-        .expect("the event loop failed");
+fn main() {
+    env_logger::init();
+    let arguments = match Arguments::parse(std::env::args().skip(1)) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("{error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = arguments.run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }

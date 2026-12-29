@@ -30,8 +30,13 @@ cargo run --release
 
 ```bash
 cargo run --release -- --gpu-info   # what the graphics card supports
-cargo run --release -- --bench      # frame times, saved in target/bench
+cargo run --release -- --scene night  # look around in another scene
+cargo run --release --features flip -- --reference  # make the path-traced pictures
+cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
+
+The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option.
+In the window, the number keys switch techniques on and off.
 
 Which rendering techniques are being tested, and the results so far:
 [docs/rendering-experiments.md](docs/rendering-experiments.md).
@@ -42,12 +47,21 @@ Which rendering techniques are being tested, and the results so far:
 |---|---|
 | `src/main.rs` | Window, input and main loop |
 | `src/camera.rs` | Fly camera |
-| `src/mesh.rs` | Cube and ground shapes |
+| `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/random.rs` | Repeatable random numbers |
+| `src/scene.rs` | What a scene is made of |
+| `src/scenes.rs` | The demo and the test scenes |
+| `src/scene_data.rs` | A scene's data on the graphics card |
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
+| `src/gfx.rs` | Short ways to create `wgpu` things |
+| `src/settings.rs` | Which techniques are on |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/window_target.rs` | Showing frames in the window |
 | `src/bench.rs` | Benchmark |
-| `src/shader.wgsl` | Lighting and fog |
+| `src/profiler.rs` | Timing each pass on the graphics card |
+| `src/reference.rs` | Path-traced pictures to compare with |
+| `src/picture.rs` | Saving and comparing pictures |
+| `src/shaders` | What runs on the graphics card |
 
 ## Next steps
 

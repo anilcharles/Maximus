@@ -53,8 +53,9 @@ impl Camera {
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let view = view::look_to_mat4(self.position, self.forward(), Vec3::Y);
-        // wgpu uses the same clip space as DirectX.
-        directx::perspective(60f32.to_radians(), aspect, 0.1, 500.0) * view
+        // wgpu uses the same clip space as DirectX. Depth goes from 1 at the closest point to
+        // 0 at infinity, which is precise at any distance.
+        directx::perspective_infinite_reverse(60f32.to_radians(), aspect, 0.05) * view
     }
 }
 
