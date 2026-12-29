@@ -271,6 +271,7 @@ impl Live {
     ) {
         let frame = Frame {
             settings: frame.settings.path_traced(),
+            grid: false,
             ..*frame
         };
         renderer.fit(frame.settings);

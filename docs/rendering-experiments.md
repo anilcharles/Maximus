@@ -32,7 +32,7 @@ What the experiments need:
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
 | Hardware feature report | `maximus --gpu-info` |
-| Switching techniques | `--with high-sky` on the command line, the Render menu, or the number keys and P while walking |
+| Switching techniques | `--with high-sky` on the command line, the Render menu, or the number keys and P in the full window |
 
 ## Test scenes
 

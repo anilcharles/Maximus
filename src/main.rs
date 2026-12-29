@@ -5,10 +5,13 @@ mod camera;
 mod document;
 mod editor;
 mod editor_ui;
+mod editor_windows;
 mod gfx;
 mod gpu;
+mod icons;
 mod mesh;
 mod picture;
+mod preferences;
 mod profiler;
 mod random;
 mod reference;
@@ -21,6 +24,7 @@ mod shadows;
 mod ui_painter;
 mod upscaler;
 mod visibility;
+mod widgets;
 mod window_target;
 
 use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
@@ -29,14 +33,15 @@ use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{DeviceEvent, DeviceId, ElementState, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use editor::{Command, Editor, Request};
+use editor::{Command, Editor, Level, Play, Request};
 use gpu::Gpu;
+use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
 use ui_painter::Picture;
@@ -49,7 +54,7 @@ struct App {
     interface: egui::Context,
     input: Option<egui_winit::State>,
     editor: Editor,
-    /// The keys that are held while walking.
+    /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
     title: String,
@@ -59,7 +64,7 @@ struct App {
 impl App {
     fn new(editor: Editor) -> Self {
         let interface = egui::Context::default();
-        editor_ui::apply_style(&interface);
+        widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
         interface.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
         Self {
@@ -99,8 +104,8 @@ impl App {
         f32::from(self.keys.contains(&positive)) - f32::from(self.keys.contains(&negative))
     }
 
-    fn stop_walking(&mut self) {
-        self.editor.stop_walking();
+    fn stop_flying(&mut self) {
+        self.editor.stop_flying();
         self.keys.clear();
         self.set_mouse_captured(false);
     }
@@ -110,10 +115,10 @@ impl App {
         // Cap the step so a long pause does not fling the camera away.
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.editor.playing {
+        if self.editor.play == Play::Playing {
             self.editor.time += dt;
         }
-        if self.editor.walking {
+        if self.editor.flying {
             let input = Vec3::new(
                 self.axis(KeyCode::KeyD, KeyCode::KeyA),
                 self.axis(KeyCode::KeyE, KeyCode::KeyQ),
@@ -148,8 +153,10 @@ impl App {
             camera: self.editor.camera,
             time: self.editor.time,
             settings: self.editor.settings,
+            grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let shown = target.show(&frame, picture, size, self.editor.path_tracing);
+        let path_trace = self.editor.path_tracing && !self.editor.show_start;
+        let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
@@ -160,24 +167,19 @@ impl App {
     /// Lets the editor react to what happened, and returns how it looks.
     fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<Picture> {
         let (window, input) = (self.window.clone()?, self.input.as_mut()?);
-        let can_upscale = self.target.as_ref()?.renderer.can_upscale();
-        let can_path_trace = self.target.as_ref()?.can_path_trace();
         let editor = &mut self.editor;
-        editor.can_path_trace = can_path_trace;
         let context = self.interface.clone();
         let mut request = None;
         let output = context.run_ui(input.take_egui_input(&window), |ui| {
-            let typing = ui.ctx().egui_wants_keyboard_input();
-            if editor.transform.is_some() {
-                ui.input(|input| editor.update_transform(input));
-            } else if !typing && !editor.is_asking() && !editor.walking {
+            // A menu closes with Esc, which should do nothing else then.
+            let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
-            request = editor.show(ui, can_upscale);
+            request = editor.show(ui);
         });
         input.handle_platform_output(&window, output.platform_output);
-        let busy =
-            context.input(|input| input.pointer.any_down()) || context.egui_wants_keyboard_input();
+        let busy = context.input(|input| input.pointer.any_down()) || context.text_edit_focused();
 
         for request in editor.run_commands().into_iter().chain(request) {
             match request {
@@ -189,8 +191,11 @@ impl App {
             }
         }
         editor.finish_frame(busy);
-        let walking = editor.walking;
-        self.set_mouse_captured(walking);
+        if !busy {
+            editor.remember();
+        }
+        let flying = editor.flying;
+        self.set_mouse_captured(flying);
         let pixels_per_point = output.pixels_per_point;
         Some(Picture {
             primitives: context.tessellate(output.shapes, pixels_per_point),
@@ -199,13 +204,15 @@ impl App {
         })
     }
 
-    /// A key while walking. All other keys belong to the editor.
-    fn walking_key(&mut self, key: KeyCode, pressed: bool) {
+    /// A key while flying. All other keys belong to the editor.
+    fn flying_key(&mut self, key: KeyCode, pressed: bool) {
         let settings = &mut self.editor.settings;
         if !pressed {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
-            self.stop_walking();
+            self.stop_flying();
+        } else if !self.editor.full_window {
+            self.keys.insert(key);
         } else if key == KeyCode::KeyP {
             settings.next_preset();
         } else if let Some(index) = technique_key(key) {
@@ -224,7 +231,7 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title("Maximus")
             .with_inner_size(LogicalSize::new(1440, 860))
-            .with_min_inner_size(LogicalSize::new(720, 480));
+            .with_min_inner_size(LogicalSize::new(900, 560));
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -241,6 +248,12 @@ impl ApplicationHandler for App {
             None,
             Some(target.largest_texture() as usize),
         ));
+        self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.can_path_trace = target.can_path_trace();
+        if !self.editor.can_path_trace {
+            let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
+            self.editor.say(Level::Warning, text);
+        }
         self.target = Some(target);
         self.window = Some(window);
         self.last_frame = Instant::now();
@@ -249,10 +262,15 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let always = matches!(
             event,
-            WindowEvent::ModifiersChanged(_) | WindowEvent::Focused(_)
+            WindowEvent::ModifiersChanged(_)
+                | WindowEvent::Focused(_)
+                | WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    ..
+                }
         );
         if let (Some(input), Some(window)) = (&mut self.input, &self.window)
-            && (always || !self.editor.walking)
+            && (always || !self.editor.flying)
         {
             let _ = input.on_window_event(window, &event);
         }
@@ -264,12 +282,17 @@ impl ApplicationHandler for App {
                 }
             }
             // Key releases are not delivered while unfocused.
-            WindowEvent::Focused(false) => self.stop_walking(),
-            WindowEvent::KeyboardInput { event, .. } if self.editor.walking => {
+            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } if self.editor.flying && !self.editor.full_window => self.stop_flying(),
+            WindowEvent::KeyboardInput { event, .. } if self.editor.flying => {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
                 {
-                    self.walking_key(key, event.state == ElementState::Pressed);
+                    self.flying_key(key, event.state == ElementState::Pressed);
                 }
             }
             WindowEvent::RedrawRequested => self.frame(event_loop),
@@ -281,7 +304,7 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.mouse_captured
         {
-            self.editor.camera.look(x as f32, y as f32);
+            self.editor.look(x as f32, y as f32);
         }
     }
 
@@ -414,12 +437,14 @@ impl Arguments {
                 for (name, about, _) in scenes::SCENES {
                     println!("  {name:<8} {about}");
                 }
-                println!("\nPresets, changed in the Render menu, or with the key P while walking:");
+                println!(
+                    "\nPresets, changed in the Render menu, or with the key P in the full window:"
+                );
                 for (name, techniques) in settings::PRESETS {
                     println!("  {name:<8} {techniques}");
                 }
                 println!(
-                    "\nTechniques, switched in the Render menu, or with 1 to 9 while walking:"
+                    "\nTechniques, switched in the settings, or with 1 to 9 in the full window:"
                 );
                 for (name, purpose) in settings::TECHNIQUES {
                     println!("  {name:<20} {purpose}");
@@ -448,7 +473,10 @@ impl Arguments {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
-                let mut editor = Editor::new(self.settings()?);
+                // Without a choice on the command line, it is the one from last time.
+                let settings = self.settings.first().map(|_| self.settings());
+                let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
                 } else if let Some(name) = self.scenes.first() {

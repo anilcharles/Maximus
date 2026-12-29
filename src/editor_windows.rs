@@ -1,0 +1,570 @@
+//! The start screen, the settings window, and questions to the user.
+
+use std::{path::Path, time::SystemTime};
+
+use egui::{
+    Align, Color32, Frame, Id, Layout, Margin, Modal, Rect, ScrollArea, Sense, Stroke, Ui, Vec2,
+    pos2, vec2,
+};
+
+use crate::{
+    editor::{Command, Editor, Page, Request},
+    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture},
+    icons,
+    scenes::{self, SCENES},
+    settings::{PRESETS, Settings},
+    widgets::*,
+};
+
+/// Every key and mouse button. A name starting with ⌘ is shown as Ctrl where there is no such key.
+/// The README and the website list the main ones.
+const CONTROLS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Editing",
+        &[
+            ("Q / W / E / R", "Select / move / rotate / scale"),
+            ("Click", "Select"),
+            (
+                "Drag an arrow, a ring or a box",
+                "Move, rotate or scale along one axis",
+            ),
+            ("Drag the middle", "Move freely, or scale all sides"),
+            (
+                "⌘ while dragging",
+                "Snap to steps, or not if snapping is on",
+            ),
+            ("Esc", "Put back what is being dragged, or select nothing"),
+            ("⌘ D", "Duplicate"),
+            ("Delete", "Delete"),
+            ("F2, or double click in the hierarchy", "Rename"),
+            ("H", "Hide or show"),
+            ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
+        ],
+    ),
+    (
+        "Looking around",
+        &[
+            (
+                "Hold the right mouse button",
+                "Fly with the mouse and W A S D",
+            ),
+            ("Q / E while flying", "Down / up"),
+            ("Shift while flying", "Faster"),
+            ("Drag, or two fingers", "Turn around the scene"),
+            ("Middle mouse, or Shift + two fingers", "Move the view"),
+            ("Mouse wheel, or pinch", "Closer or further away"),
+            ("F", "Look at the selected object, or at everything"),
+        ],
+    ),
+    (
+        "Playing",
+        &[
+            ("F5", "Play"),
+            ("⇧ F5", "Play in the full window"),
+            ("Esc", "Stop"),
+            ("P in the full window", "Next quality"),
+            ("1 to 9 in the full window", "Switch a technique on or off"),
+        ],
+    ),
+    (
+        "Files and windows",
+        &[
+            ("⌘ N / ⌘ O", "New / open"),
+            ("⌘ S / ⇧ ⌘ S", "Save / save as"),
+            ("⌘ ,", "Settings"),
+            ("F11", "Fullscreen"),
+            ("⌘ + / ⌘ - / ⌘ 0", "Larger / smaller / normal text"),
+            ("⌘ Q", "Quit"),
+        ],
+    ),
+];
+
+impl Editor {
+    pub fn start_screen(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, PANEL);
+        let side = rect.with_max_x(rect.left() + 232.0);
+        ui.painter().rect_filled(side, 0.0, STRIP);
+        let line = Stroke::new(1.0, LINE);
+        ui.painter().vline(side.right(), side.y_range(), line);
+        inside(ui, side.shrink2(vec2(16.0, 24.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let width = ui.available_width();
+            let (name, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            logo(ui, Rect::from_min_size(name.min, Vec2::splat(30.0)));
+            let place = name.with_min_x(name.left() + 40.0);
+            text_in(ui, place, Align::Min, "Maximus", name_font(20.0), BRIGHT);
+            ui.add_space(10.0);
+            if wide_button(ui, icons::PLUS, "New scene", true, width).clicked() {
+                self.commands.push(Command::New);
+            }
+            if wide_button(ui, icons::FOLDER, "Open…", false, width).clicked() {
+                self.commands.push(Command::Open);
+            }
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                for (icon, name, command) in [
+                    (icons::CLOSE, "Quit", Command::Quit),
+                    (icons::GEAR, "Settings", Command::ShowSettings(Page::Render)),
+                ] {
+                    let row = Row {
+                        icon: Some(icon),
+                        text: name,
+                        right: "",
+                        selected: false,
+                        dim: false,
+                    };
+                    if row.show(ui, 26.0, 0.0).clicked() {
+                        self.commands.push(command);
+                    }
+                }
+            });
+        });
+        let pane = rect
+            .with_min_x(side.right() + 1.0)
+            .shrink2(vec2(32.0, 26.0));
+        let pane = pane.with_max_x(pane.right().min(pane.left() + 1240.0));
+        inside(ui, pane, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.recent_scenes(ui);
+                ui.add_space(28.0);
+                heading(ui, "Examples");
+                self.examples(ui);
+            });
+        });
+    }
+
+    fn recent_scenes(&mut self, ui: &mut Ui) {
+        heading(ui, "Recent scenes");
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let columns = |rect: Rect| {
+            let rect = rect.shrink2(vec2(10.0, 0.0));
+            let [first, second] = [0.35, 0.86].map(|part| rect.left() + rect.width() * part);
+            [
+                rect.with_max_x(first - 10.0),
+                rect.with_min_x(first).with_max_x(second - 10.0),
+                rect.with_min_x(second),
+            ]
+        };
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+        for (place, name) in columns(rect).into_iter().zip(["Name", "Place", "Changed"]) {
+            text_in(ui, place, Align::Min, name, font(SMALL), SOFT);
+        }
+        let line = Stroke::new(1.0, LINE);
+        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+        let mut any = false;
+        for path in &self.preferences.recent {
+            // One that was moved or deleted can't be opened.
+            let Ok(changed) = path.metadata().and_then(|file| file.modified()) else {
+                continue;
+            };
+            any = true;
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+            let lit = response.hovered() || response.has_focus();
+            let (text, small) = if lit {
+                (Color32::WHITE, ON_SELECTED)
+            } else {
+                (BRIGHT, SOFT)
+            };
+            if lit {
+                ui.painter().rect_filled(rect, 0.0, SELECTED);
+            }
+            let [name, place, time] = columns(rect);
+            let middle = pos2(name.left() + 8.0, name.center().y);
+            let square = Rect::from_center_size(middle, Vec2::splat(16.0));
+            icons::FILE.paint(ui.painter(), square, text);
+            let title = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = name.with_min_x(name.left() + 24.0);
+            text_in(ui, name, Align::Min, &title, font(13.0), text);
+            text_in(ui, place, Align::Min, &short(path), font(13.0), small);
+            text_in(ui, time, Align::Min, &ago(changed), font(13.0), small);
+            if response.clicked() {
+                self.commands.push(Command::OpenFile(path.clone()));
+            }
+        }
+        if !any {
+            ui.add_space(10.0);
+            ui.label(soft("Scenes that you save or open are listed here."));
+        }
+    }
+
+    fn examples(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        // As many side by side as there is room for.
+        let room = ui.available_width();
+        let columns = ((room + 10.0) / 170.0)
+            .floor()
+            .clamp(1.0, SCENES.len() as f32);
+        let width = ((room - 10.0 * (columns - 1.0)) / columns).floor();
+        let height = (width * 10.0 / 16.0).round();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            for (id, about, _) in SCENES {
+                let size = vec2(width, height + 42.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let picture = rect.with_max_y(rect.top() + height);
+                example_picture(ui, id, picture);
+                if response.hovered() || response.has_focus() {
+                    let stroke = Stroke::new(1.5, FOCUS);
+                    let outside = egui::StrokeKind::Outside;
+                    ui.painter().rect_stroke(picture, 2.0, stroke, outside);
+                }
+                let line = |top: f32| {
+                    Rect::from_min_size(
+                        pos2(rect.left(), rect.top() + height + top),
+                        vec2(width, 18.0),
+                    )
+                };
+                let name = scenes::title(id);
+                text_in(ui, line(5.0), Align::Min, &name, bold(13.0), BRIGHT);
+                text_in(ui, line(23.0), Align::Min, about, font(SMALL), SOFT);
+                if response.on_hover_text(about).clicked() {
+                    self.commands.push(Command::OpenExample(id));
+                }
+            }
+        });
+    }
+
+    pub fn settings_window(&mut self, ctx: &egui::Context) {
+        let Some(page) = self.settings_page else {
+            return;
+        };
+        let window = ctx.content_rect().size();
+        let size = vec2(880.0, 600.0).min(window - vec2(48.0, 48.0));
+        let frame = Frame::new()
+            .fill(PANEL)
+            .stroke(Stroke::new(1.0, EDGE))
+            .corner_radius(5);
+        let modal = Modal::new(Id::unique("settings"))
+            .backdrop_color(Color32::from_black_alpha(150))
+            .frame(frame)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let title = rect.with_max_y(rect.top() + 30.0);
+                let foot = rect.with_min_y(rect.bottom() - 46.0);
+                let left = rect
+                    .with_max_x(rect.left() + 168.0)
+                    .with_min_y(title.bottom())
+                    .with_max_y(foot.top());
+                let main = left.with_min_x(left.right() + 1.0).with_max_x(rect.right());
+                let painter = ui.painter();
+                painter.rect_filled(title, 5.0, STRIP);
+                painter.rect_filled(foot, 5.0, STRIP);
+                painter.rect_filled(left, 0.0, STRIP);
+                let line = Stroke::new(1.0, LINE);
+                painter.vline(left.right(), left.y_range(), line);
+                painter.hline(foot.x_range(), foot.top(), line);
+                let name = title.shrink2(vec2(12.0, 0.0));
+                text_in(ui, name, Align::Min, "Settings", bold(13.0), BRIGHT);
+                let corner =
+                    Rect::from_min_size(title.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
+                let close = inside(ui, corner, |ui| {
+                    icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true).clicked()
+                });
+                inside(ui, left.shrink2(vec2(0.0, 6.0)), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (name, other) in [("Render", Page::Render), ("Controls", Page::Controls)] {
+                        let row = Row {
+                            icon: None,
+                            text: name,
+                            right: "",
+                            selected: page == other,
+                            dim: false,
+                        };
+                        if row.show(ui, 26.0, 4.0).clicked() {
+                            self.settings_page = Some(other);
+                        }
+                    }
+                });
+                match page {
+                    Page::Render => self.render_page(ui, main),
+                    Page::Controls => controls_page(ui, main),
+                }
+                close
+                    | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
+                        ui.spacing_mut().button_padding = vec2(12.0, 5.0);
+                        ui.horizontal_centered(|ui| {
+                            if page == Page::Render && ui.button("Reset to High").clicked() {
+                                self.settings = Settings::default();
+                                self.path_tracing = false;
+                            }
+                            let right = Layout::right_to_left(Align::Center);
+                            ui.with_layout(right, |ui| ui.button("Close").clicked())
+                                .inner
+                        })
+                        .inner
+                    })
+            });
+        if modal.inner || modal.should_close() && self.alert.is_none() {
+            self.settings_page = None;
+        }
+    }
+
+    fn render_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let about = rect.with_min_y(rect.bottom() - 58.0);
+        inside(
+            ui,
+            rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0)),
+            |ui| {
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    self.option(ui, 0, |editor, ui| {
+                        setting_name(ui, "Preset");
+                        let names: Vec<_> =
+                            PRESETS.iter().map(|(name, _)| capitalized(name)).collect();
+                        let names: Vec<_> = names.iter().map(String::as_str).collect();
+                        let current = editor.settings.preset();
+                        let current = PRESETS.iter().position(|(name, _)| Some(*name) == current);
+                        if let Some(clicked) = choices(ui, &names, current) {
+                            let preset = Settings::parse(PRESETS[clicked].0);
+                            editor.settings = preset.expect("presets are known");
+                        }
+                        if current.is_none() {
+                            ui.add_space(8.0);
+                            ui.label(soft("Custom"));
+                        }
+                    });
+                    self.option(ui, 1, |editor, ui| {
+                        setting_name(ui, "Rendering");
+                        editor.mode_buttons(ui);
+                    });
+                    self.option(ui, 2, |editor, ui| {
+                        setting_name(ui, "Drawn at");
+                        ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
+                    });
+                    for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
+                        ui.add_space(12.0);
+                        let width = ui.available_width();
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+                        let rect = rect.shrink2(vec2(8.0, 0.0));
+                        text_in(ui, rect, Align::Min, title, bold(13.0), BRIGHT);
+                        let line = Stroke::new(1.0, LINE);
+                        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+                        ui.add_space(3.0);
+                        for (index, technique) in EXPLAINED.iter().enumerate() {
+                            if technique.is_light != is_light {
+                                continue;
+                            }
+                            self.option(ui, index + 3, |editor, ui| {
+                                let mut on = editor.settings.has(technique.name);
+                                let start = ui.cursor().left();
+                                if check(ui, &mut on, technique.title).changed() {
+                                    editor.settings.switch(technique.name, on);
+                                }
+                                ui.add_space(start + 176.0 - ui.cursor().left());
+                                ui.label(soft(technique.about));
+                            });
+                        }
+                    }
+                });
+            },
+        );
+        ui.painter()
+            .rect_filled(about, 0.0, Color32::from_rgb(31, 33, 35));
+        let line = Stroke::new(1.0, LINE);
+        ui.painter().hline(about.x_range(), about.top(), line);
+        let (title, first, more) = explanation(self.explained);
+        inside(ui, about.shrink2(vec2(20.0, 9.0)), |ui| {
+            let mut job = egui::text::LayoutJob::default();
+            for (text, font, color) in [
+                (format!("{title}.  "), bold(13.0), BRIGHT),
+                (format!("{first} "), font(13.0), TEXT),
+                (more, font(13.0), SOFT),
+            ] {
+                job.append(&text, 0.0, egui::TextFormat::simple(font, color));
+            }
+            ui.label(job);
+        });
+    }
+
+    /// A row of the settings, which is explained below them while the mouse is on it.
+    fn option(&mut self, ui: &mut Ui, index: usize, content: impl FnOnce(&mut Self, &mut Ui)) {
+        let size = vec2(ui.available_width(), 26.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        if response.contains_pointer() {
+            self.explained = index;
+        }
+        if self.explained == index {
+            ui.painter()
+                .rect_filled(rect, 3.0, Color32::from_rgb(42, 44, 47));
+        }
+        inside(ui, rect.shrink2(vec2(8.0, 0.0)), |ui| {
+            ui.horizontal_centered(|ui| content(self, ui));
+        });
+    }
+
+    pub fn dialogs(&mut self, ctx: &egui::Context) -> Option<Request> {
+        if self.show_about {
+            let modal = Modal::new(Id::unique("about"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(300.0, 44.0), Sense::hover());
+                    logo(ui, Rect::from_min_size(rect.min, Vec2::splat(44.0)));
+                    let text = rect.with_min_x(rect.left() + 56.0);
+                    let (top, bottom) = text.split_top_bottom_at_fraction(0.55);
+                    text_in(ui, top, Align::Min, "Maximus", name_font(18.0), BRIGHT);
+                    let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+                    text_in(ui, bottom, Align::Min, version, font(SMALL), SOFT);
+                    ui.add_space(8.0);
+                    ui.label("A 3D game engine in Rust.");
+                    ui.label(soft(
+                        "The fonts Lato and Poppins are under the SIL Open Font License.",
+                    ));
+                    ui.add_space(8.0);
+                    ui.button("Close").clicked()
+                });
+            self.show_about = !(modal.inner || modal.should_close());
+        }
+        if let Some(text) = &self.alert {
+            let modal = Modal::new(Id::unique("alert"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_max_width(380.0);
+                    ui.label(text);
+                    ui.add_space(10.0);
+                    ui.button("OK").clicked()
+                });
+            if modal.inner || modal.should_close() {
+                self.alert = None;
+            }
+            return None;
+        }
+        self.waiting.as_ref()?;
+        let question = format!("Save the changes to {}?", self.name());
+        let modal = Modal::new(Id::unique("unsaved"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                heading(ui, &question);
+                ui.label(soft("Without saving, they are lost."));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let save = wide_button(ui, icons::SAVE, "Save", true, 90.0);
+                    let save = save.clicked().then_some(Some(true));
+                    let discard = ui.button("Don't Save").clicked().then_some(Some(false));
+                    let cancel = ui.button("Cancel").clicked().then_some(None);
+                    save.or(discard).or(cancel)
+                })
+                .inner
+            });
+        match modal.inner {
+            Some(Some(save)) => self.answer(save),
+            Some(None) => {
+                self.waiting = None;
+                None
+            }
+            None => {
+                if modal.should_close() {
+                    self.waiting = None;
+                }
+                None
+            }
+        }
+    }
+
+    /// True while keys belong to a window in front of the editor.
+    pub fn is_asking(&self) -> bool {
+        self.waiting.is_some()
+            || self.alert.is_some()
+            || self.show_about
+            || self.settings_page.is_some()
+    }
+}
+
+fn dialog_frame() -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(5)
+        .inner_margin(Margin::same(16))
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).font(bold(14.0)).color(BRIGHT));
+    ui.add_space(4.0);
+}
+
+fn setting_name(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
+    text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
+}
+
+fn controls_page(ui: &mut Ui, rect: Rect) {
+    inside(ui, rect.shrink2(vec2(20.0, 12.0)), |ui| {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (title, controls) in CONTROLS {
+                heading(ui, title);
+                for (keys, what) in *controls {
+                    let size = vec2(ui.available_width(), 24.0);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let (left, right) = rect.split_left_right_at_x(rect.left() + 260.0);
+                    let keys = keys.replace("⌘ ", COMMAND).replace("⇧ ", SHIFT);
+                    text_in(ui, left, Align::Min, &keys, font(13.0), BRIGHT);
+                    text_in(ui, right, Align::Min, what, font(13.0), SOFT);
+                }
+                ui.add_space(14.0);
+            }
+        });
+    });
+}
+
+/// The name of a setting, what it does, and more about it.
+fn explanation(index: usize) -> (&'static str, &'static str, String) {
+    let (title, first, more) = match index {
+        0 => (
+            "Preset",
+            "Ready-made choices, from the fastest to the best looking.",
+            "Changing an option below makes it Custom.",
+        ),
+        1 => (
+            "Rendering",
+            "Realtime draws many pictures a second, for working and playing.",
+            "Path Traced follows light as it bounces, and gets better while nothing moves. Of the \
+             options below, only Sun, Lamps and Sky change it.",
+        ),
+        2 => (
+            "Drawn at",
+            "The size the engine draws at, in percent of the final width and height.",
+            "With Upscaling on, a lower size still gives a sharp picture. That needs MetalFX.",
+        ),
+        _ => {
+            let technique = &EXPLAINED[index - 3];
+            let with = PRESETS.iter().filter(|(name, _)| {
+                Settings::parse(name).is_ok_and(|preset| preset.has(technique.name))
+            });
+            let names: Vec<_> = with.map(|(name, _)| capitalized(name)).collect();
+            let names = match names.len() == PRESETS.len() {
+                true => "every preset".into(),
+                false => names.join(", "),
+            };
+            let more = format!("On in {names}. On the command line: {}.", technique.name);
+            return (technique.title, technique.more, more);
+        }
+    };
+    (title, first, more.into())
+}
+
+/// A path that starts with ~ if it is in the home folder.
+fn short(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn ago(time: SystemTime) -> String {
+    let minutes = time.elapsed().map_or(0, |passed| passed.as_secs() / 60);
+    let (number, name) = match minutes {
+        0 => return "Just now".into(),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        1440..43200 => (minutes / 1440, "day"),
+        43200..525_600 => (minutes / 43200, "month"),
+        _ => (minutes / 525_600, "year"),
+    };
+    let end = if number == 1 { "" } else { "s" };
+    format!("{number} {name}{end} ago")
+}

@@ -83,6 +83,7 @@ fn frame(renderer: &Renderer, number: u32, settings: Settings) -> Frame {
         camera: (renderer.scene.path)(time),
         time,
         settings,
+        grid: false,
     }
 }
 

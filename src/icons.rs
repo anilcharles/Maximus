@@ -1,0 +1,182 @@
+//! The pictures on buttons, drawn as lines so that they are sharp at any size.
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, epaint::PathShape, pos2};
+
+/// Lines in a square of 16 x 16, written like the path of an SVG file. Only `M`, `L`, `C` and
+/// `Z` are known.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Icon(&'static str);
+
+pub const FIND: Icon = Icon(
+    "M2.8 7C2.8 4.68 4.68 2.8 7 2.8C9.32 2.8 11.2 4.68 11.2 7 \
+     C11.2 9.32 9.32 11.2 7 11.2C4.68 11.2 2.8 9.32 2.8 7ZM10.2 10.2L13.5 13.5",
+);
+pub const SAVE: Icon = Icon(
+    "M2.5 2.5L11.1 2.5L13.5 4.9L13.5 13.5L2.5 13.5ZM5 2.8L5 6.2L10 6.2L10 2.8 \
+     M5 13.3L5 9.5L11 9.5L11 13.3",
+);
+pub const UNDO: Icon = Icon(
+    "M5.5 3L2.5 6L5.5 9M2.8 6L10 6C11.93 6 13.5 7.57 13.5 9.5 \
+     C13.5 11.43 11.93 13 10 13L6 13",
+);
+pub const REDO: Icon = Icon(
+    "M10.5 3L13.5 6L10.5 9M13.2 6L6 6C4.07 6 2.5 7.57 2.5 9.5 \
+     C2.5 11.43 4.07 13 6 13L10 13",
+);
+pub const PLAY: Icon = Icon("M4.5 2.8L13 8L4.5 13.2Z");
+pub const PAUSE: Icon = Icon("M5.2 3L5.2 13M10.8 3L10.8 13");
+pub const STEP: Icon = Icon("M3 3.2L10 8L3 12.8ZM12.8 3L12.8 13");
+pub const STOP: Icon = Icon("M3.5 3.5L12.5 3.5L12.5 12.5L3.5 12.5Z");
+pub const SELECT: Icon = Icon("M3.5 2.5L12.5 7.5L8.5 8.7L6.7 12.7Z");
+pub const MOVE: Icon = Icon(
+    "M8 1.8L8 14.2M1.8 8L14.2 8M6.3 3.5L8 1.8L9.7 3.5M6.3 12.5L8 14.2L9.7 12.5 \
+     M3.5 6.3L1.8 8L3.5 9.7M12.5 6.3L14.2 8L12.5 9.7",
+);
+pub const ROTATE: Icon = Icon(
+    "M13.3 8C13.29 10.49 11.54 12.65 9.1 13.16C6.66 13.68 4.19 12.43 3.17 10.15 \
+     C2.14 7.88 2.84 5.2 4.85 3.72C6.86 2.23 9.63 2.35 11.5 4M11.8 1.5L11.8 4.4 \
+     L8.9 4.4",
+);
+pub const SCALE: Icon =
+    Icon("M2.5 8.5L7.5 8.5L7.5 13.5L2.5 13.5ZM9 7L13.5 2.5M10 2.5L13.5 2.5L13.5 6");
+pub const SNAP: Icon = Icon(
+    "M3 2.5L3 8.2C3 10.96 5.24 13.2 8 13.2C10.76 13.2 13 10.96 13 8.2L13 2.5L10 2.5 \
+     L10 8.1C10 9.2 9.1 10.1 8 10.1C6.9 10.1 6 9.2 6 8.1L6 2.5ZM3 5L6 5M10 5L13 5",
+);
+pub const EYE: Icon = Icon(
+    "M1.5 8C1.5 8 4 3.8 8 3.8C12 3.8 14.5 8 14.5 8C14.5 8 12 12.2 8 12.2 \
+     C4 12.2 1.5 8 1.5 8ZM6.2 8C6.2 7.01 7.01 6.2 8 6.2C8.99 6.2 9.8 7.01 9.8 8 \
+     C9.8 8.99 8.99 9.8 8 9.8C7.01 9.8 6.2 8.99 6.2 8Z",
+);
+pub const SHUT: Icon = Icon(
+    "M1.5 7C1.5 7 4 11 8 11C12 11 14.5 7 14.5 7M4 10L2.8 11.8M8 11L8 13.2M12 10 \
+     L13.2 11.8",
+);
+pub const PLUS: Icon = Icon("M8 3L8 13M3 8L13 8");
+pub const FOLD: Icon = Icon("M5.5 3L10.5 8L5.5 13");
+pub const DOWN: Icon = Icon("M4 6L8 10L12 6");
+pub const BACK: Icon = Icon(
+    "M3 5.5L9.5 5.5C11.43 5.5 13 7.07 13 9C13 10.93 11.43 12.5 9.5 12.5L5 12.5 \
+     M5.5 3L3 5.5L5.5 8",
+);
+pub const CUBE: Icon =
+    Icon("M8 1.8L13.5 5L13.5 11L8 14.2L2.5 11L2.5 5ZM2.5 5L8 8.2L13.5 5M8 8.2L8 14.2");
+pub const PLANE: Icon = Icon("M8 4.5L14.5 8L8 11.5L1.5 8Z");
+pub const SPHERE: Icon = Icon(
+    "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
+     C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM2.3 8 \
+     C4.3 10.2 11.7 10.2 13.7 8",
+);
+pub const TORUS: Icon = Icon(
+    "M1.7 8C1.7 5.63 4.52 3.7 8 3.7C11.48 3.7 14.3 5.63 14.3 8 \
+     C14.3 10.37 11.48 12.3 8 12.3C4.52 12.3 1.7 10.37 1.7 8ZM5.6 7.5 \
+     C5.6 6.84 6.67 6.3 8 6.3C9.33 6.3 10.4 6.84 10.4 7.5C10.4 8.16 9.33 8.7 8 8.7 \
+     C6.67 8.7 5.6 8.16 5.6 7.5Z",
+);
+pub const POST: Icon = Icon(
+    "M5.5 3.5L5.5 12.5C5.5 13.9 10.5 13.9 10.5 12.5L10.5 3.5M5.5 3.5 \
+     C5.5 2.84 6.62 2.3 8 2.3C9.38 2.3 10.5 2.84 10.5 3.5C10.5 4.16 9.38 4.7 8 4.7 \
+     C6.62 4.7 5.5 4.16 5.5 3.5Z",
+);
+pub const ROCK: Icon = Icon(
+    "M2 11.5L4 6.5L7.5 4L12 6L14 11.5L11 13L4.5 13ZM7.5 4L8.5 8.5L14 11.5M8.5 8.5 \
+     L4.5 13",
+);
+pub const TREE: Icon = Icon(
+    "M8 14L8 8M8 11L10.5 9M8 1.8C11 1.8 13 3.8 12.5 6.3C12 9 10 9.5 8 9.5 \
+     C6 9.5 4 9 3.5 6.3C3 3.8 5 1.8 8 1.8Z",
+);
+pub const GRASS: Icon =
+    Icon("M8 13.5C8 9 7.5 6 6 3M5 13.5C5 11 4 8.5 2 7M11 13.5C11 10 11.8 7.5 14 5.5");
+pub const LAMP: Icon = Icon(
+    "M4.2 6.5C4.2 4.4 5.9 2.7 8 2.7C10.1 2.7 11.8 4.4 11.8 6.5 \
+     C11.8 8.6 10.1 10.3 8 10.3C5.9 10.3 4.2 8.6 4.2 6.5ZM6.5 10L6.5 12.5L9.5 12.5 \
+     L9.5 10M7 14.2L9 14.2",
+);
+pub const FOLDER: Icon = Icon("M1.8 4L1.8 12.5L14.2 12.5L14.2 5.2L7.8 5.2L6.5 3.5L1.8 3.5Z");
+pub const FILE: Icon = Icon("M3.5 1.8L9.5 1.8L12.5 4.8L12.5 14.2L3.5 14.2ZM9.5 2L9.5 5L12.5 5");
+pub const TICK: Icon = Icon("M3 8.5L6.2 11.5L13 4.5");
+pub const INFO: Icon = Icon(
+    "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
+     C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM8 7.3L8 10.7M8 5.1 \
+     L8 5.2",
+);
+pub const WARN: Icon = Icon("M8 2.5L14 13L2 13ZM8 6.5L8 9.7M8 11.3L8 11.4");
+pub const ERROR: Icon = Icon(
+    "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
+     C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM6 6L10 10M10 6L6 10",
+);
+pub const CLOSE: Icon = Icon("M4 4L12 12M12 4L4 12");
+pub const GEAR: Icon = Icon(
+    "M5.8 8C5.8 6.78 6.78 5.8 8 5.8C9.22 5.8 10.2 6.78 10.2 8 \
+     C10.2 9.22 9.22 10.2 8 10.2C6.78 10.2 5.8 9.22 5.8 8ZM8 1.8L8 4.1M8 11.9 \
+     L8 14.2M1.8 8L4.1 8M11.9 8L14.2 8M3.6 3.6L5.2 5.2M10.8 10.8L12.4 12.4M12.4 3.6 \
+     L10.8 5.2M5.2 10.8L3.6 12.4",
+);
+
+impl Icon {
+    /// The lines, each with whether its end is joined to its start.
+    fn lines(self) -> Vec<(Vec<Pos2>, bool)> {
+        let mut lines: Vec<(Vec<Pos2>, bool)> = Vec::new();
+        let starts = self.0.match_indices(['M', 'L', 'C', 'Z']).map(|(at, _)| at);
+        let ends = starts.clone().skip(1).chain([self.0.len()]);
+        for (start, end) in starts.zip(ends) {
+            let numbers: Vec<f32> = self.0[start + 1..end]
+                .split_whitespace()
+                .map(|number| number.parse().expect("icons hold numbers"))
+                .collect();
+            let points: Vec<_> = numbers
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| pos2(x, y))
+                .collect();
+            if self.0[start..].starts_with('M') {
+                lines.push((points, false));
+                continue;
+            }
+            let (line, closed) = lines.last_mut().expect("an icon starts with M");
+            match points[..] {
+                [] => *closed = true,
+                [point] => line.push(point),
+                [b, c, d] => {
+                    let a = line[line.len() - 1];
+                    line.extend((1..=8).map(|step| {
+                        let t = step as f32 / 8.0;
+                        let (ab, bc, cd) = (a.lerp(b, t), b.lerp(c, t), c.lerp(d, t));
+                        ab.lerp(bc, t).lerp(bc.lerp(cd, t), t)
+                    }));
+                }
+                _ => unreachable!("curves have three points"),
+            }
+        }
+        lines
+    }
+
+    pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+        self.paint_with(painter, rect, color, Color32::TRANSPARENT);
+    }
+
+    /// Only for icons whose shapes have no dents.
+    pub fn paint_filled(self, painter: &Painter, rect: Rect, color: Color32) {
+        self.paint_with(painter, rect, color, color);
+    }
+
+    fn paint_with(self, painter: &Painter, rect: Rect, color: Color32, fill: Color32) {
+        let scale = rect.width() / 16.0;
+        let stroke = Stroke::new((1.35 * scale).max(1.1), color);
+        for (points, closed) in self.lines() {
+            let points = points
+                .into_iter()
+                .map(|p| rect.min + p.to_vec2() * scale)
+                .collect();
+            let fill = if closed { fill } else { Color32::TRANSPARENT };
+            painter.add(Shape::Path(PathShape {
+                points,
+                closed,
+                fill,
+                stroke: stroke.into(),
+            }));
+        }
+    }
+}

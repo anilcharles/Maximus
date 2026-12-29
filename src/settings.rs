@@ -130,6 +130,16 @@ impl Settings {
         Some((name, self.has(name)))
     }
 
+    /// Switches the technique with this name.
+    pub fn switch(&mut self, name: &str, on: bool) {
+        let bit = Self::bit(name).expect("a known technique");
+        self.techniques = if on {
+            self.techniques | bit
+        } else {
+            self.techniques & !bit
+        };
+    }
+
     /// Only what changes a path-traced picture, which is always drawn at the final size.
     pub fn path_traced(self) -> Self {
         let lights = ["sun", "lights", "sky"].map(|name| Self::bit(name).expect("a known name"));
@@ -168,6 +178,17 @@ impl Settings {
     }
 }
 
+/// Writes what `Settings::parse` reads.
+impl std::fmt::Display for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "none")?;
+        for (name, _) in TECHNIQUES.iter().filter(|(name, _)| self.has(name)) {
+            write!(f, "+{name}")?;
+        }
+        write!(f, "+scale{}", self.scale)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self::parse(DEFAULT).expect("the default names known techniques")
@@ -185,6 +206,10 @@ mod tests {
         assert_eq!(Settings::parse("none").unwrap(), Settings::NONE);
         assert_eq!(Settings::parse("sky").unwrap().bits(), 4);
         assert_eq!(Settings::parse("sky+scale50").unwrap().scale, 50);
+        for text in ["none", "ultra", "low-sun+scale40"] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(Settings::parse(&settings.to_string()), Ok(settings));
+        }
     }
 
     #[test]

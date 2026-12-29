@@ -13,7 +13,7 @@ until this runs:
 ```
 
 It builds the engine, replaces the one in the app, signs the app for this Mac and checks the
-signature. The app opens the editor with a new scene.
+signature. The app opens the start screen.
 
 - If Maximus is open, the script stops. Ask the user to save and quit; don't close it for them.
 - If the app doesn't exist, the script says so. It doesn't make a new one.
