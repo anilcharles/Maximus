@@ -3,6 +3,7 @@
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
+@group(0) @binding(3) var<storage, read> visible: array<u32>;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -18,7 +19,7 @@ fn vs_main(
     @location(1) normal: vec3f,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
-    let object = &objects[instance];
+    let object = &objects[visible[instance]];
     let world = transform_point((*object).model, position);
     let clip = frame.view_projection * vec4f(world, 1.0);
     let previous_world = transform_point((*object).previous_model, position);

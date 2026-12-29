@@ -14,6 +14,8 @@ mod scene;
 mod scene_data;
 mod scenes;
 mod settings;
+mod shadows;
+mod visibility;
 mod window_target;
 
 use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};

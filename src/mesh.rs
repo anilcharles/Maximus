@@ -67,6 +67,16 @@ impl Mesh {
         }
         self.grid(first, 1, sides);
     }
+
+    /// The center and radius of a ball around the mesh.
+    pub fn bounds(&self) -> (Vec3, f32) {
+        let points = || self.vertices.iter().map(|v| Vec3::from(v.position));
+        let low = points().fold(Vec3::INFINITY, Vec3::min);
+        let high = points().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let center = (low + high) / 2.0;
+        let radius = points().map(|p| p.distance(center)).fold(0.0, f32::max);
+        (center, radius)
+    }
 }
 
 /// A cube with sides of length 1.

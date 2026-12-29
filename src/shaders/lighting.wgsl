@@ -7,19 +7,93 @@
 @group(0) @binding(5) var reflection_table: texture_2d<f32>;
 @group(0) @binding(6) var linear_sampler: sampler;
 @group(0) @binding(7) var output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var<uniform> views: array<View, VIEWS>;
+@group(0) @binding(9) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(10) var shadow_sampler: sampler_comparison;
+@group(0) @binding(11) var<storage, read> clusters: array<u32>;
+@group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
 
-fn direct_light(surface: Surface) -> vec3f {
+// How much of the sun reaches a point in one part of the shadow map: the average of 16 places
+// in an area of 4 x 4 texels.
+fn cascade_light(cascade: u32, place: vec3f) -> f32 {
+    let texel = 1.0 / vec2f(textureDimensions(shadow_map));
+    var light = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let offset = (vec2f(f32(x), f32(y)) - 1.5) * texel;
+            light += textureSampleCompareLevel(
+                shadow_map, shadow_sampler, place.xy + offset, cascade, place.z);
+        }
+    }
+    return light / 16.0;
+}
+
+// How much of the sun reaches a surface, from 0 in full shadow to 1.
+fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
+    // Within this distance of the edge, one part of the map fades into the next.
+    let edge = 0.06;
+    var light = 0.0;
+    var weight = 1.0;
+    for (var i = 0u; i < CASCADES; i++) {
+        let view = &views[i + 1u].view_projection;
+        // The size of a texel in the world.
+        let row = vec3f((*view)[0].x, (*view)[1].x, (*view)[2].x);
+        let texel = 2.0 / (length(row) * f32(textureDimensions(shadow_map).x));
+        // Look a little above the surface, or it would cast a shadow on itself.
+        let slope = 1.0 - saturate(dot(normal, frame.sun_direction.xyz));
+        let start = position + normal * texel * (1.0 + 2.0 * slope);
+        let clip = (*view * vec4f(start, 1.0)).xyz;
+        let place = vec3f(clip.xy * vec2f(0.5, -0.5) + 0.5, clip.z);
+        let inside = 0.5 - max(abs(place.x - 0.5), abs(place.y - 0.5));
+        if inside <= 0.004 {
+            continue;
+        }
+        let part = weight * saturate((inside - 0.004) / edge);
+        light += part * cascade_light(i, place);
+        weight -= part;
+        if weight < 0.001 {
+            return light;
+        }
+    }
+    return light + weight;
+}
+
+fn lamp_light(surface: Surface, index: u32) -> vec3f {
+    let light = lights[index];
+    let to_light = light.position - surface.position;
+    let distance = length(to_light);
+    if distance >= light.range {
+        return vec3f(0.0);
+    }
+    return brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+}
+
+fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     var light = vec3f(0.0);
     if uses(USE_SUN) {
-        light += brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
+        var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
+        if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
+            sun *= sun_visibility(surface.position, surface.normal);
+        }
+        light += sun;
     }
     if uses(USE_LIGHTS) {
-        for (var i = 0u; i < frame.light_count; i++) {
-            let to_light = lights[i].position - surface.position;
-            let distance = length(to_light);
-            if distance < lights[i].range {
-                light += brdf(surface, to_light / distance)
-                    * lights[i].color * falloff(distance, lights[i].range);
+        if uses(USE_CLUSTERS) {
+            let tile = vec2u(uv * vec2f(CLUSTERS.xy));
+            let slice = cluster_slice(view_distance(depth));
+            let cluster = (slice * CLUSTERS.y + tile.y) * CLUSTERS.x + tile.x;
+            let words = cluster_words();
+            for (var word = 0u; word < words; word++) {
+                var bits = clusters[cluster * words + word];
+                while bits != 0u {
+                    let bit = firstTrailingBit(bits);
+                    bits &= bits - 1u;
+                    light += lamp_light(surface, word * 32u + bit);
+                }
+            }
+        } else {
+            for (var i = 0u; i < frame.light_count; i++) {
+                light += lamp_light(surface, i);
             }
         }
     }
@@ -35,6 +109,20 @@ fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f) -> vec3f {
     let specular = reflectance(surface) * table.x + table.y;
     let matte = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
     return matte * diffuse + specular * reflected;
+}
+
+// Light also bounces between the surfaces that block each other, more so if they are bright.
+// Fitted to path-traced results by Jimenez et al. (2016), as in gtao.wgsl.
+fn with_bounces(visible: f32, color: vec3f) -> vec3f {
+    let a = 2.0404 * color - 0.3324;
+    let b = -4.7951 * color + 0.6417;
+    let c = 2.7552 * color + 0.6903;
+    return max(vec3f(visible), ((visible * a + b) * visible + c) * visible);
+}
+
+// From "Moving Frostbite to Physically Based Rendering" (Lagarde and de Rousiers, 2014).
+fn reflection_visibility(visible: f32, n_v: f32, roughness: f32) -> f32 {
+    return saturate(pow(n_v + visible, exp2(-16.0 * roughness - 1.0)) - 1.0 + visible);
 }
 
 @compute @workgroup_size(8, 8)
@@ -66,11 +154,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.color = color.rgb;
         surface.roughness = normal.z;
         surface.metallic = color.a;
-        light = direct_light(surface);
+        light = direct_light(surface, uv, depth);
         if uses(USE_SKY) {
-            let diffuse = sky_irradiance(surface.normal);
+            var diffuse = sky_irradiance(surface.normal);
             let mirrored = sky(reflect(-view, surface.normal));
-            let reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
+            var reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
+            if uses(USE_GTAO) {
+                let visible = textureLoad(occlusion_texture, pixel, 0).r;
+                diffuse *= with_bounces(visible, surface.color);
+                reflected *= reflection_visibility(
+                    visible, saturate(dot(surface.normal, view)), surface.roughness);
+            }
             light += ambient_light(surface, diffuse, reflected);
         }
     }

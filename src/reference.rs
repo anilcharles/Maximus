@@ -32,7 +32,7 @@ impl Reference {
         {
             return Err("reference pictures need a graphics card with ray queries".into());
         }
-        let data = &renderer.data;
+        let data = renderer.data();
         let blases = create_blases(gpu, renderer);
         // Without this wait, the first picture of a large scene came out empty on Metal.
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
@@ -136,7 +136,7 @@ impl Reference {
 
 /// Prepares every mesh for tracing rays.
 fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
-    let data = &renderer.data;
+    let data = renderer.data();
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let blases = data
         .meshes

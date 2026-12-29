@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{gfx, scene::Scene};
@@ -44,6 +44,9 @@ struct LightData {
 pub struct MeshRange {
     pub indices: Range<u32>,
     pub vertices: Range<u32>,
+    /// A ball around the mesh.
+    pub center: Vec3,
+    pub radius: f32,
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
@@ -61,6 +64,8 @@ pub struct SceneData {
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
+    pub object_count: u32,
+    pub light_count: u32,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
     lights_move: bool,
@@ -104,7 +109,10 @@ impl SceneData {
             let (first_vertex, first_index) = (vertices.len() as u32, indices.len() as u32);
             vertices.extend_from_slice(&mesh.vertices);
             indices.extend_from_slice(&mesh.indices);
+            let (center, radius) = mesh.bounds();
             meshes.push(MeshRange {
+                center,
+                radius,
                 indices: first_index..indices.len() as u32,
                 vertices: first_vertex..vertices.len() as u32,
             });
@@ -151,6 +159,8 @@ impl SceneData {
             lights: gfx::buffer(device, "lights", &light_data(scene, 0.0), changing),
             meshes,
             batches,
+            object_count: scene.objects.len() as u32,
+            light_count: scene.lights.len() as u32,
             moving: (0..scene.objects.len())
                 .filter(|&index| scene.objects[index].motion.is_some())
                 .collect(),

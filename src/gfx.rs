@@ -6,20 +6,23 @@ use crate::{profiler::Profiler, settings::Settings};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+    })
+}
+
+fn full_source(source: &str) -> String {
     // Extensions have to be named before anything else.
     let (extensions, source) = match source.split_once("//#body\n") {
         Some((extensions, body)) => (extensions, body),
         None => ("", source),
     };
     let common = include_str!("shaders/common.wgsl");
-    let source = format!(
+    format!(
         "{extensions}{}{common}{source}",
         Settings::shader_constants()
-    );
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    })
+    )
 }
 
 pub fn compute_pipeline(
@@ -122,4 +125,28 @@ pub fn compute(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bindings, &[]);
     pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also shows what is wrong and where, which `wgpu` leaves out.
+    #[test]
+    fn every_shader_can_be_read() {
+        let mut count = 0;
+        for entry in std::fs::read_dir("src/shaders").unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with("common.wgsl") {
+                continue;
+            }
+            let source = full_source(&std::fs::read_to_string(&path).unwrap());
+            if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
+                let name = path.display().to_string();
+                panic!("{}", error.emit_to_string_with_path(&source, &name));
+            }
+            count += 1;
+        }
+        assert!(count > 0);
+    }
 }

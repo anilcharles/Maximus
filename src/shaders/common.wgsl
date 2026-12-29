@@ -6,6 +6,11 @@ struct Frame {
     view_projection: mat4x4f,
     inverse_view_projection: mat4x4f,
     previous_view_projection: mat4x4f,
+    // From the world to the camera. x: right, y: up, z: towards the viewer.
+    view: mat4x4f,
+    // xy: how far the edges of the picture are from its center, at a distance of 1.
+    // z: the closest distance that is drawn.
+    slopes: vec4f,
     camera_position: vec4f,
     // Towards the sun, normalized. w: the sun's radius as an angle.
     sun_direction: vec4f,
@@ -27,6 +32,17 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+
+const CASCADES = 4u;
+// The camera, then the parts of the sun's shadow.
+const VIEWS = 1u + CASCADES;
+
+// Must match `ViewData` in visibility.rs.
+struct View {
+    view_projection: mat4x4f,
+    planes: array<vec4f, 6>,
+    padding: array<vec4f, 6>,
+}
 
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
 struct Object {
@@ -84,6 +100,39 @@ fn world_position(uv: vec2f, depth: f32) -> vec3f {
     let clip = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     let world = frame.inverse_view_projection * clip;
     return world.xyz / world.w;
+}
+
+// How far something is from the camera, along the direction the camera faces.
+fn view_distance(depth: f32) -> f32 {
+    return frame.slopes.z / max(depth, 1e-9);
+}
+
+// Must match `CLUSTERS` in renderer.rs.
+const CLUSTERS = vec3u(40u, 23u, 24u);
+// The slices get thicker with distance. Everything further away is in the last one.
+const CLUSTER_NEAR = 0.5;
+const CLUSTER_FAR = 150.0;
+
+// Where a slice starts.
+fn cluster_distance(slice: u32) -> f32 {
+    if slice == 0u {
+        return 0.0;
+    }
+    if slice >= CLUSTERS.z {
+        return 1.0e6;
+    }
+    return CLUSTER_NEAR * pow(CLUSTER_FAR / CLUSTER_NEAR, f32(slice - 1u) / f32(CLUSTERS.z - 2u));
+}
+
+// Which slice something at a distance is in.
+fn cluster_slice(distance: f32) -> u32 {
+    let steps = log(max(distance, 1e-3) / CLUSTER_NEAR) / log(CLUSTER_FAR / CLUSTER_NEAR);
+    return u32(clamp(steps * f32(CLUSTERS.z - 2u) + 1.0, 0.0, f32(CLUSTERS.z - 1u)));
+}
+
+// How many numbers hold one bit for each lamp.
+fn cluster_words() -> u32 {
+    return max((frame.light_count + 31u) / 32u, 1u);
 }
 
 // Must match `Sky::color` in scene.rs.

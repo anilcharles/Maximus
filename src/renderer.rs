@@ -8,7 +8,7 @@ use glam::{Mat4, UVec2, Vec3, Vec4};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
-    camera::Camera,
+    camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
     mesh::Vertex,
@@ -16,6 +16,8 @@ use crate::{
     scene::{Scene, Sky},
     scene_data::SceneData,
     settings::Settings,
+    shadows::{self, Shadows},
+    visibility::{self, Visibility},
 };
 
 const DEPTH_FORMAT: Format = Format::Depth32Float;
@@ -26,6 +28,8 @@ const GBUFFER_FORMATS: [Format; 3] = [
     Format::Rgba16Float,
     Format::Rg16Float,
 ];
+/// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
+const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
 const SUN_RADIUS: f32 = 0.004_65;
 
@@ -36,6 +40,8 @@ pub struct FrameUniform {
     view_projection: Mat4,
     inverse_view_projection: Mat4,
     previous_view_projection: Mat4,
+    view: Mat4,
+    slopes: Vec4,
     camera_position: Vec4,
     sun_direction: Vec4,
     sun_color: Vec4,
@@ -70,25 +76,39 @@ struct Targets {
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
+    gtao: wgpu::BindGroup,
+    blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
     tonemap: wgpu::BindGroup,
+}
+
+/// What stays the same when the size of the picture changes.
+struct Shared {
+    data: SceneData,
+    frame_buffer: wgpu::Buffer,
+    visibility: Visibility,
+    shadows: Shadows,
+    clusters: wgpu::Buffer,
+    cluster_pipeline: wgpu::ComputePipeline,
+    cluster_bindings: wgpu::BindGroup,
+    gtao_pipeline: wgpu::ComputePipeline,
+    blur_pipeline: wgpu::ComputePipeline,
+    lighting_pipeline: wgpu::ComputePipeline,
+    tonemap_pipeline: wgpu::RenderPipeline,
+    reflection_table: wgpu::TextureView,
+    linear_sampler: wgpu::Sampler,
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub scene: Scene,
-    pub data: SceneData,
     /// The last sky and its light, which takes a while to add up.
     sky_irradiance: Option<([Vec3; 2], [Vec3; 3])>,
-    frame_buffer: wgpu::Buffer,
+    shared: Shared,
     /// For meshes seen from the front only, and for those seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 2],
     gbuffer_bindings: [wgpu::BindGroup; 2],
-    lighting_pipeline: wgpu::ComputePipeline,
-    tonemap_pipeline: wgpu::RenderPipeline,
-    reflection_table: wgpu::TextureView,
-    linear_sampler: wgpu::Sampler,
     targets: Targets,
     previous: Option<Previous>,
     number: u32,
@@ -111,56 +131,75 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let visibility = Visibility::new(device, &frame_buffer, &data);
+        let shadows = Shadows::new(device, &data, &visibility);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
         let gbuffer_pipelines = [Some(wgpu::Face::Back), None]
             .map(|cull_mode| create_gbuffer_pipeline(device, &gbuffer, cull_mode));
-        let gbuffer_bindings = gbuffer_pipelines
-            .each_ref()
-            .map(|pipeline| bind_gbuffer(device, pipeline, &frame_buffer, &data));
-        let lighting = gfx::shader(device, "lighting", include_str!("shaders/lighting.wgsl"));
-        let lighting_pipeline = gfx::compute_pipeline(device, "lighting", &lighting, "main");
-        let tonemap_pipeline = create_tonemap_pipeline(device, format);
-        let reflection_table = create_reflection_table(gpu, &frame_buffer);
-        let targets = Targets::new(
+        let gbuffer_bindings = gbuffer_pipelines.each_ref().map(|pipeline| {
+            gfx::bind(
+                device,
+                &pipeline.get_bind_group_layout(0),
+                &[
+                    (0, frame_buffer.as_entire_binding()),
+                    (1, data.objects.as_entire_binding()),
+                    (2, data.materials.as_entire_binding()),
+                    (3, visibility.visible.as_entire_binding()),
+                ],
+            )
+        });
+        let compute = |label, source| {
+            let module = gfx::shader(device, label, source);
+            gfx::compute_pipeline(device, label, &module, "main")
+        };
+        let clusters = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("clusters"),
+            // One bit for each lamp, in groups of 32.
+            size: u64::from(CLUSTERS * data.light_count.div_ceil(32).max(1)) * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let cluster_pipeline = compute("clusters", include_str!("shaders/clusters.wgsl"));
+        let cluster_bindings = gfx::bind(
             device,
-            size,
-            &data,
-            &frame_buffer,
-            &lighting_pipeline,
-            &tonemap_pipeline,
-            &reflection_table,
-            &linear_sampler,
+            &cluster_pipeline.get_bind_group_layout(0),
+            &[
+                (0, frame_buffer.as_entire_binding()),
+                (1, data.lights.as_entire_binding()),
+                (2, clusters.as_entire_binding()),
+            ],
         );
+        let shared = Shared {
+            clusters,
+            cluster_pipeline,
+            cluster_bindings,
+            gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
+            blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
+            lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
+            tonemap_pipeline: create_tonemap_pipeline(device, format),
+            reflection_table: create_reflection_table(gpu, &frame_buffer),
+            linear_sampler,
+            data,
+            frame_buffer,
+            visibility,
+            shadows,
+        };
         Self {
             device: device.clone(),
             queue: gpu.queue.clone(),
             scene,
-            data,
             sky_irradiance: None,
-            frame_buffer,
             gbuffer_pipelines,
             gbuffer_bindings,
-            lighting_pipeline,
-            tonemap_pipeline,
-            reflection_table,
-            linear_sampler,
-            targets,
+            targets: Targets::new(device, size, &shared),
+            shared,
             previous: None,
             number: 0,
         }
     }
 
     pub fn resize(&mut self, size: UVec2) {
-        self.targets = Targets::new(
-            &self.device,
-            size,
-            &self.data,
-            &self.frame_buffer,
-            &self.lighting_pipeline,
-            &self.tonemap_pipeline,
-            &self.reflection_table,
-            &self.linear_sampler,
-        );
+        self.targets = Targets::new(&self.device, size, &self.shared);
         self.previous = None;
     }
 
@@ -173,8 +212,12 @@ impl Renderer {
         &self.targets.hdr
     }
 
+    pub fn data(&self) -> &SceneData {
+        &self.shared.data
+    }
+
     pub fn frame_buffer(&self) -> &wgpu::Buffer {
-        &self.frame_buffer
+        &self.shared.frame_buffer
     }
 
     /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
@@ -185,13 +228,20 @@ impl Renderer {
             view_projection,
             time: frame.time,
         });
-        self.data
+        self.shared
+            .data
             .update(&self.queue, &self.scene, frame.time, previous.time);
         let sky = (self.scene.sky)(frame.time);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
             previous_view_projection: previous.view_projection,
+            view: frame.camera.view(),
+            slopes: frame
+                .camera
+                .slopes(size.x / size.y)
+                .extend(NEAR)
+                .extend(0.0),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
             sun_color: sky.sun_color.extend(0.0),
@@ -205,6 +255,10 @@ impl Renderer {
             sample: 0,
         };
         self.write_frame(&uniform);
+        let [first, second, third, fourth] =
+            shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
+        let views = [view_projection, first, second, third, fourth];
+        self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
             view_projection,
             time: frame.time,
@@ -215,7 +269,7 @@ impl Renderer {
 
     pub fn write_frame(&self, uniform: &FrameUniform) {
         self.queue
-            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(uniform));
+            .write_buffer(&self.shared.frame_buffer, 0, bytemuck::bytes_of(uniform));
     }
 
     fn sky_irradiance(&mut self, sky: &Sky) -> [Vec3; 3] {
@@ -242,12 +296,40 @@ impl Renderer {
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
+        let shared = &self.shared;
+        shared.visibility.cull(encoder, &mut profiler);
+        if frame.settings.has("shadows") {
+            shared
+                .shadows
+                .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
         self.draw_gbuffer(encoder, &mut profiler);
+        if frame.settings.has("clusters") {
+            // The shader has groups of 64 blocks in a row, instead of 8 x 8 pixels.
+            gfx::compute(
+                encoder,
+                &mut profiler,
+                "clusters",
+                &shared.cluster_pipeline,
+                &shared.cluster_bindings,
+                (CLUSTERS / 8, 1),
+            );
+        }
+        if frame.settings.has("gtao") {
+            let targets = &self.targets;
+            for (name, pipeline, bindings) in [
+                ("gtao", &shared.gtao_pipeline, &targets.gtao),
+                ("gtao blur", &shared.blur_pipeline, &targets.blur),
+            ] {
+                let size = targets.size.into();
+                gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
+            }
+        }
         gfx::compute(
             encoder,
             &mut profiler,
             "lighting",
-            &self.lighting_pipeline,
+            &shared.lighting_pipeline,
             &self.targets.lighting,
             self.targets.size.into(),
         );
@@ -288,21 +370,15 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        pass.set_vertex_buffer(0, self.data.vertices.slice(..));
-        pass.set_index_buffer(self.data.indices.slice(..), wgpu::IndexFormat::Uint32);
         for two_sided in [false, true] {
             pass.set_pipeline(&self.gbuffer_pipelines[usize::from(two_sided)]);
             pass.set_bind_group(0, &self.gbuffer_bindings[usize::from(two_sided)], &[]);
-            for batch in &self.data.batches {
-                if batch.two_sided == two_sided {
-                    let mesh = &self.data.meshes[batch.mesh];
-                    pass.draw_indexed(
-                        mesh.indices.clone(),
-                        mesh.vertices.start as i32,
-                        batch.objects.clone(),
-                    );
-                }
-            }
+            let shared = &self.shared;
+            shared
+                .visibility
+                .draw(&mut pass, &shared.data, visibility::CAMERA, |batch| {
+                    batch.two_sided == two_sided
+                });
         }
     }
 
@@ -327,48 +403,67 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("tonemap")),
             ..Default::default()
         });
-        pass.set_pipeline(&self.tonemap_pipeline);
+        pass.set_pipeline(&self.shared.tonemap_pipeline);
         pass.set_bind_group(0, &self.targets.tonemap, &[]);
         pass.draw(0..3, 0..1);
     }
 }
 
 impl Targets {
-    #[expect(clippy::too_many_arguments, reason = "only called by the renderer")]
-    fn new(
-        device: &wgpu::Device,
-        size: UVec2,
-        data: &SceneData,
-        frame_buffer: &wgpu::Buffer,
-        lighting_pipeline: &wgpu::ComputePipeline,
-        tonemap_pipeline: &wgpu::RenderPipeline,
-        reflection_table: &wgpu::TextureView,
-        linear_sampler: &wgpu::Sampler,
-    ) -> Self {
+    fn new(device: &wgpu::Device, size: UVec2, shared: &Shared) -> Self {
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
             GBUFFER_FORMATS.map(|format| texture("gbuffer", format, Usage::RENDER_ATTACHMENT));
         let depth = texture("depth", DEPTH_FORMAT, Usage::RENDER_ATTACHMENT);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
-        let sampler = wgpu::BindingResource::Sampler(linear_sampler);
+        let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
+            .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
+        let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
+        let shadow_sampler = wgpu::BindingResource::Sampler(&shared.shadows.sampler);
+        let frame_buffer = &shared.frame_buffer;
+        let gtao = gfx::bind(
+            device,
+            &shared.gtao_pipeline.get_bind_group_layout(0),
+            &[
+                (0, frame_buffer.as_entire_binding()),
+                (1, view(&gbuffer[1])),
+                (2, view(&depth)),
+                (3, view(&raw_occlusion)),
+            ],
+        );
+        let blur = gfx::bind(
+            device,
+            &shared.blur_pipeline.get_bind_group_layout(0),
+            &[
+                (0, frame_buffer.as_entire_binding()),
+                (1, view(&raw_occlusion)),
+                (2, view(&depth)),
+                (3, view(&occlusion)),
+            ],
+        );
         let lighting = gfx::bind(
             device,
-            &lighting_pipeline.get_bind_group_layout(0),
+            &shared.lighting_pipeline.get_bind_group_layout(0),
             &[
                 (0, frame_buffer.as_entire_binding()),
                 (1, view(&gbuffer[0])),
                 (2, view(&gbuffer[1])),
                 (3, view(&depth)),
-                (4, data.lights.as_entire_binding()),
-                (5, view(reflection_table)),
+                (4, shared.data.lights.as_entire_binding()),
+                (5, view(&shared.reflection_table)),
                 (6, sampler.clone()),
                 (7, view(&hdr)),
+                (8, shared.visibility.views()),
+                (9, view(&shared.shadows.map)),
+                (10, shadow_sampler),
+                (11, shared.clusters.as_entire_binding()),
+                (12, view(&occlusion)),
             ],
         );
         let tonemap = gfx::bind(
             device,
-            &tonemap_pipeline.get_bind_group_layout(0),
+            &shared.tonemap_pipeline.get_bind_group_layout(0),
             &[
                 (0, frame_buffer.as_entire_binding()),
                 (1, view(&hdr)),
@@ -380,27 +475,12 @@ impl Targets {
             gbuffer,
             depth,
             hdr,
+            gtao,
+            blur,
             lighting,
             tonemap,
         }
     }
-}
-
-fn bind_gbuffer(
-    device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
-    frame_buffer: &wgpu::Buffer,
-    data: &SceneData,
-) -> wgpu::BindGroup {
-    gfx::bind(
-        device,
-        &pipeline.get_bind_group_layout(0),
-        &[
-            (0, frame_buffer.as_entire_binding()),
-            (1, data.objects.as_entire_binding()),
-            (2, data.materials.as_entire_binding()),
-        ],
-    )
 }
 
 fn create_gbuffer_pipeline(
