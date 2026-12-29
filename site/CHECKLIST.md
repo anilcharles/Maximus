@@ -17,8 +17,9 @@ Go through this for every change to the website before calling it done.
 3. **Drag the comparison** on the first page, with the mouse, a finger and the arrow keys. Try every
    scene, and both pictures to compare with.
 4. **Numbers and names.** Presets and techniques come from `src/settings.rs`, and results from the
-   table under "Presets" in `docs/rendering-experiments.md`. The savings under "What was kept" and
-   the list of what is missing are written by hand in `src/pages/index.astro`: compare them with the
-   report.
+   table under "Presets" in `docs/rendering-experiments.md`. These are written by hand, so compare
+   them with the report: the savings under "What was kept" and the list of what is missing
+   (`src/pages/index.astro`), what each scene contains (`src/engine.ts`), how it is measured
+   (`src/pages/rendering.astro`), and the preset table in the README.
 5. **Pictures.** If the engine draws differently, make them again: see `pictures.mjs`.
 6. **Say what you did not check.**

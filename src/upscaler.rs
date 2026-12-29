@@ -6,6 +6,10 @@
 use glam::{UVec2, Vec2, vec2};
 
 /// What is needed to upscale one frame.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only MetalFX reads it")
+)]
 pub struct Input<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,

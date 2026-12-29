@@ -1,6 +1,6 @@
 ---
 name: match-checker
-description: Checks that a feature or behaviour change to Maximus is true everywhere it shows up (engine, shaders, README, docs, pictures). Run it before calling such a change done. Give it the commit range or PR, not a description of what you think is affected.
+description: Checks that a feature or behaviour change to Maximus is true everywhere it shows up (engine, shaders, README, docs, website, pictures). Run it before calling such a change done. Give it the commit range or PR, not a description of what you think is affected.
 tools: Read, Grep, Glob, Bash
 model: opus
 ---

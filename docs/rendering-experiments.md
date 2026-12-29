@@ -146,7 +146,8 @@ under "Presets" below.
 | 100%, MetalFX only as antialiasing | 0.215 / not measured | 8.18 / not measured |
 
 Verdict: keep, at 67%. FLIP hardly changes because wrong lighting outweighs everything else. Close
-up, edges are smooth instead of jagged. GPU memory rose from 217 to 301 MiB in these runs.
+up, edges are smooth instead of jagged. The memory of each drawing size
+is under "Presets".
 
 Ghosting, flicker and light leaking have not been measured yet.
 
@@ -194,7 +195,7 @@ Every preset stays within 16.6 ms in every scene. High leaves at least 5 ms, eno
 planned for GI and reflections. Ultra leaves about 2 ms outdoors, so it can't take them as it is.
 
 The numbers for `night` and `stress` are from a second run. In the first, High was unsteady in
-`night`, and single frames took up to 17.1 ms. Neither happened again, so another program was
+`night`, and its GPU 99% was 17.1 ms in `stress`. Neither happened again, so another program was
 probably using the graphics card.
 
 FLIP can't tell Medium, High and Ultra apart, because the wrong lighting outweighs everything else.

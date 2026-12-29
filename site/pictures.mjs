@@ -1,5 +1,5 @@
 // Makes the website's pictures from the engine's. First, in the repository's folder:
-//   cargo run --release --features flip -- --reference --samples 512
+//   the --reference commands at the end of docs/rendering-experiments.md
 //   cargo run --release --features flip -- --bench --pictures-only --with none+sun+lights+sky,high
 // Then: cd site && node pictures.mjs
 import fs from 'node:fs';

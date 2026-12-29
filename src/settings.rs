@@ -93,8 +93,16 @@ impl Settings {
                     0
                 }
                 _ => Self::bit(name).ok_or_else(|| {
-                    let known: Vec<_> = TECHNIQUES.iter().map(|(name, _)| *name).collect();
-                    format!("unknown technique: {name:?} (known: {})", known.join(", "))
+                    let names = |list: &[(&'static str, &str)]| {
+                        let names: Vec<_> = list.iter().map(|(name, _)| *name).collect();
+                        names.join(", ")
+                    };
+                    format!(
+                        "unknown preset or technique: {name:?} (presets: {}, default, none; \
+                         techniques: {}, scale33 to scale100)",
+                        names(PRESETS),
+                        names(TECHNIQUES)
+                    )
                 })?,
             };
             settings.techniques = if add {
