@@ -40,7 +40,10 @@ The main session writes the code, or splits larger work between subagents that r
 7. **Stop** until the owner says to push. Then commit, push and open a pull request with
    `Closes #12` in it.
 8. **Watch CI** with `ci-watcher`. It reports; the main session fixes.
-9. **Stop.** Merge only when the owner says so. That closes the issue.
+9. **Merge** once every check has passed and the review findings are dealt with. That closes the
+   issue. No need to ask.
+   **Never merge a release pull request** (`chore: release ...`, `chore(main): release ...`). Only the
+   owner merges those. Say that it is ready, and leave it.
 
 ## An issue
 
