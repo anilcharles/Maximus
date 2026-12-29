@@ -57,4 +57,4 @@ has its Blender layout and keys.
 4. The installed app is updated with the `update-app` skill.
 5. The answer says in plain words what works, what was not checked, and what is still missing.
 
-Commit or push only when asked.
+Then follow `how-we-work` to the merge.
