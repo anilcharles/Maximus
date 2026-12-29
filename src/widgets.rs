@@ -610,7 +610,9 @@ pub fn slider(
         widget.bg_fill = gray;
         widget.fg_stroke = Stroke::new(5.0, color);
     }
+    // Only showing a value never changes it, even one outside the limits.
     let rail = Slider::new(value, limits.clone())
+        .clamping(egui::SliderClamping::Edits)
         .show_value(false)
         .logarithmic(fine)
         .smallest_positive(0.001)
@@ -621,6 +623,7 @@ pub fn slider(
     let field = DragValue::new(value)
         .speed(span / 400.0)
         .range(limits)
+        .clamp_existing_to_range(false)
         .custom_formatter(|number, _| short_number(number))
         .suffix(unit);
     response | number_field(ui, None, 52.0, field)

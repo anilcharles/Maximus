@@ -56,7 +56,8 @@ The full list is in **Help > Keys and Mouse**. Y is up.
 
 ## Presets
 
-High is the default. Start with another one with `cargo run --release -- --with ultra`, or change it in the **Render** menu.
+High is the default. Change it in the **Render** menu, which is remembered for next time, or start once
+with another one: `cargo run --release -- --with ultra`.
 
 | Preset | Drawn at | Ambient occlusion | Slowest scene on an M1 Max, at 2560×1440 |
 |---|---|---|---|

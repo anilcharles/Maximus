@@ -17,7 +17,7 @@ type Builder = fn() -> Scene;
 pub const SCENES: [(&str, &str, Builder); 5] = [
     ("demo", "A spinning cube", demo),
     ("indoor", "Two rooms and a window", indoor),
-    ("outdoor", "A meadow with trees at sunset", outdoor),
+    ("outdoor", "Trees, grass and rocks in the evening", outdoor),
     ("night", "160 lamps between houses", night),
     ("stress", "11,910 objects between high walls", stress),
 ];

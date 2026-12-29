@@ -36,7 +36,7 @@ export const result = (scene: string, preset: string) => RESULTS.find((r) => r.s
 export const BUDGET = 16.6;
 
 export const SCENES = [
-  { name: 'outdoor', title: 'Outdoor', about: 'Trees, grass and rocks while the sun goes down', alt: 'A forest clearing with tall grass and shadows of the trees across it' },
+  { name: 'outdoor', title: 'Outdoor', about: 'Trees, grass and rocks in the evening', alt: 'A forest clearing with tall grass and shadows of the trees across it' },
   { name: 'stress', title: 'Stress', about: '11,910 objects between high walls', alt: 'Hundreds of colorful spheres, rings and spiked shapes above a gray floor' },
   { name: 'night', title: 'Night', about: '160 lamps between houses', alt: 'A dark street between houses, lit by warm and colored lamps' },
   { name: 'indoor', title: 'Indoor', about: 'Two rooms and a window', alt: 'A room with a red wall, lit through a window' },

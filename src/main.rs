@@ -231,7 +231,7 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title("Maximus")
             .with_inner_size(LogicalSize::new(1440, 860))
-            .with_min_inner_size(LogicalSize::new(900, 560));
+            .with_min_inner_size(LogicalSize::new(1040, 560));
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -343,7 +343,7 @@ const USAGE: &str = "\
 Usage: maximus [COMMAND] [OPTION]...
 
 Commands:
-  (none)               open the editor
+  (none)               open the start screen of the editor
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference

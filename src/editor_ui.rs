@@ -154,6 +154,7 @@ impl Editor {
                     self.item(ui, "Save", &key("S"), saves, Command::Save);
                     self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
                     menu_line(ui);
+                    self.recent_items(ui);
                     let command = Command::ShowSettings(Page::Render);
                     self.item(ui, "Settings…", &key(","), true, command);
                     self.item(ui, "Quit", &key("Q"), true, Command::Quit);
@@ -230,6 +231,21 @@ impl Editor {
                 ui.label(soft(self.name()));
             });
         });
+    }
+
+    /// The last scenes, in the File menu.
+    fn recent_items(&mut self, ui: &mut Ui) {
+        let recent = self.preferences.recent.iter();
+        let recent: Vec<_> = recent.filter(|path| path.exists()).take(5).collect();
+        for path in &recent {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            if menu_item(ui, &name, "", false, true) {
+                self.commands.push(Command::OpenFile(path.to_path_buf()));
+            }
+        }
+        if !recent.is_empty() {
+            menu_line(ui);
+        }
     }
 
     fn views(&mut self, ui: &mut Ui) {
@@ -550,7 +566,11 @@ impl Editor {
         }
         // The window sees when it is let go: until then, all keys are for flying.
         if response.contains_pointer()
-            && ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary))
+            && ui.input(|input| {
+                // After a quick click, the button is up again already.
+                input.pointer.button_pressed(PointerButton::Secondary)
+                    && input.pointer.secondary_down()
+            })
         {
             self.flying = true;
         }
@@ -942,10 +962,10 @@ impl Editor {
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
         let mut scale = dragged.unwrap_or(self.settings.scale as f32);
         let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
-        slider(ui, &mut scale, limits, false, "%");
-        if ui.input(|input| input.pointer.primary_down()) {
+        let response = slider(ui, &mut scale, limits, false, "%");
+        if response.is_pointer_button_down_on() {
             ui.data_mut(|data| data.insert_temp(id, scale));
-        } else {
+        } else if dragged.is_some() || response.changed() {
             ui.data_mut(|data| data.remove::<f32>(id));
             self.settings.scale = scale.round() as u32;
         }

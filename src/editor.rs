@@ -310,8 +310,8 @@ impl Editor {
             selected: Some(1),
             library,
             remember_settings: settings.is_none(),
+            path_tracing: preferences.path_tracing && settings.is_none(),
             settings: settings.or(known).unwrap_or_default(),
-            path_tracing: preferences.path_tracing,
             can_path_trace: false,
             can_upscale: false,
             path_samples: None,
@@ -632,6 +632,8 @@ impl Editor {
                 if self.selected_object().is_some()
                     && let Some(index) = self.selected.take()
                 {
+                    // It may still be held.
+                    self.drag = None;
                     self.document.objects.remove(index);
                 }
             }
@@ -1221,6 +1223,18 @@ mod tests {
         assert!(editor.document == start && !editor.can_undo() && !editor.is_unsaved());
         run(&mut editor, Command::Redo);
         assert_eq!(editor.document.objects.len(), start.objects.len() + 1);
+    }
+
+    #[test]
+    fn an_object_can_be_deleted_while_it_is_held() {
+        let mut editor = editor();
+        editor.selected = Some(editor.document.objects.len() - 1);
+        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        run(&mut editor, Command::Delete);
+        let left = editor.document.clone();
+        editor.drag_to(pos2(50.0, 0.0), false);
+        editor.end_drag(false);
+        assert_eq!(editor.document, left);
     }
 
     #[test]

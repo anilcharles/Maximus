@@ -21,6 +21,8 @@ Do these by hand:
 6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
+   - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
