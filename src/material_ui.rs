@@ -203,8 +203,8 @@ impl Editor {
         let none = Margin::ZERO;
         let editable = self.can_edit();
         Panel::left("material")
-            .default_size(262.0)
-            .size_range(220.0..=460.0)
+            .default_size(292.0)
+            .size_range(250.0..=460.0)
             .show_separator_line(false)
             .frame(panel(Margin { right: 2, ..none }))
             .show(ui, |ui| {

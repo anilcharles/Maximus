@@ -567,6 +567,7 @@ impl Editor {
 
     /// Gives objects a material that was just made. It is gone again if they can't have one.
     fn give(&mut self, objects: &[usize], id: u32) -> Result<(), String> {
+        self.folder = 2;
         let given = self.document.assign(objects, Some(id));
         if given.is_err() {
             self.document.materials.pop();

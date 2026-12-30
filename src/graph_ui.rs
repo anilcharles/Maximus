@@ -10,7 +10,7 @@ use egui::{
 
 use crate::{
     editor::{Command, Editor},
-    editor_ui::COMMAND,
+    editor_ui::{COMMAND, SHIFT},
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{Checked, GROUPS, Graph, KINDS, Kind, Node, Pin, Value, Wire},
@@ -203,11 +203,8 @@ pub fn is_found(kind: Kind, wanted: &str) -> bool {
 }
 
 /// The keys that add a kind of node, as menus show them.
-pub fn key_of(kind: Kind) -> &'static str {
-    match kind.info().key {
-        "Shift C" => "⇧ C",
-        key => key,
-    }
+fn key_of(kind: Kind) -> String {
+    kind.info().key.replace("Shift ", SHIFT)
 }
 
 /// The kind of node whose key is held.
@@ -332,7 +329,7 @@ impl Editor {
                     zoom: 1.0,
                 },
             );
-            self.show_nodes(rect, &[], 0.9);
+            self.show_nodes(rect, &[], 0.6);
         }
         self.graph_rect = rect;
         self.move_graph(ui, &response, material);
@@ -760,7 +757,7 @@ impl Editor {
         let others: Vec<_> = graph
             .nodes
             .iter()
-            .map(|n| rect_of(n).expand(10.0))
+            .map(|n| rect_of(n).expand2(vec2(28.0, 12.0)))
             .collect();
         let mut best: Option<(f32, Pos2)> = None;
         let steps = |from: f32, to: f32| {
@@ -1109,7 +1106,11 @@ impl Editor {
             egui::PopupAnchor::Pointer,
         )
         .gap(12.0)
-        .show(|ui| ui.label(text));
+        .show(|ui| {
+            // On the first frame it would be as narrow as possible.
+            ui.set_max_width(280.0);
+            ui.add(egui::Label::new(text).extend())
+        });
     }
 
     fn graph_menu(&mut self, ui: &Ui, graph: &Graph) {
@@ -1324,21 +1325,16 @@ fn add_menu(graph: &Graph, at: Pos2, from: Option<Pin>) -> MenuKind {
 /// A kind of node in a list, with the color of its group and its key.
 pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
     let row = Row {
-        icon: None,
+        // Room for the color.
+        icon: Some(icons::EMPTY),
         text: kind.info().name,
-        right: key_of(kind),
+        right: &key_of(kind),
         selected: marked,
         dim: false,
     };
-    let left = ui.cursor().left();
-    let response = ui
-        .horizontal(|ui| {
-            ui.add_space(14.0);
-            row.show(ui, 22.0, 10.0)
-        })
-        .inner;
+    let response = row.show(ui, 22.0, 10.0);
     let dot = Rect::from_center_size(
-        pos2(left + 13.0, response.rect.center().y),
+        response.rect.left_center() + vec2(18.0, 0.0),
         Vec2::splat(8.0),
     );
     let color = group_color(kind.info().group);
