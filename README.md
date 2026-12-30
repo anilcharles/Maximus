@@ -30,8 +30,8 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens a start screen with your recent scenes and the examples. The examples are written in code,
-so they can be looked at but not edited.
+This opens a start screen with your recent scenes and the examples. The examples are written in code
+and stay as they are. To change one, open it and choose **File > Edit a Copy**.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
