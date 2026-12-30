@@ -218,6 +218,30 @@ Each picture shows, from left to right: before, now, and the reference.
 The indoor scene is still far too bright. The sky lights every surface as if there were no roof,
 and ambient occlusion only sees what is close by. That is what GI has to solve.
 
+### Denoiser for path tracing
+
+Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light
+from earlier frames, follows it as surfaces move, and blurs what is still rough without crossing
+edges, after [SVGF](https://cwyman.org/papers/hpg17_svgf.pdf). Matte and glossy light are kept apart, without
+the color of the surface.
+
+The difference from the path-traced reference, from 0 to 255, after playing 20 frames with a moving
+camera and moving lamps. At 320×180, against 64 samples, on a software graphics card:
+
+| Scene | Paths | Without | With |
+|---|---|---|---|
+| indoor | 1 for each pixel | 48.7 | 15.8 |
+| indoor | 1 for each 4×4 pixels | 52.0 | 17.8 |
+| night | 1 for each pixel | 20.9 | 10.2 |
+| night | 1 for each 4×4 pixels | 25.0 | 11.5 |
+
+The reference still has noise of its own, which is part of every number. **What it costs on the M1 Max
+is not measured yet.** This shows it, at 2560×1440:
+
+```sh
+cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
+```
+
 ### Rejected or not tested
 
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
@@ -252,6 +276,8 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
+- With the denoiser, shadows and reflections that move leave a short trail, and edges are not smoothed
+  until the exact picture takes over.
 - Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.

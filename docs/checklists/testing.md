@@ -20,6 +20,8 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
+   Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
+   noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
    path tracing setting starts it again. Choose Static while playing: the game should pause, and
    Play should go on in the mode from before. Try M in the full window.

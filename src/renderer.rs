@@ -258,6 +258,17 @@ impl Renderer {
         &self.targets.hdr
     }
 
+    /// The color, normal and motion of what each pixel shows, and its depth.
+    pub fn surfaces(&self) -> ([&wgpu::TextureView; 3], &wgpu::TextureView) {
+        (self.targets.gbuffer.each_ref(), &self.targets.depth)
+    }
+
+    /// Only finds out what each pixel shows. Call `prepare` first.
+    pub fn draw_surfaces(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.shared.visibility.cull(encoder, &mut None);
+        self.draw_gbuffer(encoder, &mut None);
+    }
+
     pub fn data(&self) -> &SceneData {
         &self.shared.data
     }
@@ -817,6 +828,8 @@ mod tests {
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
         let paths = PathSettings {
             samples: 2,
+            // It would also show what was there before.
+            denoise: false,
             ..PathSettings::default()
         };
         trace_with(gpu, renderer, live, time, paths)
@@ -956,6 +969,7 @@ mod tests {
         let mut live = Live::new(&gpu, &renderer).unwrap();
         let usual = PathSettings {
             samples: 8,
+            denoise: false,
             ..PathSettings::default()
         };
         let mut trace = |paths| trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);

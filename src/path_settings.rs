@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct PathSettings {
     /// How many paths of light are followed for each pixel.
     pub samples: u32,
+    /// Hides noise until there are enough samples. The pictures to compare with never use it.
+    pub denoise: bool,
     /// Chooses another pattern of noise.
     pub seed: u32,
     /// How often light may bounce, in all and off each kind of surface.
@@ -31,6 +33,7 @@ impl Default for PathSettings {
     fn default() -> Self {
         Self {
             samples: 1024,
+            denoise: true,
             seed: 0,
             bounces: 8,
             diffuse: 8,
@@ -63,13 +66,21 @@ pub struct PathOption {
 pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
 
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 9] = [
+pub const OPTIONS: [PathOption; 10] = [
     PathOption {
         group: GROUPS[0],
         name: "Samples",
         about: "Paths of light for each pixel. More give less noise.",
         more: "The picture is done after this many. Twice as many take twice as long.",
         value: |paths| Value::Whole(&mut paths.samples, 1..=16384),
+    },
+    PathOption {
+        group: GROUPS[0],
+        name: "Denoise",
+        about: "Hides noise in Path Traced, also while things move.",
+        more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
+               come in, and Static never uses it.",
+        value: |paths| Value::Switch(&mut paths.denoise),
     },
     PathOption {
         group: GROUPS[0],
@@ -184,6 +195,11 @@ impl PathSettings {
             }
         }
         self
+    }
+
+    /// What the random numbers of a sample start from. Must match path_trace.wgsl.
+    pub fn seed_of(self, sample: u32) -> u32 {
+        sample ^ self.seed.wrapping_mul(0x9e37_79b9)
     }
 
     pub fn uniform(self) -> PathUniform {
