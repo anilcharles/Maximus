@@ -167,6 +167,11 @@ impl Denoiser {
                 (12, view(renderer.hdr())),
                 (15, total.as_entire_binding()),
                 (16, view(renderer.glow())),
+                (20, view(&renderer.panorama().view)),
+                (
+                    21,
+                    wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
+                ),
             ],
         );
         Self {

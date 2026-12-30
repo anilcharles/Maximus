@@ -10,6 +10,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
     camera::{Camera, NEAR},
+    environment::Panorama,
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
@@ -52,7 +53,8 @@ pub struct FrameUniform {
     sun_color: Vec4,
     zenith: Vec4,
     horizon: Vec4,
-    sky_irradiance: [Vec4; 3],
+    sky_irradiance: [Vec4; 9],
+    map: Vec4,
     size: Vec4,
     light_count: u32,
     settings: u32,
@@ -111,6 +113,7 @@ pub struct Side {
 /// What stays the same when the size of the picture changes.
 struct Shared {
     data: SceneData,
+    panorama: Panorama,
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
@@ -169,6 +172,8 @@ impl Renderer {
     ) -> Self {
         let device = &gpu.device;
         let data = SceneData::new(device, &gpu.queue, &scene);
+        let mut panorama = Panorama::new(device);
+        panorama.show(&gpu.queue, scene.environment.as_ref());
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -223,6 +228,7 @@ impl Renderer {
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             data,
+            panorama,
             frame_buffer,
             visibility,
             shadows,
@@ -352,6 +358,10 @@ impl Renderer {
         self.draw_gbuffer(encoder, &mut None, true);
     }
 
+    pub fn panorama(&self) -> &Panorama {
+        &self.shared.panorama
+    }
+
     pub fn data(&self) -> &SceneData {
         &self.shared.data
     }
@@ -373,6 +383,8 @@ impl Renderer {
         self.shared
             .data
             .update(&self.queue, &self.scene, frame.time, previous.time);
+        let environment = self.scene.environment.as_ref();
+        self.shared.panorama.show(&self.queue, environment);
         let sky = (self.scene.sky)(frame.time);
         let uniform = FrameUniform {
             view_projection,
@@ -390,7 +402,10 @@ impl Renderer {
             sun_color: sky.sun_color.extend(sky.haze),
             zenith: sky.zenith.extend(sky.exposure),
             horizon: sky.horizon.extend(sky.fog),
-            sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),
+            sky_irradiance: self.irradiance(&sky),
+            map: sky.map.map_or(Vec4::ZERO, |map| {
+                Vec4::new(1.0, map.turn, map.strength, f32::from(map.background))
+            }),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
             light_count: self.scene.lights.len() as u32,
             settings: frame.settings.bits(),
@@ -427,6 +442,22 @@ impl Renderer {
     pub fn write_frame(&self, uniform: &FrameUniform) {
         self.queue
             .write_buffer(&self.shared.frame_buffer, 0, bytemuck::bytes_of(uniform));
+    }
+
+    /// See `Frame::sky_irradiance` in common.wgsl.
+    fn irradiance(&mut self, sky: &Sky) -> [Vec4; 9] {
+        let mut light = [Vec4::ZERO; 9];
+        match &self.scene.environment {
+            Some(environment) if sky.map.is_some() => {
+                light = environment.irradiance.map(|light| light.extend(0.0));
+            }
+            _ => {
+                for (slot, color) in light.iter_mut().zip(self.sky_irradiance(sky)) {
+                    *slot = color.extend(0.0);
+                }
+            }
+        }
+        light
     }
 
     fn sky_irradiance(&mut self, sky: &Sky) -> [Vec3; 3] {
@@ -745,6 +776,8 @@ fn bind_lighting(
             (2, view(&gbuffer[1])),
             (3, view(depth)),
             (4, shared.data.lights.as_entire_binding()),
+            (20, view(&shared.panorama.view)),
+            (21, sampler(&shared.panorama.sampler)),
             (5, view(&shared.reflection_table)),
             (6, sampler(&shared.linear_sampler)),
             (7, view(hdr)),
@@ -972,6 +1005,7 @@ mod tests {
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
+        sky::{SkySettings, SkySource},
         solid::SharedSolid,
     };
 
@@ -1077,6 +1111,69 @@ mod tests {
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
         documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn an_hdri_lights_the_scene() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        // Red above and blue below.
+        let file = std::env::temp_dir().join(format!("maximus-hdri-{}.hdr", std::process::id()));
+        let image = image::Rgb32FImage::from_fn(64, 32, |_, y| {
+            image::Rgb(if y < 16 {
+                [0.8, 0.0, 0.0]
+            } else {
+                [0.0, 0.0, 0.8]
+            })
+        });
+        image.save(&file).unwrap();
+        library.load_environment(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let with_sky = |change: &dyn Fn(&mut SkySettings)| {
+            let mut document = Document::default();
+            let sky = document.objects.iter_mut().find_map(|o| o.sky.as_mut());
+            change(sky.unwrap());
+            document
+        };
+        let hdri = with_sky(&|sky| {
+            (sky.source, sky.file) = (SkySource::Hdri, Some(file.clone()));
+        });
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        let picture = |renderer: &mut Renderer| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut frame = frame(renderer, 0.0);
+            // Upscaling starts with a black frame on a Mac.
+            frame.settings = Settings::parse("high-upscaling").unwrap();
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let gray = picture(&mut new(&Document::default()));
+        let expected = picture(&mut new(&hdri));
+        assert!(expected.difference(&gray) > 10.0);
+        let mut edited = new(&Document::default());
+        picture(&mut edited);
+        assert!(edited.edit(library.scene(&hdri, Moves::Game), 0.0).is_ok());
+        assert!(picture(&mut edited).difference(&expected) < 0.1);
+        // Without the background, only the light stays.
+        let mut unseen = hdri.clone();
+        let sky = unseen.objects.iter_mut().find_map(|o| o.sky.as_mut());
+        sky.unwrap().background = false;
+        let unseen = picture(&mut new(&unseen));
+        assert!(unseen.difference(&expected) > 5.0 && unseen.difference(&gray) > 5.0);
+        // And path traced.
+        if Live::is_possible(&gpu) {
+            let traced = |document: &Document| {
+                let mut renderer = new(document);
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                trace(&gpu, &mut renderer, &mut live, 0.0)
+            };
+            assert!(traced(&hdri).difference(&traced(&Document::default())) > 10.0);
+        }
     }
 
     #[test]

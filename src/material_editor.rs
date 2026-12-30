@@ -98,6 +98,8 @@ pub enum Asset {
     Shape(Shape),
     Material(u32),
     Image(u32),
+    /// The HDRI of the sky.
+    Hdri,
 }
 
 /// A short message below the nodes.
@@ -153,7 +155,7 @@ impl MaterialTabs {
         self.asset = self.asset.filter(|asset| match asset {
             Asset::Material(id) => has(id),
             Asset::Image(id) => document.image(*id).is_some(),
-            Asset::Shape(_) => true,
+            Asset::Shape(_) | Asset::Hdri => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());
         let has_node = |id: &u32| shown.is_some_and(|graph| graph.node(*id).is_some());

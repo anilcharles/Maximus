@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    f32::consts::PI,
     path::{Path, PathBuf, absolute},
     sync::Arc,
     time::SystemTime,
@@ -15,12 +14,14 @@ use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
+    environment::Environment,
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     physics::Physics,
     random::Random,
-    scene::{Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
+    scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    sky::{Lighting, SkySettings, SkySource, scene_sky},
     solid::{SharedSolid, Solid},
     texture_cache::TextureCache,
 };
@@ -30,14 +31,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 4;
-/// What scenes with cameras but without materials are saved as, so that older versions can still
-/// read them.
-const WITHOUT_MATERIALS: u32 = 3;
-/// What scenes with models or edited meshes but without either of these are saved as.
-const WITHOUT_CAMERAS: u32 = 2;
-/// What scenes without any of these are saved as.
-const SIMPLE: u32 = 1;
+pub const VERSION: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,12 +47,16 @@ pub enum Shape {
     Lamp,
     /// Takes pictures. It is only seen in the editor.
     Camera,
+    /// The light from one direction. Its rotation says which.
+    Sun,
+    /// What is seen far away, which also lights the scene. See `Object::sky`.
+    Sky,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 10] = [
+pub const SHAPES: [(&str, Shape); 12] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -69,12 +67,19 @@ pub const SHAPES: [(&str, Shape); 10] = [
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
     ("Camera", Shape::Camera),
+    ("Sun", Shape::Sun),
+    ("Sky", Shape::Sky),
 ];
 
 impl Shape {
     /// Lamps have a color, and cameras can't be seen.
     pub fn has_material(self) -> bool {
-        !matches!(self, Self::Lamp | Self::Camera)
+        !matches!(self, Self::Lamp | Self::Camera) && !self.is_far()
+    }
+
+    /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
+    pub fn is_far(self) -> bool {
+        matches!(self, Self::Sun | Self::Sky)
     }
 
     pub fn name(self) -> &'static str {
@@ -89,7 +94,13 @@ impl Shape {
     pub fn can_be_modelled(self) -> bool {
         !matches!(
             self,
-            Self::Tree | Self::Grass | Self::Lamp | Self::Model | Self::Camera
+            Self::Tree
+                | Self::Grass
+                | Self::Lamp
+                | Self::Model
+                | Self::Camera
+                | Self::Sun
+                | Self::Sky
         )
     }
 
@@ -108,7 +119,7 @@ impl Shape {
             // Only the editor shows it.
             Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
-            Self::Model => &[],
+            Self::Model | Self::Sun | Self::Sky => &[],
         }
     }
 }
@@ -169,6 +180,9 @@ pub struct Object {
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
+    /// What a `Shape::Sky` looks like.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky: Option<SkySettings>,
     /// What a camera takes its picture with.
     pub filmback: Filmback,
     /// In millimeters.
@@ -209,6 +223,7 @@ impl Default for Object {
             bounce: 0.0,
             power: 8.0,
             reach: 15.0,
+            sky: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             tracks: Vec::new(),
@@ -234,6 +249,13 @@ impl Object {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
             }
+            Shape::Sun => {
+                object.position = vec3(-3.0, 3.0, 0.0);
+                object.color = [1.0; 3];
+                object.power = 0.45;
+                object.set_sun(45.0, 40.0);
+            }
+            Shape::Sky => object.sky = Some(SkySettings::default()),
         }
         object
     }
@@ -262,10 +284,29 @@ impl Object {
         if !(0.001..=1e6).contains(&self.mass) || !(0.0..=1.0).contains(&self.bounce) {
             return Err(format!("{:?} has an impossible mass or bounce", self.name));
         }
+        if let Some(sky) = &self.sky {
+            sky.check()
+                .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
         Ok(())
+    }
+
+    /// How high a sun is above the horizon, and where around it, in degrees.
+    pub fn sun(&self) -> (f32, f32) {
+        let toward = self.toward_sun();
+        let around = toward.x.atan2(toward.z).to_degrees().rem_euclid(360.0);
+        (toward.y.clamp(-1.0, 1.0).asin().to_degrees(), around)
+    }
+
+    pub fn set_sun(&mut self, height: f32, around: f32) {
+        self.rotation = vec3(-height, around, 0.0);
+    }
+
+    pub fn toward_sun(&self) -> Vec3 {
+        self.turn() * Vec3::Z
     }
 
     /// Changes the same things that are different between two versions of another object, except
@@ -293,6 +334,9 @@ impl Object {
             )*};
         }
         take!(filmback, focal_length, hidden);
+        if before.sky != after.sky {
+            self.sky.clone_from(&after.sky);
+        }
         if self.shape == Shape::Camera {
             // It stays a camera, and has no material or motion.
             return;
@@ -383,21 +427,10 @@ impl Object {
     }
 }
 
-/// The sun and the sky.
+/// What the whole scene has, besides its objects. The sun and the sky are objects.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct World {
-    /// Above the horizon and around it, in degrees.
-    pub sun_height: f32,
-    pub sun_direction: f32,
-    /// The next five come from how high the sun is, as on a clear day, instead of from here.
-    pub physical_sky: bool,
-    pub sun_strength: f32,
-    pub sun_color: [f32; 3],
-    pub zenith: [f32; 3],
-    pub horizon: [f32; 3],
-    /// How much of the sun's light the air spreads around it.
-    pub haze: f32,
     pub fog: f32,
     pub exposure: f32,
 }
@@ -405,97 +438,9 @@ pub struct World {
 impl Default for World {
     fn default() -> Self {
         Self {
-            sun_height: 45.0,
-            sun_direction: 40.0,
-            physical_sky: false,
-            sun_strength: 0.45,
-            sun_color: [1.0; 3],
-            // A neutral gray, so that it doesn't tint what is built in it.
-            zenith: [0.1, 0.103, 0.108],
-            horizon: [0.13, 0.133, 0.138],
-            haze: 0.0,
             fog: 0.005,
             exposure: 1.0,
         }
-    }
-}
-
-impl World {
-    /// The other way around from `sky`.
-    fn from_sky(sky: &Sky) -> Self {
-        let sun = sky.sun_direction;
-        let strength = sky.sun_color.max_element();
-        Self {
-            sun_height: sun.y.asin().to_degrees(),
-            sun_direction: sun.x.atan2(sun.z).to_degrees().rem_euclid(360.0),
-            physical_sky: false,
-            sun_strength: strength / PI,
-            sun_color: (sky.sun_color / strength.max(f32::MIN_POSITIVE)).to_array(),
-            zenith: sky.zenith.to_array(),
-            horizon: sky.horizon.to_array(),
-            haze: sky.haze,
-            fog: sky.fog,
-            exposure: sky.exposure,
-        }
-    }
-
-    fn sky(&self) -> Sky {
-        let (up, level) = self.sun_height.to_radians().sin_cos();
-        let (x, z) = self.sun_direction.to_radians().sin_cos();
-        let sun_direction = vec3(level * x, up, level * z);
-        if self.physical_sky {
-            return Sky {
-                sun_direction,
-                fog: self.fog,
-                exposure: self.exposure,
-                ..clear_sky(self.sun_height)
-            };
-        }
-        Sky {
-            sun_direction,
-            sun_color: Vec3::from_array(self.sun_color) * self.sun_strength * PI,
-            zenith: self.zenith.into(),
-            horizon: self.horizon.into(),
-            haze: self.haze,
-            fog: self.fog,
-            exposure: self.exposure,
-        }
-    }
-}
-
-/// The sun and the sky of a clear day with a little dust in the air. Each row has how high the sun is
-/// in degrees, the light on a surface that faces it, divided by pi, the sky above and at the horizon,
-/// and the haze. They were fitted to the sky of Blender 5.3, "multiple scattering" with twice its usual
-/// aerosols. A level surface gets the same light from them, to within 7%. The evening is brighter than
-/// it really is, as for eyes that got used to it.
-#[rustfmt::skip]
-const CLEAR_SKY: [(f32, Vec3, Vec3, Vec3, f32); 10] = [
-    (-10.0, Vec3::new(0.000, 0.000, 0.000), Vec3::new(0.000, 0.023, 0.159), Vec3::new(0.050, 0.226, 0.738), 0.000),
-    (-5.0, Vec3::new(0.000, 0.000, 0.000), Vec3::new(0.003, 0.048, 0.282), Vec3::new(0.194, 0.440, 1.275), 0.000),
-    (0.0, Vec3::new(0.399, 0.042, 0.000), Vec3::new(0.134, 0.268, 0.518), Vec3::new(1.601, 1.221, 1.349), 0.300),
-    (3.0, Vec3::new(6.732, 2.515, 0.176), Vec3::new(0.000, 0.209, 0.569), Vec3::new(0.962, 1.623, 1.845), 0.300),
-    (8.0, Vec3::new(7.565, 4.606, 1.682), Vec3::new(0.000, 0.124, 0.490), Vec3::new(0.621, 1.513, 2.061), 0.200),
-    (15.0, Vec3::new(6.348, 4.644, 2.580), Vec3::new(0.000, 0.105, 0.415), Vec3::new(0.682, 1.375, 1.958), 0.130),
-    (24.0, Vec3::new(5.254, 4.171, 2.773), Vec3::new(0.000, 0.106, 0.373), Vec3::new(0.743, 1.249, 1.759), 0.085),
-    (40.0, Vec3::new(4.204, 3.519, 2.626), Vec3::new(0.000, 0.109, 0.358), Vec3::new(0.692, 1.065, 1.472), 0.060),
-    (60.0, Vec3::new(3.595, 3.082, 2.421), Vec3::new(0.000, 0.114, 0.379), Vec3::new(0.634, 0.940, 1.216), 0.050),
-    (90.0, Vec3::new(3.334, 2.884, 2.312), Vec3::new(0.000, 0.128, 0.430), Vec3::new(0.618, 0.852, 0.971), 0.045),
-];
-
-/// Without the sun's direction, and with no fog.
-fn clear_sky(sun_height: f32) -> Sky {
-    let next = CLEAR_SKY.partition_point(|row| row.0 < sun_height);
-    let next = next.clamp(1, CLEAR_SKY.len() - 1);
-    let (a, b) = (CLEAR_SKY[next - 1], CLEAR_SKY[next]);
-    let t = ((sun_height - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-    Sky {
-        sun_direction: Vec3::Y,
-        sun_color: a.1.lerp(b.1, t) * PI,
-        zenith: a.2.lerp(b.2, t),
-        horizon: a.3.lerp(b.3, t),
-        haze: a.4 + (b.4 - a.4) * t,
-        fog: 0.0,
-        exposure: 1.0,
     }
 }
 
@@ -552,7 +497,14 @@ impl Default for Document {
             engine: None,
             view: None,
             world: World::default(),
-            objects: vec![ground, cube, lamp],
+            // Last, so that the others keep their places.
+            objects: vec![
+                ground,
+                cube,
+                lamp,
+                Object::new(Shape::Sun),
+                Object::new(Shape::Sky),
+            ],
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
@@ -630,11 +582,13 @@ impl Document {
             *number += 1;
             objects.push(object);
         }
+        let lighting = Lighting::from_sky(&(scene.sky)(0.0));
+        objects.extend(lighting.objects());
         Self {
             version: VERSION,
             engine: None,
             view: None,
-            world: World::from_sky(&(scene.sky)(0.0)),
+            world: lighting.world(),
             objects,
             clips: Vec::new(),
             materials: Vec::new(),
@@ -667,6 +621,11 @@ impl Document {
             let image = Arc::make_mut(image);
             image.file = folder_of(path).join(&image.file);
         }
+        let skies = document.objects.iter_mut();
+        let skies = skies.filter_map(|object| object.sky.as_mut()?.file.as_mut());
+        for file in skies {
+            *file = folder_of(path).join(&file);
+        }
         Ok(document)
     }
 
@@ -674,6 +633,16 @@ impl Document {
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
             return Err(NEWER.into());
+        }
+        // Older files have the sun and the sky in the world.
+        if document.version < VERSION {
+            #[derive(Deserialize)]
+            struct Old {
+                #[serde(default)]
+                world: Lighting,
+            }
+            let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
+            document.add(old.world.objects().into());
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
@@ -828,7 +797,6 @@ impl Document {
     fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
-        document.version = SIMPLE;
         document.engine = Some(env!("CARGO_PKG_VERSION").into());
         let make_near = |file: &mut PathBuf| {
             if let Ok(near) = file.strip_prefix(&folder) {
@@ -836,18 +804,12 @@ impl Document {
             }
         };
         for object in &mut document.objects {
-            let needed = match object.shape {
-                Shape::Camera => WITHOUT_MATERIALS,
-                _ if object.model.is_some() || object.mesh.is_some() => WITHOUT_CAMERAS,
-                _ => SIMPLE,
-            };
-            document.version = document.version.max(needed);
             if let Some(model) = &mut object.model {
                 make_near(model);
             }
-        }
-        if !document.materials.is_empty() || !document.images.is_empty() {
-            document.version = VERSION;
+            if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
+                make_near(file);
+            }
         }
         for image in &mut document.images {
             make_near(&mut Arc::make_mut(image).file);
@@ -975,6 +937,8 @@ pub struct Library {
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
     pictures: Vec<Picture>,
+    /// The HDRIs of skies, with when their files were changed.
+    environments: Vec<(PathBuf, Option<SystemTime>, Arc<Environment>)>,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
     /// Where compressed textures are kept from one start to the next, if anywhere.
@@ -1012,13 +976,18 @@ impl Library {
                 .iter()
                 .map(|(_, shape)| {
                     let parts = shape.meshes().iter().map(|&mesh| (mesh, None));
-                    Look::new(parts.collect(), &meshes)
+                    let mut look = Look::new(parts.collect(), &meshes);
+                    if shape.is_far() {
+                        look.corners = [Vec3::splat(-0.3), Vec3::splat(0.3)];
+                    }
+                    look
                 })
                 .collect(),
             models: Vec::new(),
             own_meshes: meshes.len(),
             images: Vec::new(),
             pictures: Vec::new(),
+            environments: Vec::new(),
             // What every graphics card has.
             largest_buffer: 128 << 20,
             cache: None,
@@ -1140,6 +1109,30 @@ impl Library {
         pictures.find(|known| known.path == path)?.small.as_ref()
     }
 
+    /// Reads an HDRI, unless it is known and still the same.
+    pub fn load_environment(&mut self, path: &Path) -> Result<Arc<Environment>, String> {
+        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let known = self.environments.iter().position(|known| known.0 == path);
+        if let Some((_, when, environment)) = known.map(|known| &self.environments[known])
+            && *when == changed
+        {
+            return Ok(environment.clone());
+        }
+        let environment = Arc::new(Environment::open(path)?);
+        if let Some(known) = known {
+            self.environments.remove(known);
+        }
+        let entry = (path.into(), changed, environment.clone());
+        self.environments.push(entry);
+        Ok(environment)
+    }
+
+    /// The HDRI in a file, if it was read.
+    pub fn environment(&self, path: &Path) -> Option<&Arc<Environment>> {
+        let mut known = self.environments.iter();
+        known.find(|known| known.0 == path).map(|known| &known.2)
+    }
+
     /// The image in a file, if it was read.
     pub fn image(&self, path: &Path) -> Option<&Arc<Image>> {
         let mut pictures = self.pictures.iter();
@@ -1165,6 +1158,10 @@ impl Library {
         let mut errors: Vec<_> = results.filter_map(Result::err).collect();
         for image in &document.images {
             errors.extend(self.load_image(&image.file).err());
+        }
+        let skies = document.objects.iter();
+        for file in skies.filter_map(|object| object.sky.as_ref()?.file.as_ref()) {
+            errors.extend(self.load_environment(file).err());
         }
         errors
     }
@@ -1271,14 +1268,17 @@ impl Library {
         images: impl Iterator<Item = u32>,
         make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4)>,
     ) -> Scene {
-        let world = World {
+        let lighting = Lighting {
             sun_height: 42.0,
             sun_direction: -38.0,
             fog: 0.0,
-            ..World::default()
+            ..Lighting::default()
         };
+        let [sun, sky] = lighting.objects();
+        let world = lighting.world();
         let path = |_| Camera::new(Vec3::Z, Vec3::ZERO);
-        let mut scene = Scene::new("stage", move |_| world.sky(), path);
+        let even = move |_| scene_sky(&world, Some(&sun), sky.sky.as_ref(), false);
+        let mut scene = Scene::new("stage", even, path);
         scene.meshes = self.meshes[..3].to_vec();
         let mut places = HashMap::new();
         for id in images {
@@ -1315,7 +1315,24 @@ impl Library {
     ) -> Scene {
         let world = document.world.clone();
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
-        let mut scene = Scene::new("scene", move |_| world.sky(), path);
+        let shown = |shape| {
+            let mut objects = document.objects.iter();
+            objects.find(|object| object.shape == shape && !object.hidden)
+        };
+        let sun = shown(Shape::Sun).cloned();
+        let animated = (sun.as_ref()).and_then(|sun| Animated::new(document, sun, moves));
+        let sky = shown(Shape::Sky).and_then(|object| object.sky.clone());
+        let environment = (sky.as_ref())
+            .filter(|sky| sky.source == SkySource::Hdri)
+            .and_then(|sky| self.environment(sky.file.as_ref()?).cloned());
+        let has_map = environment.is_some();
+        let lighting = move |time: f32| {
+            let posed = animated.as_ref().map(|animated| animated.at(time));
+            let sun = posed.as_ref().or(sun.as_ref());
+            scene_sky(&world, sun, sky.as_ref(), has_map)
+        };
+        let mut scene = Scene::new("scene", lighting, path);
+        scene.environment = environment;
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
         let mut places = HashMap::new();
@@ -1329,9 +1346,9 @@ impl Library {
         let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         let objects = document.objects.iter().enumerate();
-        for (place, object) in
-            objects.filter(|(_, object)| !object.hidden && object.shape != Shape::Camera)
-        {
+        for (place, object) in objects.filter(|(_, object)| {
+            !object.hidden && object.shape != Shape::Camera && !object.shape.is_far()
+        }) {
             // Physics decides where something is that falls, whatever its keys say.
             let falls = physics.and_then(|physics| physics.placed(place));
             let animated = Animated::new(document, object, moves).map(Arc::new);
@@ -1465,16 +1482,14 @@ mod tests {
         let path = folder.join("Clearing.json");
         let old = r#"{"version": 1, "engine": "0.0.9", "objects": []}"#;
         std::fs::write(&path, old).unwrap();
-        // It can still be read by the version that wrote it, which has to be remembered.
+        // It could not read a scene with a sun and a sky, so a copy of its file is kept.
         let mut document = Document::default();
-        assert_eq!(document.save(&path), Ok(None));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""engine": "0.0.9""#));
-
-        let solid = Library::new().solid(Shape::Cube).unwrap();
-        document.objects[1].mesh = Some(SharedSolid::new(solid));
         let kept = document.save(&path).unwrap().unwrap();
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+        // Once is enough.
+        document.objects[1].mesh =
+            Some(SharedSolid::new(Library::new().solid(Shape::Cube).unwrap()));
+        assert_eq!(document.save(&path), Ok(None));
         std::fs::remove_file(kept).unwrap();
         // This version wrote it a moment ago.
         assert_eq!(document.save(&path), Ok(None));
@@ -1532,16 +1547,7 @@ mod tests {
         let drawn = scene.objects.iter().filter(|object| object.mesh == shapes);
         assert_eq!(drawn.count(), 2);
         // Versions that don't know edited meshes don't open it.
-        assert_eq!(
-            document.for_file(Path::new("scene.json")).version,
-            WITHOUT_CAMERAS
-        );
-        assert_eq!(
-            Document::default()
-                .for_file(Path::new("scene.json"))
-                .version,
-            SIMPLE
-        );
+        assert_eq!(document.for_file(Path::new("scene.json")).version, VERSION);
         // Those that weren't modelled don't mention it.
         assert_eq!(text.matches("\"mesh\"").count(), 2);
         assert!(library.solid(Shape::Tree).is_none());
@@ -1563,7 +1569,10 @@ mod tests {
         document.save(&path).unwrap();
         // Named relative to the scene, and only read by versions that know models.
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""model": "square.gltf""#) && text.contains(r#""version": 2"#));
+        assert!(
+            text.contains(r#""model": "square.gltf""#)
+                && text.contains(&format!(r#""version": {VERSION}"#))
+        );
         assert_eq!(Document::open(&path).unwrap(), document);
 
         let mut library = Library::new();
@@ -1571,7 +1580,7 @@ mod tests {
         let scene = library.scene(&document, Moves::Game);
         assert_eq!((scene.images.len(), scene.objects.len()), (1, 4));
         let above = vec3(0.0, 0.0, 5.0);
-        let object = &document.objects[3];
+        let object = &document.objects[5];
         assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
 
         // It can be animated, and keeps its own material.
@@ -1582,7 +1591,7 @@ mod tests {
             value,
             easing: Easing::Linear,
         };
-        animated.objects[3].tracks.push(Track {
+        animated.objects[5].tracks.push(Track {
             clip,
             property: Property::Location,
             keys: vec![key(0.0, Vec3::ZERO), key(1.0, Vec3::X)],
@@ -1733,28 +1742,6 @@ mod tests {
     }
 
     #[test]
-    fn a_physical_sky_follows_the_sun() {
-        let level = |sun_height: f32| {
-            let world = World {
-                sun_height,
-                physical_sky: true,
-                ..World::default()
-            };
-            let sky = world.sky();
-            let sun = sky.sun_color * sky.sun_direction.y.max(0.0);
-            (sun, sky.irradiance()[2] + sun * sky.haze)
-        };
-        let ((day, day_sky), (evening, evening_sky)) = (level(50.0), level(4.0));
-        // By day the sun gives far more light than the sky, and in the evening less, and redder.
-        assert!(day.y > 4.0 * day_sky.y && evening.y < evening_sky.y);
-        assert!(evening.x / evening.z > 2.0 * day.x / day.z);
-        assert_eq!(level(-10.0).0, Vec3::ZERO);
-        // Beyond the first and last row it stays the same.
-        assert_eq!(clear_sky(-20.0).zenith, clear_sky(-10.0).zenith);
-        assert_eq!(clear_sky(95.0).zenith, clear_sky(90.0).zenith);
-    }
-
-    #[test]
     fn only_what_changed_is_taken_over() {
         let before = Object::new(Shape::Cube);
         let after = Object {
@@ -1844,10 +1831,10 @@ mod tests {
         let read = Document::parse(&text).unwrap();
         assert!(read.materials == document.materials);
         assert_eq!(read.objects[1].material, Some(4));
-        // Scenes without any can still be opened by older versions.
+        // Scenes without any don't mention them.
         let simple = Document::default().for_file(&folder.join("scene.json"));
         let text = serde_json::to_string(&simple).unwrap();
-        assert!(simple.version == SIMPLE && !text.contains("material"));
+        assert!(!text.contains("material"));
     }
 
     /// Only so that this stops working when a scene gets a new part. AI tools have to be able to

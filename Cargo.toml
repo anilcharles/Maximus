@@ -22,7 +22,7 @@ gltf = { version = "1.4", default-features = false, features = ["extensions", "i
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["exr", "hdr", "jpeg", "png"] }
 intel_tex_2 = "0.5"
 jiff = "1"
 libloading = "0.8"

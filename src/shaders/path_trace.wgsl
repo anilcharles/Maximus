@@ -374,7 +374,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         // Glowing things are only seen by the camera. Their lamps are counted by `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
             if i == 0u {
-                return sky(direction);
+                return background(direction);
             }
             if uses(USE_SKY) {
                 let found = limited(carried * sky(direction), i - 1u);

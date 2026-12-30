@@ -10,6 +10,7 @@ mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod environment;
 mod file_window;
 mod foliage;
 mod gfx;
@@ -44,6 +45,8 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod sky;
+mod sky_ui;
 mod solid;
 mod still_denoiser;
 mod texture_cache;
@@ -461,6 +464,8 @@ impl ApplicationHandler for App {
                 let is_scene = path.extension().is_some_and(|ending| ending == "json");
                 self.editor.commands.push(if is_scene {
                     Command::OpenFile(path)
+                } else if is_hdri(&path) {
+                    Command::SetHdri(path)
                 } else if is_image(&path) {
                     Command::Material(Act::ImportFile(path))
                 } else {
@@ -709,6 +714,12 @@ impl Arguments {
         }
         Ok(())
     }
+}
+
+/// Whether a file is an HDRI for the sky.
+fn is_hdri(path: &std::path::Path) -> bool {
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| matches!(ending.to_lowercase().as_str(), "hdr" | "exr"))
 }
 
 fn main() {

@@ -72,7 +72,10 @@ impl Physics {
         let falls = |object: &Object| {
             object.body == Body::Moving
                 && !object.hidden
-                && !matches!(object.shape, Shape::Grass | Shape::Camera)
+                && !matches!(
+                    object.shape,
+                    Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky
+                )
         };
         if !document.objects.iter().any(falls) {
             return None;
@@ -275,7 +278,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
             let points = || vec![ring(0.0, 0.2).chain(ring(4.6, 0.07)).collect()];
             ColliderBuilder::new(hulls.get(object, points)?.pop()?)
         }
-        Shape::Grass | Shape::Camera => return None,
+        Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky => return None,
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);
@@ -582,9 +585,9 @@ mod tests {
         document.add(vec![object(Shape::Cube, Body::Moving, ahead)]);
         let mut physics = Physics::new(&document, &Library::new()).unwrap();
         physics.advance(0.3);
-        assert!(physics.position_at(3, 0.3).unwrap().distance(ahead) < 0.01);
+        assert!(physics.position_at(5, 0.3).unwrap().distance(ahead) < 0.01);
         physics.advance(1.0);
-        assert!(physics.position_at(3, 1.0).unwrap().x > 0.9);
+        assert!(physics.position_at(5, 1.0).unwrap().x > 0.9);
     }
 
     #[test]
