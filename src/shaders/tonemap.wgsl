@@ -39,5 +39,7 @@ fn tone_map(input: vec3f) -> vec3f {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let light = textureSampleLevel(hdr, linear_sampler, in.uv, 0.0);
-    return vec4f(tone_map(light.rgb * frame.zenith.w), light.a);
+    // Only pictures of materials have nothing behind them. An upscaler doesn't have to keep alpha.
+    let alpha = select(1.0, light.a, frame.jitter.w > 0.0);
+    return vec4f(tone_map(light.rgb * frame.zenith.w), alpha);
 }

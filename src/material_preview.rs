@@ -73,6 +73,15 @@ struct Draft {
     images: Vec<Arc<ImageAsset>>,
 }
 
+impl Shown {
+    /// Lets all pictures be drawn again, for an image that changed.
+    pub fn forget(&mut self) {
+        self.draft = None;
+        self.images.clear();
+        self.materials.clear();
+    }
+}
+
 impl Editor {
     /// What is new about the materials since the last call.
     pub fn take_previews(&mut self) -> Order {

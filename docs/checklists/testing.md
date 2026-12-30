@@ -36,7 +36,7 @@ Do these by hand:
 7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
-8. Choose Material > New Material on a cube. Drop an image on the nodes, connect it to Base Color and
+8. Choose Material > New Material on a cube. Drop an image file on the window, connect it to Base Color and
    apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.

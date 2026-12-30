@@ -25,7 +25,8 @@ use crate::{
 
 const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
-/// Color, normal and motion. Must match `FragmentOutput` in gbuffer.wgsl.
+/// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
+/// `FragmentOutput` in gbuffer.wgsl.
 const GBUFFER_FORMATS: [Format; 3] = [
     Format::Rgba8UnormSrgb,
     Format::Rgba16Float,
@@ -1019,6 +1020,32 @@ mod tests {
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
         documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_stay_where_they_are_when_a_cube_is_modelled() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        // The color shows the place on the image.
+        let mut graph = Graph::default();
+        let place = graph.add(Kind::TextureCoordinate, [0.0; 2]).unwrap();
+        let blue = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        let color = graph.add(Kind::Append, [0.0; 2]).unwrap();
+        graph.connect(place, "out", color, "a").unwrap();
+        graph.connect(blue, "out", color, "b").unwrap();
+        graph.connect(color, "out", 1, "base_color").unwrap();
+        let mut plain = with_graph(graph);
+        plain.objects[1].scale = Vec3::new(1.5, 1.0, 0.7);
+        let mut modelled = plain.clone();
+        let cube = library.solid(Shape::Cube).unwrap();
+        modelled.objects[1].mesh = Some(SharedSolid::new(cube));
+        let [expected, found] = [plain, modelled].map(|document| {
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            draw(&gpu, &mut renderer, 0.0)
+        });
+        assert!(found.largest_difference(&expected) <= 2);
     }
 
     #[test]

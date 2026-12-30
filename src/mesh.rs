@@ -25,7 +25,8 @@ pub struct Mesh {
     /// The color of its material has holes, such as the space between needles.
     pub cutout: bool,
     /// Images repeat on it every meter, whatever its size, instead of being stretched over it.
-    /// Then it needs no `uvs`.
+    /// Then `uvs` are either empty or have the side of a box that each vertex belongs to, as
+    /// `image_place` in common.wgsl reads them.
     pub tiled: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,

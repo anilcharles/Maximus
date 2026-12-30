@@ -9,7 +9,7 @@ use egui::{
 use glam::UVec2;
 
 use crate::{
-    document::Object,
+    document::{Object, Shape},
     editor::{Command, Editor, Play},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
@@ -796,14 +796,18 @@ impl Editor {
         let act = |editor: &mut Self, ui: &mut Ui, name, keys: &str, enabled, act| {
             editor.item(ui, name, keys, enabled, Command::Material(act));
         };
-        act(self, ui, "New Material", "", editable, Act::New(Vec::new()));
-        let id = known.unwrap_or(0);
-        let any = editable && known.is_some();
         // What is selected gets it, because it is what one looks at.
-        let users = match in_graph {
+        let users: Vec<_> = match in_graph {
             true => Vec::new(),
             false => self.selected.clone(),
         };
+        let objects = &self.document.objects;
+        let is_lamp = |index: &usize| objects.get(*index).is_none_or(|o| o.shape == Shape::Lamp);
+        let users: Vec<_> = users.into_iter().filter(|index| !is_lamp(index)).collect();
+        let new = Act::New(users.clone());
+        act(self, ui, "New Material", "", editable, new);
+        let id = known.unwrap_or(0);
+        let any = editable && known.is_some();
         let instance = Act::Instance(id, users);
         act(self, ui, "Create Material Instance", "", any, instance);
         menu_line(ui);

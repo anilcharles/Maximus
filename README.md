@@ -115,8 +115,8 @@ nodes, and work like those in Unreal Engine.
 <img src="assets/material-editor.png" width="720" alt="The Material Editor: a ball with bricks and moss on the left, the nodes it is made of in the middle, and the list of nodes on the right">
 
 1. Select an object and choose **Material > New Material**. It opens in a tab next to the scene.
-2. Drop a `.png` or `.jpg` image on the nodes, or choose **Import Image** in **Assets**. Normal and
-   roughness images are recognized by the name of their file.
+2. Drop a `.png` or `.jpg` file on the window, which adds a node that reads it. Images that are in
+   **Assets** already can be dragged onto the nodes. Normal and roughness images are recognized by the name of their file.
 3. Drag from **RGB** to **Base Color**. The ball shows it at once.
 4. Press Enter, or **Apply**, to see it in the scene.
 
@@ -143,7 +143,7 @@ on the ruler, and move, turn or recolor the object. That makes keys. Location, r
 scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
 right-click them to choose how a value goes on to the next key. While an object has a material, keys for
 its color, roughness and glow do nothing. An imported model can move, turn and
-change its size, but keeps its colors.
+change its size, but its colors can't have keys.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 

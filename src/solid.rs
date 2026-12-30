@@ -931,9 +931,11 @@ impl Solid {
         let areas: Vec<Vec3> = self.faces.iter().map(|face| self.area(face)).collect();
         let least = self.smooth.to_radians().cos();
         let mut mesh = Mesh::default();
-        let mut known: HashMap<(u32, [i32; 3]), u32> = HashMap::new();
+        mesh.tiled = true;
+        let mut known: HashMap<(u32, [i32; 3], u32), u32> = HashMap::new();
         for (index, face) in self.faces.iter().enumerate() {
             let own = areas[index].normalize_or_zero();
+            let side = side_of(own);
             let vertices: Vec<u32> = (face.iter())
                 .map(|&point| {
                     // Large faces count for more, so that they stay flat next to a round edge.
@@ -944,11 +946,12 @@ impl Solid {
                         .sum();
                     let normal = sum.normalize_or(own.normalize_or(Vec3::Y));
                     let key = (normal * 1e3).round().as_ivec3().to_array();
-                    *known.entry((point, key)).or_insert_with(|| {
+                    *known.entry((point, key, side)).or_insert_with(|| {
                         mesh.vertices.push(Vertex {
                             position: self.points[point as usize].to_array(),
                             normal: normal.to_array(),
                         });
+                        mesh.uvs.push([side as f32, 0.0]);
                         mesh.vertices.len() as u32 - 1
                     })
                 })
@@ -959,6 +962,18 @@ impl Solid {
         }
         mesh.with_lods()
     }
+}
+
+/// The side of a box that a face is most like, counted from 1: x, -x, y, -y, z and -z. All corners
+/// of a face get their images from the same side, or they would be torn apart.
+fn side_of(normal: Vec3) -> u32 {
+    let sizes = normal.abs();
+    let axis = match () {
+        () if sizes.y > sizes.x.max(sizes.z) => 1,
+        () if sizes.x > sizes.z => 0,
+        () => 2,
+    };
+    axis * 2 + 1 + u32::from(normal[axis as usize] < 0.0)
 }
 
 /// The square that two triangles with a common edge make together.
@@ -1652,7 +1667,13 @@ mod tests {
         // Each corner of a cube has a normal for each of its faces.
         assert_eq!(cube().mesh().vertices.len(), 24);
         let ball = Solid::from_mesh(&mesh::sphere(16));
-        assert_eq!(ball.mesh().vertices.len(), ball.points.len());
+        // Points can be there again for images, which come from the six sides of a box.
+        let mut corners: Vec<_> = (ball.mesh().vertices.iter())
+            .map(|vertex| [vertex.position, vertex.normal].map(|v| v.map(f32::to_bits)))
+            .collect();
+        corners.sort();
+        corners.dedup();
+        assert_eq!(corners.len(), ball.points.len());
         assert_eq!(cube().without(&(0..6).collect()).mesh().vertices.len(), 0);
     }
 

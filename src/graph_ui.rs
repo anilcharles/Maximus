@@ -696,20 +696,23 @@ impl Editor {
             };
             match node.filter(|node| node.kind == Kind::TextureSample) {
                 Some(node) => self.edit_nodes(self.image_edit(node.id, image)),
-                None => {
-                    let reading = self.document.image(image).map(|image| image.reading());
-                    let reading = reading.unwrap_or("Color").to_string();
-                    self.edit_nodes(Edit::Add {
-                        kind: Kind::TextureSample,
-                        place: [snapped(at.x), snapped(at.y)],
-                        settings: vec![
-                            ("image".into(), Value::Number(image as f32)),
-                            ("read_as".into(), Value::Text(reading)),
-                        ],
-                        wire: None,
-                    });
-                }
+                None => self.edit_nodes(self.image_node(image, at.into())),
             }
+        }
+    }
+
+    /// What adds a node that reads an image.
+    pub fn image_node(&self, image: u32, place: [f32; 2]) -> Edit {
+        let reading = self.document.image(image).map(|image| image.reading());
+        let reading = reading.unwrap_or("Color").to_string();
+        Edit::Add {
+            kind: Kind::TextureSample,
+            place: place.map(snapped),
+            settings: vec![
+                ("image".into(), Value::Number(image as f32)),
+                ("read_as".into(), Value::Text(reading)),
+            ],
+            wire: None,
         }
     }
 
@@ -733,12 +736,20 @@ impl Editor {
 
     /// Adds a node from the palette in a free place that is seen.
     pub fn add_node_somewhere(&mut self, kind: Kind) {
-        let Some((material, graph)) = self.shown_graph() else {
-            return;
-        };
+        if let Some(place) = self.free_place_for(kind) {
+            self.add_node(kind, place, None);
+        }
+    }
+
+    /// A place in the middle of what is seen where a new node covers no other.
+    pub fn free_place_for(&self, kind: Kind) -> Option<[f32; 2]> {
+        let (material, graph) = self.shown_graph()?;
         let rect = self.graph_rect;
-        let view = self.materials.views.get(&material).copied();
-        let Some(view) = view else { return };
+        let around = bounds(graph, &[]);
+        let below = [around.left(), around.bottom() + 16.0];
+        let Some(view) = self.materials.views.get(&material).copied() else {
+            return Some(below);
+        };
         let sample = Node {
             id: 0,
             kind,
@@ -772,14 +783,7 @@ impl Editor {
                 }
             }
         }
-        let place = match best {
-            Some((_, place)) => place,
-            None => {
-                let around = bounds(graph, &[]);
-                pos2(around.left(), around.bottom() + 16.0)
-            }
-        };
-        self.add_node(kind, place.into(), None);
+        Some(best.map_or(below, |(_, place)| place.into()))
     }
 
     /// Puts a comment around the selected nodes. Returns false if there are none.

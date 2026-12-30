@@ -838,4 +838,40 @@ mod tests {
         assert!(call(&mut editor, "delete_materials", gone).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    #[test]
+    fn tools_for_objects_work_while_a_material_is_seen() {
+        let mut editor = editor();
+        call(&mut editor, "add_material", json!({ "name": "A" })).unwrap();
+        let steps = json!([{ "do": "add", "kind": "Constant" }]);
+        let given = json!({ "material": "A", "steps": steps });
+        call(&mut editor, "change_material_nodes", given).unwrap();
+        call(&mut editor, "show_material", json!({ "material": "A" })).unwrap();
+        let id = editor.document.materials[0].id;
+        editor.materials.nodes = vec![2];
+        let camera = editor.camera.position;
+        call(&mut editor, "move_camera", json!({ "object": "Cube" })).unwrap();
+        assert!(editor.camera.position != camera);
+        for object in ["Cube", "Ground"] {
+            let given = json!({ "objects": [object] });
+            call(&mut editor, "select_objects", given).unwrap();
+            assert_eq!(editor.selected.len(), 1);
+        }
+        let count = editor.document.objects.len();
+        let given = json!({ "objects": ["Cube"] });
+        call(&mut editor, "delete_objects", given).unwrap();
+        assert_eq!(editor.document.objects.len(), count - 1);
+        // The person still sees the same nodes.
+        assert_eq!(editor.materials.shown, Some(id));
+        assert_eq!(graph_of(&editor, id).unwrap().nodes.len(), 2);
+        // An asset that was chosen stays, too.
+        call(&mut editor, "show_material", json!({})).unwrap();
+        editor.choose(crate::material_editor::Asset::Material(id));
+        let given = json!({ "objects": ["Ground"] });
+        call(&mut editor, "delete_objects", given).unwrap();
+        assert_eq!(editor.document.objects.len(), count - 2);
+        assert_eq!(editor.document.materials.len(), 1);
+        call(&mut editor, "play", json!({ "action": "play" })).unwrap();
+        assert!(editor.is_scene_seen());
+    }
 }

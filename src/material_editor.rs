@@ -531,7 +531,18 @@ impl Editor {
                     return Ok(Some(image));
                 }
             }
-            Act::ImportFile(path) => return self.import_image(&path).map(Some),
+            Act::ImportFile(path) => {
+                let image = self.import_image(&path)?;
+                // Dropped on the window while its nodes are seen, it is for those.
+                if !self.materials.quiet
+                    && self.is_in_graph()
+                    && let Some(id) = self.materials.shown
+                    && let Some(place) = self.free_place_for(Kind::TextureSample)
+                {
+                    self.act_now(Act::Edit(id, self.image_node(image, place)))?;
+                }
+                return Ok(Some(image));
+            }
             Act::RenameImage(id, name) => {
                 let others = self.document.images.iter();
                 let others = others.filter(|known| known.id != id);
@@ -798,7 +809,13 @@ impl Editor {
 
     fn import_image(&mut self, path: &Path) -> Result<u32, String> {
         let path = absolute(path).map_err(|error| error.to_string())?;
-        self.library.load_image(&path)?;
+        let before = self.library.image(&path).cloned();
+        let image = self.library.load_image(&path)?;
+        // The file was changed. The scene only has its name, which is still the same.
+        if before.is_some_and(|before| !Arc::ptr_eq(&before, &image)) {
+            self.changed = true;
+            self.materials.previews.forget();
+        }
         let known = self.document.images.iter().find(|image| image.file == path);
         let id = match known {
             Some(known) => known.id,
@@ -1003,5 +1020,33 @@ mod tests {
         assert_eq!(free_name("Brick", &["Brick", "Brick 2"]), "Brick 3");
         assert_eq!(free_name("Brick 2", &["Brick 2"]), "Brick 3");
         assert!(is_image(Path::new("a.JPG")) && !is_image(Path::new("a.gltf")));
+    }
+
+    #[test]
+    fn a_dropped_image_becomes_a_node_and_can_change() {
+        let folder = std::env::temp_dir().join(format!("maximus-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("bricks.png");
+        let write = |size| {
+            let picture = image::RgbaImage::from_pixel(size, size, image::Rgba([9, 9, 9, 255]));
+            picture.save(&file).unwrap();
+        };
+        write(4);
+        let (mut editor, id) = editor();
+        act(&mut editor, Act::ImportFile(file.clone()));
+        let graph = editor.document.material(id).unwrap().draft().unwrap();
+        assert_eq!(graph.images().collect::<Vec<_>>(), [1]);
+        editor.take_changed_scene();
+        act(&mut editor, Act::ShowScene);
+        editor.take_changed_scene();
+        // The same file again, with something else in it.
+        write(8);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(9);
+        let opened = std::fs::File::options().write(true).open(&file).unwrap();
+        opened.set_modified(later).unwrap();
+        act(&mut editor, Act::ImportFile(file.clone()));
+        assert_eq!(editor.document.images.len(), 1);
+        assert!(editor.take_changed_scene().is_some());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

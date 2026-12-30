@@ -363,7 +363,7 @@ pub struct Editor {
     started: Instant,
     pub commands: Vec<Command>,
     /// The scene has to be sent to the graphics card again.
-    changed: bool,
+    pub changed: bool,
     pub triangles: usize,
     pub preferences: Preferences,
     preferences_file: Option<PathBuf>,
@@ -668,7 +668,17 @@ impl Editor {
     /// Does something for an AI tool, without asking the person about unsaved changes. The tool
     /// has to look out for those itself.
     pub fn run_for_tool(&mut self, command: Command) {
+        // Else it would be for the nodes or the asset that the person looks at.
+        let shown = self.materials.shown.take();
+        let asset = self.materials.asset.take();
         self.run_now(command);
+        // A new scene closed all tabs, and playing shows the scene.
+        let is_open = |id: &u32| self.materials.open.contains(id) && self.play == Play::Stopped;
+        self.materials.shown = shown.filter(is_open);
+        if self.selected.is_empty() && self.materials.asset.is_none() {
+            self.materials.asset = asset;
+        }
+        self.materials.check(&self.document);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.

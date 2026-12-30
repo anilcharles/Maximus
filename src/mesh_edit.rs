@@ -1026,7 +1026,7 @@ impl Editor {
         let Some(editing) = &mut self.editing else {
             return false;
         };
-        if self.play != Play::Stopped || self.drag.is_some() {
+        if self.play != Play::Stopped || self.drag.is_some() || self.materials.shown.is_some() {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;
