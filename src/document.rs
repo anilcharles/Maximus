@@ -595,6 +595,19 @@ impl Document {
         document
     }
 
+    /// True if the scene looks the same. Changes to materials only count once they are applied.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
+            Arc::ptr_eq(a, b) || a.looks_like(b)
+        };
+        self.world == other.world
+            && self.objects == other.objects
+            && self.clips == other.clips
+            && self.images == other.images
+            && self.materials.len() == other.materials.len()
+            && self.materials.iter().zip(&other.materials).all(same)
+    }
+
     /// A name that no object has yet, such as `Cube.001`.
     pub fn free_name(&self, name: &str) -> String {
         let names: HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
@@ -651,7 +664,12 @@ struct Picture {
     path: PathBuf,
     changed: Option<SystemTime>,
     image: Option<Arc<Image>>,
+    /// The same, but small, for pictures of materials.
+    small: Option<Arc<Image>>,
 }
+
+/// How large images are at most in pictures of materials.
+const SMALL_IMAGE: u32 = 512;
 
 /// A file that was read.
 struct Loaded {
@@ -791,12 +809,19 @@ impl Library {
             path: path.into(),
             changed,
             image: image.as_ref().ok().cloned(),
+            small: (image.as_ref().ok()).map(|image| Arc::new(image.at_most(SMALL_IMAGE))),
         };
         match known {
             Some(known) => self.pictures[known] = picture,
             None => self.pictures.push(picture),
         }
         image
+    }
+
+    /// A small version of the image in a file, if it was read.
+    pub fn small_image(&self, path: &Path) -> Option<&Arc<Image>> {
+        let mut pictures = self.pictures.iter();
+        pictures.find(|known| known.path == path)?.small.as_ref()
     }
 
     /// The image in a file, if it was read.
@@ -896,6 +921,44 @@ impl Library {
             }
         }
         nearest
+    }
+
+    /// Shapes with materials, only to look at those, in even light. `images` are the ids of those
+    /// that the materials need.
+    pub fn stage(
+        &self,
+        document: &Document,
+        images: impl Iterator<Item = u32>,
+        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4)>,
+    ) -> Scene {
+        let world = World {
+            sun_height: 42.0,
+            sun_direction: -38.0,
+            fog: 0.0,
+            ..World::default()
+        };
+        let path = |_| Camera::new(Vec3::Z, Vec3::ZERO);
+        let mut scene = Scene::new("stage", move |_| world.sky(), path);
+        scene.meshes = self.meshes[..3].to_vec();
+        let mut places = HashMap::new();
+        for id in images {
+            let file = document.image(id).map(|image| &image.file);
+            let known = self.pictures.iter().find(|known| Some(&known.path) == file);
+            if let Some(small) = known.and_then(|known| known.small.as_ref())
+                && !places.contains_key(&id)
+            {
+                places.insert(id, scene.images.len());
+                scene.images.push(small.clone());
+            }
+        }
+        let place = |id| places.get(&id).copied();
+        let mut maker = Maker::new(&document.materials, &place);
+        for (shape, material, transform) in make(&mut maker) {
+            let material = scene.material(material);
+            scene.add(shape.meshes()[0], material, transform);
+        }
+        scene.graphs = maker.graphs;
+        scene.finish()
     }
 
     /// Before anything moves. `moves` says what does when time passes.

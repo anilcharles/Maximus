@@ -1,0 +1,1567 @@
+//! The nodes of a material and the wires between them, in the way of Unreal's material editor.
+
+use std::collections::HashSet;
+
+use egui::{
+    Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, Modifiers, MouseWheelUnit, Order,
+    Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    pos2, vec2,
+};
+
+use crate::{
+    editor::{Command, Editor},
+    editor_ui::COMMAND,
+    icons,
+    material_editor::{Act, Asset, Edit},
+    material_graph::{Checked, GROUPS, Graph, KINDS, Kind, Node, Pin, Value, Wire},
+    widgets::*,
+};
+
+/// The part of a graph that is seen: where its origin is in the panel, and how large it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct View {
+    pub offset: Vec2,
+    pub zoom: f32,
+}
+
+/// What follows the mouse until its button is let go.
+pub enum Held {
+    Nodes {
+        start: Pos2,
+        places: Vec<(u32, [f32; 2])>,
+    },
+    /// The corner of a comment.
+    Corner {
+        node: u32,
+        start: Pos2,
+        size: [f32; 2],
+    },
+    Wire {
+        from: Pin,
+        /// The input that the wire was taken from.
+        lifted: Option<Pin>,
+        unfit: HashSet<Pin>,
+    },
+    /// A box around nodes, and what was selected before.
+    Box {
+        start: [f32; 2],
+        before: Vec<u32>,
+    },
+}
+
+/// An open menu in the graph.
+pub struct Menu {
+    place: Pos2,
+    kind: MenuKind,
+    search: String,
+    /// The line of the list that Enter would take.
+    line: usize,
+    is_new: bool,
+}
+
+enum MenuKind {
+    /// The list of nodes to add there. With a wire, only those that fit.
+    Add {
+        at: [f32; 2],
+        from: Option<Pin>,
+        kinds: Vec<Kind>,
+    },
+    Pin(Pin),
+    /// The wire to an input.
+    Wire(Pin),
+    Node(u32),
+}
+
+const ROW: f32 = 18.0;
+const PICTURE: f32 = 66.0;
+const STEP: f32 = 8.0;
+const NODE: Color32 = Color32::from_rgb(38, 40, 43);
+/// The colors of wires with one to four values.
+const WIDTHS: [Color32; 4] = [
+    Color32::from_rgb(179, 186, 194),
+    Color32::from_rgb(124, 198, 160),
+    Color32::from_rgb(199, 157, 227),
+    Color32::from_rgb(143, 155, 240),
+];
+/// The colors that a comment can have.
+pub const TINTS: [Color32; 5] = [
+    Color32::from_rgb(86, 90, 96),
+    Color32::from_rgb(122, 74, 56),
+    Color32::from_rgb(74, 102, 54),
+    Color32::from_rgb(59, 88, 120),
+    Color32::from_rgb(100, 80, 126),
+];
+
+pub fn group_color(group: &str) -> Color32 {
+    let [r, g, b] = match group {
+        "Texture" => [47, 100, 97],
+        "Constants" => [95, 99, 52],
+        "Parameters" => [63, 107, 63],
+        "Coordinates" => [117, 64, 63],
+        "Math" => [61, 85, 114],
+        "Vectors" => [89, 74, 120],
+        "Patterns" => [107, 74, 53],
+        _ => [86, 90, 96],
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+fn width_color(width: u8) -> Color32 {
+    WIDTHS[usize::from(width.clamp(1, 4)) - 1]
+}
+
+fn output_color(id: &str, width: u8) -> Color32 {
+    match id {
+        "r" => AXES[0],
+        "g" => AXES[1],
+        "b" => AXES[2],
+        "a" => SOFT,
+        _ => width_color(width),
+    }
+}
+
+fn width_of(kind: Kind) -> f32 {
+    match kind {
+        Kind::Material => 172.0,
+        Kind::Fresnel => 176.0,
+        Kind::TextureSample
+        | Kind::ScalarParameter
+        | Kind::VectorParameter
+        | Kind::TextureCoordinate => 152.0,
+        Kind::ComponentMask => 146.0,
+        Kind::Constant3Vector => 142.0,
+        Kind::Panner => 134.0,
+        Kind::Time => 100.0,
+        _ => 112.0,
+    }
+}
+
+fn head_of(kind: Kind) -> f32 {
+    if kind.is_parameter() { 36.0 } else { 22.0 }
+}
+
+pub fn size_of(node: &Node) -> Vec2 {
+    if node.kind == Kind::Comment {
+        let [width, height] = ["width", "height"].map(|id| node.get(id).number());
+        return vec2(width.max(80.0), height.max(40.0));
+    }
+    let info = node.kind.info();
+    let rows = info.inputs.len().max(info.outputs.len()).max(1);
+    vec2(
+        width_of(node.kind),
+        head_of(node.kind) + 8.0 + rows as f32 * ROW,
+    )
+}
+
+fn rect_of(node: &Node) -> Rect {
+    Rect::from_min_size(node.place.into(), size_of(node))
+}
+
+/// Where a pin is in the graph.
+fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
+    let info = node.kind.info();
+    let row = match pin.is_output {
+        true => info.outputs.iter().position(|output| output.id == pin.id),
+        false => info.inputs.iter().position(|input| input.id == pin.id),
+    }?;
+    let rect = rect_of(node);
+    let x = if pin.is_output {
+        rect.right()
+    } else {
+        rect.left()
+    };
+    let y = rect.top() + head_of(node.kind) + 4.0 + (row as f32 + 0.5) * ROW;
+    Some(pos2(x, y))
+}
+
+fn pins_of(node: &Node) -> impl Iterator<Item = Pin> {
+    let (id, info) = (node.id, node.kind.info());
+    let inputs = info.inputs.iter().map(move |input| Pin::input(id, input.id));
+    let outputs = info.outputs.iter();
+    inputs.chain(outputs.map(move |output| Pin::output(id, output.id)))
+}
+
+fn snapped(value: f32) -> f32 {
+    (value / STEP).round() * STEP
+}
+
+/// The box around some nodes, or around all if there are none of them.
+fn bounds(graph: &Graph, nodes: &[u32]) -> Rect {
+    let chosen = |node: &&Node| nodes.contains(&node.id);
+    let mut rects: Vec<_> = graph.nodes.iter().filter(chosen).map(rect_of).collect();
+    if rects.is_empty() {
+        rects = graph.nodes.iter().map(rect_of).collect();
+    }
+    rects.into_iter().reduce(Rect::union).unwrap_or(Rect::ZERO)
+}
+
+/// Whether a kind of node is found by what was typed.
+pub fn is_found(kind: Kind, wanted: &str) -> bool {
+    let info = kind.info();
+    let text = format!("{} {} {}", info.name, info.words, info.group).to_lowercase();
+    text.contains(&wanted.trim().to_lowercase())
+}
+
+/// The keys that add a kind of node, as menus show them.
+pub fn key_of(kind: Kind) -> &'static str {
+    match kind.info().key {
+        "Shift C" => "⇧ C",
+        key => key,
+    }
+}
+
+/// The kind of node whose key is held.
+fn held_kind(keys: &HashSet<Key>, modifiers: Modifiers) -> Option<Kind> {
+    if modifiers.command || modifiers.ctrl || modifiers.alt {
+        return None;
+    }
+    let mut kinds = KINDS.iter();
+    let found = kinds.find(|info| {
+        let (shift, key) = match info.key.strip_prefix("Shift ") {
+            Some(key) => (true, key),
+            None => (false, info.key),
+        };
+        let key = Key::from_name(key);
+        shift == modifiers.shift && key.is_some_and(|key| keys.contains(&key))
+    });
+    found.map(|info| info.kind)
+}
+
+/// A line between two pins, as points that are close enough to look round.
+fn curve(from: Pos2, to: Pos2) -> Vec<Pos2> {
+    const POINTS: usize = 28;
+    let reach = ((to.x - from.x).abs() * 0.5).clamp(24.0, 160.0);
+    let (a, b) = (from + vec2(reach, 0.0), to - vec2(reach, 0.0));
+    let point = |index: usize| {
+        let t = index as f32 / (POINTS - 1) as f32;
+        let u = 1.0 - t;
+        let sum = from.to_vec2() * u * u * u
+            + a.to_vec2() * 3.0 * u * u * t
+            + b.to_vec2() * 3.0 * u * t * t
+            + to.to_vec2() * t * t * t;
+        sum.to_pos2()
+    };
+    (0..POINTS).map(point).collect()
+}
+
+/// How far a point is from a line.
+fn distance(point: Pos2, line: &[Pos2]) -> f32 {
+    let pieces = line.windows(2).map(|ends| {
+        let along = ends[1] - ends[0];
+        let part = (point - ends[0]).dot(along) / along.length_sq().max(1e-6);
+        point.distance(ends[0] + along * part.clamp(0.0, 1.0))
+    });
+    pieces.fold(f32::INFINITY, f32::min)
+}
+
+fn wire_line(graph: &Graph, wire: &Wire) -> Option<Vec<Pos2>> {
+    let from = place_of(graph.node(wire.from)?, &Pin::output(wire.from, &wire.output))?;
+    let to = place_of(graph.node(wire.to)?, &Pin::input(wire.to, &wire.input))?;
+    Some(curve(from, to))
+}
+
+/// What is at a point of the graph.
+enum Target {
+    Pin(Pin),
+    Node(u32),
+    /// The corner of a comment, which changes its size.
+    Corner(u32),
+    Wire(Pin),
+    Nothing,
+}
+
+fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
+    // The last ones are in front.
+    for node in graph.nodes.iter().rev() {
+        for pin in pins_of(node) {
+            let away = place_of(node, &pin).map_or(Vec2::INFINITY, |place| point - place);
+            if away.x.abs() < 11.0 && away.y.abs() < ROW / 2.0 {
+                return Target::Pin(pin);
+            }
+        }
+    }
+    let nodes = || graph.nodes.iter().rev();
+    let mut others = nodes().filter(|node| node.kind != Kind::Comment);
+    if let Some(node) = others.find(|node| rect_of(node).contains(point)) {
+        return Target::Node(node.id);
+    }
+    let wire = graph.wires.iter().find(|wire| {
+        wire_line(graph, wire).is_some_and(|line| distance(point, &line) * zoom < 6.0)
+    });
+    if let Some(wire) = wire {
+        return Target::Wire(Pin::input(wire.to, &wire.input));
+    }
+    for node in nodes().filter(|node| node.kind == Kind::Comment) {
+        let rect = rect_of(node);
+        if Rect::from_min_size(rect.max - Vec2::splat(16.0), Vec2::splat(18.0)).contains(point) {
+            return Target::Corner(node.id);
+        }
+        if rect.with_max_y(rect.top() + 24.0).contains(point) {
+            return Target::Node(node.id);
+        }
+    }
+    Target::Nothing
+}
+
+/// The pin nearest to a point, a little further away than for a click.
+fn near_pin(graph: &Graph, point: Pos2, zoom: f32) -> Option<Pin> {
+    let pins = graph.nodes.iter().flat_map(|node| {
+        pins_of(node).filter_map(move |pin| Some((place_of(node, &pin)?.distance(point), pin)))
+    });
+    let near = pins.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (near.0 * zoom < 20.0).then_some(near.1)
+}
+
+impl Editor {
+    /// The nodes, in all the room that is left.
+    pub fn graph_area(&mut self, ui: &mut Ui) {
+        let Some((material, graph)) = self.shown_graph() else {
+            return;
+        };
+        let graph = graph.clone();
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        if !self.materials.views.contains_key(&material) {
+            self.materials.views.insert(
+                material,
+                View {
+                    offset: Vec2::ZERO,
+                    zoom: 1.0,
+                },
+            );
+            self.show_nodes(rect, &[], 0.9);
+        }
+        self.graph_rect = rect;
+        self.move_graph(ui, &response, material);
+        let view = self.materials.views[&material];
+        if self.is_in_graph() {
+            self.use_mouse(ui, &response, &graph, view);
+        }
+        self.materials.pointer = response.hover_pos().map(|at| view.to_graph(rect, at).into());
+        self.paint_graph(ui, rect, &graph, view);
+        self.graph_menu(ui, &graph);
+    }
+
+    /// Moves the view so that some nodes, or all, are in it.
+    fn show_nodes(&mut self, rect: Rect, nodes: &[u32], least: f32) {
+        let Some((material, graph)) = self.shown_graph() else {
+            return;
+        };
+        let around = bounds(graph, nodes);
+        let room = rect.shrink(24.0).size().max(Vec2::splat(1.0));
+        let zoom = (room / around.size().max(Vec2::splat(1.0))).min_elem();
+        let zoom = zoom.clamp(least, 1.0);
+        let mut offset = rect.size() / 2.0 - around.center().to_vec2() * zoom;
+        // The Material node is on the right, and matters most if not all of it fits.
+        if around.width() * zoom > room.x {
+            offset.x = rect.width() - 24.0 - around.right() * zoom;
+        }
+        (self.materials.views).insert(material, View { offset, zoom });
+    }
+
+    pub fn fit_graph(&mut self) {
+        let nodes = self.materials.nodes.clone();
+        self.show_nodes(self.graph_rect, &nodes, 0.25);
+    }
+
+    /// Selects a node and shows it in the middle.
+    pub fn go_to_node(&mut self, id: u32) {
+        let rect = self.graph_rect;
+        if let Some((material, graph)) = self.shown_graph()
+            && let Some(node) = graph.node(id)
+        {
+            let center = rect_of(node).center().to_vec2();
+            if let Some(view) = self.materials.views.get_mut(&material) {
+                view.offset = rect.size() / 2.0 - center * view.zoom;
+            }
+            self.materials.nodes = vec![id];
+        }
+    }
+
+    pub fn zoom_graph(&mut self, zoom: f32, around: Option<Pos2>) {
+        let rect = self.graph_rect;
+        let around = around.unwrap_or(rect.center()) - rect.min;
+        if let Some(material) = self.materials.shown
+            && let Some(view) = self.materials.views.get_mut(&material)
+        {
+            let zoom = zoom.clamp(0.25, 2.0);
+            view.offset = around - (around - view.offset) * zoom / view.zoom;
+            view.zoom = zoom;
+        }
+    }
+
+    fn move_graph(&mut self, ui: &Ui, response: &egui::Response, material: u32) {
+        let (moved, space) =
+            ui.input(|input| (input.pointer.delta(), input.key_down(Key::Space)));
+        let is_moving = response.dragged_by(PointerButton::Secondary)
+            || response.dragged_by(PointerButton::Middle)
+            || response.dragged_by(PointerButton::Primary)
+                && space
+                && self.materials.held.is_none();
+        if is_moving {
+            if let Some(view) = self.materials.views.get_mut(&material) {
+                view.offset += moved;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if !response.contains_pointer() {
+            return;
+        }
+        let pointer = response.hover_pos();
+        let zoom = |editor: &mut Self, factor: f32| {
+            let known = editor.materials.views[&material].zoom;
+            editor.zoom_graph(known * factor, pointer);
+        };
+        for event in ui.input(|input| input.events.clone()) {
+            match event {
+                Event::Zoom(factor) => zoom(self, factor),
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } => match unit {
+                    MouseWheelUnit::Point if modifiers.command || modifiers.ctrl => {
+                        zoom(self, (delta.y * 0.01).exp());
+                    }
+                    // Two fingers on a trackpad. Only a mouse wheel moves in whole lines.
+                    MouseWheelUnit::Point => {
+                        if let Some(view) = self.materials.views.get_mut(&material) {
+                            view.offset += delta;
+                        }
+                    }
+                    _ => zoom(self, (delta.y * 0.12).exp()),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    fn use_mouse(&mut self, ui: &Ui, response: &egui::Response, graph: &Graph, view: View) {
+        let rect = response.rect;
+        let (pointer, modifiers, keys) = ui.input(|input| {
+            let keys = input.keys_down.clone();
+            (input.pointer.clone(), input.modifiers, keys)
+        });
+        let control = modifiers.command || modifiers.ctrl;
+        let adds = modifiers.shift || control;
+        let on_graph = |point: Pos2| view.to_graph(rect, point);
+
+        if response.clicked()
+            && let Some(point) = pointer.interact_pos()
+        {
+            let at = on_graph(point);
+            let found = target(graph, at, view.zoom);
+            match found {
+                Target::Pin(pin) if modifiers.alt => self.edit_nodes(Edit::Disconnect(pin)),
+                Target::Wire(pin) if modifiers.alt => self.edit_nodes(Edit::Disconnect(pin)),
+                Target::Node(id) if response.double_clicked() => {
+                    self.materials.nodes = vec![id];
+                    self.materials.rename = true;
+                }
+                Target::Pin(Pin { node: id, .. }) | Target::Node(id) | Target::Corner(id) => {
+                    self.select_node(id, adds);
+                }
+                _ => {
+                    if let Some(kind) = held_kind(&keys, modifiers) {
+                        self.add_node(kind, [at.x, at.y], None);
+                    } else if !adds {
+                        self.materials.nodes.clear();
+                    }
+                }
+            }
+        }
+        if response.secondary_clicked()
+            && let Some(point) = pointer.interact_pos()
+        {
+            let at = on_graph(point);
+            let kind = match target(graph, at, view.zoom) {
+                Target::Pin(pin) => MenuKind::Pin(pin),
+                Target::Wire(pin) => MenuKind::Wire(pin),
+                Target::Node(id) | Target::Corner(id) => {
+                    if !self.materials.nodes.contains(&id) {
+                        self.materials.nodes = vec![id];
+                    }
+                    MenuKind::Node(id)
+                }
+                Target::Nothing => add_menu(graph, at, None),
+            };
+            self.materials.menu = Some(Menu::new(point, kind));
+        }
+        if response.drag_started_by(PointerButton::Primary)
+            && !keys.contains(&Key::Space)
+            && let Some(point) = pointer.press_origin()
+        {
+            let at = on_graph(point);
+            self.materials.held = self.hold(graph, at, view.zoom, point, control, adds);
+        }
+        if self.materials.held.is_some() {
+            let point = pointer.latest_pos().unwrap_or(rect.center());
+            self.move_held(graph, view, point, on_graph(point));
+            if !pointer.primary_down() {
+                self.let_go(graph, point, on_graph(point));
+            }
+        }
+        self.take_dropped(ui, response, graph, view);
+    }
+
+    fn select_node(&mut self, id: u32, adds: bool) {
+        let nodes = &mut self.materials.nodes;
+        if !adds {
+            *nodes = vec![id];
+        } else if let Some(known) = nodes.iter().position(|known| *known == id) {
+            nodes.remove(known);
+        } else {
+            nodes.push(id);
+        }
+    }
+
+    /// What the mouse takes hold of when it starts to drag.
+    fn hold(
+        &mut self,
+        graph: &Graph,
+        at: Pos2,
+        zoom: f32,
+        start: Pos2,
+        control: bool,
+        adds: bool,
+    ) -> Option<Held> {
+        Some(match target(graph, at, zoom) {
+            Target::Pin(pin) => {
+                let wire = graph.wires.iter().find(|wire| pin.has(wire));
+                let wire = wire.filter(|_| control && !pin.is_output);
+                let from = wire.map(|wire| Pin::output(wire.from, &wire.output));
+                let lifted = from.is_some().then(|| pin.clone());
+                let from = from.unwrap_or(pin);
+                let mut trial = graph.clone();
+                if let Some(pin) = &lifted {
+                    trial.disconnect(pin.node, &pin.id);
+                }
+                let fits = |other: &Pin| trial.clone().join(&from, other).is_ok();
+                let pins = graph.nodes.iter().flat_map(pins_of);
+                let unfit = pins.filter(|other| *other != from && !fits(other));
+                Held::Wire {
+                    unfit: unfit.collect(),
+                    from,
+                    lifted,
+                }
+            }
+            Target::Corner(id) => {
+                self.materials.nodes = vec![id];
+                let size = size_of(graph.node(id)?).into();
+                Held::Corner {
+                    node: id,
+                    start,
+                    size,
+                }
+            }
+            Target::Node(id) => {
+                if !self.materials.nodes.contains(&id) {
+                    self.select_node(id, adds);
+                }
+                let mut moving = self.materials.nodes.clone();
+                // A comment takes along what is in it.
+                for id in &self.materials.nodes {
+                    let comment = graph.node(*id).filter(|node| node.kind == Kind::Comment);
+                    let Some(around) = comment.map(rect_of) else {
+                        continue;
+                    };
+                    let inside = graph.nodes.iter();
+                    let inside = inside.filter(|node| around.contains_rect(rect_of(node)));
+                    moving.extend(inside.map(|node| node.id));
+                }
+                moving.sort_unstable();
+                moving.dedup();
+                let places = moving.iter().filter_map(|id| Some((*id, graph.node(*id)?.place)));
+                Held::Nodes {
+                    start,
+                    places: places.collect(),
+                }
+            }
+            _ => Held::Box {
+                start: at.into(),
+                before: match adds {
+                    true => self.materials.nodes.clone(),
+                    false => Vec::new(),
+                },
+            },
+        })
+    }
+
+    fn move_held(&mut self, graph: &Graph, view: View, point: Pos2, at: Pos2) {
+        match &self.materials.held {
+            Some(Held::Nodes { start, places }) => {
+                let moved = (point - *start) / view.zoom;
+                let moved = vec2(snapped(moved.x), snapped(moved.y));
+                let places: Vec<_> = (places.iter())
+                    .map(|(id, [x, y])| (*id, [x + moved.x, y + moved.y]))
+                    .collect();
+                let is_there = |(id, place): &(u32, [f32; 2])| {
+                    graph.node(*id).is_none_or(|node| node.place == *place)
+                };
+                if !places.iter().all(is_there) {
+                    self.edit_nodes(Edit::Place(places));
+                }
+            }
+            Some(Held::Corner { node, start, size }) => {
+                let moved = (point - *start) / view.zoom;
+                let (node, size) = (*node, vec2(size[0], size[1]) + moved);
+                for (setting, value) in [
+                    ("width", snapped(size.x).max(120.0)),
+                    ("height", snapped(size.y).max(64.0)),
+                ] {
+                    self.edit_nodes(Edit::Set(node, setting.into(), Value::Number(value)));
+                }
+            }
+            Some(Held::Box { start, before }) => {
+                let around = Rect::from_two_pos((*start).into(), at);
+                let inside = graph.nodes.iter().filter(|node| match node.kind {
+                    Kind::Comment => around.contains_rect(rect_of(node)),
+                    _ => around.intersects(rect_of(node)),
+                });
+                let mut nodes = before.clone();
+                nodes.extend(inside.map(|node| node.id));
+                nodes.sort_unstable();
+                nodes.dedup();
+                self.materials.nodes = nodes;
+            }
+            Some(Held::Wire { .. }) | None => {}
+        }
+    }
+
+    fn let_go(&mut self, graph: &Graph, point: Pos2, at: Pos2) {
+        let Some(Held::Wire { from, lifted, .. }) = self.materials.held.take() else {
+            return;
+        };
+        let zoom = self.graph_zoom();
+        let near = near_pin(graph, at, zoom).filter(|pin| *pin != from);
+        match (near, lifted) {
+            (Some(pin), Some(lifted)) if pin == lifted => {}
+            (Some(pin), Some(lifted)) => self.edit_nodes(Edit::Reconnect(lifted, pin)),
+            (Some(pin), None) => self.edit_nodes(Edit::Connect(from, pin)),
+            (None, Some(lifted)) => self.edit_nodes(Edit::Disconnect(lifted)),
+            (None, None) => {
+                let is_free = matches!(
+                    target(graph, at, zoom),
+                    Target::Nothing | Target::Corner(_) | Target::Wire(_)
+                );
+                if is_free && self.graph_rect.contains(point) {
+                    let menu = Menu::new(point, add_menu(graph, at, Some(from)));
+                    self.materials.menu = Some(menu);
+                }
+            }
+        }
+    }
+
+    /// Puts back what the mouse holds. Returns false if there is nothing.
+    pub fn cancel_graph(&mut self) -> bool {
+        if self.materials.menu.take().is_some() {
+            return true;
+        }
+        match self.materials.held.take() {
+            Some(Held::Nodes { places, .. }) => self.edit_nodes(Edit::Place(places)),
+            Some(Held::Corner { node, size, .. }) => {
+                for (setting, value) in ["width", "height"].into_iter().zip(size) {
+                    self.edit_nodes(Edit::Set(node, setting.into(), Value::Number(value)));
+                }
+            }
+            Some(Held::Box { before, .. }) => self.materials.nodes = before,
+            Some(Held::Wire { .. }) => {}
+            None => return false,
+        }
+        true
+    }
+
+    /// Something from the palette or the assets.
+    fn take_dropped(&mut self, ui: &Ui, response: &egui::Response, graph: &Graph, view: View) {
+        let point = ui.input(|input| input.pointer.latest_pos());
+        let Some(point) = point else { return };
+        let at = view.to_graph(response.rect, point);
+        if let Some(kind) = response.dnd_release_payload::<Kind>() {
+            self.add_node(*kind, [at.x, at.y], None);
+        }
+        if let Some(asset) = response.dnd_release_payload::<Asset>()
+            && let Asset::Image(image) = *asset
+        {
+            let node = match target(graph, at, view.zoom) {
+                Target::Node(id) => graph.node(id),
+                _ => None,
+            };
+            match node.filter(|node| node.kind == Kind::TextureSample) {
+                Some(node) => self.edit_nodes(self.image_edit(node.id, image)),
+                None => {
+                    let reading = self.document.image(image).map(|image| image.reading());
+                    let reading = reading.unwrap_or("Color").to_string();
+                    self.edit_nodes(Edit::Add {
+                        kind: Kind::TextureSample,
+                        place: [snapped(at.x), snapped(at.y)],
+                        settings: vec![
+                            ("image".into(), Value::Number(image as f32)),
+                            ("read_as".into(), Value::Text(reading)),
+                        ],
+                        wire: None,
+                    });
+                }
+            }
+        }
+        let dragged = response.dnd_hover_payload::<Kind>().is_some()
+            || (response.dnd_hover_payload::<Asset>())
+                .is_some_and(|asset| matches!(*asset, Asset::Image(_)));
+        if dragged {
+            let stroke = Stroke::new(2.0, FOCUS);
+            (ui.painter()).rect_stroke(response.rect, 0.0, stroke, StrokeKind::Inside);
+        }
+    }
+
+    /// Adds a node, connected to a pin if one is given, next to which it goes then.
+    fn add_node(&mut self, kind: Kind, [x, y]: [f32; 2], wire: Option<Pin>) {
+        let mut place = [x, y];
+        if let Some(pin) = &wire {
+            place[1] -= 32.0;
+            if !pin.is_output {
+                place[0] -= width_of(kind);
+            }
+        }
+        self.edit_nodes(Edit::Add {
+            kind,
+            place: place.map(snapped),
+            settings: Vec::new(),
+            wire,
+        });
+        self.materials.rename = kind == Kind::Comment;
+        self.materials.searches[0].clear();
+    }
+
+    /// Adds a node from the palette in a free place that is seen.
+    pub fn add_node_somewhere(&mut self, kind: Kind) {
+        let Some((material, graph)) = self.shown_graph() else {
+            return;
+        };
+        let rect = self.graph_rect;
+        let view = self.materials.views.get(&material).copied();
+        let Some(view) = view else { return };
+        let sample = Node {
+            id: 0,
+            kind,
+            place: [0.0; 2],
+            settings: Default::default(),
+        };
+        let size = size_of(&sample);
+        let seen = Rect::from_min_max(
+            view.to_graph(rect, rect.min + Vec2::splat(12.0)),
+            view.to_graph(rect, rect.max - Vec2::splat(12.0)),
+        );
+        let others: Vec<_> = graph.nodes.iter().map(|n| rect_of(n).expand(10.0)).collect();
+        let mut best: Option<(f32, Pos2)> = None;
+        let steps = |from: f32, to: f32| {
+            let count = ((to - from) / 16.0).max(0.0) as usize;
+            (0..=count).map(move |step| from + step as f32 * 16.0)
+        };
+        for y in steps(seen.top(), seen.bottom() - size.y) {
+            for x in steps(seen.left(), seen.right() - size.x) {
+                let place = Rect::from_min_size(pos2(x, y), size);
+                let away = (place.center() - seen.center()) * vec2(1.0, 1.4);
+                let away = away.length();
+                if best.is_none_or(|(least, _)| away < least)
+                    && !others.iter().any(|other| other.intersects(place))
+                {
+                    best = Some((away, pos2(x, y)));
+                }
+            }
+        }
+        let place = match best {
+            Some((_, place)) => place,
+            None => {
+                let around = bounds(graph, &[]);
+                pos2(around.left(), around.bottom() + 16.0)
+            }
+        };
+        self.add_node(kind, place.into(), None);
+    }
+
+    /// Puts a comment around the selected nodes. Returns false if there are none.
+    pub fn comment_nodes(&mut self) -> bool {
+        let Some((_, graph)) = self.shown_graph() else {
+            return false;
+        };
+        let nodes = self.materials.nodes.iter();
+        let nodes = nodes.filter(|id| graph.node(**id).is_some_and(|n| n.kind != Kind::Comment));
+        let nodes: Vec<_> = nodes.copied().collect();
+        if nodes.is_empty() {
+            return false;
+        }
+        let around = bounds(graph, &nodes);
+        let place = [snapped(around.left() - 16.0), snapped(around.top() - 40.0)];
+        let size = [around.right() + 16.0, around.bottom() + 16.0];
+        let size = [0, 1].map(|axis| Value::Number(snapped(size[axis] - place[axis])));
+        let [width, height] = size;
+        self.edit_nodes(Edit::Add {
+            kind: Kind::Comment,
+            place,
+            settings: vec![("width".into(), width), ("height".into(), height)],
+            wire: None,
+        });
+        self.materials.rename = true;
+        true
+    }
+
+    /// The selected nodes without the main one, which always stays.
+    fn chosen_part(&self) -> Option<Graph> {
+        let (_, graph) = self.shown_graph()?;
+        let main = graph.main().id;
+        let nodes = self.materials.nodes.iter().copied();
+        let nodes: Vec<_> = nodes.filter(|id| *id != main).collect();
+        (!nodes.is_empty()).then(|| graph.part(&nodes))
+    }
+
+    /// Returns what goes to the clipboard.
+    pub fn copy_nodes(&mut self) -> Option<String> {
+        let part = self.chosen_part()?;
+        let text = part.to_text();
+        let count = part.nodes.len();
+        let nodes = if count == 1 { "node" } else { "nodes" };
+        self.materials.say(format!("{count} {nodes} copied"), false);
+        self.materials.copied = Some(part);
+        Some(text)
+    }
+
+    pub fn paste_nodes(&mut self, part: &Graph, at: Option<[f32; 2]>) {
+        let nodes: Vec<_> = part.nodes.iter().map(|node| node.id).collect();
+        let main = part.nodes.iter().find(|node| node.kind == Kind::Material);
+        let main = main.map(|node| node.id);
+        let nodes: Vec<_> = nodes.into_iter().filter(|id| Some(*id) != main).collect();
+        let around = bounds(part, &nodes);
+        let view = (self.materials.shown).and_then(|id| self.materials.views.get(&id));
+        let middle = view.map(|view| view.to_graph(self.graph_rect, self.graph_rect.center()));
+        let at = at.map(Pos2::from).or(middle).unwrap_or(Pos2::ZERO);
+        let moved = at - around.min;
+        let moved = [snapped(moved.x), snapped(moved.y)];
+        self.edit_nodes(Edit::Paste(part.clone(), moved));
+    }
+
+    pub fn duplicate_nodes(&mut self) {
+        if let Some(part) = self.chosen_part() {
+            self.edit_nodes(Edit::Paste(part, [32.0; 2]));
+        }
+    }
+
+    pub fn remove_nodes(&mut self) {
+        let nodes = self.materials.nodes.clone();
+        if !nodes.is_empty() {
+            self.edit_nodes(Edit::Remove(nodes));
+        }
+    }
+
+    pub fn graph_zoom(&self) -> f32 {
+        let view = (self.materials.shown).and_then(|id| self.materials.views.get(&id));
+        view.map_or(1.0, |view| view.zoom)
+    }
+
+    /// The keys that work while the nodes are seen. Returns false for those that do what they
+    /// always do.
+    pub fn graph_shortcut(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Copy => {
+                self.commands.push(Command::CopyNodes);
+            }
+            Event::Cut => {
+                self.commands.push(Command::CopyNodes);
+                self.commands.push(Command::Delete);
+            }
+            Event::Paste(text) => match Graph::from_text(text) {
+                Some(part) => self.paste_nodes(&part, self.materials.pointer),
+                None => self.materials.say("There are no nodes in the clipboard.", false),
+            },
+            Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => {
+                let control = modifiers.command || modifiers.ctrl;
+                match key {
+                    Key::Escape => {
+                        if !self.cancel_graph() {
+                            self.materials.nodes.clear();
+                        }
+                    }
+                    Key::A if control => {
+                        let nodes = self.shown_graph().map(|(_, graph)| graph.nodes.iter());
+                        let nodes = nodes.into_iter().flatten().map(|node| node.id).collect();
+                        self.materials.nodes = nodes;
+                    }
+                    Key::Enter if modifiers.is_none() => {
+                        self.commands
+                            .extend(self.materials.shown.map(|id| Command::Material(Act::Apply(id))));
+                    }
+                    Key::C if modifiers.is_none() => {
+                        self.comment_nodes();
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn paint_graph(&mut self, ui: &Ui, rect: Rect, graph: &Graph, view: View) {
+        let painter = &ui.painter_at(rect);
+        paint_grid(painter, rect, view);
+        let checked = graph.check();
+        let compiled = graph.compile(None);
+        let wrong: HashSet<u32> = (compiled.problems.iter().chain(&checked.problems))
+            .filter(|problem| problem.is_error)
+            .map(|problem| problem.node)
+            .collect();
+        let point = |place: Pos2| view.to_window(rect, place);
+        for node in graph.nodes.iter().filter(|node| node.kind == Kind::Comment) {
+            let selected = self.materials.nodes.contains(&node.id);
+            paint_comment(painter, node, rect, view, selected);
+        }
+        let hovered = ui.input(|input| input.pointer.hover_pos());
+        let hovered = hovered.filter(|at| rect.contains(*at) && self.materials.held.is_none());
+        let hovered = hovered.map(|at| target(graph, view.to_graph(rect, at), view.zoom));
+        let lifted = match &self.materials.held {
+            Some(Held::Wire { lifted, .. }) => lifted.clone(),
+            _ => None,
+        };
+        for wire in &graph.wires {
+            let pin = Pin::input(wire.to, &wire.input);
+            if lifted.as_ref() == Some(&pin) {
+                continue;
+            }
+            let Some(line) = wire_line(graph, wire) else {
+                continue;
+            };
+            let lit = matches!(&hovered, Some(Target::Wire(other)) if *other == pin);
+            let color = output_color("", checked.width(wire.from, &wire.output));
+            let color = if lit { BRIGHT } else { color };
+            let line = line.into_iter().map(point).collect();
+            let stroke = Stroke::new(2.0 * view.zoom.max(0.6), color);
+            painter.add(egui::Shape::line(line, stroke));
+        }
+        let wanted = self.materials.searches[0].trim().to_lowercase();
+        for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
+            let picture = match node.kind {
+                Kind::TextureSample => {
+                    self.picture_of(ui.ctx(), node.get("image").number() as u32)
+                }
+                _ => None,
+            };
+            let found = wanted.is_empty()
+                || node.title().to_lowercase().contains(&wanted)
+                || is_found(node.kind, &wanted);
+            let look = NodeLook {
+                graph,
+                checked: &checked,
+                view,
+                rect,
+                picture,
+                selected: self.materials.nodes.contains(&node.id),
+                previewed: self.materials.previewed == Some(node.id),
+                wrong: wrong.contains(&node.id),
+                unfit: match &self.materials.held {
+                    Some(Held::Wire { unfit, .. }) => Some(unfit),
+                    _ => None,
+                },
+            };
+            let mut painter = painter.clone();
+            if !found {
+                painter.multiply_opacity(0.25);
+            }
+            look.paint(&painter, node);
+        }
+        self.paint_held(ui, painter, rect, graph, &checked, view);
+        if let Some(Target::Pin(pin)) = &hovered {
+            self.explain_pin(ui, graph, &checked, pin);
+        }
+    }
+
+    fn paint_held(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        rect: Rect,
+        graph: &Graph,
+        checked: &Checked,
+        view: View,
+    ) {
+        let menu = self.materials.menu.as_ref();
+        let waiting = menu.and_then(|menu| match &menu.kind {
+            MenuKind::Add { from, .. } => Some((from.as_ref()?, menu.place)),
+            _ => None,
+        });
+        let pointer = ui.input(|input| input.pointer.latest_pos());
+        let (from, end) = match &self.materials.held {
+            Some(Held::Box { start, .. }) => {
+                let Some(pointer) = pointer else { return };
+                let start = view.to_window(rect, (*start).into());
+                let area = Rect::from_two_pos(start, pointer);
+                painter.rect(
+                    area,
+                    0.0,
+                    FOCUS.gamma_multiply(0.12),
+                    Stroke::new(1.0, FOCUS),
+                    StrokeKind::Inside,
+                );
+                return;
+            }
+            Some(Held::Wire { from, .. }) => match pointer {
+                Some(pointer) => (from, pointer),
+                None => return,
+            },
+            _ => match waiting {
+                Some(waiting) => waiting,
+                None => return,
+            },
+        };
+        let start = graph.node(from.node).and_then(|node| place_of(node, from));
+        let Some(start) = start.map(|place| view.to_window(rect, place)) else {
+            return;
+        };
+        let mut end = end;
+        let mut hint = None;
+        if waiting.is_none() {
+            let near = near_pin(graph, view.to_graph(rect, end), view.zoom);
+            if let Some(pin) = near.filter(|pin| pin != from)
+                && let Some(node) = graph.node(pin.node)
+                && let Some(place) = place_of(node, &pin)
+            {
+                end = view.to_window(rect, place);
+                let mut trial = graph.clone();
+                hint = Some(match trial.join(from, &pin) {
+                    Ok(()) => (format!("Connect to {}", node.title()), false),
+                    Err(why) => (why, true),
+                });
+            }
+        }
+        let line = match from.is_output {
+            true => curve(start, end),
+            false => curve(end, start),
+        };
+        let color = match from.is_output {
+            true => output_color("", checked.width(from.node, &from.id)),
+            false => WIDTHS[0],
+        };
+        painter.add(egui::Shape::line(line, Stroke::new(2.0, color)));
+        if let Some((text, is_wrong)) = hint {
+            let color = if is_wrong { HALT } else { BRIGHT };
+            let galley = painter.layout(text, font(13.0), color, 300.0);
+            let size = galley.size() + vec2(16.0, 8.0);
+            let place = end + vec2(16.0, 18.0);
+            let place = place.min(rect.max - size - Vec2::splat(4.0));
+            let place = place.max(rect.min + Vec2::splat(4.0));
+            let area = Rect::from_min_size(place, size);
+            painter.rect(area, 4.0, MENU, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+            painter.galley(place + vec2(8.0, 4.0), galley, color);
+        }
+    }
+
+    /// Says what a pin gives or takes.
+    fn explain_pin(&self, ui: &Ui, graph: &Graph, checked: &Checked, pin: &Pin) {
+        const VALUES: [&str; 4] = ["one value", "two values", "three values", "four values"];
+        let Some(node) = graph.node(pin.node) else {
+            return;
+        };
+        let info = node.kind.info();
+        let values = |width: u8| VALUES[usize::from(width.clamp(1, 4)) - 1];
+        let text = if pin.is_output {
+            let name = info.output(&pin.id).map_or("", |output| output.name);
+            let name = if name.is_empty() { "Result" } else { name };
+            format!("{name}: {}", values(checked.width(node.id, &pin.id)))
+        } else {
+            let Some(input) = info.input(&pin.id) else {
+                return;
+            };
+            if node.kind == Kind::Material && pin.id == "opacity_mask" && !graph.masked {
+                "Opacity Mask: only used when Blend Mode is Masked".into()
+            } else {
+                match input.takes() {
+                    Some(width) => format!("{}: {}", input.name, values(width)),
+                    None => input.name.into(),
+                }
+            }
+        };
+        let id = Id::unique("pin hint");
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, egui::PopupAnchor::Pointer)
+            .gap(12.0)
+            .show(|ui| ui.label(text));
+    }
+
+    fn graph_menu(&mut self, ui: &Ui, graph: &Graph) {
+        let Some(mut menu) = self.materials.menu.take() else {
+            return;
+        };
+        let area = Area::new(Id::unique("graph menu"))
+            .kind(egui::UiKind::Menu)
+            .order(Order::Foreground)
+            .fixed_pos(menu.place)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                Frame::menu(ui.style())
+                    .show(ui, |ui| self.menu_content(ui, graph, &mut menu))
+                    .inner
+            });
+        let outside = ui.input(|input| {
+            input.key_pressed(Key::Escape)
+                || input.pointer.any_pressed()
+                    && !(input.pointer.interact_pos())
+                        .is_some_and(|at| area.response.rect.contains(at))
+        });
+        let done = area.inner || area.response.should_close() || outside && !menu.is_new;
+        menu.is_new = false;
+        // A click with the other button may have opened the next one already.
+        if !done && self.materials.menu.is_none() {
+            self.materials.menu = Some(menu);
+        }
+    }
+
+    /// Returns true once something was chosen.
+    fn menu_content(&mut self, ui: &mut Ui, graph: &Graph, menu: &mut Menu) -> bool {
+        let command = |key: &str| format!("{COMMAND}{key}");
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (at, from, kinds) = match &menu.kind {
+            MenuKind::Add { at, from, kinds } => (*at, from.clone(), kinds),
+            MenuKind::Pin(pin) => {
+                let any = graph.wires.iter().any(|wire| pin.has(wire));
+                if menu_item(ui, "Break All Links", "Alt click", false, any) {
+                    self.edit_nodes(Edit::Disconnect(pin.clone()));
+                }
+                return false;
+            }
+            MenuKind::Wire(pin) => {
+                if menu_item(ui, "Break Link", "Alt click", false, true) {
+                    self.edit_nodes(Edit::Disconnect(pin.clone()));
+                }
+                return false;
+            }
+            MenuKind::Node(id) => {
+                let Some(node) = graph.node(*id) else {
+                    return true;
+                };
+                let any = self.chosen_part().is_some();
+                if !node.kind.info().outputs.is_empty() {
+                    let on = self.materials.previewed == Some(*id);
+                    let name = match on {
+                        true => "Stop Previewing Node",
+                        false => "Start Previewing Node",
+                    };
+                    if menu_item(ui, name, "", false, true) {
+                        self.materials.previewed = (!on).then_some(*id);
+                    }
+                    menu_line(ui);
+                }
+                if matches!(node.kind, Kind::Constant | Kind::Constant3Vector) {
+                    if menu_item(ui, "Convert to Parameter", "", false, true) {
+                        self.edit_nodes(Edit::MakeParameter(*id));
+                        self.materials.rename = true;
+                    }
+                    menu_line(ui);
+                }
+                if menu_item(ui, "Cut", &command("X"), false, any) {
+                    self.commands.push(Command::CopyNodes);
+                    self.commands.push(Command::Delete);
+                }
+                if menu_item(ui, "Copy", &command("C"), false, any) {
+                    self.commands.push(Command::CopyNodes);
+                }
+                if menu_item(ui, "Duplicate", &command("D"), false, any) {
+                    self.commands.push(Command::Duplicate);
+                }
+                if menu_item(ui, "Delete", "Delete", false, any) {
+                    self.commands.push(Command::Delete);
+                }
+                menu_line(ui);
+                let nodes = self.materials.nodes.clone();
+                let is_of = |id: &u32| nodes.contains(id);
+                let mut wires = graph.wires.iter();
+                let any = wires.any(|wire| is_of(&wire.from) || is_of(&wire.to));
+                if menu_item(ui, "Break All Links", "", false, any) {
+                    self.edit_nodes(Edit::DisconnectNodes(nodes));
+                }
+                if node.kind == Kind::Comment {
+                    if menu_item(ui, "Rename", "F2", false, true) {
+                        self.materials.rename = true;
+                    }
+                } else if menu_item(ui, "Put in a Comment", "C", false, true) {
+                    self.comment_nodes();
+                }
+                return false;
+            }
+        };
+        ui.set_width(230.0);
+        let field = TextEdit::singleline(&mut menu.search)
+            .hint_text(match from {
+                Some(_) => "Search nodes that fit",
+                None => "Search nodes",
+            })
+            .desired_width(230.0);
+        let field = ui.add(field);
+        if menu.is_new {
+            field.request_focus();
+        }
+        if field.changed() {
+            menu.line = 0;
+        }
+        ui.add_space(4.0);
+        let found = GROUPS.iter().flat_map(|group| {
+            let infos = KINDS.iter().filter(move |info| info.group == *group);
+            infos.map(|info| info.kind)
+        });
+        let found = found.filter(|kind| kinds.contains(kind) && is_found(*kind, &menu.search));
+        let found: Vec<_> = found.collect();
+        ui.input(|input| {
+            if input.key_pressed(Key::ArrowDown) && menu.line + 1 < found.len() {
+                menu.line += 1;
+            }
+            if input.key_pressed(Key::ArrowUp) {
+                menu.line = menu.line.saturating_sub(1);
+            }
+        });
+        let mut chosen = None;
+        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            chosen = found.get(menu.line).copied();
+        }
+        if found.is_empty() {
+            ui.label(soft("No node has that name."));
+        }
+        ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+            let mut group = "";
+            for (line, kind) in found.iter().enumerate() {
+                let info = kind.info();
+                if info.group != group {
+                    group = info.group;
+                    ui.add_space(3.0);
+                    ui.label(soft(group).size(SMALL));
+                }
+                let marked = line == menu.line && !menu.search.trim().is_empty();
+                let row = kind_row(ui, *kind, marked);
+                if marked && field.has_focus() {
+                    row.scroll_to_me(None);
+                }
+                if row.on_hover_text(info.about).clicked() {
+                    chosen = Some(*kind);
+                }
+            }
+        });
+        if from.is_none()
+            && let Some(part) = self.materials.copied.clone()
+        {
+            menu_line(ui);
+            if menu_item(ui, "Paste", &command("V"), false, true) {
+                self.paste_nodes(&part, Some(at));
+            }
+        }
+        if let Some(kind) = chosen {
+            self.add_node(kind, at, from);
+        }
+        chosen.is_some()
+    }
+}
+
+impl View {
+    pub fn to_window(self, rect: Rect, place: Pos2) -> Pos2 {
+        rect.min + self.offset + place.to_vec2() * self.zoom
+    }
+
+    pub fn to_graph(self, rect: Rect, point: Pos2) -> Pos2 {
+        ((point - rect.min - self.offset) / self.zoom).to_pos2()
+    }
+}
+
+impl Menu {
+    fn new(place: Pos2, kind: MenuKind) -> Self {
+        Self {
+            place,
+            kind,
+            search: String::new(),
+            line: 0,
+            is_new: true,
+        }
+    }
+}
+
+fn add_menu(graph: &Graph, at: Pos2, from: Option<Pin>) -> MenuKind {
+    let kinds = KINDS.iter().map(|info| info.kind);
+    let kinds = kinds.filter(|kind| *kind != Kind::Material);
+    let fits = |kind: &Kind| {
+        let Some(pin) = &from else { return true };
+        let mut trial = graph.clone();
+        let node = trial.add(*kind, [0.0; 2]);
+        node.is_ok_and(|node| trial.fitting(pin, node).is_some())
+    };
+    MenuKind::Add {
+        at: at.into(),
+        kinds: kinds.filter(fits).collect(),
+        from,
+    }
+}
+
+/// A kind of node in a list, with the color of its group and its key.
+pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
+    let row = Row {
+        icon: None,
+        text: kind.info().name,
+        right: key_of(kind),
+        selected: marked,
+        dim: false,
+    };
+    let left = ui.cursor().left();
+    let response = ui
+        .horizontal(|ui| {
+            ui.add_space(14.0);
+            row.show(ui, 22.0, 10.0)
+        })
+        .inner;
+    let dot = Rect::from_center_size(
+        pos2(left + 13.0, response.rect.center().y),
+        Vec2::splat(8.0),
+    );
+    let color = group_color(kind.info().group);
+    ui.painter().rect_filled(dot, 2.0, color);
+    response
+}
+
+fn paint_grid(painter: &Painter, rect: Rect, view: View) {
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(27, 29, 31));
+    let origin = rect.min + view.offset;
+    for (step, color) in [
+        (16.0, Color32::from_rgb(33, 35, 38)),
+        (128.0, Color32::from_rgb(16, 17, 19)),
+    ] {
+        let step = step * view.zoom;
+        if step < 7.0 {
+            continue;
+        }
+        let line = Stroke::new(1.0, color);
+        let first = |start: f32, origin: f32| start + (origin - start).rem_euclid(step);
+        let mut x = first(rect.left(), origin.x);
+        while x < rect.right() {
+            painter.vline(x.round() + 0.5, rect.y_range(), line);
+            x += step;
+        }
+        let mut y = first(rect.top(), origin.y);
+        while y < rect.bottom() {
+            painter.hline(rect.x_range(), y.round() + 0.5, line);
+            y += step;
+        }
+    }
+}
+
+/// Letters in steps, or every zoom would need new ones.
+fn letters(size: f32, zoom: f32) -> f32 {
+    ((size * zoom * 2.0).round() / 2.0).max(1.0)
+}
+
+fn paint_comment(painter: &Painter, node: &Node, rect: Rect, view: View, selected: bool) {
+    let own = rect_of(node);
+    let area = Rect::from_min_max(
+        view.to_window(rect, own.min),
+        view.to_window(rect, own.max),
+    );
+    let tint = (node.get("tint").number().max(0.0) as usize).min(TINTS.len() - 1);
+    let color = TINTS[tint];
+    painter.rect_filled(area, 4.0, color.gamma_multiply(0.22));
+    let head = area.with_max_y(area.top() + 24.0 * view.zoom);
+    let top = CornerRadius {
+        nw: 4,
+        ne: 4,
+        sw: 0,
+        se: 0,
+    };
+    painter.rect_filled(head, top, color);
+    let edge = if selected {
+        Stroke::new(2.0, FOCUS)
+    } else {
+        Stroke::new(1.0, color)
+    };
+    painter.rect_stroke(area, 4.0, edge, StrokeKind::Inside);
+    let corner = area.max - Vec2::splat(4.0);
+    let side = 9.0 * view.zoom;
+    let line = Stroke::new(2.0, color.gamma_multiply(1.4));
+    painter.line_segment([corner, corner - vec2(side, 0.0)], line);
+    painter.line_segment([corner, corner - vec2(0.0, side)], line);
+    painter.with_clip_rect(head.intersect(rect)).text(
+        head.left_center() + vec2(9.0 * view.zoom, 0.0),
+        Align2::LEFT_CENTER,
+        node.title(),
+        bold(letters(13.0, view.zoom)),
+        BRIGHT,
+    );
+}
+
+/// What decides how a node looks.
+struct NodeLook<'a> {
+    graph: &'a Graph,
+    checked: &'a Checked,
+    view: View,
+    rect: Rect,
+    picture: Option<egui::TextureId>,
+    selected: bool,
+    previewed: bool,
+    wrong: bool,
+    /// The pins that don't fit the wire that is held.
+    unfit: Option<&'a HashSet<Pin>>,
+}
+
+impl NodeLook<'_> {
+    fn paint(&self, painter: &Painter, node: &Node) {
+        let (view, zoom) = (self.view, self.view.zoom);
+        let own = rect_of(node);
+        let at = |x: f32, y: f32| view.to_window(self.rect, own.min + vec2(x, y));
+        let area = Rect::from_min_max(at(0.0, 0.0), at(own.width(), own.height()));
+        if !area.expand(12.0).intersects(self.rect) {
+            return;
+        }
+        let info = node.kind.info();
+        let shadow = area.translate(vec2(0.0, 2.0 * zoom)).expand(1.0);
+        painter.rect_filled(shadow, 5.0, Color32::from_black_alpha(90));
+        painter.rect_filled(area, 4.0, NODE);
+        let head = Rect::from_min_max(area.min, at(own.width(), head_of(node.kind)));
+        let top = CornerRadius {
+            nw: 4,
+            ne: 4,
+            sw: 0,
+            se: 0,
+        };
+        painter.rect_filled(head, top, group_color(info.group));
+        let title = painter.with_clip_rect(head.intersect(self.rect));
+        let middle = if node.kind.is_parameter() { 12.0 } else { 11.0 };
+        title.text(
+            at(8.0, middle),
+            Align2::LEFT_CENTER,
+            node.title(),
+            bold(letters(13.0, zoom)),
+            BRIGHT,
+        );
+        if node.kind.is_parameter() {
+            title.text(
+                at(8.0, 26.0),
+                Align2::LEFT_CENTER,
+                info.name,
+                font(letters(11.5, zoom)),
+                TEXT.gamma_multiply(0.85),
+            );
+        }
+        let edge = match () {
+            () if self.selected => Stroke::new(2.0, FOCUS),
+            () if self.wrong => Stroke::new(2.0, HALT),
+            () if self.previewed => Stroke::new(2.0, WARNING),
+            () => Stroke::new(1.0, GAP),
+        };
+        painter.rect_stroke(area, 4.0, edge, StrokeKind::Outside);
+        self.paint_value(painter, node, &at);
+        for pin in pins_of(node) {
+            self.paint_pin(painter, node, &pin);
+        }
+    }
+
+    /// What a node gives, if that is easy to say.
+    fn paint_value(&self, painter: &Painter, node: &Node, at: &dyn Fn(f32, f32) -> Pos2) {
+        let zoom = self.view.zoom;
+        let y = head_of(node.kind) + 4.0 + ROW / 2.0;
+        let number = |id: &str| short_number(node.get(id).number().into());
+        let text = match node.kind {
+            Kind::Constant | Kind::ScalarParameter => number("value"),
+            Kind::TextureCoordinate => format!("{} x {}", number("u_tiling"), number("v_tiling")),
+            Kind::ComponentMask => {
+                let on = ["r", "g", "b", "a"].into_iter();
+                let on = on.filter(|id| node.get(id) == Value::Flag(true));
+                let text = on.collect::<Vec<_>>().join(" ").to_uppercase();
+                let font = font(letters(13.0, zoom));
+                painter.text(at(66.0, y), Align2::LEFT_CENTER, text, font, SOFT);
+                return;
+            }
+            Kind::Constant3Vector | Kind::VectorParameter => {
+                let swatch = Rect::from_min_max(at(10.0, y - 7.0), at(70.0, y + 7.0));
+                paint_color(painter, swatch, node.get("value").color());
+                return;
+            }
+            Kind::TextureSample => {
+                let top = y + ROW / 2.0 + 3.0;
+                let area = Rect::from_min_max(at(10.0, top), at(10.0 + PICTURE, top + PICTURE));
+                painter.rect_filled(area, 2.0, FIELD);
+                if let Some(picture) = self.picture {
+                    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                    painter.image(picture, area, whole, Color32::WHITE);
+                } else {
+                    let square = Rect::from_center_size(area.center(), Vec2::splat(20.0 * zoom));
+                    icons::IMAGE.paint(painter, square, DIM);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let font = font(letters(13.0, zoom));
+        painter.text(at(10.0, y), Align2::LEFT_CENTER, text, font, TEXT);
+    }
+
+    fn paint_pin(&self, painter: &Painter, node: &Node, pin: &Pin) {
+        let Some(place) = place_of(node, pin) else {
+            return;
+        };
+        let zoom = self.view.zoom;
+        let place = self.view.to_window(self.rect, place);
+        let mut wires = self.graph.wires.iter();
+        let wire = wires.find(|wire| pin.has(wire));
+        let info = node.kind.info();
+        let (name, color) = if pin.is_output {
+            let name = info.output(&pin.id).map_or("", |output| output.name);
+            let width = self.checked.width(node.id, &pin.id);
+            (name, output_color(&pin.id, width))
+        } else {
+            let input = info.input(&pin.id).expect("pins come from the node");
+            let width = match wire {
+                Some(wire) => self.checked.width(wire.from, &wire.output),
+                None => input.takes().unwrap_or(1),
+            };
+            (input.name, width_color(width))
+        };
+        let is_idle =
+            node.kind == Kind::Material && pin.id == "opacity_mask" && !self.graph.masked;
+        let is_unfit = self.unfit.is_some_and(|unfit| unfit.contains(pin));
+        let faint = |color: Color32| match is_unfit {
+            true => color.gamma_multiply(0.25),
+            false => color,
+        };
+        let radius = 4.5 * zoom;
+        let fill = if wire.is_some() { color } else { NODE };
+        let stroke = Stroke::new(1.6 * zoom.max(0.7), faint(color));
+        painter.circle(place, radius, faint(fill), stroke);
+        let letters = font(letters(13.0, zoom));
+        let text = faint(if is_idle { DIM.gamma_multiply(0.7) } else { TEXT });
+        let gap = vec2(11.0 * zoom, 0.0);
+        if pin.is_output {
+            painter.text(place - gap, Align2::RIGHT_CENTER, name, letters, text);
+            return;
+        }
+        let shown = painter.text(place + gap, Align2::LEFT_CENTER, name, letters.clone(), text);
+        // What it is without a connection.
+        let known = info.settings.iter().any(|setting| setting.id == pin.id);
+        if wire.is_some() || !known {
+            return;
+        }
+        let place = pos2(shown.right() + 6.0 * zoom, place.y);
+        match node.get(&pin.id) {
+            Value::Color(color) => {
+                let swatch = Rect::from_min_size(
+                    place - vec2(0.0, 5.0 * zoom),
+                    vec2(20.0, 10.0) * zoom,
+                );
+                paint_color(painter, swatch, color);
+            }
+            value => {
+                let text = short_number(value.number().into());
+                painter.text(place, Align2::LEFT_CENTER, text, letters, faint(DIM));
+            }
+        }
+    }
+}
+
+/// A field in a linear color.
+pub fn paint_color(painter: &Painter, rect: Rect, [r, g, b]: [f32; 3]) {
+    let color: Color32 = egui::Rgba::from_rgb(r, g, b).into();
+    painter.rect(rect, 2.0, color, Stroke::new(1.0, GAP), StrokeKind::Inside);
+}

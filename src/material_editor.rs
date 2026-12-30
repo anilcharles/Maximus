@@ -1,0 +1,789 @@
+//! What the material editor does: every change to materials, images and nodes, and which of them
+//! are open.
+//!
+//! graph_ui.rs draws the nodes, and material_ui.rs everything around them.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf, absolute},
+    sync::Arc,
+};
+
+use egui::{Pos2, TextureHandle};
+
+use crate::{
+    document::{Document, Shape},
+    editor::{Command, Editor, Level, Play},
+    graph_ui::{Held, Menu, View},
+    material_graph::{Graph, Kind, Pin, Value},
+    material_preview::Shown,
+    materials::{ImageAsset, MaterialAsset, Source, by_id},
+    model::Image,
+};
+
+/// Everything that can be done with materials. Materials, images, nodes, inputs and outputs are
+/// named by their id, and objects by their place in the list.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    /// Makes a material and opens it. An object can get it at once.
+    New(Option<usize>),
+    /// Makes a material that shows an image, for an object.
+    FromImage(u32, usize),
+    /// Makes an instance of a material. An object can get it at once.
+    Instance(u32, Option<usize>),
+    Rename(u32, String),
+    Duplicate(u32),
+    Delete(u32),
+    /// Gives an object a material, or its own simple color.
+    Assign(usize, Option<u32>),
+    /// Makes an instance follow another material.
+    SetParent(u32, u32),
+    /// Changes a parameter of an instance. Without a value, it follows the parent again.
+    SetValue(u32, String, Option<Value>),
+    /// Asks for an image file, for the scene or also for a node of a material.
+    Import(Option<(u32, u32)>),
+    ImportFile(PathBuf),
+    RenameImage(u32, String),
+    DeleteImage(u32),
+    /// Shows a material in a tab, or chooses it if it is an instance.
+    Open(u32),
+    /// Closes the tab of a material. Asks first if there are changes that were not applied.
+    Close(u32),
+    /// Goes back to the tab of the scene.
+    ShowScene,
+    /// Lets the scene show the changes.
+    Apply(u32),
+    /// Goes back to what the scene shows.
+    Discard(u32),
+    /// Changes the nodes of a material.
+    Edit(u32, Edit),
+}
+
+/// A change to the nodes of a material.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Edit {
+    Add {
+        kind: Kind,
+        place: [f32; 2],
+        settings: Vec<(String, Value)>,
+        /// Connected to the first pin that fits.
+        wire: Option<Pin>,
+    },
+    Remove(Vec<u32>),
+    /// Adds copies of nodes, moved by some way.
+    Paste(Graph, [f32; 2]),
+    Place(Vec<(u32, [f32; 2])>),
+    Set(u32, String, Value),
+    Connect(Pin, Pin),
+    /// Moves the end of a wire from an input to another.
+    Reconnect(Pin, Pin),
+    /// Removes all wires of an input or an output.
+    Disconnect(Pin),
+    /// Removes all wires of some nodes.
+    DisconnectNodes(Vec<u32>),
+    MakeParameter(u32),
+    /// Whether there are holes, and from which value of the mask on.
+    Blend(bool, f32),
+    /// Removes the nodes that change nothing.
+    Clean,
+}
+
+/// Something in the assets that can be chosen, or dragged somewhere.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asset {
+    Shape(Shape),
+    Material(u32),
+    Image(u32),
+}
+
+/// A short message below the nodes.
+pub struct Note {
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// The open materials, and how they are looked at. What they are is in the document.
+#[derive(Default)]
+pub struct MaterialTabs {
+    /// The ids of the materials with a tab.
+    pub open: Vec<u32>,
+    /// The one that is seen instead of the scene.
+    pub shown: Option<u32>,
+    /// The material or image that was chosen in the assets.
+    pub asset: Option<Asset>,
+    pub views: HashMap<u32, View>,
+    /// The selected nodes.
+    pub nodes: Vec<u32>,
+    /// The preview shows only what this node gives.
+    pub previewed: Option<u32>,
+    pub note: Option<Note>,
+    pub show_problems: bool,
+    /// The material whose tab closes after an answer about its changes.
+    pub closing: Option<u32>,
+    pub copied: Option<Graph>,
+    /// What the graph and the palette are searched for.
+    pub searches: [String; 2],
+    pub held: Option<Held>,
+    pub menu: Option<Menu>,
+    /// Where the mouse was last, in the graph.
+    pub pointer: Option<[f32; 2]>,
+    /// The first field in the details should get the keyboard.
+    pub rename: bool,
+    /// What the preview is put on: a ball, a cube or a plane.
+    pub shape: usize,
+    /// How far it was turned, in radians.
+    pub turned: [f32; 2],
+    pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
+    pub previews: Shown,
+}
+
+impl MaterialTabs {
+    /// Forgets what is no longer there.
+    pub fn check(&mut self, document: &Document) {
+        let has = |id: &u32| by_id(&document.materials, *id).is_some();
+        self.open.retain(has);
+        self.shown = self.shown.filter(has);
+        self.closing = self.closing.filter(has);
+        self.asset = self.asset.filter(|asset| match asset {
+            Asset::Material(id) => has(id),
+            Asset::Image(id) => document.image(*id).is_some(),
+            Asset::Shape(_) => true,
+        });
+        let shown = self.shown.and_then(|id| document.material(id)?.draft());
+        let has_node = |id: &u32| shown.is_some_and(|graph| graph.node(*id).is_some());
+        self.nodes.retain(has_node);
+        self.previewed = self.previewed.filter(has_node);
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, is_error: bool) {
+        let text = text.into();
+        self.note = Some(Note { text, is_error });
+    }
+}
+
+impl Document {
+    pub fn material(&self, id: u32) -> Option<&Arc<MaterialAsset>> {
+        by_id(&self.materials, id)
+    }
+
+    fn material_mut(&mut self, id: u32) -> Result<&mut MaterialAsset, String> {
+        let known = self.materials.iter_mut().find(|known| known.id == id);
+        let known = known.ok_or_else(|| format!("There is no material {id}."))?;
+        Ok(Arc::make_mut(known))
+    }
+
+    pub fn image(&self, id: u32) -> Option<&Arc<ImageAsset>> {
+        self.images.iter().find(|image| image.id == id)
+    }
+
+    /// How many objects have a material.
+    pub fn users(&self, id: u32) -> usize {
+        let objects = self.objects.iter();
+        objects.filter(|object| object.material == Some(id)).count()
+    }
+
+    /// The instances that follow a material directly.
+    pub fn instances(&self, id: u32) -> impl Iterator<Item = &Arc<MaterialAsset>> {
+        let follows = move |material: &&Arc<MaterialAsset>| {
+            matches!(material.source, Source::Instance { parent, .. } if parent == id)
+        };
+        self.materials.iter().filter(follows)
+    }
+
+    /// The materials whose nodes read an image, also in changes that were not applied.
+    pub fn readers(&self, image: u32) -> Vec<&str> {
+        let reads = |graph: &Graph| graph.images().any(|id| id == image);
+        let materials = self.materials.iter().filter(|material| {
+            matches!(&material.source, Source::Nodes { graph, draft }
+                if reads(graph) || draft.as_ref().is_some_and(reads))
+        });
+        materials.map(|material| material.name.as_str()).collect()
+    }
+
+    /// Adds a material under a name that no other has, and returns its id.
+    fn add_material(&mut self, name: &str, source: Source) -> u32 {
+        let id = self.materials.iter().map(|known| known.id).max();
+        let id = id.unwrap_or(0) + 1;
+        let taken = self.materials.iter().map(|known| known.name.as_str());
+        let name = free_name(name, &taken.collect::<Vec<_>>());
+        let material = MaterialAsset { id, name, source };
+        self.materials.push(Arc::new(material));
+        id
+    }
+
+    fn assign(&mut self, object: usize, material: Option<u32>) -> Result<(), String> {
+        if let Some(id) = material
+            && self.material(id).is_none()
+        {
+            return Err(format!("There is no material {id}."));
+        }
+        let object = self.objects.get_mut(object).ok_or("No such object.")?;
+        if object.shape == Shape::Lamp && material.is_some() {
+            return Err("A lamp has a color, but no material.".into());
+        }
+        object.material = material;
+        Ok(())
+    }
+
+    /// The parameters that a material has, each with the value it follows if it has none of its
+    /// own, and its own.
+    pub fn parameters(&self, id: u32) -> Vec<Parameter<'_>> {
+        let Some((material, (_, graph, values))) = self
+            .material(id)
+            .and_then(|material| Some((material, material.resolve(&self.materials)?)))
+        else {
+            return Vec::new();
+        };
+        let above = match &material.source {
+            Source::Instance { parent, .. } => (self.material(*parent))
+                .and_then(|parent| parent.resolve(&self.materials))
+                .map(|(.., values)| values),
+            Source::Nodes { .. } => None,
+        };
+        let above = above.unwrap_or_default();
+        let own = match &material.source {
+            Source::Instance { values, .. } => values.clone(),
+            Source::Nodes { .. } => BTreeMap::new(),
+        };
+        let nodes = graph.parameters().into_iter();
+        let parameters = nodes.map(|node| {
+            let name = node.title();
+            let usual = above.get(name.as_str()).copied().cloned();
+            let usual = usual.unwrap_or_else(|| node.get("value"));
+            let value = values.get(name.as_str()).copied().cloned();
+            Parameter {
+                node,
+                value: value.unwrap_or_else(|| usual.clone()),
+                usual,
+                is_own: own.contains_key(&name),
+                name,
+            }
+        });
+        parameters.collect()
+    }
+}
+
+/// A parameter of a material, as an instance sees it.
+pub struct Parameter<'a> {
+    pub node: &'a crate::material_graph::Node,
+    pub name: String,
+    pub value: Value,
+    /// What the parent gives.
+    pub usual: Value,
+    /// The instance has a value of its own.
+    pub is_own: bool,
+}
+
+/// A name that is not taken yet, such as `Brick 2`.
+fn free_name(name: &str, taken: &[&str]) -> String {
+    let name = name.trim();
+    let name = if name.is_empty() { "Material" } else { name };
+    if !taken.contains(&name) {
+        return name.into();
+    }
+    let base = match name.rsplit_once(' ') {
+        Some((base, end)) if end.parse::<u32>().is_ok() => base,
+        _ => name,
+    };
+    (2..)
+        .map(|number| format!("{base} {number}"))
+        .find(|name| !taken.contains(&name.as_str()))
+        .expect("there are more numbers than materials")
+}
+
+/// What an image is called, going by its file: `brick_wall_diff_1k.jpg` becomes `Brick Wall Diff 1k`.
+fn image_name(file: &Path) -> String {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let words = name.split(['_', '-', ' ', '.']);
+    let words = words.filter(|word| !word.is_empty());
+    let words: Vec<_> = words.map(crate::editor_ui::capitalized).collect();
+    words.join(" ")
+}
+
+/// The name of an image without what it is for, for a material.
+fn plain_name(name: &str) -> String {
+    const PURPOSES: [&str; 22] = [
+        "color",
+        "colour",
+        "col",
+        "diff",
+        "diffuse",
+        "albedo",
+        "basecolor",
+        "bumps",
+        "normal",
+        "nor",
+        "gl",
+        "rough",
+        "roughness",
+        "metal",
+        "metallic",
+        "glow",
+        "1k",
+        "2k",
+        "4k",
+        "8k",
+        "arm",
+        "ao",
+    ];
+    let mut words: Vec<_> = name.split(' ').collect();
+    while words.len() > 1
+        && let Some(last) = words.last()
+        && PURPOSES.contains(&last.to_lowercase().as_str())
+    {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+const IMAGE_FILES: (&str, &[&str]) = ("Image", &["png", "jpg", "jpeg"]);
+
+pub fn is_image(path: &Path) -> bool {
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    IMAGE_FILES.1.contains(&ending.to_lowercase().as_str())
+}
+
+impl Editor {
+    /// The material whose nodes are seen, with its nodes as they are being edited.
+    pub fn shown_graph(&self) -> Option<(u32, &Graph)> {
+        let id = self.materials.shown?;
+        Some((id, self.document.material(id)?.draft()?))
+    }
+
+    pub fn act(&mut self, act: Act) {
+        self.commands.push(Command::Material(act));
+    }
+
+    /// Changes the nodes of the material that is seen.
+    pub fn edit_nodes(&mut self, edit: Edit) {
+        if let Some(id) = self.materials.shown {
+            self.act(Act::Edit(id, edit));
+        }
+    }
+
+    /// Does something for the person, and shows them if it went wrong.
+    pub fn run_act(&mut self, act: Act) {
+        let is_in_graph = matches!(act, Act::Edit(..) | Act::Apply(_));
+        if is_in_graph {
+            self.materials.note = None;
+        }
+        if let Err(error) = self.act_now(act) {
+            if self.materials.shown.is_some() {
+                self.materials.say(error, true);
+            } else {
+                self.fail(error);
+            }
+        }
+    }
+
+    /// Does something with materials. Returns the id of what was made, if anything was.
+    pub fn act_now(&mut self, act: Act) -> Result<Option<u32>, String> {
+        let unknown = |id: u32| format!("There is no material {id}.");
+        match act {
+            Act::New(object) => {
+                let source = Source::Nodes {
+                    graph: Graph::default(),
+                    draft: None,
+                };
+                let id = self.document.add_material("Material", source);
+                if let Some(object) = object {
+                    self.document.assign(object, Some(id))?;
+                }
+                self.open_material(id);
+                return Ok(Some(id));
+            }
+            Act::FromImage(image, object) => {
+                let known = self.document.image(image).ok_or("There is no such image.")?;
+                let (name, reading) = (plain_name(&known.name), known.reading());
+                let mut graph = Graph::default();
+                let node = graph.add(Kind::TextureSample, [-240.0, 0.0])?;
+                graph.set(node, "image", Value::Number(image as f32))?;
+                graph.set(node, "read_as", Value::Text(reading.into()))?;
+                let (output, input) = match reading {
+                    "Normal" => ("rgb", "normal"),
+                    "Linear" => ("r", "roughness"),
+                    _ => ("rgb", "base_color"),
+                };
+                graph.connect(node, output, 1, input)?;
+                let source = Source::Nodes { graph, draft: None };
+                let id = self.document.add_material(&name, source);
+                let given = self.document.assign(object, Some(id));
+                if given.is_err() {
+                    self.document.materials.pop();
+                }
+                given?;
+                self.commands.push(Command::Select(Some(object)));
+                return Ok(Some(id));
+            }
+            Act::Instance(parent, object) => {
+                let known = self.document.material(parent);
+                let name = known.ok_or_else(|| unknown(parent))?.name.clone();
+                if self.materials.shown == Some(parent) {
+                    self.apply(parent)?;
+                }
+                let source = Source::Instance {
+                    parent,
+                    values: BTreeMap::new(),
+                };
+                let name = format!("{name} Instance");
+                let id = self.document.add_material(&name, source);
+                match object {
+                    Some(object) => self.document.assign(object, Some(id))?,
+                    None => self.choose(Asset::Material(id)),
+                }
+                return Ok(Some(id));
+            }
+            Act::Rename(id, name) => {
+                let others = self.document.materials.iter();
+                let others = others.filter(|known| known.id != id);
+                let others: Vec<_> = others.map(|known| known.name.as_str()).collect();
+                let name = free_name(&name, &others);
+                self.document.material_mut(id)?.name = name;
+            }
+            Act::Duplicate(id) => {
+                let known = self.document.material(id).ok_or_else(|| unknown(id))?;
+                let (name, source) = (known.name.clone(), known.source.clone());
+                let id = self.document.add_material(&name, source);
+                self.choose(Asset::Material(id));
+                return Ok(Some(id));
+            }
+            Act::Delete(id) => {
+                let known = self.document.material(id).ok_or_else(|| unknown(id))?;
+                let users = self.document.users(id);
+                let children = self.document.instances(id).count();
+                let reason = match (users, children) {
+                    (0, 0) => None,
+                    (0, 1) => Some("a Material Instance follows it".into()),
+                    (0, _) => Some(format!("{children} Material Instances follow it")),
+                    (1, _) => Some("an object uses it".into()),
+                    _ => Some(format!("{users} objects use it")),
+                };
+                if let Some(reason) = reason {
+                    return Err(format!("{} can't be deleted: {reason}.", known.name));
+                }
+                self.document.materials.retain(|known| known.id != id);
+                self.materials.check(&self.document);
+            }
+            Act::Assign(object, material) => self.document.assign(object, material)?,
+            Act::SetParent(id, parent) => {
+                let mut next = self.document.clone();
+                match &mut next.material_mut(id)?.source {
+                    Source::Instance { parent: known, .. } => *known = parent,
+                    Source::Nodes { .. } => {
+                        return Err("Only a Material Instance has a parent.".into());
+                    }
+                }
+                let asset = next.material(id).ok_or_else(|| unknown(id))?;
+                if asset.resolve(&next.materials).is_none() {
+                    return Err("That material follows this one, or doesn't exist.".into());
+                }
+                self.document = next;
+            }
+            Act::SetValue(id, name, value) => {
+                let known = self.document.parameters(id);
+                let known = known.iter().find(|known| known.name == name);
+                let known = known.ok_or_else(|| format!("There is no parameter {name:?}."))?;
+                let value = match (&known.usual, value) {
+                    (_, None) => None,
+                    (Value::Color(_), Some(value)) => Some(Value::Color(value.color())),
+                    (_, Some(value)) => Some(Value::Number(value.number())),
+                };
+                let is_finite =
+                    |value: &Value| value.color().iter().all(|part| part.is_finite());
+                if !value.as_ref().is_none_or(is_finite) {
+                    return Err("That number is too large.".into());
+                }
+                match (&mut self.document.material_mut(id)?.source, value) {
+                    (Source::Instance { values, .. }, Some(value)) => {
+                        values.insert(name, value);
+                    }
+                    (Source::Instance { values, .. }, None) => {
+                        values.remove(&name);
+                    }
+                    (Source::Nodes { .. }, _) => {
+                        let text = "Only a Material Instance has values of its own. Change the \
+                                    nodes instead.";
+                        return Err(text.into());
+                    }
+                }
+            }
+            Act::Import(node) => {
+                if let Some(path) = self.ask_for_file(&IMAGE_FILES, |dialog| dialog.pick_file()) {
+                    let image = self.import_image(&path)?;
+                    if let Some((material, node)) = node {
+                        self.act_now(Act::Edit(material, self.image_edit(node, image)))?;
+                    }
+                    return Ok(Some(image));
+                }
+            }
+            Act::ImportFile(path) => return self.import_image(&path).map(Some),
+            Act::RenameImage(id, name) => {
+                let others = self.document.images.iter();
+                let others = others.filter(|known| known.id != id);
+                let others: Vec<_> = others.map(|known| known.name.as_str()).collect();
+                let name = free_name(&name, &others);
+                let image = self.document.images.iter_mut().find(|image| image.id == id);
+                Arc::make_mut(image.ok_or("There is no such image.")?).name = name;
+            }
+            Act::DeleteImage(id) => {
+                let known = self.document.image(id).ok_or("There is no such image.")?;
+                if let Some(material) = self.document.readers(id).first() {
+                    let name = &known.name;
+                    return Err(format!("{name} can't be deleted: {material} uses it."));
+                }
+                self.document.images.retain(|image| image.id != id);
+                self.materials.check(&self.document);
+            }
+            Act::Open(id) => {
+                let known = self.document.material(id).ok_or_else(|| unknown(id))?;
+                if known.is_instance() {
+                    self.materials.shown = None;
+                    self.choose(Asset::Material(id));
+                } else {
+                    self.open_material(id);
+                }
+            }
+            Act::Close(id) => {
+                let known = self.document.material(id);
+                if known.is_some_and(|known| known.is_waiting()) {
+                    self.materials.closing = Some(id);
+                } else {
+                    self.close_material(id);
+                }
+            }
+            Act::ShowScene => self.materials.shown = None,
+            Act::Apply(id) => self.apply(id)?,
+            Act::Discard(id) => {
+                if let Source::Nodes { draft, .. } = &mut self.document.material_mut(id)?.source {
+                    *draft = None;
+                }
+                self.materials.check(&self.document);
+            }
+            Act::Edit(id, edit) => return self.edit_graph(id, edit),
+        }
+        Ok(None)
+    }
+
+    /// What lets a node read another image.
+    pub fn image_edit(&self, node: u32, image: u32) -> Edit {
+        Edit::Set(node, "image".into(), Value::Number(image as f32))
+    }
+
+    fn edit_graph(&mut self, id: u32, edit: Edit) -> Result<Option<u32>, String> {
+        let known = self.document.material(id);
+        let known = known.ok_or_else(|| format!("There is no material {id}."))?;
+        let draft = known.draft();
+        let mut next = draft
+            .ok_or("A Material Instance has no nodes. Open its parent.")?
+            .clone();
+        let mut selected = None;
+        let mut made = None;
+        match edit {
+            Edit::Add {
+                kind,
+                place,
+                settings,
+                wire,
+            } => {
+                let node = next.add(kind, place)?;
+                for (setting, value) in settings {
+                    next.set(node, &setting, value)?;
+                }
+                if let Some(pin) = wire {
+                    let other = next.fitting(&pin, node);
+                    next.join(&pin, &other.ok_or("Nothing of this node fits there.")?)?;
+                }
+                made = Some(node);
+                selected = Some(vec![node]);
+            }
+            Edit::Remove(nodes) => {
+                if nodes == [next.main().id] {
+                    return Err("The Material node always stays.".into());
+                }
+                next.remove(&nodes);
+            }
+            Edit::Paste(part, moved) => selected = Some(next.paste(&part, moved)),
+            Edit::Place(places) => next.place(&places),
+            Edit::Set(node, setting, value) => {
+                // An image also says how it is meant.
+                let reading = (setting == "image")
+                    .then(|| self.document.image(value.number() as u32))
+                    .flatten()
+                    .map(|image| image.reading());
+                next.set(node, &setting, value)?;
+                if let Some(reading) = reading {
+                    next.set(node, "read_as", Value::Text(reading.into()))?;
+                }
+            }
+            Edit::Connect(a, b) => next.join(&a, &b)?,
+            Edit::Reconnect(from, to) => {
+                let wire = next.wires.iter().find(|wire| from.has(wire)).cloned();
+                let wire = wire.ok_or("There is no connection.")?;
+                next.disconnect(wire.to, &wire.input);
+                next.join(&Pin::output(wire.from, &wire.output), &to)?;
+            }
+            Edit::Disconnect(pin) => next.wires.retain(|wire| !pin.has(wire)),
+            Edit::DisconnectNodes(nodes) => {
+                let is_of = |id: &u32| nodes.contains(id);
+                next.wires
+                    .retain(|wire| !is_of(&wire.from) && !is_of(&wire.to));
+            }
+            Edit::MakeParameter(node) => {
+                next.make_parameter(node)?;
+                selected = Some(vec![node]);
+            }
+            Edit::Blend(masked, clip) => {
+                if !clip.is_finite() {
+                    return Err("That number is too large.".into());
+                }
+                (next.masked, next.clip) = (masked, clip);
+            }
+            Edit::Clean => {
+                let unused = next.unused();
+                next.remove(&unused);
+                let nodes = if unused.len() == 1 { "node" } else { "nodes" };
+                let text = format!("{} unused {nodes} removed", unused.len());
+                self.materials.say(text, false);
+            }
+        }
+        let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
+            return Ok(None);
+        };
+        // Nothing has to be applied if the scene looks the same.
+        if *graph == next || graph.looks_like(&next) {
+            *graph = next;
+            *draft = None;
+        } else {
+            *draft = Some(next);
+        }
+        if self.materials.shown == Some(id) {
+            self.materials.check(&self.document);
+            if let Some(nodes) = selected {
+                self.materials.nodes = nodes;
+            }
+        }
+        Ok(made)
+    }
+
+    fn apply(&mut self, id: u32) -> Result<(), String> {
+        let material = self.document.material_mut(id)?;
+        let Source::Nodes { graph, draft } = &mut material.source else {
+            return Ok(());
+        };
+        let Some(next) = draft else { return Ok(()) };
+        let problems = next.compile(None).problems;
+        if let Some(problem) = problems.iter().find(|problem| problem.is_error) {
+            return Err(format!("Not applied: {}", problem.text));
+        }
+        *graph = next.clone();
+        *draft = None;
+        Ok(())
+    }
+
+    /// Applies the material that is seen, before the scene is saved.
+    pub fn apply_before_saving(&mut self) {
+        if let Some(id) = self.materials.shown
+            && let Err(error) = self.apply(id)
+        {
+            self.materials.say(error, true);
+        }
+    }
+
+    /// Answers the question about changes that were not applied.
+    pub fn close_waiting(&mut self, apply: bool) {
+        let Some(id) = self.materials.closing.take() else {
+            return;
+        };
+        self.run_act(if apply {
+            Act::Apply(id)
+        } else {
+            Act::Discard(id)
+        });
+        let known = self.document.material(id);
+        if !known.is_some_and(|known| known.is_waiting()) {
+            self.close_material(id);
+        }
+    }
+
+    fn open_material(&mut self, id: u32) {
+        let tabs = &mut self.materials;
+        if !tabs.open.contains(&id) {
+            tabs.open.push(id);
+        }
+        if tabs.shown != Some(id) {
+            tabs.shown = Some(id);
+            tabs.nodes.clear();
+            tabs.previewed = None;
+            tabs.note = None;
+            tabs.held = None;
+            tabs.menu = None;
+            tabs.searches[0].clear();
+        }
+        self.end_drag(false);
+        self.timeline.select_nothing();
+    }
+
+    fn close_material(&mut self, id: u32) {
+        let tabs = &mut self.materials;
+        let place = tabs.open.iter().position(|open| *open == id);
+        tabs.open.retain(|open| *open != id);
+        tabs.views.remove(&id);
+        if tabs.shown == Some(id) {
+            tabs.shown = None;
+            // The one that takes its place.
+            let next = place.map(|place| place.min(tabs.open.len().saturating_sub(1)));
+            if let Some(&next) = next.and_then(|next| tabs.open.get(next)) {
+                self.open_material(next);
+            }
+        }
+    }
+
+    /// Shows something from the assets in the inspector.
+    pub fn choose(&mut self, asset: Asset) {
+        self.run_now(Command::Select(None));
+        self.materials.asset = Some(asset);
+        match asset {
+            Asset::Material(_) if self.folder > 2 => self.folder = 2,
+            Asset::Image(_) if self.folder != 0 => self.folder = 3,
+            _ => {}
+        }
+    }
+
+    fn import_image(&mut self, path: &Path) -> Result<u32, String> {
+        let path = absolute(path).map_err(|error| error.to_string())?;
+        self.library.load_image(&path)?;
+        let known = self.document.images.iter().find(|image| image.file == path);
+        let id = match known {
+            Some(known) => known.id,
+            None => {
+                let id = self.document.images.iter().map(|image| image.id).max();
+                let id = id.unwrap_or(0) + 1;
+                let taken = self.document.images.iter().map(|image| image.name.as_str());
+                let name = free_name(&image_name(&path), &taken.collect::<Vec<_>>());
+                self.say(Level::Info, format!("Imported {}", path.display()));
+                let image = ImageAsset {
+                    id,
+                    name,
+                    file: path,
+                };
+                self.document.images.push(Arc::new(image));
+                id
+            }
+        };
+        self.choose(Asset::Image(id));
+        self.folder = 3;
+        Ok(id)
+    }
+
+    /// The object at a point in the window, if it can have a material.
+    pub fn material_target(&self, point: Pos2) -> Option<usize> {
+        let index = self.pick(point)?;
+        let object = &self.document.objects[index];
+        (object.shape != Shape::Lamp).then_some(index)
+    }
+
+    /// True while the nodes of a material are seen, and can be changed.
+    pub fn is_in_graph(&self) -> bool {
+        self.materials.shown.is_some() && self.play == Play::Stopped && self.example.is_none()
+    }
+}

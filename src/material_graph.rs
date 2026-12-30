@@ -97,6 +97,16 @@ pub struct Input {
     free: Option<Free>,
 }
 
+impl Input {
+    /// How many values it takes, if that is always the same.
+    pub fn takes(&self) -> Option<u8> {
+        match self.width {
+            Width::Exactly(width) => Some(width),
+            _ => None,
+        }
+    }
+}
+
 /// What the shader knows about each point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Free {
@@ -514,6 +524,8 @@ pub const KINDS: [Info; 20] = [
             setting("text", "Text", Usual::Text("Comment")),
             setting("width", "Width", Usual::Number(320.0)),
             setting("height", "Height", Usual::Number(160.0)),
+            // One of the colors that the editor has for it.
+            setting("tint", "Color", Usual::Number(0.0)),
         ],
     },
 ];
@@ -573,6 +585,43 @@ impl Node {
             _ => return self.kind.info().name.into(),
         };
         named.text().into()
+    }
+}
+
+/// An input or an output of a node.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Pin {
+    pub node: u32,
+    pub id: String,
+    pub is_output: bool,
+}
+
+impl Pin {
+    pub fn input(node: u32, id: &str) -> Self {
+        let id = id.into();
+        let is_output = false;
+        Self {
+            node,
+            id,
+            is_output,
+        }
+    }
+
+    pub fn output(node: u32, id: &str) -> Self {
+        let id = id.into();
+        let is_output = true;
+        Self {
+            node,
+            id,
+            is_output,
+        }
+    }
+
+    pub fn has(&self, wire: &Wire) -> bool {
+        match self.is_output {
+            true => wire.from == self.node && wire.output == self.id,
+            false => wire.to == self.node && wire.input == self.id,
+        }
     }
 }
 
@@ -811,6 +860,114 @@ impl Graph {
         }
         *self = next;
         Ok(())
+    }
+
+    /// Connects two pins, in any order.
+    pub fn join(&mut self, a: &Pin, b: &Pin) -> Result<(), String> {
+        let (from, to) = match (a.is_output, b.is_output) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            (true, true) => return Err("Both are outputs.".into()),
+            (false, false) => return Err("Both are inputs.".into()),
+        };
+        if from.node == to.node {
+            return Err("A node can't feed itself.".into());
+        }
+        self.connect(from.node, &from.id, to.node, &to.id)
+    }
+
+    /// The first pin of a node that another can be connected to.
+    pub fn fitting(&self, pin: &Pin, node: u32) -> Option<Pin> {
+        let info = self.node(node)?.kind.info();
+        let pins: Vec<Pin> = match pin.is_output {
+            true => (info.inputs.iter())
+                .map(|input| Pin::input(node, input.id))
+                .collect(),
+            false => (info.outputs.iter())
+                .map(|output| Pin::output(node, output.id))
+                .collect(),
+        };
+        let fits = |other: &Pin| self.clone().join(pin, other).is_ok();
+        pins.into_iter().find(fits)
+    }
+
+    /// The ids of the images that it reads, some more than once.
+    pub fn images(&self) -> impl Iterator<Item = u32> {
+        let nodes = self.nodes.iter();
+        let nodes = nodes.filter(|node| node.kind == Kind::TextureSample);
+        let images = nodes.map(|node| node.get("image").number() as u32);
+        images.filter(|image| *image != 0)
+    }
+
+    /// The nodes that change nothing, because they don't reach the main node.
+    pub fn unused(&self) -> Vec<u32> {
+        let mut used = vec![self.main().id];
+        let mut next = 0;
+        while let Some(&node) = used.get(next) {
+            for wire in self.wires.iter().filter(|wire| wire.to == node) {
+                if !used.contains(&wire.from) {
+                    used.push(wire.from);
+                }
+            }
+            next += 1;
+        }
+        let nodes = self.nodes.iter();
+        let nodes = nodes.filter(|node| node.kind != Kind::Comment && !used.contains(&node.id));
+        nodes.map(|node| node.id).collect()
+    }
+
+    /// True if nobody can tell the two apart in the scene, or in what instances can change.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let look = |graph: &Self| {
+            let compiled = graph.compile(None);
+            let slots = compiled.slots.iter().map(|slot| {
+                let node = graph.node(slot.node).expect("slots are of known nodes");
+                (*slot, node.get(slot.setting))
+            });
+            let parameters = graph.parameters().into_iter();
+            let parameters = parameters.map(|node| node.settings.clone());
+            (
+                slots.collect::<Vec<_>>(),
+                parameters.collect::<Vec<_>>(),
+                (graph.masked, graph.clip),
+                compiled.code,
+            )
+        };
+        let (own, others) = (look(self), look(other));
+        // Without code there is an error, which may be another one.
+        own == others && !own.3.is_empty()
+    }
+
+    /// As text for the clipboard, to put nodes into another material.
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Nodes from the clipboard. None if it holds something else.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut graph: Self = serde_json::from_str(text).ok()?;
+        graph.nodes.retain(|node| node.kind != Kind::Material);
+        if graph.nodes.is_empty() {
+            return None;
+        }
+        let main = Node {
+            id: graph.nodes.iter().map(|node| node.id).max()?.checked_add(1)?,
+            ..Self::default().nodes.remove(0)
+        };
+        graph.nodes.push(main);
+        graph.repair().ok()?;
+        Some(graph)
+    }
+
+    /// Moves nodes to places.
+    pub fn place(&mut self, places: &[(u32, [f32; 2])]) {
+        for (id, place) in places {
+            if let Ok(node) = self.node_mut(*id)
+                && place.iter().all(|x| x.is_finite())
+            {
+                node.place = *place;
+            }
+        }
     }
 
     /// Removes the wire to an input. Returns false if there was none.

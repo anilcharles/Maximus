@@ -117,6 +117,10 @@ impl UiPainter {
         self.textures.insert(id, (view.texture().clone(), bindings));
     }
 
+    pub fn forget_texture(&mut self, id: TextureId) {
+        self.textures.remove(&id);
+    }
+
     fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         gfx::bind(
             device,

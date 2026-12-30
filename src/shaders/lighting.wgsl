@@ -142,6 +142,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let distance = length(to_camera);
     let view = to_camera / distance;
     if depth == 0.0 {
+        // Previews show only the thing itself.
+        if frame.jitter.w > 0.0 {
+            textureStore(output, pixel, vec4f(0.0));
+            return;
+        }
         textureStore(output, pixel, vec4f(sky(-view), 1.0));
         return;
     }

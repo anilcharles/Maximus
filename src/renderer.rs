@@ -130,11 +130,32 @@ pub struct Renderer {
     output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
+    /// Nothing is drawn where the sky would be.
+    hides_sky: bool,
 }
 
 impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self::with_shadows(gpu, scene, format, size, shadows::SIZE)
+    }
+
+    /// For small pictures of single things: takes little memory, has no shadows, and leaves the
+    /// picture transparent where nothing is.
+    pub fn for_previews(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self {
+            hides_sky: true,
+            ..Self::with_shadows(gpu, scene, format, size, 1)
+        }
+    }
+
+    fn with_shadows(
+        gpu: &Gpu,
+        scene: Scene,
+        format: Format,
+        size: UVec2,
+        shadow_size: u32,
+    ) -> Self {
         let device = &gpu.device;
         let data = SceneData::new(device, &gpu.queue, &scene);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -150,7 +171,14 @@ impl Renderer {
             ..Default::default()
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
-        let shadows = Shadows::new(device, &frame_buffer, &data, &visibility, &scene.graphs);
+        let shadows = Shadows::new(
+            device,
+            &frame_buffer,
+            &data,
+            &visibility,
+            &scene.graphs,
+            shadow_size,
+        );
         let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs);
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
@@ -201,6 +229,7 @@ impl Renderer {
             shared,
             previous: None,
             number: 0,
+            hides_sky: false,
         }
     }
 
@@ -317,7 +346,7 @@ impl Renderer {
                 .slopes(size.x / size.y)
                 .extend(NEAR)
                 .extend(0.0),
-            jitter: jitter.extend(frame.time).extend(0.0),
+            jitter: (jitter.extend(frame.time)).extend(f32::from(self.hides_sky)),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
             sun_color: sky.sun_color.extend(0.0),

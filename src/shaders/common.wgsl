@@ -12,7 +12,7 @@ struct Frame {
     // z: the closest distance that is drawn.
     slopes: vec4f,
     // xy: how far the whole picture is moved to the side, for temporal upscaling. z: the time in
-    // seconds.
+    // seconds. w: 1 if nothing is drawn where the sky would be.
     jitter: vec4f,
     camera_position: vec4f,
     // Towards the sun, normalized. w: the sun's radius as an angle.

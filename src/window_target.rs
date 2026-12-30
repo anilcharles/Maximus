@@ -8,6 +8,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
+    material_preview::{Order, Previews},
     path_settings::PathSettings,
     reference::Live,
     renderer::{Frame, Renderer},
@@ -26,6 +27,7 @@ pub struct WindowTarget {
     painter: UiPainter,
     /// What the renderer draws to, and the interface shows as `VIEWPORT`.
     viewport: wgpu::TextureView,
+    previews: Previews,
 }
 
 pub const VIEWPORT: egui::TextureId = egui::TextureId::User(0);
@@ -59,7 +61,8 @@ impl WindowTarget {
         let mut painter = UiPainter::new(&gpu.device, config.format);
         Self {
             renderer: Renderer::new(&gpu, scene, config.format, size),
-            viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
+            viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
+            previews: Previews::default(),
             path_tracer: None,
             painter,
             window,
@@ -87,6 +90,12 @@ impl WindowTarget {
     /// The most bytes that shaders can read from one buffer.
     pub fn largest_buffer(&self) -> u64 {
         self.gpu.largest_buffer()
+    }
+
+    /// Draws what is new about the materials, for the next frame of the interface.
+    pub fn draw_previews(&mut self, order: Order) {
+        let format = self.config.format;
+        (self.previews).draw(&self.gpu, &mut self.painter, format, order);
     }
 
     /// Changes to another scene, or an edited version of this one.
@@ -132,7 +141,7 @@ impl WindowTarget {
         let device = &self.gpu.device;
         let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
         if size != self.viewport_size() {
-            self.viewport = create_viewport(device, &mut self.painter, self.config.format, size);
+            self.viewport = create_shown(device, &mut self.painter, VIEWPORT, self.config.format, size);
             self.renderer.resize(size);
         }
         if path_trace.is_none() || !self.can_path_trace() {
@@ -191,17 +200,18 @@ impl WindowTarget {
     }
 }
 
-/// The renderer writes linear colors to it, and the interface reads it as sRGB, like its own
-/// pictures.
-fn create_viewport(
+/// A texture that the interface shows as `id`. The renderer writes linear colors to it, and the
+/// interface reads it as sRGB, like its own pictures.
+pub fn create_shown(
     device: &wgpu::Device,
     painter: &mut UiPainter,
+    id: egui::TextureId,
     format: wgpu::TextureFormat,
     size: UVec2,
 ) -> wgpu::TextureView {
     let plain = format.remove_srgb_suffix();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("viewport"),
+        label: Some("shown in the interface"),
         size: wgpu::Extent3d {
             width: size.x,
             height: size.y,
@@ -220,6 +230,6 @@ fn create_viewport(
         usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
         ..Default::default()
     });
-    painter.show_texture(device, VIEWPORT, &shown);
+    painter.show_texture(device, id, &shown);
     texture.create_view(&Default::default())
 }

@@ -15,7 +15,7 @@ use crate::{
 pub const CASCADES: usize = 4;
 const NAMES: [&str; CASCADES] = ["shadow 1", "shadow 2", "shadow 3", "shadow 4"];
 /// The width and height of each part, in texels.
-const SIZE: u32 = 2048;
+pub const SIZE: u32 = 2048;
 /// Nothing further than this from the camera is in shadow.
 const DISTANCE: f32 = 120.0;
 /// How far towards the sun something can be and still cast a shadow into view.
@@ -78,18 +78,20 @@ pub struct Shadows {
 }
 
 impl Shadows {
+    /// `size` is `SIZE`, or 1 if there will never be shadows.
     pub fn new(
         device: &wgpu::Device,
         frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
         graphs: &Graphs,
+        size: u32,
     ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadows"),
             size: wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
+                width: size,
+                height: size,
                 depth_or_array_layers: CASCADES as u32,
             },
             mip_level_count: 1,

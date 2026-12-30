@@ -1,0 +1,1405 @@
+//! What is around the nodes of a material: its tab, its preview, the details and the palette. Also
+//! how materials and images look in the inspector and in the assets.
+
+use egui::{
+    Align, Align2, CentralPanel, Color32, Context, Frame, Id, Layout, Margin, Modal, Panel, Popup,
+    PopupCloseBehavior, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextureId, Ui, Vec2, pos2, vec2,
+};
+use glam::UVec2;
+
+use crate::{
+    document::{Object, Shape},
+    editor::{Command, Editor, Play},
+    editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
+    editor_windows::{dialog_frame, heading},
+    graph_ui::{TINTS, group_color, is_found, kind_row, paint_color},
+    icons,
+    material_editor::{Act, Asset, Edit},
+    material_graph::{GROUPS, Graph, KINDS, Kind, Node, READINGS, Value},
+    material_preview::{PREVIEW, ball},
+    materials::Source,
+    widgets::*,
+};
+
+const WHOLE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1.0, 1.0),
+};
+/// The room for the names of values in the details.
+const NAMES: f32 = 88.0;
+
+/// A text that only counts once the keyboard goes somewhere else.
+fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_else(|| known.into());
+    let field = TextEdit::singleline(&mut text)
+        .id(id)
+        .margin(Margin::symmetric(7, 3))
+        .desired_width(ui.available_width());
+    let output = field.show(ui);
+    if focus {
+        output.response.request_focus();
+        let mut state = output.state;
+        let all = egui::text::CCursorRange::select_all(&output.galley);
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), id);
+    }
+    if output.response.lost_focus() {
+        ui.data_mut(|data| data.remove::<String>(id));
+        // Esc puts the old text back.
+        let is_given_up = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        return (!is_given_up && text != known).then_some(text);
+    }
+    if output.response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(id, text));
+    } else {
+        ui.data_mut(|data| data.remove::<String>(id));
+    }
+    None
+}
+
+/// A number that can be dragged or typed.
+fn number_value(ui: &mut Ui, value: &mut f32, limits: std::ops::RangeInclusive<f32>) {
+    let field = egui::DragValue::new(value)
+        .speed(0.01)
+        .range(limits)
+        .custom_formatter(|number, _| short_number(number));
+    let width = ui.available_width();
+    number_field(ui, None, width, field);
+}
+
+fn color_value(ui: &mut Ui, value: &mut [f32; 3]) {
+    ui.spacing_mut().interact_size = vec2(ui.available_width(), 20.0);
+    // Only showing a color already rounds it a little, which must not count as a change.
+    let mut shown = *value;
+    if ui.color_edit_button_rgb(&mut shown).changed() {
+        *value = shown;
+    }
+}
+
+/// What a list to choose from offers.
+struct Choice {
+    id: u32,
+    name: String,
+    picture: Option<TextureId>,
+}
+
+/// A list with pictures that opens below or next to a button. Returns what was chosen.
+fn pick(ui: &Ui, button: &Response, choices: &[Choice], chosen: Option<u32>) -> Option<u32> {
+    let search_id = button.id.with("search");
+    let popup = Popup::menu(button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    let picked = popup.show(|ui| {
+        ui.set_width(236.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut wanted: String = ui.data(|data| data.get_temp(search_id).unwrap_or_default());
+        search(ui, &mut wanted, 236.0);
+        ui.add_space(3.0);
+        let low = wanted.to_lowercase();
+        let mut picked = None;
+        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            let mut found = choices.iter();
+            let found: Vec<_> = found
+                .by_ref()
+                .filter(|choice| choice.name.to_lowercase().contains(&low))
+                .collect();
+            if found.is_empty() {
+                ui.label(soft("Nothing has that name."));
+            }
+            for choice in found {
+                let size = vec2(ui.available_width(), 34.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                let fill = match chosen == Some(choice.id) {
+                    true => SELECTED,
+                    false if response.hovered() => HOVER,
+                    false => Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(rect, 3.0, fill);
+                let middle = rect.left_center() + vec2(18.0, 0.0);
+                let square = Rect::from_center_size(middle, Vec2::splat(28.0));
+                ui.painter().rect_filled(square, 2.0, FIELD);
+                if let Some(picture) = choice.picture {
+                    (ui.painter()).image(picture, square, WHOLE, Color32::WHITE);
+                }
+                let place = rect.with_min_x(square.right() + 8.0);
+                text_in(ui, place, Align::Min, &choice.name, font(13.0), TEXT);
+                if response.clicked() {
+                    picked = Some(choice.id);
+                }
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(search_id, wanted));
+        if picked.is_some() {
+            ui.close();
+        }
+        picked
+    });
+    let picked = picked.and_then(|popup| popup.inner);
+    if picked.is_some() || !Popup::is_id_open(ui.ctx(), Popup::default_response_id(button)) {
+        ui.data_mut(|data| data.remove::<String>(search_id));
+    }
+    picked
+}
+
+impl Editor {
+    /// The picture of an image, for buttons and nodes.
+    pub fn picture_of(&mut self, ctx: &Context, image: u32) -> Option<TextureId> {
+        let file = &self.document.image(image)?.file;
+        let small = self.library.small_image(file)?;
+        if let Some((known, texture)) = self.materials.pictures.get(&image)
+            && std::sync::Arc::ptr_eq(known, small)
+        {
+            return Some(texture.id());
+        }
+        let small = small.clone();
+        let size = small.size().min(256);
+        let level = (small.size() / size).ilog2() as usize;
+        let mut pixels = small.pixels(level);
+        // Images can keep other numbers where they are transparent. Those should be seen, too.
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let size = [size as usize; 2];
+        let picture = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+        let options = egui::TextureOptions::LINEAR.with_mipmap_mode(None);
+        let texture = ctx.load_texture(format!("image {image}"), picture, options);
+        let id = texture.id();
+        self.materials.pictures.insert(image, (small, texture));
+        Some(id)
+    }
+
+    /// The tabs above the viewport: the scene, and the materials that are open.
+    pub fn document_tabs(&mut self, ui: &mut Ui, scene: &str) {
+        bar(ui, 26.0, STRIP, 0.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let shown = self.materials.shown;
+            if document_tab(ui, scene, shown.is_none(), None).clicked() {
+                self.act(Act::ShowScene);
+            }
+            for id in self.materials.open.clone() {
+                let Some(material) = self.document.material(id) else {
+                    continue;
+                };
+                let mark = if material.is_waiting() { " *" } else { "" };
+                let name = format!("{}{mark}", material.name);
+                let mut close = false;
+                let tab = document_tab(ui, &name, shown == Some(id), Some(&mut close));
+                if close || tab.middle_clicked() {
+                    self.act(Act::Close(id));
+                } else if tab.clicked() {
+                    self.act(Act::Open(id));
+                }
+                if material.is_waiting() {
+                    tab.on_hover_text("Not applied to the scene yet");
+                }
+            }
+        });
+    }
+
+    /// Everything between the toolbar and the status bar while a material is open.
+    pub fn material_workspace(&mut self, ui: &mut Ui) {
+        let panel = |margin: Margin| Frame::new().fill(PANEL).outer_margin(margin);
+        let none = Margin::ZERO;
+        let editable = self.can_edit();
+        Panel::left("material")
+            .default_size(262.0)
+            .size_range(220.0..=460.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { right: 2, ..none }))
+            .show(ui, |ui| {
+                self.preview(ui);
+                ui.add_enabled_ui(editable, |ui| self.details(ui));
+            });
+        Panel::right("palette")
+            .default_size(208.0)
+            .size_range(150.0..=400.0)
+            .show_separator_line(false)
+            .frame(panel(Margin { left: 2, ..none }))
+            .show(ui, |ui| self.palette(ui));
+        CentralPanel::no_frame()
+            .frame(panel(none))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.document_tabs(ui, &self.scene_tab());
+                self.graph_toolbar(ui);
+                let room = ui.available_height() - self.messages_height();
+                let size = vec2(ui.available_width(), room.max(40.0));
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                inside(ui, rect, |ui| self.graph_area(ui));
+                self.graph_messages(ui);
+            });
+    }
+
+    fn preview(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        tabs(ui, &["Preview"], 0);
+        let side = ui.available_width();
+        let size = vec2(side, (side * 0.68).min(240.0));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(rect.height() - 12.0));
+        ui.painter().image(PREVIEW, square, WHOLE, Color32::WHITE);
+        // Twice as large as it is shown, for smooth edges.
+        let pixels = square.width() * ui.ctx().pixels_per_point() * 2.0;
+        self.materials.previews.size = UVec2::splat(pixels.round() as u32);
+        if response.dragged() {
+            let moved = response.drag_delta() * 0.01;
+            let [yaw, pitch] = &mut self.materials.turned;
+            *yaw += moved.x;
+            *pitch = (*pitch + moved.y).clamp(-1.5, 1.5);
+        }
+        response.on_hover_text("Drag to turn it");
+        let shapes = [
+            (icons::SPHERE, "On a ball"),
+            (icons::CUBE, "On a cube"),
+            (icons::PLANE, "On a plane"),
+        ];
+        let corner = rect.right_bottom() - vec2(33.0, 3.0 * 26.0 + 4.0);
+        let buttons = Rect::from_min_size(corner, vec2(28.0, 3.0 * 26.0));
+        inside(ui, buttons, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (index, (icon, hint)) in shapes.into_iter().enumerate() {
+                let look = if self.materials.shape == index {
+                    Look::Selected
+                } else {
+                    Look::Plain
+                };
+                if icon_button(ui, icon, hint, look, true).clicked() {
+                    self.materials.shape = index;
+                    // From the front, a cube would be a square.
+                    self.materials.turned = if index == 1 { [0.6, 0.45] } else { [0.0; 2] };
+                }
+            }
+        });
+        let previewed = self.materials.previewed;
+        let previewed = previewed.and_then(|id| self.shown_graph()?.1.node(id));
+        if let Some(name) = previewed.map(Node::title) {
+            let place = rect.left_top() + vec2(8.0, 8.0);
+            label_at(ui, place, Align2::LEFT_TOP, &format!("Only {name}"));
+            let button = Rect::from_min_size(rect.right_top() + vec2(-33.0, 6.0), vec2(28.0, 24.0));
+            let hint = "Show the whole material again";
+            let close = inside(ui, button, |ui| {
+                icon_button(ui, icons::CLOSE, hint, Look::Plain, true)
+            });
+            if close.clicked() {
+                self.materials.previewed = None;
+            }
+        }
+    }
+
+    fn details(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        tabs(ui, &["Details"], 0);
+        let rename = std::mem::take(&mut self.materials.rename);
+        let Some((id, graph)) = self.shown_graph() else {
+            return;
+        };
+        let graph = graph.clone();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let nodes = &self.materials.nodes;
+            let node = match nodes[..] {
+                [] => None,
+                [id] => graph.node(id).filter(|node| node.kind != Kind::Material),
+                _ => return empty(ui, &format!("{} selected.", count(nodes.len(), "node"))),
+            };
+            match node {
+                Some(node) => self.node_details(ui, &graph, node, rename),
+                None => self.material_details(ui, id, &graph, rename),
+            }
+        });
+    }
+
+    /// What can be changed on the whole material.
+    fn material_details(&mut self, ui: &mut Ui, id: u32, graph: &Graph, rename: bool) {
+        let Some(material) = self.document.material(id).cloned() else {
+            return;
+        };
+        bar(ui, 36.0, PANEL, 10.0, |ui| {
+            let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            icons::MATERIAL.paint(ui.painter(), square, TEXT);
+            ui.add_space(5.0);
+            let field = Id::unique(("material name", id));
+            if let Some(name) = text_field(ui, field, &material.name, rename) {
+                self.act(Act::Rename(id, name));
+            }
+        });
+        let main = graph.main();
+        let mut edits = Vec::new();
+        section(ui, "Material", |ui| {
+            property_after(ui, NAMES, "Blend Mode", false, |ui| {
+                let chosen = Some(usize::from(graph.masked));
+                if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
+                    edits.push(Edit::Blend(clicked == 1, graph.clip));
+                }
+            });
+            if graph.masked {
+                let usual = Graph::default().clip;
+                let mut clip = graph.clip;
+                let reset = property_after(ui, NAMES, "Clip Value", clip != usual, |ui| {
+                    slider(ui, &mut clip, 0.0..=1.0, false, "");
+                });
+                if reset {
+                    clip = usual;
+                }
+                if clip != graph.clip {
+                    edits.push(Edit::Blend(true, clip));
+                }
+            }
+        });
+        section(ui, "When Nothing Is Connected", |ui| {
+            for setting in main.kind.info().settings {
+                if setting.id == "opacity_mask" && !graph.masked {
+                    continue;
+                }
+                edits.extend(node_value(ui, graph, main, setting.id, setting.name));
+            }
+        });
+        for edit in edits {
+            self.edit_nodes(edit);
+        }
+        section(ui, "Parameters", |ui| {
+            let parameters = graph.parameters();
+            if parameters.is_empty() {
+                let text = "None yet. A parameter is a value that Material Instances can change.";
+                ui.label(soft(text));
+            }
+            for node in parameters {
+                let row = Row {
+                    icon: None,
+                    text: &node.title(),
+                    right: "",
+                    selected: false,
+                    dim: false,
+                };
+                if row.show(ui, 22.0, 0.0).clicked() {
+                    self.go_to_node(node.id);
+                }
+            }
+        });
+        section(ui, "Used By", |ui| {
+            let users = self.document.users(id);
+            let instances = self.document.instances(id).count();
+            ui.label(soft(format!(
+                "{}, {}",
+                count(users, "object"),
+                count(instances, "instance")
+            )));
+        });
+    }
+
+    fn node_details(&mut self, ui: &mut Ui, graph: &Graph, node: &Node, rename: bool) {
+        let info = node.kind.info();
+        Frame::new()
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                let size = vec2(ui.available_width(), 18.0);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let middle = rect.left_center() + vec2(5.0, 0.0);
+                let dot = Rect::from_center_size(middle, Vec2::splat(9.0));
+                (ui.painter()).rect_filled(dot, 2.0, group_color(info.group));
+                let place = rect.with_min_x(rect.left() + 17.0);
+                text_in(ui, place, Align::Min, info.name, bold(13.0), BRIGHT);
+                ui.add_space(5.0);
+                ui.label(soft(info.about));
+            });
+        if info.settings.is_empty() {
+            return;
+        }
+        let mut edits = Vec::new();
+        let mut focus = rename;
+        section(ui, "Values", |ui| {
+            for setting in info.settings {
+                match (node.kind, setting.id) {
+                    // Its corner changes these.
+                    (Kind::Comment, "width" | "height") => {}
+                    (Kind::Comment, "tint") => {
+                        property_after(ui, NAMES, "Color", false, |ui| {
+                            let chosen = node.get("tint").number() as usize;
+                            for (index, tint) in TINTS.into_iter().enumerate() {
+                                let (rect, response) =
+                                    ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                let edge = if index == chosen { BRIGHT } else { GAP };
+                                let stroke = Stroke::new(1.5, edge);
+                                ui.painter()
+                                    .rect(rect, 3.0, tint, stroke, StrokeKind::Inside);
+                                if response.clicked() {
+                                    let value = Value::Number(index as f32);
+                                    edits.push(Edit::Set(node.id, "tint".into(), value));
+                                }
+                            }
+                        });
+                    }
+                    (Kind::TextureSample, "image") => {
+                        edits.extend(self.image_details(ui, node));
+                    }
+                    (Kind::TextureSample, "read_as") => {
+                        property_after(ui, NAMES, setting.name, false, |ui| {
+                            let known = node.get("read_as");
+                            Popup::menu(&drop_button(ui, known.text())).show(|ui| {
+                                let uses = ["pictures", "one value each", "bumps"];
+                                for (reading, about) in READINGS.into_iter().zip(uses) {
+                                    let on = reading == known.text();
+                                    if menu_item(ui, reading, about, on, true) {
+                                        let value = Value::Text(reading.into());
+                                        edits.push(Edit::Set(node.id, "read_as".into(), value));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    (_, id @ ("name" | "group" | "text")) => {
+                        let known = node.get(id);
+                        let focus = std::mem::take(&mut focus);
+                        property_after(ui, NAMES, setting.name, false, |ui| {
+                            let field = Id::unique(("setting", node.id, id));
+                            if let Some(text) = text_field(ui, field, known.text(), focus) {
+                                let value = Value::Text(text);
+                                edits.push(Edit::Set(node.id, id.into(), value));
+                            }
+                        });
+                    }
+                    (Kind::ScalarParameter, "value") => {
+                        let known = node.get("value").number();
+                        let [least, most] = ["least", "most"].map(|id| node.get(id).number());
+                        let mut value = known;
+                        property_after(ui, NAMES, setting.name, false, |ui| {
+                            slider(ui, &mut value, least..=most.max(least + 1e-3), false, "");
+                        });
+                        if value != known {
+                            edits.push(Edit::Set(
+                                node.id,
+                                "value".into(),
+                                Value::Number(value),
+                            ));
+                        }
+                    }
+                    (_, id) => edits.extend(node_value(ui, graph, node, id, setting.name)),
+                }
+            }
+        });
+        if matches!(node.kind, Kind::Constant | Kind::Constant3Vector) {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    let button = ui.button("Convert to Parameter");
+                    let hint = "Gives it a name, so that instances can change it";
+                    if button.on_hover_text(hint).clicked() {
+                        edits.push(Edit::MakeParameter(node.id));
+                        self.materials.rename = true;
+                    }
+                });
+        }
+        for edit in edits {
+            self.edit_nodes(edit);
+        }
+    }
+
+    /// The image of a node, with a list to choose another.
+    fn image_details(&mut self, ui: &mut Ui, node: &Node) -> Option<Edit> {
+        let known = node.get("image").number() as u32;
+        let mut edit = None;
+        ui.horizontal(|ui| {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::click());
+            ui.painter().rect_filled(rect, 2.0, FIELD);
+            match self.picture_of(ui.ctx(), known) {
+                Some(picture) => {
+                    ui.painter().image(picture, rect, WHOLE, Color32::WHITE);
+                }
+                None => {
+                    let square = Rect::from_center_size(rect.center(), Vec2::splat(20.0));
+                    icons::IMAGE.paint(ui.painter(), square, DIM);
+                }
+            }
+            let choices = self.image_choices(ui.ctx());
+            let mut chosen = pick(ui, &response, &choices, Some(known));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let name = self.document.image(known).map(|image| image.name.as_str());
+                let button = wide_drop(ui, name.unwrap_or("No image"));
+                chosen = chosen.or(pick(ui, &button, &choices, Some(known)));
+                if ui.button("Import Image…").clicked()
+                    && let Some(material) = self.materials.shown
+                {
+                    self.act(Act::Import(Some((material, node.id))));
+                }
+            });
+            edit = chosen.map(|image| self.image_edit(node.id, image));
+        });
+        ui.add_space(3.0);
+        edit
+    }
+
+    fn image_choices(&mut self, ctx: &Context) -> Vec<Choice> {
+        let images: Vec<_> = self.document.images.clone();
+        let choices = images.iter().map(|image| Choice {
+            id: image.id,
+            name: image.name.clone(),
+            picture: self.picture_of(ctx, image.id),
+        });
+        let mut choices: Vec<_> = choices.collect();
+        choices.sort_by_key(|choice| choice.name.to_lowercase());
+        choices
+    }
+
+    /// `parents` leaves out instances.
+    fn material_choices(&self, parents: bool) -> Vec<Choice> {
+        let materials = self.document.materials.iter();
+        let materials = materials.filter(|known| !parents || !known.is_instance());
+        let choices = materials.map(|material| Choice {
+            id: material.id,
+            name: material.name.clone(),
+            picture: Some(ball(material.id)),
+        });
+        let mut choices: Vec<_> = choices.collect();
+        choices.sort_by_key(|choice| choice.name.to_lowercase());
+        choices
+    }
+
+    fn palette(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        tabs(ui, &["Palette"], 0);
+        bar(ui, 32.0, PANEL, 6.0, |ui| {
+            let width = ui.available_width();
+            search(ui, &mut self.materials.searches[1], width);
+        });
+        let editable = self.is_in_graph();
+        let wanted = self.materials.searches[1].clone();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let mut any = false;
+            for group in GROUPS {
+                let kinds = KINDS.iter().filter(|info| info.group == group);
+                let kinds: Vec<_> = kinds.filter(|info| is_found(info.kind, &wanted)).collect();
+                if kinds.is_empty() {
+                    continue;
+                }
+                any = true;
+                let size = vec2(ui.available_width(), 22.0);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let place = rect.with_min_x(rect.left() + 10.0);
+                text_in(ui, place, Align::Min, group, font(12.5), SOFT);
+                for info in kinds {
+                    let row = kind_row(ui, info.kind, false);
+                    let row = row.interact(match editable {
+                        true => Sense::click_and_drag(),
+                        false => Sense::hover(),
+                    });
+                    if row.clicked() {
+                        self.add_node_somewhere(info.kind);
+                    }
+                    row.dnd_set_drag_payload(info.kind);
+                    if row.dragged()
+                        && let Some(point) = ui.ctx().pointer_latest_pos()
+                    {
+                        let layer = egui::LayerId::new(egui::Order::Tooltip, row.id);
+                        let painter = ui.ctx().layer_painter(layer);
+                        let place = point + vec2(14.0, 6.0);
+                        let text = painter.layout_no_wrap(info.name.into(), bold(13.0), BRIGHT);
+                        let area = Rect::from_min_size(place, text.size() + vec2(16.0, 6.0));
+                        painter.rect_filled(area, 3.0, group_color(info.group));
+                        painter.galley(place + vec2(8.0, 3.0), text, BRIGHT);
+                    }
+                    let hint = format!("{} Click to add it, or drag it into the graph.", info.about);
+                    row.on_hover_text(hint);
+                }
+            }
+            if !any {
+                empty(ui, "No node has that name.");
+            }
+        });
+    }
+
+    fn graph_toolbar(&mut self, ui: &mut Ui) {
+        let Some((id, graph)) = self.shown_graph() else {
+            return;
+        };
+        let editable = self.can_edit();
+        let unused = !graph.unused().is_empty();
+        let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
+        bar(ui, 32.0, PANEL, 6.0, |ui| {
+            let hint = format!("Save, and apply  {COMMAND}S");
+            if icon_button(ui, icons::SAVE, &hint, Look::Plain, editable).clicked() {
+                self.commands.push(Command::Save);
+            }
+            let apply = ui.add_enabled_ui(is_waiting && editable, |ui| {
+                wide_button(ui, icons::TICK, "Apply", is_waiting && editable, 80.0)
+            });
+            let apply = apply.inner.on_hover_text("Show the changes in the scene  Enter");
+            if apply.clicked() {
+                self.act(Act::Apply(id));
+            }
+            separator(ui);
+            let hint = "Go to the Material node";
+            if icon_button(ui, icons::TARGET, hint, Look::Plain, true).clicked()
+                && let Some(main) = self.shown_graph().map(|(_, graph)| graph.main().id)
+            {
+                self.go_to_node(main);
+            }
+            let hint = "Show everything, or what is selected  F";
+            if icon_button(ui, icons::FIT, hint, Look::Plain, true).clicked() {
+                self.fit_graph();
+            }
+            ui.add_enabled_ui(unused && editable, |ui| {
+                let hint = "Remove nodes that don't reach the Material node";
+                if flat_button(ui, "Clean Graph").on_hover_text(hint).clicked() {
+                    self.edit_nodes(Edit::Clean);
+                }
+            });
+            ui.add_enabled_ui(editable, |ui| {
+                let hint = "A variant with its own values, without nodes";
+                let button = flat_button(ui, "Create Instance");
+                if button.on_hover_text(hint).clicked() {
+                    self.act(Act::Instance(id, None));
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let zoom = format!("{}%", (self.graph_zoom() * 100.0).round());
+                let button = flat_button(ui, &zoom).on_hover_text("Back to 100%");
+                if button.clicked() {
+                    self.zoom_graph(1.0, None);
+                }
+                let width = ui.available_width().clamp(60.0, 150.0);
+                let text = &mut self.materials.searches[0];
+                search_for(ui, text, width, "Find in graph");
+                if is_waiting && ui.available_width() > 90.0 {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Not applied").color(WARNING));
+                }
+            });
+        });
+    }
+
+    fn messages_height(&self) -> f32 {
+        let open = match self.shown_graph() {
+            Some((_, graph)) if self.materials.show_problems => {
+                graph.compile(None).problems.len().min(5)
+            }
+            _ => 0,
+        };
+        26.0 + 22.0 * open as f32
+    }
+
+    /// Below the nodes: what is wrong with them, and what they use.
+    fn graph_messages(&mut self, ui: &mut Ui) {
+        let Some((_, graph)) = self.shown_graph() else {
+            return;
+        };
+        let compiled = graph.compile(None);
+        let mut images: Vec<_> = graph.images().collect();
+        images.sort_unstable();
+        images.dedup();
+        let errors = compiled.problems.iter().filter(|p| p.is_error).count();
+        if self.materials.show_problems {
+            for problem in compiled.problems.iter().take(5) {
+                let icon = if problem.is_error {
+                    icons::ERROR
+                } else {
+                    icons::WARN
+                };
+                let row = Row {
+                    icon: Some(icon),
+                    text: &problem.text,
+                    right: "Show",
+                    selected: false,
+                    dim: false,
+                };
+                if row.show(ui, 22.0, 10.0).clicked() {
+                    self.go_to_node(problem.node);
+                }
+            }
+        }
+        bar(ui, 26.0, PANEL, 10.0, |ui| {
+            let (icon, color, text) = match (errors, compiled.problems.len()) {
+                (0, 0) => (icons::TICK, SOFT, "No problems".into()),
+                (0, notes) => (icons::WARN, WARNING, count(notes, "note")),
+                (errors, _) => (icons::ERROR, HALT, count(errors, "problem")),
+            };
+            let (square, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            icon.paint(ui.painter(), square, color);
+            ui.add_space(4.0);
+            if compiled.problems.is_empty() {
+                ui.label(soft(text));
+            } else if flat_button(ui, &text)
+                .on_hover_text("Show or hide what is wrong")
+                .clicked()
+            {
+                self.materials.show_problems = !self.materials.show_problems;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let nodes = count(compiled.used.len(), "node");
+                ui.label(soft(format!("{nodes} in use, {} of 8 images", images.len())));
+                ui.add_space(10.0);
+                let (text, color) = match &self.materials.note {
+                    Some(note) if note.is_error => (note.text.as_str(), HALT),
+                    Some(note) => (note.text.as_str(), BRIGHT),
+                    None if errors > 0 => ("The preview shows the last nodes that worked.", SOFT),
+                    None => return,
+                };
+                let size = vec2(ui.available_width() - 6.0, 22.0);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+                text_in(ui, rect, Align::Min, text, font(13.0), color);
+                response.on_hover_text(text);
+            });
+        });
+    }
+
+    /// The question before a tab with changes closes.
+    pub fn closing_dialog(&mut self, ctx: &Context) {
+        let Some(id) = self.materials.closing else {
+            return;
+        };
+        let Some(material) = self.document.material(id) else {
+            self.materials.closing = None;
+            return;
+        };
+        let question = format!("Apply the changes to {}?", material.name);
+        let graph = material.draft();
+        let is_wrong = graph.is_some_and(|graph| graph.compile(None).code.is_empty());
+        let modal = Modal::new(Id::unique("not applied"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                heading(ui, &question);
+                ui.label(soft(if is_wrong {
+                    "The nodes have a problem, so they can't be applied. You can go on editing, or \
+                     throw the changes away."
+                } else {
+                    "The scene still shows it as it was before."
+                }));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let apply = !is_wrong
+                        && wide_button(ui, icons::TICK, "Apply", true, 90.0).clicked();
+                    let apply = apply.then_some(Some(true));
+                    let discard = ui.button("Discard Changes").clicked();
+                    let discard = discard.then_some(Some(false));
+                    let cancel = ui.button("Cancel").clicked().then_some(None);
+                    apply.or(discard).or(cancel)
+                })
+                .inner
+            });
+        match modal.inner {
+            Some(Some(apply)) => self.close_waiting(apply),
+            Some(None) => self.materials.closing = None,
+            None if modal.should_close() => self.materials.closing = None,
+            None => {}
+        }
+    }
+
+    pub fn material_menu(&mut self, ui: &mut Ui) {
+        let editable = self.can_edit();
+        let in_graph = self.is_in_graph();
+        let object = self.selected.filter(|_| !in_graph);
+        let known = self.materials.shown.or(match self.materials.asset {
+            Some(Asset::Material(id)) => Some(id),
+            _ => self.selected_object().and_then(|object| object.material),
+        });
+        let act = |editor: &mut Self, ui: &mut Ui, name, keys: &str, enabled, act| {
+            editor.item(ui, name, keys, enabled, Command::Material(act));
+        };
+        act(self, ui, "New Material", "", editable, Act::New(None));
+        let id = known.unwrap_or(0);
+        let any = editable && known.is_some();
+        // The object that is selected gets it, because it is what one looks at.
+        let user = object.filter(|_| self.materials.asset.is_none());
+        let instance = Act::Instance(id, user);
+        act(self, ui, "Create Material Instance", "", any, instance);
+        menu_line(ui);
+        let root = known.and_then(|id| {
+            let material = self.document.material(id)?;
+            Some(material.resolve(&self.document.materials)?.0.id)
+        });
+        let edit = Act::Open(root.unwrap_or(0));
+        let enabled = root.is_some() && !in_graph;
+        act(self, ui, "Edit Material", "", enabled, edit);
+        let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
+        let enabled = is_waiting && in_graph;
+        act(self, ui, "Apply", "Enter", enabled, Act::Apply(id));
+        let unused = self.shown_graph().is_some_and(|(_, graph)| !graph.unused().is_empty());
+        let clean = Act::Edit(id, Edit::Clean);
+        act(self, ui, "Clean Graph", "", in_graph && unused, clean);
+        menu_line(ui);
+        let keys = format!("{SHIFT}{COMMAND}I");
+        act(self, ui, "Import Image…", &keys, editable, Act::Import(None));
+    }
+
+    /// The material of the selected object, in the inspector. Returns true if the object has one,
+    /// so that its own color doesn't count.
+    pub fn object_material(&mut self, ui: &mut Ui, index: usize, object: &Object) -> bool {
+        let known = object.material.and_then(|id| self.document.material(id));
+        let known = known.cloned();
+        ui.horizontal(|ui| {
+            let (rect, thumbnail) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::click());
+            ui.painter().rect_filled(rect, 3.0, FIELD);
+            match &known {
+                Some(known) => {
+                    let picture = ball(known.id);
+                    (ui.painter()).image(picture, rect.shrink(2.0), WHOLE, Color32::WHITE);
+                }
+                None => {
+                    let area = Rect::from_center_size(rect.center(), Vec2::splat(30.0));
+                    paint_color(ui.painter(), area, object.color);
+                }
+            }
+            if let Some(known) = &known
+                && thumbnail.on_hover_text("Edit it").clicked()
+            {
+                self.act(Act::Open(known.id));
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let name = known.as_ref().map_or("Simple Color", |known| &known.name);
+                let button = wide_drop(ui, name);
+                let mut choices = self.material_choices(false);
+                choices.insert(
+                    0,
+                    Choice {
+                        id: 0,
+                        name: "Simple Color".into(),
+                        picture: None,
+                    },
+                );
+                let chosen = known.as_ref().map_or(0, |known| known.id);
+                if let Some(id) = pick(ui, &button, &choices, Some(chosen)) {
+                    self.act(Act::Assign(index, Some(id).filter(|id| *id != 0)));
+                }
+                ui.horizontal(|ui| {
+                    let text = match &known {
+                        Some(known) => {
+                            let users = count(self.document.users(known.id), "object");
+                            let what = if known.is_instance() {
+                                "Instance, on"
+                            } else {
+                                "On"
+                            };
+                            format!("{what} {users}")
+                        }
+                        None => "Only this object".into(),
+                    };
+                    ui.label(soft(text).size(SMALL));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let hint = "Make a new material for this object";
+                        if icon_button(ui, icons::PLUS, hint, Look::Plain, true).clicked() {
+                            self.act(Act::New(Some(index)));
+                        }
+                        if let Some(known) = &known
+                            && !known.is_instance()
+                        {
+                            if ui.button("Edit").clicked() {
+                                self.act(Act::Open(known.id));
+                            }
+                            let hint = "Give this object a variant with values of its own";
+                            let button = ui.button("Instance").on_hover_text(hint);
+                            if button.clicked() {
+                                self.act(Act::Instance(known.id, Some(index)));
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        ui.add_space(4.0);
+        if let Some(known) = &known
+            && known.is_instance()
+        {
+            self.instance_values(ui, known.id);
+        }
+        known.is_some()
+    }
+
+    /// The parent of an instance, and its parameters.
+    fn instance_values(&mut self, ui: &mut Ui, id: u32) {
+        let Some(material) = self.document.material(id) else {
+            return;
+        };
+        let Source::Instance { parent, .. } = material.source else {
+            return;
+        };
+        let name = self.document.material(parent);
+        let name = name.map_or(String::new(), |parent| parent.name.clone());
+        property(ui, "Parent", false, |ui| {
+            let room = ui.available_width() - 46.0;
+            let button = ui
+                .scope(|ui| {
+                    ui.set_max_width(room);
+                    wide_drop(ui, &name)
+                })
+                .inner;
+            let choices: Vec<_> = self.material_choices(false);
+            let own = |choice: &Choice| choice.id != id;
+            let choices: Vec<_> = choices.into_iter().filter(own).collect();
+            if let Some(parent) = pick(ui, &button, &choices, Some(parent)) {
+                self.act(Act::SetParent(id, parent));
+            }
+            if ui.button("Edit").clicked() {
+                let parent = self.document.material(id);
+                let root = parent.and_then(|own| own.resolve(&self.document.materials));
+                self.commands
+                    .extend(root.map(|(root, ..)| Command::Material(Act::Open(root.id))));
+            }
+        });
+        let parameters = self.document.parameters(id);
+        let text = match parameters.is_empty() {
+            true => "The parent has no parameters to change.",
+            false => "Tick a value to change it here. The rest follows the parent.",
+        };
+        ui.label(soft(text).size(SMALL));
+        let mut acts = Vec::new();
+        let mut group = String::new();
+        for parameter in &parameters {
+            let own = parameter.node.get("group");
+            if own.text() != group {
+                group = own.text().into();
+                ui.add_space(3.0);
+                ui.label(soft(group.as_str()).size(SMALL));
+            }
+            let set = |value| Act::SetValue(id, parameter.name.clone(), value);
+            let is_changed = parameter.is_own && parameter.value != parameter.usual;
+            let mut on = parameter.is_own;
+            let size = vec2(ui.available_width(), 22.0);
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let tick = Rect::from_min_size(rect.min, vec2(18.0, 22.0));
+            if inside(ui, tick, |ui| check(ui, &mut on, "")).changed() {
+                acts.push(set(on.then(|| parameter.usual.clone())));
+            }
+            let place = rect.with_min_x(tick.right() + 4.0);
+            let reset = inside(ui, place, |ui| {
+                ui.add_enabled_ui(parameter.is_own, |ui| {
+                    let names = (place.width() * 0.38).clamp(60.0, 130.0);
+                    property_after(ui, names, &parameter.name, is_changed, |ui| {
+                        match parameter.value.clone() {
+                            Value::Color(known) => {
+                                let mut value = known;
+                                color_value(ui, &mut value);
+                                if value != known {
+                                    acts.push(set(Some(Value::Color(value))));
+                                }
+                            }
+                            known => {
+                                let known = known.number();
+                                let mut value = known;
+                                let [least, most] = ["least", "most"]
+                                    .map(|setting| parameter.node.get(setting).number());
+                                let limits = least..=most.max(least + 1e-3);
+                                slider(ui, &mut value, limits, false, "");
+                                if value != known {
+                                    acts.push(set(Some(Value::Number(value))));
+                                }
+                            }
+                        }
+                    })
+                })
+                .inner
+            });
+            if reset {
+                acts.push(set(Some(parameter.usual.clone())));
+            }
+        }
+        for act in acts {
+            self.act(act);
+        }
+    }
+
+    /// A material or an image that was chosen in the assets, in the inspector.
+    pub fn asset_inspector(&mut self, ui: &mut Ui, asset: Asset) {
+        let rename = std::mem::take(&mut self.rename);
+        match asset {
+            Asset::Shape(_) => {}
+            Asset::Material(id) => {
+                let Some(material) = self.document.material(id).cloned() else {
+                    return;
+                };
+                let kind = if material.is_instance() {
+                    "Instance"
+                } else {
+                    "Material"
+                };
+                let field = Id::unique(("asset name", id));
+                let name = asset_name(ui, icons::MATERIAL, &material.name, kind, field, rename);
+                if let Some(name) = name {
+                    self.act(Act::Rename(id, name));
+                }
+                big_picture(ui, Some(ball(id)));
+                let title = if material.is_instance() {
+                    "Material Instance"
+                } else {
+                    "Material"
+                };
+                section(ui, title, |ui| {
+                    if material.is_instance() {
+                        self.instance_values(ui, id);
+                    } else {
+                        ui.horizontal(|ui| {
+                            if ui.button("Edit").clicked() {
+                                self.act(Act::Open(id));
+                            }
+                            if ui.button("Create Instance").clicked() {
+                                self.act(Act::Instance(id, None));
+                            }
+                        });
+                    }
+                });
+                section(ui, "Used By", |ui| {
+                    let users = self.document.users(id);
+                    let instances = self.document.instances(id).count();
+                    let text = format!(
+                        "{}, {}",
+                        count(users, "object"),
+                        count(instances, "instance")
+                    );
+                    ui.label(soft(text));
+                    if users == 0 {
+                        ui.label(soft("Drag it from the assets onto an object to use it."));
+                    }
+                });
+            }
+            Asset::Image(id) => {
+                let Some(image) = self.document.image(id).cloned() else {
+                    return;
+                };
+                let field = Id::unique(("image name", id));
+                let name = asset_name(ui, icons::IMAGE, &image.name, "Image", field, rename);
+                if let Some(name) = name {
+                    self.act(Act::RenameImage(id, name));
+                }
+                let picture = self.picture_of(ui.ctx(), id);
+                big_picture(ui, picture);
+                section(ui, "Image", |ui| {
+                    property(ui, "File", false, |ui| {
+                        let name = image.file.file_name().unwrap_or_default().to_string_lossy();
+                        let label = egui::Label::new(soft(name)).truncate();
+                        ui.add(label).on_hover_text(image.file.display().to_string());
+                    });
+                    if let Some(known) = self.library.image(&image.file) {
+                        property(ui, "Size", false, |ui| {
+                            ui.label(soft(format!("{0} x {0} pixels", known.size())));
+                        });
+                    } else {
+                        ui.label(soft("The file could not be read."));
+                    }
+                    property(ui, "Used by", false, |ui| {
+                        let readers = self.document.readers(id).join(", ");
+                        let text = match readers.is_empty() {
+                            true => "No material".into(),
+                            false => readers,
+                        };
+                        ui.add(egui::Label::new(soft(text)).truncate());
+                    });
+                });
+            }
+        }
+    }
+
+    /// Materials and images in the assets that fit the folder and what is searched for.
+    pub fn material_tiles(&mut self, ui: &mut Ui, found: &dyn Fn(&str) -> bool) {
+        if self.example.is_some() {
+            return;
+        }
+        let editable = self.can_edit();
+        if matches!(self.folder, 0 | 2) {
+            let mut materials = self.document.materials.clone();
+            materials.sort_by_key(|material| material.name.to_lowercase());
+            for material in materials.iter().filter(|known| found(&known.name)) {
+                let asset = Asset::Material(material.id);
+                let response = self.asset_tile(ui, &material.name, asset, Some(ball(material.id)));
+                if material.is_instance() {
+                    let rect = response.rect;
+                    let badge = Rect::from_min_size(rect.right_top() - vec2(28.0, 0.0), vec2(28.0, 17.0));
+                    ui.painter().rect_filled(badge, 2.0, BAR);
+                    text_in(ui, badge, Align::Center, "Inst", font(11.0), TEXT);
+                }
+                if response.double_clicked() {
+                    self.act(Act::Open(material.id));
+                }
+                let hint = match material.is_instance() {
+                    true => "Drag it onto an object",
+                    false => "Double click to edit, or drag it onto an object",
+                };
+                let id = material.id;
+                response.context_menu(|ui| {
+                    let mut item = |ui: &mut Ui, name, keys: &str, enabled, act| {
+                        self.item(ui, name, keys, enabled, Command::Material(act));
+                    };
+                    item(ui, "Edit", "", true, Act::Open(id));
+                    item(ui, "Create Instance", "", editable, Act::Instance(id, None));
+                    menu_line(ui);
+                    let keys = format!("{COMMAND}D");
+                    item(ui, "Duplicate", &keys, editable, Act::Duplicate(id));
+                    if menu_item(ui, "Rename", "F2", false, editable) {
+                        self.commands.push(Command::Rename);
+                    }
+                    let delete = Command::Material(Act::Delete(id));
+                    self.item(ui, "Delete", "Delete", editable, delete);
+                });
+                response.on_hover_text(format!("{}\n{hint}", material.name));
+            }
+        }
+        if matches!(self.folder, 0 | 3) {
+            let mut images = self.document.images.clone();
+            images.sort_by_key(|image| image.name.to_lowercase());
+            for image in images.iter().filter(|image| found(&image.name)) {
+                let picture = self.picture_of(ui.ctx(), image.id);
+                let asset = Asset::Image(image.id);
+                let response = self.asset_tile(ui, &image.name, asset, picture);
+                let id = image.id;
+                response.context_menu(|ui| {
+                    if menu_item(ui, "Rename", "F2", false, editable) {
+                        self.commands.push(Command::Rename);
+                    }
+                    let delete = Command::Material(Act::DeleteImage(id));
+                    self.item(ui, "Delete", "Delete", editable, delete);
+                });
+                let hint = match self.materials.shown.is_some() {
+                    true => "Drag it into the graph",
+                    false => "Drag it onto an object to make a material of it",
+                };
+                response.on_hover_text(format!("{}\n{hint}", image.name));
+            }
+        }
+    }
+
+    fn asset_tile(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        asset: Asset,
+        picture: Option<TextureId>,
+    ) -> Response {
+        let icon = match (asset, picture) {
+            (Asset::Image(_), None) => Some(icons::IMAGE),
+            _ => None,
+        };
+        let response = tile(ui, name, icon, true);
+        let rect = response.rect;
+        let area = rect.with_max_y(rect.bottom() - 22.0);
+        if let Some(picture) = picture {
+            // As wide as the tile for an image, and square for a ball.
+            let (area, part) = match asset {
+                Asset::Image(_) => {
+                    let part = area.height() / area.width() / 2.0;
+                    let part = Rect::from_min_max(pos2(0.0, 0.5 - part), pos2(1.0, 0.5 + part));
+                    (area, part)
+                }
+                _ => {
+                    let square = Vec2::splat(area.height() - 4.0);
+                    (Rect::from_center_size(area.center(), square), WHOLE)
+                }
+            };
+            ui.painter().image(picture, area, part, Color32::WHITE);
+        }
+        if self.materials.asset == Some(asset) {
+            let stroke = Stroke::new(1.5, FOCUS);
+            ui.painter().rect_stroke(rect, 3.0, stroke, StrokeKind::Inside);
+        }
+        if response.clicked() || response.secondary_clicked() {
+            self.commands.push(Command::Choose(asset));
+        }
+        if self.can_edit() {
+            response.dnd_set_drag_payload(asset);
+        }
+        if response.dragged()
+            && let Some(point) = ui.ctx().pointer_latest_pos()
+            && let Some(picture) = picture
+        {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
+            let painter = ui.ctx().layer_painter(layer);
+            let square = Rect::from_center_size(point, Vec2::splat(44.0));
+            painter.image(picture, square, WHOLE, Color32::from_white_alpha(230));
+        }
+        response
+    }
+
+    /// Lets go of a material or an image over the scene.
+    pub fn drop_on_object(&mut self, ui: &Ui, response: &Response) {
+        let point = ui.input(|input| input.pointer.latest_pos());
+        let hovered = response.dnd_hover_payload::<Asset>();
+        let dropped = response.dnd_release_payload::<Asset>();
+        let Some(point) = point else { return };
+        let is_material = |asset: &Asset| !matches!(asset, Asset::Shape(_));
+        if hovered.is_some_and(|asset| is_material(&asset)) {
+            let place = point + vec2(28.0, 14.0);
+            let text = match self.material_target(point) {
+                Some(index) => {
+                    let stroke = Stroke::new(2.0, FOCUS);
+                    if let Some(line) = self.outline_of(index) {
+                        let painter = ui.painter_at(response.rect);
+                        painter.add(egui::Shape::closed_line(line, stroke));
+                    }
+                    format!("Put it on {}", self.document.objects[index].name)
+                }
+                None => "Drop it on an object".into(),
+            };
+            label_at(ui, place, Align2::LEFT_TOP, &text);
+        }
+        let Some(asset) = dropped else { return };
+        match (*asset, self.material_target(point)) {
+            (Asset::Shape(shape), _) => {
+                self.commands.push(Command::Add(shape, Some(point)));
+            }
+            (Asset::Material(id), Some(index)) => {
+                self.act(Act::Assign(index, Some(id)));
+                self.commands.push(Command::Select(Some(index)));
+            }
+            (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, index)),
+            (_, None) => {}
+        }
+    }
+
+    /// What the status bar says while a material is open.
+    pub fn graph_status(&self) -> Option<String> {
+        let (_, graph) = self.shown_graph()?;
+        Some(match self.materials.nodes[..] {
+            [] => "No node selected".into(),
+            [id] => format!("{} selected", graph.node(id)?.title()),
+            _ => format!("{} selected", count(self.materials.nodes.len(), "node")),
+        })
+    }
+
+    /// The name of the scene, and what it does right now.
+    pub fn scene_tab(&self) -> String {
+        let state = match self.play {
+            Play::Stopped if self.is_unsaved() => " *",
+            Play::Stopped => "",
+            Play::Playing => ", playing",
+            Play::Paused => ", paused",
+        };
+        format!("{}{state}", self.name())
+    }
+}
+
+/// A value of a node that is a number, a color or a switch.
+fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> Option<Edit> {
+    let settings = node.kind.info().settings;
+    let setting = settings.iter().find(|setting| setting.id == id)?;
+    if graph.wire_to(node.id, id).is_some() {
+        property_after(ui, NAMES, name, false, |ui| {
+            ui.label(soft("connected"));
+        });
+        return None;
+    }
+    let known = node.get(id);
+    let usual = setting.usual.value();
+    let mut value = known.clone();
+    let reset = property_after(ui, NAMES, name, known != usual, |ui| match &mut value {
+        Value::Flag(on) => {
+            check(ui, on, "");
+        }
+        Value::Color(color) => color_value(ui, color),
+        Value::Number(number) if node.kind == Kind::Material => {
+            slider(ui, number, 0.0..=1.0, false, "");
+        }
+        Value::Number(number) => {
+            let limits = match id {
+                "levels" => 1.0..=8.0,
+                "scale" | "exponent" => 0.0..=1e4,
+                _ => -1e4..=1e4,
+            };
+            number_value(ui, number, limits);
+        }
+        Value::Text(_) => {}
+    });
+    if reset {
+        value = usual;
+    }
+    (value != known).then(|| Edit::Set(node.id, id.into(), value))
+}
+
+/// One of the tabs above the viewport. `close` is for those that have a button for it.
+fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bool>) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.into(), font(13.0), Color32::PLACEHOLDER);
+    let [before, after] = if close.is_some() {
+        [32.0, 32.0]
+    } else {
+        [12.0; 2]
+    };
+    let width = galley.size().x.min(200.0);
+    let size = vec2(width + before + after, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let mut color = if response.hovered() { BRIGHT } else { SOFT };
+    if chosen {
+        color = BRIGHT;
+        ui.painter().rect_filled(rect, 0.0, PANEL);
+        let line = rect.with_max_y(rect.top() + 2.0);
+        ui.painter().rect_filled(line, 0.0, FOCUS);
+    }
+    let text = Rect::from_x_y_ranges(
+        rect.left() + before..=rect.right() - after + 2.0,
+        rect.y_range(),
+    );
+    text_in(ui, text.translate(vec2(0.0, 1.0)), Align::Min, name, font(13.0), color);
+    if let Some(close) = close {
+        let icon = Rect::from_center_size(
+            rect.left_center() + vec2(19.0, 1.0),
+            Vec2::splat(14.0),
+        );
+        icons::MATERIAL.paint(ui.painter(), icon, color);
+        let place = Rect::from_center_size(
+            rect.right_center() - vec2(15.0, -1.0),
+            Vec2::splat(18.0),
+        );
+        let button = ui.interact(place, response.id.with("close"), Sense::click());
+        if button.hovered() {
+            ui.painter().rect_filled(place, 3.0, HOVER);
+        }
+        icons::CLOSE.paint(ui.painter(), place.shrink(3.5), color);
+        *close = button.on_hover_text("Close").clicked();
+    }
+    response
+}
+
+/// A button that is only text until the mouse is over it.
+fn flat_button(ui: &mut Ui, text: &str) -> Response {
+    ui.scope(|ui| {
+        let widget = &mut ui.visuals_mut().widgets.inactive;
+        widget.weak_bg_fill = Color32::TRANSPARENT;
+        widget.bg_stroke = Stroke::NONE;
+        ui.button(text)
+    })
+    .inner
+}
+
+/// A button that opens a list, as wide as there is room.
+fn wide_drop(ui: &mut Ui, text: &str) -> Response {
+    let size = vec2(ui.available_width().max(40.0), 24.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let edge = if response.hovered() { EDGE } else { LINE };
+    ui.painter()
+        .rect(rect, 3.0, BAR, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let place = Rect::from_x_y_ranges(rect.left() + 9.0..=rect.right() - 22.0, rect.y_range());
+    text_in(ui, place, Align::Min, text, font(13.0), TEXT);
+    let arrow = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(12.0));
+    icons::DOWN.paint(ui.painter(), arrow, TEXT);
+    response
+}
+
+fn asset_name(
+    ui: &mut Ui,
+    icon: icons::Icon,
+    name: &str,
+    kind: &str,
+    field: Id,
+    rename: bool,
+) -> Option<String> {
+    bar(ui, 36.0, PANEL, 10.0, |ui| {
+        let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        icon.paint(ui.painter(), square, TEXT);
+        ui.add_space(5.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(soft(kind).size(SMALL));
+            ui.add_space(5.0);
+            text_field(ui, field, name, rename)
+        })
+        .inner
+    })
+}
+
+fn big_picture(ui: &mut Ui, picture: Option<TextureId>) {
+    let size = vec2(ui.available_width(), 132.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let square = Rect::from_center_size(rect.center(), Vec2::splat(120.0));
+    ui.painter().rect_filled(square, 3.0, FIELD);
+    if let Some(picture) = picture {
+        ui.painter().image(picture, square, WHOLE, Color32::WHITE);
+    }
+}

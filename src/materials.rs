@@ -85,6 +85,28 @@ pub fn by_id(materials: &[Arc<MaterialAsset>], id: u32) -> Option<&Arc<MaterialA
 }
 
 impl MaterialAsset {
+    /// The nodes as they are being edited. None for an instance.
+    pub fn draft(&self) -> Option<&Graph> {
+        match &self.source {
+            Source::Nodes { graph, draft } => Some(draft.as_ref().unwrap_or(graph)),
+            Source::Instance { .. } => None,
+        }
+    }
+
+    /// The scene doesn't show all changes yet.
+    pub fn is_waiting(&self) -> bool {
+        matches!(&self.source, Source::Nodes { draft: Some(_), .. })
+    }
+
+    /// True if objects with it look the same, whatever changes wait to be applied.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        self.id == other.id
+            && match (&self.source, &other.source) {
+                (Source::Nodes { graph: a, .. }, Source::Nodes { graph: b, .. }) => a == b,
+                (a, b) => a == b,
+            }
+    }
+
     pub fn is_instance(&self) -> bool {
         matches!(self.source, Source::Instance { .. })
     }

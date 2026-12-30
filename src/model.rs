@@ -78,6 +78,18 @@ impl Image {
         1 << (self.levels.len() - 1)
     }
 
+    /// The same image without the versions that are larger than `size`.
+    pub fn at_most(&self, size: u32) -> Self {
+        let skipped = (self.size() / size.min(self.size())).ilog2() as usize;
+        let levels = self.levels[skipped..].to_vec();
+        Self { levels }
+    }
+
+    /// Red, green, blue and alpha of one of its versions. 0 is the largest.
+    pub fn pixels(&self, level: usize) -> Vec<u8> {
+        self.levels[level].clone()
+    }
+
     /// The image and its smaller versions, starting with one of `size`.
     pub fn levels_for(&self, size: u32) -> Vec<Vec<u8>> {
         let own = self.size();
