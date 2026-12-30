@@ -514,7 +514,11 @@ impl Arguments {
                 virtualized_geometry::run(&virtualized_geometry::Options {
                     file: self.file.clone().map(Into::into),
                     scenes: self.scenes(),
-                    dir: self.out.clone().into(),
+                    // Not over the report of --bench.
+                    dir: match self.out.as_str() {
+                        "target/bench" => "target/virtualized".into(),
+                        out => out.into(),
+                    },
                     quick: self.quick,
                 })?;
             }

@@ -16,7 +16,7 @@ cargo run --release --features flip,virtualized-geometry -- \
 ```
 
 Each writes `report.md` and pictures. They draw the same view as the engine does today and with
-clusters, without shadows, ambient occlusion and upscaling. `--quick` measures fewer frames.
+clusters, lit by the sun and the sky only, without shadows, ambient occlusion and upscaling. `--quick` measures fewer frames.
 
 ## How it works
 

@@ -58,6 +58,6 @@ struct Arguments {
     draws: array<Draw, 2>,
     chunk_count: atomic<u32>,
     triangles: atomic<u32>,
-    // Clusters that there was no room for.
+    // Clusters that there was no room for, or about how many.
     lost: atomic<u32>,
 }

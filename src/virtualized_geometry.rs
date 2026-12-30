@@ -21,7 +21,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::{UVec2, Vec4, uvec2};
+use glam::{UVec2, Vec3, Vec4, uvec2};
 use wgpu::{BufferUsages as Usage, TextureFormat as Format, TextureUsages};
 
 use crate::{
@@ -240,8 +240,14 @@ impl Virtualized {
         let (mut vertices, mut uvs) = (Vec::new(), Vec::new());
         for ((own, mesh), source) in all.iter().zip(&data.meshes).zip(&scene.meshes) {
             let [x, y, z] = mesh.center.to_array();
+            // Pieces that have grown can reach out of the mesh.
+            let grown = own.clusters.iter().filter(|_| !own.vertices.is_empty());
+            let reach = grown.map(|cluster| {
+                let [x, y, z, radius] = cluster.bounds;
+                mesh.center.distance(Vec3::new(x, y, z)) + radius
+            });
             meshes.push(MeshData {
-                bounds: [x, y, z, mesh.radius],
+                bounds: [x, y, z, reach.fold(mesh.radius, f32::max)],
                 first_cluster: clusters.len() as u32,
                 cluster_count: own.clusters.len() as u32,
                 kind: 0,
@@ -604,11 +610,8 @@ enum Way {
 }
 
 const WAYS: [(&str, Way); 5] = [
-    (
-        "today, full detail",
-        Way::Today("none+sun+lights+sky+culling"),
-    ),
-    ("today", Way::Today("none+sun+lights+sky+culling+lod")),
+    ("today, full detail", Way::Today("none+sun+sky+culling")),
+    ("today", Way::Today("none+sun+sky+culling+lod")),
     ("virtualized, full detail", Way::Virtualized(0.0)),
     ("virtualized, 0.5 pixels", Way::Virtualized(0.5)),
     ("virtualized, 1 pixel", Way::Virtualized(1.0)),
@@ -738,7 +741,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let turns = if gpu.is_software() { 1 } else { bench::RUNS };
     writeln!(
         report,
-        "{}x{}, without shadows and ambient occlusion. The ways took turns, {turns} times with \
+        "{}x{}, lit by the sun and the sky only, without shadows and ambient occlusion. Today's \
+         way also reflects the sky. The ways took turns, {turns} times with \
          {frames} frames each. Times are in milliseconds on the graphics card, from the fastest \
          turn. Today's triangles are worked out on the processor.",
         size.x, size.y
@@ -789,7 +793,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             mebibytes(source),
         )?;
 
-        let mut fastest: Vec<Option<(Stats, Vec<(&str, f64)>)>> = WAYS.map(|_| None).into();
+        let mut fastest = WAYS.map(|_| None::<(Stats, Vec<(&str, f64)>)>);
         if let Some(mut profiler) = Profiler::new(&gpu, frames).filter(|_| !gpu.is_software()) {
             for _ in 0..turns {
                 for ((_, way), best) in WAYS.iter().zip(&mut fastest) {

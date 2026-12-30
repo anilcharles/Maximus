@@ -377,7 +377,7 @@ fn add(out: &mut Clusters, cluster: &Cluster, parent_ball: [f32; 4], parent_erro
         own_error: cluster.own_error,
         parent_error,
         first,
-        counts: out.data.len() as u32 - first | (triangles.len() as u32) << 16,
+        counts: (out.data.len() as u32 - first) | ((triangles.len() as u32) << 16),
     });
     out.data.extend(triangles);
 }

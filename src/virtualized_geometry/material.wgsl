@@ -80,8 +80,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if material.emission == 0.0 {
         light = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb
             + sky_irradiance(surface.normal) * surface.color / PI;
-        light = fog(light, -view, distance);
     }
+    light = fog(light, -view, distance);
     if params.show_clusters == 1u {
         let number = pcg(item.cluster + pcg(item.object));
         let color = vec3f(vec3u(number, number >> 8u, number >> 16u) & vec3u(255u)) / 255.0;

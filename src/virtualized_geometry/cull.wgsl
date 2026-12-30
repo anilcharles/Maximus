@@ -42,6 +42,8 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 0u; i < count; i++) {
         if first + i < arrayLength(&chunks) {
             chunks[first + i] = Chunk(id.x, mesh.first_cluster + i * CHUNK);
+        } else {
+            atomicAdd(&arguments.lost, CHUNK);
         }
     }
 }
