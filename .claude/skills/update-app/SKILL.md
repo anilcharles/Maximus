@@ -1,6 +1,6 @@
 ---
 name: update-app
-description: Build Maximus and put the new version into /Applications/Maximus.app on this Mac. Use after finishing any change to the engine, and when the user says the app is old, unchanged, or doesn't show a new feature.
+description: Build Maximus and put the new version into /Applications/Maximus.app on this Mac. Use after finishing any change to the engine, and when the user says the app is old, unchanged, not sharp, or doesn't show a new feature.
 ---
 
 # Updating the installed app
@@ -12,8 +12,8 @@ until this runs:
 .claude/skills/update-app/update.sh
 ```
 
-It builds the engine, replaces the one in the app, signs the app for this Mac and checks the
-signature. The app opens the start screen.
+It builds the engine, replaces the one in the app, makes sure the app may use the full resolution of
+a Retina screen, signs the app for this Mac and checks the signature. The app opens the start screen.
 
 - If Maximus is open, the script stops. Ask the user to save and quit; don't close it for them.
 - If the app doesn't exist, the script says so. It doesn't make a new one.

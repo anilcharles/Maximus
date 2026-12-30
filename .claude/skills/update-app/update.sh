@@ -12,6 +12,16 @@ fi
 
 cargo build --locked --release
 
+# Without this, macOS can run an app at half the resolution of a Retina screen and stretch it.
+plist="$app/Contents/Info.plist"
+sharp=$(plutil -extract NSHighResolutionCapable raw -o - "$plist" 2>/dev/null) || sharp=missing
+if [ "$sharp" != true ]; then
+    plutil -replace NSHighResolutionCapable -bool true "$plist"
+    # So that macOS reads the file again.
+    touch "$app"
+    echo "Turned on full resolution for Retina screens (NSHighResolutionCapable was $sharp)."
+fi
+
 # Moved into place, because macOS can refuse a signed program that was written over.
 cp target/release/maximus "$app/Contents/MacOS/engine.new"
 mv -f "$app/Contents/MacOS/engine.new" "$app/Contents/MacOS/engine"
