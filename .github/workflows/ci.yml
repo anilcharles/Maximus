@@ -117,4 +117,5 @@ jobs:
       # Each system has its own rules about replacing a program. For the Mac's own processor,
       # because it can't start what is built for Apple silicon.
       - name: An update replaces the program
-        run: cargo test --locked -- install:: update::
+        run: |
+          cargo test --locked -- install:: update::

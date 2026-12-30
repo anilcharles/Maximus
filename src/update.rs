@@ -338,10 +338,11 @@ impl Updates {
                 let was = version;
                 // The newest release has no list while its files are still made. One that was found
                 // before is still there.
-                if release.is_some() {
+                let listed = release.is_some();
+                if listed {
                     self.found(release.map(|release| *release));
                 }
-                if let (Some(folder), Some(_)) = (&self.folder, &self.release) {
+                if let (Some(folder), Some(_), true) = (&self.folder, &self.release, listed) {
                     // To say it at the next start too, without asking again.
                     let saved = fs::create_dir_all(folder);
                     let saved = saved.and_then(|()| fs::write(folder.join(LIST), text));
@@ -873,8 +874,15 @@ mod tests {
         // Once is enough.
         let said = updates.handle(Event::Found(Some(release), String::new()));
         assert_eq!(said, None);
-        // A newer release without a list.
+        // A newer release without a list. The one that was remembered stays.
+        let folder = std::env::temp_dir().join(format!("maximus-list-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(LIST), SIGNED).unwrap();
+        updates.folder = Some(folder.clone());
         updates.handle(Event::Found(None, String::new()));
+        assert_eq!(fs::read_to_string(folder.join(LIST)).unwrap(), SIGNED);
+        fs::remove_dir_all(&folder).unwrap();
+        updates.folder = None;
         assert!(updates.state == State::Out && updates.version() == "9.9.9");
         assert!(!updates.is_check_due());
     }

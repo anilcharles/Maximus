@@ -9,6 +9,7 @@ use egui::{
 };
 
 use crate::{
+    camera_ui::PREVIEW_TITLE,
     editor::{Command, Editor},
     editor_windows::{ago, dialog_frame, explain, group_heading, heading, setting_name},
     icons::{self, Icon},
@@ -67,8 +68,12 @@ impl Editor {
         };
         let get = |text| notice(icons::GET, text);
         if updates.problem.is_some() && updates.window != Some(Window::Asking) {
-            let is_quiet = updates.problem == Some(Problem::Offline);
-            return (!is_quiet).then(|| Notice {
+            // Only a check failed, and no update was running.
+            let check_only = matches!(
+                updates.problem,
+                Some(Problem::Offline | Problem::UnknownList)
+            );
+            return (!check_only).then(|| Notice {
                 warning: true,
                 ..notice(icons::WARN, "Update stopped".into())
             });
@@ -539,10 +544,17 @@ impl Editor {
                 )
             }
         };
+        // Above the pictures of cameras, which are in the same corner.
+        let mut corner = place.right_bottom();
+        if !self.show_start {
+            for (_, picture) in &self.previews {
+                corner.y = corner.y.min(picture.top() - PREVIEW_TITLE);
+            }
+        }
         let area = Area::new(Id::unique("update message"))
             .order(Order::Middle)
             .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(place.right_bottom() - vec2(12.0, 12.0));
+            .fixed_pos(corner - vec2(12.0, 12.0));
         let shown = area.show(ctx, |ui| {
             let frame = Frame::new()
                 .fill(MENU)
