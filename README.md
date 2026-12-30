@@ -17,8 +17,8 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, save it and play
-it. It draws shadows, ambient occlusion and many lights, with automatic
+Maximus is at an early stage. It has an editor where you build a scene, model
+its objects, light it, save it and play it. It draws shadows, ambient occlusion and many lights, with automatic
 detail and upscaling. A rendering technique stays only after it is
 measured: how long it takes, and how close it brings the picture to a path-traced one.
 
@@ -48,11 +48,30 @@ so they can be looked at but not edited.
 | F | Look at the selected object, or at everything |
 | Cmd or Ctrl D / Delete | Duplicate / delete |
 | F2 / H | Rename / hide or show |
+| Tab, or double click an object | Edit its mesh: see below |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
+
+## Modelling
+
+Select an object and press Tab, with the mouse over the viewport, to edit its points, edges and faces.
+Tab again, or **Done**, goes back. Trees, grass and lamps can't be edited this way.
+
+| Input | Action |
+|---|---|
+| 1 / 2 / 3 | Points / edges / faces |
+| Shift and click, or drag a box with Q | Select more |
+| Double click an edge | Select the whole line of edges |
+| W / E / R | Move / rotate / scale what is selected. Hold Shift while dragging to extrude it |
+| Shift E / I / B | Extrude / inset / bevel: move the mouse, then click |
+| C | Cut around the mesh |
+| J / M | Connect / merge points |
+
+The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
+**Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
 
 ## Presets
 
@@ -103,6 +122,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
+| `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
+| `src/mesh_ui.rs` | How modelling looks |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |

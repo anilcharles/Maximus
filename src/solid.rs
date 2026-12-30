@@ -383,10 +383,7 @@ impl Solid {
             new.insert(edge(a2, b2));
         }
         if new.is_empty() {
-            return Err(
-                "Only edges on the border of an open surface can be extruded. \
-                        Select a face instead.",
-            );
+            return Err("Select an edge on the border of an open surface to extrude, or a face.");
         }
         for by in &mut moves {
             *by = by.normalize_or_zero();

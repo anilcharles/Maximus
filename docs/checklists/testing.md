@@ -22,7 +22,9 @@ Do these by hand:
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.
-6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
+   viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
+7. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
