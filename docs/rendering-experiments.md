@@ -133,13 +133,14 @@ stricter (half a pixel instead of one) and cracks in it were fixed. A quick run 
 
 Imported plants have simpler versions too, since 30 December 2026. Each loose piece, such as a twig,
 is simplified on its own. After that, every second piece is left out and the others grow, so that they
-cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720:
+cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720, lit by the
+sun and the sky only, without shadows and ambient occlusion:
 
 | | Before | After |
 |---|---|---|
 | Triangles that the camera sees | 87.8 million | 18.1 million |
-| FLIP from full detail | | 0.095 |
-| Memory for vertices and triangles | 108 MiB | 191 MiB |
+| FLIP from full detail | | 0.094 |
+| Memory for vertices and triangles | 108 MiB | 187 MiB |
 
 Opening the forest takes about 2 seconds longer on four cores in the cloud. **The speed was not
 measured:** this ran on a software graphics card. The path-traced view always uses full detail.
@@ -303,7 +304,7 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.
-- The test scenes have no textures. Imported glTF models do, but none was measured.
+- The test scenes have no textures. Imported glTF models do, but their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
 - The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.

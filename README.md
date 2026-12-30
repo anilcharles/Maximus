@@ -55,8 +55,8 @@ remembers where the file is, so keep the two together. It also remembers where y
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
-- In the distance, plants are drawn with fewer and larger leaves, so that a forest is faster to draw.
-  Other models with holes, such as a fence, are always drawn in full.
+- In the distance, plants are drawn with fewer and larger leaves, which saves most of a forest's
+  triangles. Models with holes that are in one piece, such as a wire fence, are always drawn in full.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
 `docs/forest.py` shows how to add it.
@@ -191,6 +191,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/foliage.rs` | Simpler versions of imported plants |
 | `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |

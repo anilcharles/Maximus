@@ -807,8 +807,8 @@ impl Library {
             bytes.iter().any(|&bytes| bytes > self.largest_buffer)
         };
         if too_large(&self.meshes) {
-            // Better slow to draw than not at all.
-            for mesh in &mut self.meshes[first_mesh..] {
+            // Better slow to draw than not at all. Counts for every model, because they share the room.
+            for mesh in &mut self.meshes[self.own_meshes..] {
                 *mesh = Arc::new(Mesh::clone(mesh).without_lods());
             }
         }

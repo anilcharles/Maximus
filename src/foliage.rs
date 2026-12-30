@@ -17,8 +17,8 @@ const LARGEST_AVERAGE: usize = 64;
 /// How far off it looks when pieces are left out, for each meter of the radius of the pieces.
 /// Single pieces are hard to tell apart once they are only a few pixels large.
 pub const THINNING_ERROR: f32 = 0.3;
-/// Pieces this many times larger than the average are never left out: a gap would be easy to see.
-const LARGE: f32 = 4.0;
+/// Pieces this many times larger than the average, such as branches, are never left out or enlarged.
+const LARGE: f32 = 3.0;
 /// Growing less than this isn't worth the memory, and more in one step would look like other leaves.
 const LEAST_GROWTH: f32 = 1.1;
 const MOST_GROWTH: f32 = 2.0;
@@ -30,6 +30,7 @@ struct Piece {
     indices: Vec<u32>,
     center: Vec3,
     radius: f32,
+    is_large: bool,
 }
 
 impl Piece {
@@ -40,6 +41,7 @@ impl Piece {
             radius: places().map(|p| p.distance(center)).fold(0.0, f32::max),
             center,
             indices,
+            is_large: false,
         }
     }
 
@@ -188,20 +190,27 @@ fn simplify_each(mesh: &Mesh, pieces: &[Piece], most_error: f32) -> (Vec<Piece>,
     (pieces, error)
 }
 
-/// Leaves out every second piece.
+/// Leaves out every second small piece.
 fn thin_out(pieces: Vec<Piece>) -> Vec<Piece> {
-    let average = pieces.iter().map(|piece| piece.radius).sum::<f32>() / pieces.len() as f32;
     let mut small = 0;
     let keep = |piece: &Piece| {
-        let is_large = piece.radius > average * LARGE;
-        small += usize::from(!is_large);
-        is_large || small % 2 == 1
+        small += usize::from(!piece.is_large);
+        piece.is_large || small % 2 == 1
     };
     pieces.into_iter().filter(keep).collect()
 }
 
-fn area(mesh: &Mesh, pieces: &[Piece]) -> f32 {
-    pieces.iter().map(|piece| piece.area(mesh)).sum()
+fn small(pieces: &[Piece]) -> impl Iterator<Item = &Piece> + Clone {
+    pieces.iter().filter(|piece| !piece.is_large)
+}
+
+fn small_area(mesh: &Mesh, pieces: &[Piece]) -> f32 {
+    small(pieces).map(|piece| piece.area(mesh)).sum()
+}
+
+fn average_radius<'a>(pieces: impl Iterator<Item = &'a Piece> + Clone) -> f32 {
+    let count = pieces.clone().count().max(1);
+    pieces.map(|piece| piece.radius).sum::<f32>() / count as f32
 }
 
 /// Adds simpler versions, each with about half the triangles of the one before it. Does nothing and
@@ -216,12 +225,16 @@ pub fn add_lods(mesh: &mut Mesh) -> bool {
         .map(|indices| Piece::new(mesh, indices))
         .collect();
     pieces = sort(pieces);
-    let full_area = area(mesh, &pieces);
+    let large = average_radius(pieces.iter()) * LARGE;
+    for piece in &mut pieces {
+        piece.is_large = piece.radius > large;
+    }
+    let full_area = small_area(mesh, &pieces);
     let mut known = 0.0;
     let mut before = triangles;
     while mesh.lods.len() < MAX_LODS && before / 2 >= FEWEST_TRIANGLES {
         let count = |pieces: &[Piece]| pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>();
-        let radius = pieces.iter().map(|piece| piece.radius).sum::<f32>() / pieces.len() as f32;
+        let radius = average_radius(small(&pieces));
         let thinning = f32::max(known, radius * SQRT_2 * THINNING_ERROR);
         let (simpler, error) = simplify_each(mesh, &pieces, thinning - known);
         if count(&simpler) * 10 <= before * 7 {
@@ -238,9 +251,9 @@ pub fn add_lods(mesh: &mut Mesh) -> bool {
         }
         before = now;
         // Larger pieces cover as much as before.
-        let growth = (full_area / area(mesh, &pieces).max(1e-12)).sqrt();
+        let growth = (full_area / small_area(mesh, &pieces).max(1e-12)).sqrt();
         if growth > LEAST_GROWTH {
-            for piece in &mut pieces {
+            for piece in pieces.iter_mut().filter(|piece| !piece.is_large) {
                 piece.grow(mesh, growth.min(MOST_GROWTH));
             }
         }
@@ -306,11 +319,8 @@ mod tests {
         mesh.uvs.extend([[0.0; 2]; 3]);
         mesh.indices.extend([first, first + 1, first + 2]);
         let mesh = mesh.with_lods();
-        for lod in &mesh.lods {
-            let triangles = lod.indices.as_chunks::<3>().0.iter();
-            let radius = |triangle: &[u32; 3]| Piece::new(&mesh, triangle.to_vec()).radius;
-            assert!(triangles.map(radius).fold(0.0, f32::max) > 2.0);
-        }
+        assert_eq!(mesh.lods.len(), MAX_LODS);
+        assert!(mesh.lods.iter().all(|lod| lod.indices.contains(&first)));
     }
 
     #[test]

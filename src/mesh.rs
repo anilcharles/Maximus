@@ -113,7 +113,7 @@ impl Mesh {
         self.own_vertices = Some(self.vertices.len());
         if let Some(piece) = self.piece {
             self.thin_out(piece);
-        } else if (self.cutout || self.two_sided) && foliage::add_lods(&mut self) {
+        } else if self.cutout && foliage::add_lods(&mut self) {
             // Simplifying it as one surface would make most leaves vanish.
         } else if !self.cutout {
             // Holes would move, so a surface with holes stays as it is.
