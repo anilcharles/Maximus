@@ -43,7 +43,7 @@ linear red, green and blue from 0 to 1, so the middle gray of a picture is about
 a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
 2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
 high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
-the real size of any object. Objects are called by their name. Models from glTF files come in with \
+the real size of any object. Objects are called by their name. Models from glTF and FBX files come in with \
 import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
@@ -800,7 +800,7 @@ const NOT_FOR_CAMERAS: [&str; 17] = [
 ];
 
 /// The endings of files that can be imported.
-const MODELS: [&str; 2] = ["gltf", "glb"];
+const MODELS: [&str; 3] = ["gltf", "glb", "fbx"];
 
 const WORLD: &[Field] = &[
     field(
@@ -1240,7 +1240,7 @@ struct ChangeFolders {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A .gltf or .glb file on this computer: its full path, or only its name if it is in the
+    /// A .gltf, .glb or .fbx file on this computer: its full path, or only its name if it is in the
     /// folder that list_scenes gives.
     file: PathBuf,
     /// Where the first of its objects goes. The others stay as far from it as in the file. On the
@@ -2164,7 +2164,7 @@ fn ends_with(path: &Path, endings: &[&str]) -> bool {
 fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, String> {
     needs_editing(editor)?;
     if !ends_with(&given.file, &MODELS) {
-        return Err("Only .gltf and .glb files can be imported.".into());
+        return Err("Only .gltf, .glb and .fbx files can be imported.".into());
     }
     let path = if given.file.is_absolute() {
         given.file

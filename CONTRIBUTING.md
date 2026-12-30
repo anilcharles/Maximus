@@ -73,6 +73,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
+| `src/model/fbx.rs` | Reading FBX models |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |

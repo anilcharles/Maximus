@@ -1,4 +1,4 @@
-//! Reading 3D models from glTF files, with their images.
+//! Reading 3D models from glTF and FBX files, with their images.
 
 use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
 
@@ -13,6 +13,8 @@ use crate::{
     texture_cache::TextureCache,
 };
 
+mod fbx;
+
 /// Larger images are made smaller, or a scene with many of them would fill the graphics card.
 const LARGEST_IMAGE: u32 = 2048;
 
@@ -24,6 +26,8 @@ pub struct Piece {
     pub name: String,
     /// Where it is in the file. The meshes are relative to this.
     pub position: Vec3,
+    /// A simpler version of another piece, which gets no object when the file is imported.
+    pub coarser: bool,
     /// Each has one material.
     pub parts: Vec<(Mesh, Material)>,
 }
@@ -35,6 +39,37 @@ pub struct Model {
     /// What the file has that is not shown.
     pub notes: Vec<&'static str>,
 }
+
+/// The object that a name is a level of detail of, and which level: `Rock_LOD2` is level 2 of `rock`.
+fn level_of(name: &str) -> Option<(String, u32)> {
+    let name = name.to_ascii_lowercase();
+    let start = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let level = name[start.len()..].parse().ok()?;
+    let object = start.strip_suffix("lod")?;
+    let trimmed = object.trim_end_matches(['_', '-', '.', ' ']);
+    // `Melod2` is a name of its own.
+    (object.is_empty() || trimmed != object).then(|| (trimmed.to_owned(), level))
+}
+
+/// Which of these objects, side by side in a file, are simpler versions of another one of them.
+/// The one with the most detail stays, or they would all be drawn inside each other.
+fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
+    let levels: Vec<_> = names.map(level_of).collect();
+    let mut finest = HashMap::new();
+    for (object, level) in levels.iter().flatten() {
+        let finest = finest.entry(object).or_insert(*level);
+        *finest = (*level).min(*finest);
+    }
+    let simpler = |(object, level): &(String, u32)| *level > finest[object];
+    levels
+        .iter()
+        .map(|level| level.as_ref().is_some_and(simpler))
+        .collect()
+}
+
+const ONE_LEVEL: &str =
+    "Only the most detailed level of each object with levels of detail is shown.";
+const NO_ANIMATIONS: &str = "Its animations are left out.";
 
 /// A square image, followed by versions of it that are each half as large.
 ///
@@ -427,6 +462,15 @@ impl Model {
     }
 
     fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
+        let ending = path.extension().unwrap_or_default();
+        if ending.eq_ignore_ascii_case("fbx") {
+            fbx::read(path, cache)
+        } else {
+            Self::read_gltf(path, cache)
+        }
+    }
+
+    fn read_gltf(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
         let (document, buffers, data) = gltf::import(path).map_err(|error| error.to_string())?;
         let scene = document
             .default_scene()
@@ -446,7 +490,11 @@ impl Model {
                 notes.push(text);
             }
         };
-        for root in scene.nodes() {
+        let roots = coarser(scene.nodes().map(|node| node.name().unwrap_or_default()));
+        for (root, is_coarser) in scene.nodes().zip(roots) {
+            if is_coarser {
+                note(ONE_LEVEL);
+            }
             let own = Mat4::from_cols_array_2d(&root.transform().matrix());
             let position = own.w_axis.truncate();
             let name = root.name().unwrap_or_default().to_owned();
@@ -459,7 +507,16 @@ impl Model {
                     return Err("an object is inside itself".into());
                 }
                 let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-                waiting.extend(node.children().map(|child| (child, place)));
+                let names = node
+                    .children()
+                    .map(|child| child.name().unwrap_or_default());
+                for (child, is_coarser) in node.children().zip(coarser(names)) {
+                    if is_coarser {
+                        note(ONE_LEVEL);
+                    } else {
+                        waiting.push((child, place));
+                    }
+                }
                 for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
                     if primitive.mode() != Mode::Triangles {
                         note("Its points, lines and strips of triangles are left out.");
@@ -487,12 +544,13 @@ impl Model {
                 pieces.push(Piece {
                     name,
                     position,
+                    coarser: is_coarser,
                     parts,
                 });
             }
         }
         if document.animations().next().is_some() {
-            note("Its animations are left out.");
+            note(NO_ANIMATIONS);
         }
         if pieces.is_empty() {
             return Err("it has no triangles".into());
@@ -623,6 +681,44 @@ pub mod tests {
                 {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}]}"#;
         fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn only_the_most_detailed_level_is_kept() {
+        let names = [
+            "Rock_LOD1",
+            "rock_lod0",
+            "Bush.LOD2",
+            "Bush.LOD1",
+            "Melod2",
+            "Melod1",
+        ];
+        assert_eq!(
+            coarser(names.into_iter()),
+            [true, false, true, false, false, false]
+        );
+        assert_eq!(
+            coarser(["LOD0", "LOD1", "Rock"].into_iter()),
+            [false, true, false]
+        );
+    }
+
+    #[test]
+    fn simpler_versions_in_a_file_get_no_object() {
+        let path = write_square("levels", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text
+            .replace(r#""nodes": [0]}]"#, r#""nodes": [0, 1]}]"#)
+            .replace(
+                r#""nodes": [{"mesh": 0, "translation": [0, 3, 0]}]"#,
+                r#""nodes": [{"name": "a_LOD1", "mesh": 0}, {"name": "a_LOD0", "mesh": 0}]"#,
+            );
+        fs::write(&path, text).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let pieces: Vec<_> = model.pieces.iter().map(|piece| piece.coarser).collect();
+        assert_eq!(pieces, [true, false]);
+        assert_eq!(model.notes, [ONE_LEVEL]);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
