@@ -13,6 +13,9 @@ mod gpu;
 mod icons;
 mod mcp;
 mod mesh;
+mod mesh_edit;
+mod mesh_tools;
+mod mesh_ui;
 mod model;
 mod path_settings;
 mod picture;
@@ -26,6 +29,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod solid;
 mod timeline;
 mod tools;
 mod ui_painter;
@@ -135,6 +139,7 @@ impl App {
         let context = &self.interface;
         if self.editor.drag.is_some()
             || self.editor.timeline.is_dragging()
+            || self.editor.is_following()
             || context.input(|input| input.pointer.any_down())
             || context.text_edit_focused()
         {
@@ -268,7 +273,9 @@ impl App {
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;
-        let output = context.run_ui(input.take_egui_input(&window), |ui| {
+        let mut events = input.take_egui_input(&window);
+        editor.take_tab(&context, &mut events);
+        let output = context.run_ui(events, |ui| {
             // A menu closes with Esc, which should do nothing else then.
             let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {

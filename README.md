@@ -18,10 +18,11 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
-with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
-ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique stays
-only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
+Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
+animate it with keyframes, save it and play it. It imports 3D models with their textures, and draws
+shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
+stays only after it is measured: how long it takes, and how close it brings the picture to a
+path-traced one.
 
 ## Run it
 
@@ -77,6 +78,7 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Cmd or Ctrl A | Select all |
 | Cmd or Ctrl D / Delete | Duplicate / delete the objects, or the selected keys |
 | F2 / H | Rename / hide or show |
+| Tab, or double click an object | Edit its mesh: points, edges and faces |
 | K | Add a key for the selected object, in the **Animation** tab |
 | Space | Preview the animation, while that tab is open |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
@@ -86,6 +88,27 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | M | In the full window: next of Realtime, Path Traced and Static |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
+
+## Modelling
+
+Select an object and press Tab, with the mouse over the viewport, to edit its points, edges and faces.
+Tab again, or **Done**, goes back. Trees, grass, lamps and imported models can't be edited
+this way.
+
+| Input | Action |
+|---|---|
+| 1 / 2 / 3 | Points / edges / faces |
+| Shift and click | Select more, or less |
+| Drag with Q, or Shift and drag | Select with a box. With Q, hold Alt to turn around the scene |
+| Double click an edge | Select the whole line of edges |
+| W / E / R | Move / rotate / scale what is selected. Hold Shift while dragging to extrude it |
+| Shift E / I / B | Extrude / inset / bevel: move the mouse, then click |
+| C | Cut around the mesh |
+| J / M | Connect / merge points |
+| Delete | Delete the selected faces, or those at the selected points and edges |
+
+The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
+**Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
 
 ## Animation
 
@@ -100,10 +123,10 @@ A scene can have several clips. Those with **In game** checked start when you pl
 ## AI tools
 
 An AI tool such as Claude Code can use the editor through the
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, the
-sky and animations, import 3D models, play, take pictures, change how the scene is drawn, and open and
-save scenes. You see what it changes, and can undo changes to the scene. How the scene is drawn is
-remembered like your own choice, and undo doesn't change it back.
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
+them, change the sky and animations, import 3D models, play, take pictures, change how the scene is
+drawn, and open and save scenes. You see what it changes, and can undo changes to the scene. How the
+scene is drawn is remembered like your own choice, and undo doesn't change it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the
@@ -167,9 +190,13 @@ Which rendering techniques are being tested, and the results so far:
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
+| `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
+| `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
+| `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
