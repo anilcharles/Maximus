@@ -267,7 +267,7 @@ def fire(n, x, z, power):
         glowing(f"Coal {n} {i}", rock(.07), (x+math.cos(a)*r*1.3, .12, z+math.sin(a)*r*1.3), [1,.12,.01], 1.6)
     lamp(f"Fire {n}", (x,.75,z), [1,.45,.14], power, 11)
 
-for n, (x, z) in enumerate([(-13, -9), (13, -9), (-1.2, -9), (-13, 9), (4.6, -.6)]):
+for n, (x, z) in enumerate([(-12.4, -8.4), (12.4, -8.4), (-1.2, -8.55), (-12.4, 8.4), (4.6, -.6)]):
     put("Fire pit", "stone_fire_pit", x, z, random.uniform(0,360), .9)
     fire(n, x, z, 7)
 

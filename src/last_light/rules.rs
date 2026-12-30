@@ -5,7 +5,7 @@
 //! only for the examples in a test:
 //!
 //! ```sh
-//! kani examples/last_light/rules.rs -Z function-contracts --target-dir target/kani
+//! kani src/last_light/rules.rs -Z function-contracts --target-dir target/kani
 //! ```
 //!
 //! It takes a few minutes. Only Kani reads the contracts. The game is built without them.
@@ -30,8 +30,8 @@ impl Light {
         (0.0..=Self::FULL.0).contains(&self.0)
     }
 
-    /// Burns some of it. Less than nothing counts as nothing, here and below, because the amounts
-    /// come from a file that anyone can change.
+    /// Burns some of it. Less than nothing counts as nothing, here and below, so that no amount can
+    /// turn burning into feeding.
     #[cfg_attr(kani, kani::requires(self.is_valid()))]
     #[cfg_attr(kani, kani::ensures(|now: &Self| now.is_valid() && now.0 <= self.0))]
     pub fn burn(self, amount: f32) -> Self {

@@ -20,11 +20,13 @@ It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit 
 Everything else works without it.
 
 Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
-surfaces, rocks and fire pits from [Poly Haven](https://polyhaven.com). The script needs Pillow.
+surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
+certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
 
 ```sh
 python3 docs/last_light_game.py
-cargo run --release -- --last-light          # W A S D to walk, Space throws a flare
+cargo run --release -- --last-light          # W A S D or arrows to walk, Space throws a flare
+                                             # Enter plays again, Esc quits
 ```
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.

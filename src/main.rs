@@ -569,8 +569,10 @@ Options:
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
-  --out DIR            where --bench saves its results (default: target/bench)
-  --pictures-only      let --bench skip the timing
+  --out DIR            where --bench saves its results, and --last-light its
+                       pictures (default: target/bench)
+  --pictures-only      let --bench skip the timing, or --last-light save
+                       pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";

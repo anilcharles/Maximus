@@ -450,7 +450,8 @@ impl App {
             };
             let corner = area.left_top() + egui::vec2(16.0, 12.0);
             write(corner, egui::Align2::LEFT_TOP, &line, 18.0);
-            let help = format!("W A S D walk, Space throws a flare    {fps:.0} fps");
+            let help =
+                format!("W A S D or arrows walk, Space throws a flare, Esc quits    {fps:.0} fps");
             let bottom = area.left_bottom() + egui::vec2(16.0, -12.0);
             write(bottom, egui::Align2::LEFT_BOTTOM, &help, 14.0);
             if let Some(end) = end {
