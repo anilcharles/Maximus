@@ -110,7 +110,7 @@ impl Volume {
     }
 
     /// True if probes could be much closer together, because the scene got smaller. The spare room
-    /// that `update` leaves is not enough for that.
+    /// that `replaced` leaves is not enough for that.
     fn is_wasteful(&self, bounds: Bounds) -> bool {
         // Around the camera, the scene would soon leave a volume without spare room, and the light
         // would start again and again while something is dragged.

@@ -42,7 +42,8 @@ Do these by hand:
    Save the scene and open it again.
 8. After a change to `src/game`: play the three `examples`, and change `examples/assets/shooter.toml`
    while the shooter runs. Make a game with `cargo run -- new ../my_game` and start it.
-9. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+9. If the picture changed, retake the pictures at 2560×1440 with
+   `--bench --pictures-only --with none+sun+lights+sky,high,high+probes`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high+probes`, 480×300 with a palette of 128 colors and no
