@@ -406,7 +406,7 @@ impl VirtualizedGeometry {
                 self.reading.store(FREE, Ordering::Release);
                 if lost > 0 {
                     self.coarseness *= COARSER;
-                    log::warn!(
+                    log::error!(
                         "virtualized geometry: no room for {lost} clusters, so everything gets {} \
                          times as coarse",
                         self.coarseness
