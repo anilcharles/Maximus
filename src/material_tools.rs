@@ -860,13 +860,18 @@ mod tests {
         let count = editor.document.objects.len();
         let given = json!({ "objects": ["Cube"] });
         call(&mut editor, "delete_objects", given).unwrap();
+        call(&mut editor, "undo", json!({})).unwrap();
+        call(&mut editor, "redo", json!({})).unwrap();
         assert_eq!(editor.document.objects.len(), count - 1);
         // The person still sees the same nodes.
         assert_eq!(editor.materials.shown, Some(id));
         assert_eq!(graph_of(&editor, id).unwrap().nodes.len(), 2);
+        assert_eq!(editor.materials.nodes, [2]);
         // An asset that was chosen stays, too.
         call(&mut editor, "show_material", json!({})).unwrap();
         editor.choose(crate::material_editor::Asset::Material(id));
+        call(&mut editor, "move_camera", json!({ "object": "Ground" })).unwrap();
+        assert!(editor.materials.asset.is_some());
         let given = json!({ "objects": ["Ground"] });
         call(&mut editor, "delete_objects", given).unwrap();
         assert_eq!(editor.document.objects.len(), count - 2);

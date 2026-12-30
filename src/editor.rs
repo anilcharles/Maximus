@@ -668,17 +668,21 @@ impl Editor {
     /// Does something for an AI tool, without asking the person about unsaved changes. The tool
     /// has to look out for those itself.
     pub fn run_for_tool(&mut self, command: Command) {
+        let is_for_objects = matches!(
+            command,
+            Command::Delete | Command::Focus | Command::Select(_) | Command::SelectAll
+        );
+        if !is_for_objects {
+            self.run_now(command);
+            return;
+        }
         // Else it would be for the nodes or the asset that the person looks at.
+        let selects = matches!(command, Command::Select(_) | Command::SelectAll);
         let shown = self.materials.shown.take();
         let asset = self.materials.asset.take();
         self.run_now(command);
-        // A new scene closed all tabs, and playing shows the scene.
-        let is_open = |id: &u32| self.materials.open.contains(id) && self.play == Play::Stopped;
-        self.materials.shown = shown.filter(is_open);
-        if self.selected.is_empty() && self.materials.asset.is_none() {
-            self.materials.asset = asset;
-        }
-        self.materials.check(&self.document);
+        self.materials.shown = shown;
+        self.materials.asset = asset.filter(|_| !selects);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.

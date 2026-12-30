@@ -116,7 +116,8 @@ nodes, and work like those in Unreal Engine.
 
 1. Select an object and choose **Material > New Material**. It opens in a tab next to the scene.
 2. Drop a `.png` or `.jpg` file on the window, which adds a node that reads it. Images that are in
-   **Assets** already can be dragged onto the nodes. Normal and roughness images are recognized by the name of their file.
+   **Assets** already can be dragged onto the nodes. Normal and roughness images are recognized by the
+   name of their file.
 3. Drag from **RGB** to **Base Color**. The ball shows it at once.
 4. Press Enter, or **Apply**, to see it in the scene.
 

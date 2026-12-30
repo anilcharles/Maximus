@@ -811,8 +811,9 @@ impl Editor {
         let path = absolute(path).map_err(|error| error.to_string())?;
         let before = self.library.image(&path).cloned();
         let image = self.library.load_image(&path)?;
-        // The file was changed. The scene only has its name, which is still the same.
-        if before.is_some_and(|before| !Arc::ptr_eq(&before, &image)) {
+        let is_same = before.is_some_and(|before| Arc::ptr_eq(&before, &image));
+        // The file was changed, or is there again. The scene only has its name, which stays.
+        if !is_same && self.document.images.iter().any(|known| known.file == path) {
             self.changed = true;
             self.materials.previews.forget();
         }
@@ -1046,6 +1047,10 @@ mod tests {
         opened.set_modified(later).unwrap();
         act(&mut editor, Act::ImportFile(file.clone()));
         assert_eq!(editor.document.images.len(), 1);
+        assert!(editor.take_changed_scene().is_some());
+        // The same when it was missing at first.
+        editor.library = crate::document::Library::new();
+        act(&mut editor, Act::ImportFile(file.clone()));
         assert!(editor.take_changed_scene().is_some());
         std::fs::remove_dir_all(folder).unwrap();
     }

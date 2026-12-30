@@ -766,6 +766,8 @@ impl Editor {
             .iter()
             .map(|n| rect_of(n).expand2(vec2(28.0, 12.0)))
             .collect();
+        // Rather on the left, where nodes come before what they lead to.
+        let aim = seen.center() - vec2(seen.width() * 0.2, 0.0);
         let mut best: Option<(f32, Pos2)> = None;
         let steps = |from: f32, to: f32| {
             let count = ((to - from) / 16.0).max(0.0) as usize;
@@ -774,7 +776,7 @@ impl Editor {
         for y in steps(seen.top(), seen.bottom() - size.y) {
             for x in steps(seen.left(), seen.right() - size.x) {
                 let place = Rect::from_min_size(pos2(x, y), size);
-                let away = (place.center() - seen.center()) * vec2(1.0, 1.4);
+                let away = (place.center() - aim) * vec2(1.0, 1.4);
                 let away = away.length();
                 if best.is_none_or(|(least, _)| away < least)
                     && !others.iter().any(|other| other.intersects(place))
