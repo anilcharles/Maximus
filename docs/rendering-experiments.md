@@ -237,8 +237,13 @@ camera and moving lamps. At 320×180, against 64 samples, on a software graphics
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
-The reference still has noise of its own, which is part of every number. **What it costs on the M1 Max
-is not measured yet.** This shows it, at 2560×1440:
+The reference still has noise of its own, which is part of every number. The M1 Max gives the same
+numbers, to within 0.1.
+
+**On the M1 Max it takes 11.7 ms** of graphics card time for each frame at 2560×1440, in five runs from
+11.72 to 11.77 ms on 30 December 2026. That is without following paths, which may take another 12 ms while
+something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+To measure it again:
 
 ```sh
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
