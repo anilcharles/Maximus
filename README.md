@@ -4,7 +4,7 @@
 
 # Maximus
 
-**A small 3D game engine in Rust that measures its own picture.**
+**A 3D game engine and editor, built in Rust.**
 
 ![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
