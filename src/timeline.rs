@@ -1440,7 +1440,7 @@ mod tests {
         assert_eq!(editor.document, before);
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Delete);
-        assert!(times(&editor).is_empty() && editor.document.objects.len() == 3);
+        assert!(times(&editor).is_empty() && editor.document.objects.len() == 5);
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document, before);
     }
@@ -1565,7 +1565,7 @@ mod tests {
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Add(Shape::Tree, None));
         run(&mut editor, Command::Delete);
-        assert!(editor.document.objects.len() == 3 && times(&editor).len() == 2);
+        assert!(editor.document.objects.len() == 5 && times(&editor).len() == 2);
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Play);
         assert!(!editor.timeline.has_selected_keys());

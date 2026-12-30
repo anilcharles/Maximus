@@ -268,6 +268,11 @@ fn bind(
             (5, data.vertices.as_entire_binding()),
             (6, data.indices.as_entire_binding()),
             (7, data.lights.as_entire_binding()),
+            (20, view(&renderer.panorama().view)),
+            (
+                21,
+                wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
+            ),
             (8, total.as_entire_binding()),
             (9, view(renderer.hdr())),
             (10, part.as_entire_binding()),

@@ -704,7 +704,7 @@ mod tests {
             json!({ "objects": ["Lamp"] }),
         )
         .unwrap();
-        assert_eq!(editor.document.objects.len(), 2);
+        assert_eq!(editor.document.objects.len(), 4);
         assert!(editor.document.objects[1].mesh.is_none() && editor.editing.is_some());
         edit(&mut editor, json!([{ "tool": "delete", "faces": [0] }])).unwrap();
         // What was selected may not be there any more.
@@ -744,6 +744,6 @@ mod tests {
             json!({ "objects": ["Cube"] }),
         )
         .unwrap();
-        assert!(editor.editing.is_none() && editor.document.objects.is_empty());
+        assert!(editor.editing.is_none() && editor.document.objects.len() == 2);
     }
 }

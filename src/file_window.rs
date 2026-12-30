@@ -20,12 +20,15 @@ use crate::{
 const SCENES: (&str, &[&str]) = ("Maximus scene", &["json"]);
 const MODELS: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
 const PICTURES: (&str, &[&str]) = ("PNG picture", &["png"]);
+const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 
 /// What the file is for.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Purpose {
     Open,
     Import,
+    /// An HDRI for the sky.
+    Hdri,
     /// And what comes after saving, if it was asked for because of unsaved changes.
     Save(Option<Box<Command>>),
     /// The folder for pictures.
@@ -58,6 +61,7 @@ impl Editor {
     pub fn ask_for_file(&mut self, purpose: Purpose) {
         let (name, endings) = match purpose {
             Purpose::Import => MODELS,
+            Purpose::Hdri => SKIES,
             Purpose::Copy(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
             Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
@@ -71,7 +75,7 @@ impl Editor {
         }
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
-            Purpose::Open | Purpose::Import | Purpose::Image(_) => {
+            Purpose::Open | Purpose::Import | Purpose::Hdri | Purpose::Image(_) => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -130,6 +134,7 @@ impl Editor {
         match purpose {
             Purpose::Open => self.run_now(Command::OpenFile(path)),
             Purpose::Import => self.run_now(Command::ImportFile(path)),
+            Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
