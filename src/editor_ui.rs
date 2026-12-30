@@ -1510,8 +1510,11 @@ impl Editor {
                     if matches!(index, 0 | 2 | 3) {
                         self.drop_asset(&response, None, editable);
                     }
+                    // The person's own folders come first, where a new one is seen at once.
+                    if index == 0 {
+                        self.asset_folder_rows(ui, FOLDERS.len(), editable);
+                    }
                 }
-                self.asset_folder_rows(ui, FOLDERS.len(), editable);
             });
         });
         let wanted = self.searches[1].to_lowercase();

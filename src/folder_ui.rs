@@ -199,7 +199,7 @@ impl Editor {
         });
     }
 
-    /// The folders of the assets, under the ones that are always there.
+    /// The folders of the assets that the person made.
     pub fn asset_folder_rows(&mut self, ui: &mut Ui, first: usize, editable: bool) {
         if self.example.is_some() {
             return;
@@ -219,7 +219,7 @@ impl Editor {
                 right: &number,
                 selected: self.folder == first + place,
                 dim: false,
-                indent: 0.0,
+                indent: 12.0,
             };
             let response = row.show(ui, 22.0, 10.0);
             if response.clicked() {
