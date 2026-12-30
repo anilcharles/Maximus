@@ -241,7 +241,7 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             gbuffer_pipelines,
-            targets: Targets::new(device, size, Settings::NONE, &shared, glow),
+            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
             output_size: size,
             shared,
             previous: None,
@@ -290,6 +290,7 @@ impl Renderer {
         Side {
             targets: Targets::new(
                 &self.device,
+                &self.queue,
                 size,
                 settings,
                 &self.shared,
@@ -313,7 +314,14 @@ impl Renderer {
         let settings = self.targets.settings;
         self.output_size = size;
         let glow = self.scene.graphs.glow;
-        self.targets = Targets::new(&self.device, size, settings, &self.shared, glow);
+        self.targets = Targets::new(
+            &self.device,
+            &self.queue,
+            size,
+            settings,
+            &self.shared,
+            glow,
+        );
         self.previous = None;
     }
 
@@ -323,7 +331,14 @@ impl Renderer {
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
             let glow = self.scene.graphs.glow;
             let size = self.output_size;
-            self.targets = Targets::new(&self.device, size, settings, &self.shared, glow);
+            self.targets = Targets::new(
+                &self.device,
+                &self.queue,
+                size,
+                settings,
+                &self.shared,
+                glow,
+            );
             self.previous = None;
         }
     }
@@ -668,6 +683,7 @@ impl Renderer {
 impl Targets {
     fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         output: UVec2,
         settings: Settings,
         shared: &Shared,
@@ -681,6 +697,7 @@ impl Targets {
             .map(|upscaler| {
                 let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
                 let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+                clear_through_wgpu(device, queue, &texture);
                 (upscaler, texture)
             });
         // Without an upscaler, a small picture would only be blurry.
@@ -755,6 +772,26 @@ impl Targets {
             &self.hdr,
         )
     }
+}
+
+/// For a texture that something else than `wgpu` writes to, like MetalFX. `wgpu` can't see
+/// those writes, so it would take the texture for empty, and clear it before it is first read.
+fn clear_through_wgpu(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::TextureView) {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: texture,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    queue.submit([encoder.finish()]);
 }
 
 fn bind_lighting(
@@ -1444,6 +1481,28 @@ mod tests {
             let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
             assert!(trace(&gpu, &mut edited, live, 0.0).difference(&expected) < 0.1);
         }
+    }
+
+    /// MetalFX writes where `wgpu` can't see it, which used to leave the first frame black.
+    /// Only a Mac upscales, so elsewhere this draws without it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_first_frame_with_upscaling_is_not_black() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let scene = Library::new().scene(&Document::default(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let first = |renderer: &mut Renderer| {
+            let canvas = Canvas::new(&gpu, SIZE);
+            let frame = Frame {
+                settings: Settings::parse("none+sun+sky+upscaling+scale50").unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap().sum()
+        };
+        assert!(first(&mut renderer) > 0, "at start");
+        renderer.resize(SIZE);
+        assert!(first(&mut renderer) > 0, "after a resize");
     }
 
     /// Turns block compression off, for graphics cards that can't read compressed images.
