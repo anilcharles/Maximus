@@ -64,6 +64,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
       - run: cargo build --locked --release --target "$TARGET"
+      - run: ./get-denoiser.sh "$TARGET"
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
@@ -71,11 +72,12 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
-          codesign --verify --verbose "$program"
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib
       - name: Pack and attach to the release
         run: |
           mkdir "$NAME"
           cp README.md "$NAME/"
+          cp -R target/oidn "$NAME/"
           if [ "$RUNNER_OS" = Windows ]; then
             cp "target/$TARGET/release/maximus.exe" "$NAME/"
             7z a "$NAME.zip" "$NAME"

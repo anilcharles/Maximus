@@ -580,6 +580,21 @@ impl Renderer {
         output: &wgpu::TextureView,
         profiler: &mut Option<&mut Profiler>,
     ) {
+        self.tonemap_from(&self.targets.tonemap, encoder, output, profiler);
+    }
+
+    /// Prepares `tonemap_from` for another picture than its own.
+    pub fn bind_tonemap(&self, device: &wgpu::Device, hdr: &wgpu::TextureView) -> wgpu::BindGroup {
+        bind_tonemap(device, &self.shared, hdr)
+    }
+
+    pub fn tonemap_from(
+        &self,
+        picture: &wgpu::BindGroup,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -595,7 +610,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_pipeline(&self.shared.tonemap_pipeline);
-        pass.set_bind_group(0, &self.targets.tonemap, &[]);
+        pass.set_bind_group(0, picture, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -650,7 +665,6 @@ impl Targets {
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
             .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
-        let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -674,18 +688,8 @@ impl Targets {
         );
         let glow = create_glow(device, size, has_glow);
         let lighting = bind_lighting(device, shared, &gbuffer, &glow, &depth, &occlusion, &hdr);
-        let tonemap = gfx::bind(
-            device,
-            &shared.tonemap_pipeline.get_bind_group_layout(0),
-            &[
-                (0, frame_buffer.as_entire_binding()),
-                (
-                    1,
-                    view(upscaler.as_ref().map_or(&hdr, |(_, output)| output)),
-                ),
-                (2, sampler),
-            ],
-        );
+        let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
+        let tonemap = bind_tonemap(device, shared, shown);
         let grid = gfx::bind(
             device,
             &shared.grid_pipeline.get_bind_group_layout(0),
@@ -912,6 +916,22 @@ fn create_picture_pipeline(
     })
 }
 
+fn bind_tonemap(
+    device: &wgpu::Device,
+    shared: &Shared,
+    hdr: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    gfx::bind(
+        device,
+        &shared.tonemap_pipeline.get_bind_group_layout(0),
+        &[
+            (0, shared.frame_buffer.as_entire_binding()),
+            (1, view(hdr)),
+            (2, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+        ],
+    )
+}
+
 /// Calculates once how glossy surfaces reflect their surroundings.
 fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::TextureView {
     let size = (64, 64);
@@ -945,6 +965,7 @@ mod tests {
     use super::*;
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
+        camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
         material_graph::{Graph, Kind, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
@@ -1082,6 +1103,39 @@ mod tests {
             draw(&gpu, &mut renderer, 0.0)
         });
         assert!(found.largest_difference(&expected) <= 2);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn simpler_meshes_cast_no_shadows_on_themselves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let mut document = Document::default();
+        // Far enough apart that none is in the shadow of another.
+        document.objects = (0..8)
+            .map(|index| {
+                let mut ball = Object::new(Shape::Sphere);
+                let far = index as f32 * 5.0;
+                ball.position = Vec3::new(far * 0.7 - 4.0, 0.0, -far);
+                ball
+            })
+            .collect();
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut draw = |settings: &str| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 2.0, 9.0), Vec3::new(4.0, 0.0, -10.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let lit = draw("none+sun+lod");
+        let shadowed = draw("none+sun+lod+shadows");
+        assert_eq!(shadowed.darker_parts(&lit, 25), 0);
     }
 
     #[test]

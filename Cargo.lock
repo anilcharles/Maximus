@@ -1639,6 +1639,7 @@ dependencies = [
  "image",
  "intel_tex_2",
  "jiff",
+ "libloading",
  "log",
  "meshopt",
  "nv-flip",

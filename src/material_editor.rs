@@ -14,6 +14,7 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Command, Editor, Level, Play},
+    file_window::Purpose,
     graph_ui::{Held, Menu, View},
     material_graph::{Graph, Kind, Pin, Value},
     material_preview::Shown,
@@ -44,6 +45,8 @@ pub enum Act {
     /// Asks for an image file, for the scene or also for a node of a material.
     Import(Option<(u32, u32)>),
     ImportFile(PathBuf),
+    /// The image file that was chosen after `Import`, and the node that asked for it.
+    ImportChosen(PathBuf, Option<(u32, u32)>),
     RenameImage(u32, String),
     DeleteImage(u32),
     /// Shows a material in a tab, or chooses it if it is an instance.
@@ -344,7 +347,7 @@ fn plain_name(name: &str) -> String {
     words.join(" ")
 }
 
-const IMAGE_FILES: (&str, &[&str]) = ("Image", &["png", "jpg", "jpeg"]);
+pub const IMAGE_FILES: (&str, &[&str]) = ("Image", &["png", "jpg", "jpeg"]);
 
 pub fn is_image(path: &Path) -> bool {
     let ending = path.extension().unwrap_or_default().to_string_lossy();
@@ -523,14 +526,13 @@ impl Editor {
                     }
                 }
             }
-            Act::Import(node) => {
-                if let Some(path) = self.ask_for_file(&IMAGE_FILES, |dialog| dialog.pick_file()) {
-                    let image = self.import_image(&path)?;
-                    if let Some((material, node)) = node {
-                        self.act_now(Act::Edit(material, self.image_edit(node, image)))?;
-                    }
-                    return Ok(Some(image));
+            Act::Import(node) => self.ask_for_file(Purpose::Image(node)),
+            Act::ImportChosen(path, node) => {
+                let image = self.import_image(&path)?;
+                if let Some((material, node)) = node {
+                    self.act_now(Act::Edit(material, self.image_edit(node, image)))?;
                 }
+                return Ok(Some(image));
             }
             Act::ImportFile(path) => {
                 let image = self.import_image(&path)?;

@@ -632,6 +632,23 @@ impl Editor {
             }
             return None;
         }
+        if let Some(window) = &self.file_window {
+            let what = window.title();
+            let modal = Modal::new(Id::unique("file"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    heading(ui, what);
+                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.add_space(10.0);
+                    ui.button("Cancel").clicked()
+                });
+            if modal.inner {
+                // The window may stay open, but what is chosen there does nothing any more.
+                self.file_window = None;
+            }
+            return self.check_file_window();
+        }
         self.closing_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
@@ -669,6 +686,7 @@ impl Editor {
     /// True while keys belong to a window in front of the editor.
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
+            || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()

@@ -71,6 +71,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials |
+| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
@@ -134,6 +135,21 @@ technique was added. These runs are from before the fix to the sun's shadow desc
 
 The LOD pictures are close to the ones without it, but not the same. After these runs, LOD was made
 stricter (half a pixel instead of one) and cracks in it were fixed. A quick run gave 22.53 → 5.42 ms.
+
+Imported plants with leaves cut out by alpha have simpler versions too, since 30 December 2026. Each loose piece, such as a twig,
+is simplified on its own. After that, every second small piece is left out and the other
+small ones grow, so that they
+cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720, lit by the
+sun and the sky only, without shadows and ambient occlusion:
+
+| | Before | After |
+|---|---|---|
+| Triangles that the camera sees | 87.8 million | 18.1 million |
+| FLIP from full detail | | 0.094 |
+| Memory for vertices and triangles | 108 MiB | 187 MiB |
+
+Opening the forest takes about 2 seconds longer on four cores in the cloud. **The speed was not
+measured:** this ran on a software graphics card. The path-traced view always uses full detail.
 
 CPU time per frame is 0.3 to 0.8 ms. The stress scene took 2.7 ms until all moving objects were
 sent to the graphics card in one write instead of 600.
@@ -253,6 +269,32 @@ To measure it again:
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 ```
 
+### Denoiser for static pictures
+
+**Static** uses [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 (Apache 2.0), which has
+learned what pictures look like. It needs no earlier frames, but takes too long to use while playing.
+It runs at 4 samples, whenever they have doubled, and at the end.
+
+The difference from a path-traced picture with 256 samples, from 0 to 255, at 480×270 on a software
+graphics card:
+
+| Scene | Samples | Without | Denoiser of Path Traced | Open Image Denoise |
+|---|---|---|---|---|
+| indoor | 16 | 24.3 | 12.9 | 9.1 |
+| indoor | 64 | 15.3 | 11.8 | 8.1 |
+| night | 16 | 8.3 | 5.4 | 3.2 |
+| night | 64 | 5.1 | 5.2 | 2.7 |
+
+These were made from finished pictures, before the library was built in. The picture with 256 samples
+still has noise of its own, which is part of every number.
+
+- It only gets the light. With the color and normals of surfaces from the renderer too, a scene with
+  leaves and grass came out worse (5.3 instead of 4.5, and 5.8 without the denoiser), because their edges
+  are jagged.
+- Fine textures far away get blurry with few samples.
+- The library is about 50 MB. Only its parts for the processor and for Apple's graphics cards come along.
+- **What it costs on the M1 Max is not measured yet.**
+
 ### Block compression of textures
 
 Textures of imported models are stored as BC7, which graphics cards read directly. Measured with five
@@ -311,8 +353,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
-- With the denoiser, shadows and reflections that move leave a short trail, and edges are not smoothed
-  until the exact picture takes over.
+- With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
+  until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
 - Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.

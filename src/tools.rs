@@ -522,6 +522,9 @@ pub fn run(
     if editor.waiting.is_some() {
         return Err("The editor is asking the person about unsaved changes. Wait for them.".into());
     }
+    if editor.file_window.is_some() {
+        return Err("The person is choosing a file in the editor. Wait for them.".into());
+    }
     // What the person did just before is a step of its own.
     editor.keep_steering();
     editor.finish_frame(false);
@@ -786,6 +789,12 @@ const PATHS: &[Field] = &[
         "denoise",
         Kind::Flag,
         "Hides noise in the mode path_traced. Pictures of take_picture never use it.",
+    ),
+    field(
+        "denoise_static",
+        Kind::Flag,
+        "Removes noise in the mode static, with Open Image Denoise if that is installed. Pictures of \
+         take_picture never use it.",
     ),
     field(
         "seed",
@@ -1329,7 +1338,7 @@ struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static does that for one moment, more exactly, and pauses the game.
+    /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]
@@ -2646,7 +2655,7 @@ pub mod tests {
         Command::Material(Act::Edit(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
         Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
         Command::Material(Act::Assign(..)) => "change_objects",
-        Command::Material(Act::Import(_) | Act::ImportFile(_)) => "import_image",
+        Command::Material(Act::Import(_) | Act::ImportFile(_) | Act::ImportChosen(..)) => "import_image",
         Command::Material(Act::RenameImage(..)) => "rename_image",
         Command::Material(Act::Open(_) | Act::ShowScene) => "show_material",
         Command::Material(Act::Close(_)) | Command::CopyNodes => "",
