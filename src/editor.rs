@@ -24,6 +24,7 @@ use crate::{
     scenes,
     settings::Settings,
     solid::MOST_POINTS,
+    texture_cache::TextureCache,
     timeline::{Action, Timeline},
 };
 
@@ -541,6 +542,11 @@ impl Editor {
     pub fn selected_objects(&self) -> impl Iterator<Item = &Object> {
         let objects = self.selected.iter();
         objects.filter_map(|&index| self.document.objects.get(index))
+    }
+
+    /// Keeps compressed textures from one start to the next.
+    pub fn set_cache(&mut self, cache: Option<TextureCache>) {
+        self.library.cache = cache;
     }
 
     /// Tells how much detail models can have.

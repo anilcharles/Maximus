@@ -30,6 +30,7 @@ mod scenes;
 mod settings;
 mod shadows;
 mod solid;
+mod texture_cache;
 mod timeline;
 mod tools;
 mod ui_painter;
@@ -608,6 +609,7 @@ impl Arguments {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));

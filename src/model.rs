@@ -10,10 +10,14 @@ use intel_tex_2::{RgbaSurface, bc7};
 use crate::{
     mesh::Mesh,
     scene::{Images, Material},
+    texture_cache::TextureCache,
 };
 
 /// Larger images are made smaller, or a scene with many of them would fill the graphics card.
 const LARGEST_IMAGE: u32 = 2048;
+
+/// Smaller images are compressed about as fast as a file is read.
+const SMALLEST_CACHED: u32 = 256;
 
 /// What a file has at the top level, such as each of several plants that stand side by side.
 pub struct Piece {
@@ -41,11 +45,36 @@ pub struct Image {
 }
 
 impl Image {
+    /// Like `new`, but only does the work if no earlier start did. Returns true if it did it now.
+    fn cached(
+        image: RgbaImage,
+        is_color: bool,
+        cutoff: f32,
+        cache: Option<&TextureCache>,
+    ) -> (Self, bool) {
+        let size = Self::size_of(&image);
+        let Some(cache) = cache.filter(|_| size >= SMALLEST_CACHED) else {
+            return (Self::new(image, is_color, cutoff), false);
+        };
+        let place = cache.place(&image, (is_color, cutoff.to_bits()));
+        if let Some(levels) = cache.read(&place, size) {
+            return (Self { levels }, false);
+        }
+        let image = Self::new(image, is_color, cutoff);
+        cache.write(&place, &image.levels);
+        (image, true)
+    }
+
+    /// The size that an image gets.
+    fn size_of(image: &RgbaImage) -> u32 {
+        let size = image.width().max(image.height()).next_power_of_two();
+        size.min(LARGEST_IMAGE)
+    }
+
     /// `is_color` is false for images that hold numbers, such as how rough a surface is. Where the
     /// alpha is less than `cutoff`, the image has holes.
     fn new(image: RgbaImage, is_color: bool, cutoff: f32) -> Self {
-        let size = image.width().max(image.height()).next_power_of_two();
-        let size = size.min(LARGEST_IMAGE);
+        let size = Self::size_of(&image);
         let image = if image.dimensions() == (size, size) {
             image
         } else {
@@ -266,6 +295,9 @@ struct Known<'a> {
     data: &'a [gltf::image::Data],
     images: Vec<Arc<Image>>,
     places: HashMap<usize, usize>,
+    cache: Option<&'a TextureCache>,
+    /// The cache has new files.
+    has_written: bool,
 }
 
 impl Known<'_> {
@@ -280,8 +312,9 @@ impl Known<'_> {
             return Ok(place);
         }
         let data = self.data.get(source).ok_or("an image is missing")?;
-        self.images
-            .push(Arc::new(Image::new(rgba(data)?, is_color, cutoff)));
+        let (image, is_new) = Image::cached(rgba(data)?, is_color, cutoff, self.cache);
+        self.has_written |= is_new;
+        self.images.push(Arc::new(image));
         self.places.insert(source, self.images.len() - 1);
         Ok(self.images.len() - 1)
     }
@@ -322,11 +355,12 @@ impl Known<'_> {
 }
 
 impl Model {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        Self::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))
+    pub fn open(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
+        Self::read(path, cache)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))
     }
 
-    fn read(path: &Path) -> Result<Self, String> {
+    fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
         let (document, buffers, data) = gltf::import(path).map_err(|error| error.to_string())?;
         let scene = document
             .default_scene()
@@ -336,6 +370,8 @@ impl Model {
             data: &data,
             images: Vec::new(),
             places: HashMap::new(),
+            cache,
+            has_written: false,
         };
         let mut pieces = Vec::new();
         let mut notes = Vec::new();
@@ -391,6 +427,9 @@ impl Model {
         }
         if pieces.is_empty() {
             return Err("it has no triangles".into());
+        }
+        if let Some(cache) = cache.filter(|_| known.has_written) {
+            cache.tidy();
         }
         Ok(Self {
             pieces,
@@ -520,7 +559,7 @@ pub mod tests {
     #[test]
     fn a_file_becomes_a_mesh_with_an_image() {
         let path = write_square("good", [0, 1, 2, 0, 2, 3]);
-        let model = Model::open(&path).unwrap();
+        let model = Model::open(&path, None).unwrap();
         let [piece] = &model.pieces[..] else {
             panic!("one piece");
         };
@@ -546,15 +585,15 @@ pub mod tests {
     #[test]
     fn broken_files_are_refused() {
         let path = write_square("broken", [0, 1, 2, 0, 2, 9]);
-        assert!(Model::open(&path).is_err_and(|error| error.contains("doesn't have")));
+        assert!(Model::open(&path, None).is_err_and(|error| error.contains("doesn't have")));
         let text = fs::read_to_string(&path).unwrap();
         let text = text.replace(r#""mesh": 0,"#, r#""mesh": 0, "children": [0],"#);
         fs::write(&path, text).unwrap();
-        assert!(Model::open(&path).is_err());
+        assert!(Model::open(&path, None).is_err());
         fs::write(&path, "{").unwrap();
-        assert!(Model::open(&path).is_err());
+        assert!(Model::open(&path, None).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
-        assert!(Model::open(&path).is_err());
+        assert!(Model::open(&path, None).is_err());
     }
 
     #[test]
@@ -615,6 +654,25 @@ pub mod tests {
             );
         }
         assert_eq!(decompress(&blocks, 2)[4..8], block[1]);
+    }
+
+    #[test]
+    fn a_cached_image_is_the_same_as_a_new_one() {
+        let folder = std::env::temp_dir().join(format!("maximus-images-{}", std::process::id()));
+        let cache = TextureCache::new(folder.clone());
+        // Not a square, and its size isn't a power of two.
+        let image =
+            RgbaImage::from_fn(300, 200, |x, y| [x as u8, y as u8, 0, (x + y) as u8].into());
+        let expected = Image::new(image.clone(), true, 0.5);
+        for is_new in [true, false] {
+            let (found, written) = Image::cached(image.clone(), true, 0.5, Some(&cache));
+            assert_eq!(written, is_new);
+            assert!(found.levels == expected.levels);
+        }
+        // With other settings it is another image.
+        assert!(Image::cached(image.clone(), true, 0.4, Some(&cache)).1);
+        assert!(Image::cached(image, false, 0.5, Some(&cache)).1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
