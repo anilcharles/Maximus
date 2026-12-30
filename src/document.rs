@@ -25,7 +25,7 @@ const VERSION: u32 = 2;
 /// What scenes without models are saved as, so that older versions can still read them.
 const WITHOUT_MODELS: u32 = 1;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
     Plane,
@@ -234,7 +234,7 @@ impl Object {
 }
 
 /// The sun and the sky.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(bevy_ecs::resource::Resource, Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct World {
     /// Above the horizon and around it, in degrees.
@@ -281,7 +281,7 @@ impl World {
         }
     }
 
-    fn sky(&self) -> Sky {
+    pub fn sky(&self) -> Sky {
         let (up, level) = self.sun_height.to_radians().sin_cos();
         let (x, z) = self.sun_direction.to_radians().sin_cos();
         Sky {
@@ -752,6 +752,17 @@ impl Library {
             .find(|model| Some(&model.path) == object.model.as_ref())
             .and_then(|model| model.pieces.get(object.piece))
             .map_or(&self.missing, |(.., look)| look)
+    }
+
+    /// Every mesh and image that `parts` refers to.
+    pub fn contents(&self) -> (&[Arc<Mesh>], &[Arc<Image>]) {
+        (&self.meshes, &self.images)
+    }
+
+    /// The meshes that a shape or a piece of a model is made of, each with its own material if it is
+    /// from a model.
+    pub fn parts(&self, object: &Object) -> &[(usize, Option<Material>)] {
+        &self.look(object).meshes
     }
 
     /// Before the object's own transform.

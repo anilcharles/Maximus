@@ -1,0 +1,13 @@
+[package]
+name = "maximus_macros"
+version = "0.1.0"
+edition = "2024"
+description = "The derives and attributes of Maximus"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"

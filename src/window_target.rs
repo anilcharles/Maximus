@@ -193,7 +193,7 @@ impl WindowTarget {
 
 /// The renderer writes linear colors to it, and the interface reads it as sRGB, like its own
 /// pictures.
-fn create_viewport(
+pub fn create_viewport(
     device: &wgpu::Device,
     painter: &mut UiPainter,
     format: wgpu::TextureFormat,
