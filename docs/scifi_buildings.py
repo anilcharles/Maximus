@@ -1,10 +1,10 @@
-"""Models three sci-fi towers for the shooter with Blender, 70 to 140 m tall: over a relay station,
-a reactor and a vaulted depot.
+"""Models a sci-fi outpost for the shooter with Blender: a tower to steer by, a habitat block,
+tanks, a launch gantry, a hangar, a landing pad, skybridges, pipes and things on the ground.
 
     python3 docs/scifi_buildings.py
 
-writes target/shooter/scifi/scifi.gltf for the game, scifi.blend with the three side by side, and
-preview.png. docs/shooter_game.py runs it and places the buildings; without Blender the forest is
+writes target/shooter/scifi/scifi.gltf for the game, scifi.blend with them as they stand, and
+preview.png. docs/shooter_game.py runs it and places the pieces; without Blender the forest is
 built without them. The textures come from https://polyhaven.com (CC0).
 """
 
@@ -30,11 +30,29 @@ MATERIALS = {
 # Half the width and half the depth of what can't be walked through, in the order of the pieces.
 # The storeys on the ground are modelled smaller and then made this much bigger.
 BASE = 1.5
-FOOTPRINTS = [(x * BASE, y * BASE) for x, y in [(4.3, 3.3), (3.1, 3.1), (4.4, 3.8)]]
+# The scene, in the game's x and z: where each piece stands, how far it is turned, and half the
+# width and depth of what can't be walked through there. The order is the order they are built in.
+LAYOUT = [
+    ("habitat", -19.0, -10.0, 40, (6.45, 4.95)),  # A stepped block of homes, to the left.
+    ("landmark", 2.0, -88.0, 0, None),  # Far off and far taller than the rest, to steer by.
+    ("hangar", 19.0, -9.0, -55, (6.6, 5.7)),
+    ("silos", 13.0, -33.0, -15, (8.5, 4.5)),
+    ("gantry", -19.0, -36.0, 20, (5.0, 5.0)),
+    ("pad", 24.0, 14.0, 0, (5.0, 5.0)),
+    ("links", 0.0, 0.0, 0, None),  # Skybridges and pipes, where they are.
+    ("props", 0.0, 0.0, 0, None),  # Crates, barriers and rubble, where they are.
+]
+# Circles around the small things on the ground: x, z and how big.
+PYLONS = [(-20.0, -23.0, 0.8), (-6.0, -36.0, 0.8), (1.0, -35.0, 0.8), (17.5, -21.0, 0.8)]
+CRATES = [(-7.0, -4.0), (8.5, 1.0), (-12.0, 9.0), (6.0, -14.0), (-3.0, -22.0)]
+BARRIERS = [(-4.0, -9.0, 15), (4.0, -6.0, -25), (11.0, 8.0, 80), (-10.0, 2.0, 100)]
+CIRCLES = (PYLONS + [(x, z, 1.1) for x, z in CRATES]
+           + [(x + math.cos(math.radians(t)) * d, z - math.sin(math.radians(t)) * d, 0.45)
+              for x, z, t in BARRIERS for d in (-0.8, 0.0, 0.8)])
 
 
 def build(out):
-    """The footprints of the buildings, or None with the reason printed."""
+    """(Where the pieces stand, the circles around small things), or None with the reason."""
     sys.path.insert(0, str(Path(__file__).parent))
     import forest  # Needs Pillow, which Blender hasn't.
 
@@ -56,7 +74,7 @@ def build(out):
     if log.returncode or not (folder / "scifi.gltf").exists():
         print(log.stdout[-4000:], log.stderr[-4000:])
         sys.exit("Blender could not build the sci-fi buildings.")
-    return FOOTPRINTS
+    return LAYOUT, CIRCLES
 
 
 # --- From here on inside Blender. z is up and a building's front looks towards -y.
@@ -99,6 +117,13 @@ class Kit:
         bpy.context.scene.collection.objects.link(part)
         self.parts.append(part)
         return part
+
+    def grow(self):
+        """Makes what has been modelled so far bigger."""
+        from mathutils import Matrix
+
+        for part in self.parts:
+            part.data.transform(Matrix.Scale(BASE, 4))
 
     def box(self, at, size, material, bevel=0.03, turn=0.0):
         """A box with rounded edges, `turn`ed about the upright axis through its middle."""
@@ -160,6 +185,8 @@ class Kit:
                 u, z = (i + 0.5) * w, bottom + (j + 0.5) * h
                 if any(abs(u - o[0]) < (w + o[2]) / 2 - 0.05 and z + h / 2 > o[1] + 0.05
                        and z - h / 2 < o[1] + o[3] - 0.05 for o in openings):
+                    continue
+                if (i * 13 + j * 29 + int(long * 7)) % 23 == 0:
                     continue
                 proud = 0.05 + 0.025 * ((i * 7 + j * 3) % 3)
                 self.box((*place(u, proud / 2), z), (w - 0.035, proud, h - 0.035), material,
@@ -328,10 +355,7 @@ class Kit:
 def tower(kit, middle, sides, bottom, tiers):
     """Storeys that get narrower and wider, one on another. A tier is (radius, top). What was
     modelled before is the building on the ground, which is made bigger to carry them."""
-    from mathutils import Matrix
-
-    for part in kit.parts:
-        part.data.transform(Matrix.Scale(BASE, 4))
+    kit.grow()
     cx, cy = middle[0] * BASE, middle[1] * BASE
     bottom *= BASE
     # Legs from the ground out to the first ledge.
@@ -421,10 +445,9 @@ def relay(kit):
         kit.vent((x, 2.75, 1.0), 1.2, 1.2)
     kit.vent((3.75, 0.9, 0.85), 0.55, 1.1, 1.3)
     kit.box((-2.0, -2.53, 2.85), (1.9, 0.07, 0.07), "warm", 0.0)
-    tower(kit, (-0.6, 0.3), 4, 5.7, [(6.4, 30), (7.3, 37), (5.4, 62), (4.0, 78)])
-    kit.mast((-0.9, 0.45, 78.4), 11.0)
-    kit.dish((3.0, -3.0, 40.0), 2.6)
-    kit.dish((-2.2, -0.8, 80.8), 1.6)
+    tower(kit, (-0.6, 0.3), 4, 5.7, [(8.0, 18), (6.6, 28), (4.6, 37)])
+    kit.mast((-0.9, 0.45, 37.4), 7.0)
+    kit.dish((-3.0, -1.6, 39.5), 1.8)
 
 
 def reactor(kit):
@@ -477,8 +500,8 @@ def reactor(kit):
         c, s = math.cos(t), math.sin(t)
         kit.tube([(2.75 * c, 2.75 * s, 0.1), (2.75 * c, 2.75 * s, 2.3), (2.2 * c, 2.2 * s, 2.8),
                   (2.2 * c, 2.2 * s, 5.6), (1.7 * c, 1.7 * s, 6.3)], r, "green")
-    tower(kit, (0.0, 0.0), 8, 7.4, [(4.3, 40), (7.0, 50), (5.0, 92), (6.4, 100), (3.4, 122)])
-    kit.mast((0, 0, 122.4), 14.0)
+    tower(kit, (0.0, 0.0), 8, 7.4, [(6.5, 46), (10.5, 60), (7.5, 118), (10.0, 132), (5.0, 170)])
+    kit.mast((0, 0, 170.4), 22.0)
 
 
 def depot(kit):
@@ -531,8 +554,165 @@ def depot(kit):
         kit.box((x, y, z), (size, size, size), "green", 0.05, x)
         for rise in (-0.4, 0.4):
             kit.box((x, y, z + rise * size), (size + 0.03, size + 0.03, 0.05), "plate", 0.01, x)
-    tower(kit, (0.0, 0.4), 6, 2.4, [(5.6, 28), (6.6, 34), (4.5, 50), (3.1, 62)])
-    kit.mast((0.0, 0.4, 62.4), 8.0)
+    kit.grow()
+
+
+def ground_height(x, z):
+    """As `height` in docs/forest.py."""
+    rough = 0.10 * math.sin(x * 0.9 + 1) * math.cos(z * 0.7) + 0.05 * math.sin(x * 2.1 - z * 1.7)
+    return rough + 0.012 * max(0.0, -z - 8) ** 1.3 + 0.01 * max(0.0, abs(x) - 4)
+
+
+def silos(kit):
+    """Three tanks of different heights, with a dish and pipes between them."""
+    kit.box((0, 0, -0.5), (18.0, 10.0, 1.6), "concrete", 0.2)
+    for x, y, r, h, material in [(-5.2, 0.5, 3.0, 22.0, "panel"), (1.0, -0.3, 2.7, 29.0, "rust"),
+                                 (6.3, 0.6, 2.3, 16.0, "green")]:
+        kit.rod((x, y, 0.3), (x, y, h), r, material, 24)
+        kit.rod((x, y, h), (x, y, h + r * 0.55), r, "plate", 24, top=r * 0.25)
+        z = 0.6
+        while z < h:
+            kit.rod((x, y, z), (x, y, z + 0.22), r + 0.12, "plate", 24)
+            z += 3.4
+        for i in range(8):
+            a = math.tau * i / 8
+            kit.box((x + (r + 0.1) * math.cos(a), y + (r + 0.1) * math.sin(a), h / 2),
+                    (0.2, 0.3, h - 0.5), "rust", 0.04, a)
+        ring = [(x + (r + 0.9) * math.cos(math.tau * i / 16), y + (r + 0.9) * math.sin(math.tau * i / 16))
+                for i in range(17)]
+        kit.rod((x, y, h - 2.0), (x, y, h - 1.85), r + 0.95, "plate", 16)
+        kit.railing(ring, h - 1.85)
+        kit.ladder(x, y - r - 0.15, 0.3, h - 1.9)
+        kit.box((x, y - r - 0.08, h * 0.55), (1.5, 0.08, 2.2), "orange", 0.02)
+        kit.box((x, y, h + r * 0.55 + 0.2), (0.25, 0.25, 0.2), "red", 0.03)
+    for z, r in [(8.0, 0.45), (13.0, 0.3)]:
+        kit.tube([(-5.2, -3.0, z), (-2.0, -3.6, z), (3.0, -3.6, z), (6.3, -2.3, z)], r, "green", 12)
+    kit.dish((1.0, -0.3, 34.5), 3.6)
+
+
+def gantry(kit):
+    """A launch tower: four braced legs, decks, and two arms that once held a craft."""
+    kit.box((0, 0, -0.5), (10.0, 10.0, 1.6), "concrete", 0.2)
+    top, step = 52.0, 6.5
+
+    def leg(i, z):
+        half = 4.2 - 2.2 * z / top
+        sx, sy = [(-1, -1), (1, -1), (1, 1), (-1, 1)][i % 4]
+        return (sx * half, sy * half, z)
+
+    for i in range(4):
+        kit.rod(leg(i, 0.2), leg(i, top), 0.28, "orange", 10)
+        for k in range(int(top / step)):
+            low, high = k * step + 0.3, (k + 1) * step + 0.3
+            kit.rod(leg(i, low), leg(i + 1, high), 0.09, "rust", 8)
+            kit.rod(leg(i, high), leg(i + 1, low), 0.09, "rust", 8)
+            kit.rod(leg(i, high), leg(i + 1, high), 0.14, "plate", 8)
+    for k in range(2, 9, 2):
+        z = k * step + 0.3
+        half = 4.2 - 2.2 * z / top
+        kit.box((0, 0, z), (2 * half + 1.6, 2 * half + 1.6, 0.25), "plate", 0.05)
+        edge = half + 0.75
+        kit.railing([(-edge, -edge), (edge, -edge), (edge, edge), (-edge, edge), (-edge, -edge)], z + 0.12)
+        kit.box((0, -edge - 0.02, z), (1.6, 0.06, 0.3), "warm" if k % 4 else "cold", 0.0)
+    kit.rod((0, 0, 0.2), (0, 0, top), 0.9, "panel", 12)
+    for z in (27.0, 40.0):
+        for x in (-0.9, 0.9):
+            kit.box((x, -6.5, z), (0.45, 9.0, 0.5), "yellow", 0.08)
+            kit.rod((x, -10.6, z - 0.2), (x, -2.0, z - 4.5), 0.14, "rust", 8)
+        kit.box((0, -11.1, z), (2.6, 0.4, 0.9), "orange", 0.1)
+    kit.box((0, 0, top + 1.6), (5.0, 5.0, 2.8), "panel", 0.2)
+    kit.box((0, -2.55, top + 1.9), (4.0, 0.08, 0.9), "cold", 0.0)
+    kit.box((2.5, 4.5, top + 3.3), (0.7, 14.0, 0.7), "yellow", 0.1)
+    kit.rod((2.5, 11.0, top + 3.0), (2.5, 11.0, top - 6.0), 0.05, "dark", 6)
+    kit.mast((-1.2, 1.0, top + 3.0), 6.0)
+
+
+def pad(kit):
+    """A landing pad on short legs, with its lights."""
+    kit.rod((0, 0, -0.6), (0, 0, 0.45), 4.4, "concrete", 8)
+    kit.rod((0, 0, 0.45), (0, 0, 0.8), 6.0, "plate", 8)
+    kit.rod((0, 0, 0.8), (0, 0, 0.82), 4.2, "yellow", 32)
+    kit.rod((0, 0, 0.82), (0, 0, 0.83), 3.7, "concrete", 32)
+    for x, size in [(-1.1, (0.55, 3.0)), (1.1, (0.55, 3.0)), (0.0, (1.7, 0.55))]:
+        kit.box((x, 0, 0.84), (*size, 0.02), "yellow", 0.0)
+    for i in range(16):
+        a = math.tau * i / 16
+        kit.box((5.4 * math.cos(a), 5.4 * math.sin(a), 0.9), (0.18, 0.18, 0.18),
+                "red" if i % 4 == 0 else "cold", 0.03)
+
+
+def links(kit):
+    """Skybridges and pipe runs between the buildings, in the places they have in the scene."""
+    def bridge(a, b, width=2.6):
+        ax, ay, az = a[0], -a[1], a[2]
+        bx, by, bz = b[0], -b[1], b[2]
+        long = math.hypot(bx - ax, by - ay)
+        ux, uy = (bx - ax) / long, (by - ay) / long
+        sx, sy = -uy * width / 2, ux * width / 2
+        turn = math.atan2(uy, ux)
+        parts = max(2, round(long / 2.4))
+
+        def at(i, side, lift):
+            t = i / parts
+            return (ax + (bx - ax) * t + sx * side, ay + (by - ay) * t + sy * side,
+                    az + (bz - az) * t + lift)
+
+        for i in range(parts):
+            middle = at(i + 0.5, 0, 0)
+            piece = math.hypot(long / parts, (bz - az) / parts)
+            kit.box((middle[0], middle[1], middle[2]), (piece + 0.05, width, 0.25), "plate", 0.04, turn)
+            kit.box((middle[0], middle[1], middle[2] + 2.5), (piece + 0.05, width + 0.2, 0.2), "roof", 0.04, turn)
+            for side in (-1, 1):
+                kit.rod(at(i, side, 0), at(i, side, 2.5), 0.1, "rust", 8)
+                kit.rod(at(i, side, 0), at(i + 1, side, 2.5), 0.06, "rust", 6)
+                if (i * 3 + side) % 5:
+                    x, y, z = at(i + 0.5, side, 0.65)
+                    kit.box((x, y, z), (piece - 0.25, 0.08, 0.95), "green", 0.02, turn)
+        for side in (-1, 1):
+            for lift in (0.0, 2.5):
+                kit.rod(at(0, side, lift), at(parts, side, lift), 0.13, "plate", 8)
+
+    bridge((-19.0, -13.0, 16.0), (-19.0, -32.0, 19.8))
+    bridge((17.0, -12.0, 8.5), (14.0, -30.0, 14.0))
+    for z, r, material in [(7.0, 0.5, "rust"), (8.3, 0.32, "green")]:
+        kit.tube([(-17.0, 36.0, z), (-6.0, 36.0, z), (1.0, 35.0, z), (7.0, 33.0, z)], r, material, 14)
+    for x, z, _ in PYLONS:
+        high = 17.6 if x < -15 else 7.0 if z < -30 else 11.0
+        base = ground_height(x, z)
+        for dx in (-0.45, 0.45):
+            kit.rod((x + dx, -z, base - 0.5), (x + dx * 0.5, -z, high), 0.17, "rust", 10)
+        for k in range(1, int(high / 2.5)):
+            kit.rod((x - 0.42, -z, k * 2.5), (x + 0.42, -z, k * 2.5 + 1.2), 0.05, "plate", 6)
+        kit.box((x, -z, base + 0.15), (1.5, 1.5, 0.5), "concrete", 0.1)
+
+
+def props(kit):
+    """Things on the ground that show how big the rest is."""
+    for n, (x, z) in enumerate(CRATES):
+        for k, (dx, dz, size, lift) in enumerate([(-0.4, 0.1, 0.9, 0), (0.55, -0.15, 0.75, 0),
+                                                 (-0.3, 0.05, 0.65, 0.9)]):
+            base = ground_height(x, z) + lift - 0.05
+            turn = n * 0.7 + k * 0.4
+            colour = ("orange", "green", "yellow")[(n + k) % 3]
+            kit.box((x + dx, -(z + dz), base + size / 2), (size, size, size), colour, 0.06, turn)
+            for rise in (0.08, size - 0.08):
+                kit.box((x + dx, -(z + dz), base + rise), (size + 0.05, size + 0.05, 0.07), "plate", 0.01, turn)
+    for x, z, turn in BARRIERS:
+        base = ground_height(x, z)
+        t = math.radians(turn)
+        kit.box((x, -z, base + 0.15), (2.4, 0.65, 0.4), "concrete", 0.08, t)
+        kit.box((x, -z, base + 0.6), (2.3, 0.3, 0.65), "concrete", 0.1, t)
+        for d in (-0.7, 0.0, 0.7):
+            kit.box((x + d * math.cos(t), -z - d * math.sin(t), base + 0.72), (0.3, 0.33, 0.28),
+                    "yellow", 0.02, t)
+    # Rubble that has come off the buildings.
+    for i in range(90):
+        _, x, z, _, _ = LAYOUT[(0, 2, 3, 4)[i % 4]]
+        a, far = i * 2.4, 7.0 + (i * 37 % 40) / 10
+        px, pz = x + far * math.cos(a), z + far * math.sin(a)
+        size = 0.12 + (i * 13 % 10) / 30
+        kit.box((px, -pz, ground_height(px, pz) + size * 0.15),
+                (size * 1.8, size, size * 0.5), ("concrete", "rust")[i % 2], 0.02, a)
 
 
 def materials(folder):
@@ -554,7 +734,10 @@ def materials(folder):
             "glass": make("glass", (0.02, 0.05, 0.07), 0.08, 0.7),
             "warm": make("warm", (1.0, 0.55, 0.18), 0.5, glow=8),
             "cold": make("cold", (0.15, 0.75, 1.0), 0.5, glow=7),
-            "red": make("red", (1.0, 0.05, 0.03), 0.5, glow=12)}
+            "red": make("red", (1.0, 0.05, 0.03), 0.5, glow=12),
+            # Paint that has faded.
+            "orange": make("orange", (0.52, 0.17, 0.05), 0.65),
+            "yellow": make("yellow", (0.55, 0.38, 0.07), 0.65)}
     for key, (name, tint, _) in MATERIALS.items():
         metal = 0.0 if key in ("concrete", "shutter") else 0.45
         material = make(key, (1, 1, 1), 0.7 if key == "concrete" else 0.55, metal)
@@ -587,25 +770,28 @@ def model(folder):
     scene = bpy.context.scene
     made = materials(folder)
     buildings = []
-    for n, shape in enumerate((relay, reactor, depot)):
+    shapes = {"habitat": relay, "landmark": reactor, "hangar": depot, "silos": silos,
+              "gantry": gantry, "pad": pad, "links": links, "props": props}
+    for n, (name, *_) in enumerate(LAYOUT):
         kit = Kit(made)
-        shape(kit)
+        shapes[name](kit)
         bpy.ops.object.select_all(action="DESELECT")
         for part in kit.parts:
             part.select_set(True)
         bpy.context.view_layer.objects.active = kit.parts[0]
         bpy.ops.object.join()
         building = kit.parts[0]
-        building.name = f"building_{n}"
+        building.name = f"building_{n}_{name}"
         buildings.append(building)
         building.data.calc_loop_triangles()
         print("TRIANGLES", building.name, len(building.data.loop_triangles))
     bpy.ops.export_scene.gltf(filepath=str(folder / "scifi.gltf"), export_format="GLTF_SEPARATE",
                               export_yup=True, export_keep_originals=True)
 
-    # Side by side, with ground, sun and a camera, to look at.
-    for building, x in zip(buildings, (-34.0, 0.0, 34.0)):
-        building.location.x = x
+    # As they stand in the game, with ground, sun and a camera, to look at.
+    for building, (_, x, z, turn, _) in zip(buildings, LAYOUT):
+        building.location = (x, -z, 0.0)
+        building.rotation_euler = (0, 0, math.radians(turn))
     ground = bpy.data.meshes.new("ground")
     ground.from_pydata([(-200, -200, 0), (200, -200, 0), (200, 200, 0), (-200, 200, 0)], [], [(0, 1, 2, 3)])
     ground.materials.append(made["dark"])
@@ -619,13 +805,13 @@ def model(folder):
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.35, 0.45, 0.6, 1)
     scene.world = world
     camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
-    camera.location = (45.0, -205.0, 30.0)
-    camera.rotation_euler = (Vector((0, 0, 66.0)) - camera.location).to_track_quat("-Z", "Y").to_euler()
-    camera.data.lens = 40
+    camera.location = (22.0, -92.0, 24.0)
+    camera.rotation_euler = (Vector((0, 30.0, 40.0)) - camera.location).to_track_quat("-Z", "Y").to_euler()
+    camera.data.lens = 22
     scene.collection.objects.link(camera)
     scene.camera = camera
     scene.render.engine = "BLENDER_EEVEE"
-    scene.render.resolution_x, scene.render.resolution_y = 1920, 1600
+    scene.render.resolution_x, scene.render.resolution_y = 1920, 1440
     scene.render.filepath = str(folder / "preview.png")
     # So that Blender opens looking through the camera, with the textures shown.
     for screen in bpy.data.screens:

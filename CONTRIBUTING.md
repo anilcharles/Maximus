@@ -44,7 +44,7 @@ Locomotion Pack" and, if you like, "Reloading.fbx" and "Death.fbx" into `~/Downl
 before `shooter_game.py`, which then bakes the poses with Blender (`docs/mixamo_hero.py`). Never
 commit these files or anything made from them.
 
-With Blender installed, `docs/scifi_buildings.py` also models three tall sci-fi towers for the
+With Blender installed, `docs/scifi_buildings.py` also models a sci-fi outpost for the
 forest, and saves them to look at in `target/shooter/scifi/scifi.blend`.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
@@ -124,7 +124,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `docs/shooter_game.py` | Building the forest that the shooter is played in |
 | `docs/hero.py` | Building its character |
-| `docs/scifi_buildings.py` | Modelling its sci-fi buildings with Blender |
+| `docs/scifi_buildings.py` | Modelling its sci-fi outpost with Blender |
 | `docs/mixamo_hero.py` | Building it from Mixamo downloads instead |
 | `src/shooter/rig.rs` | Which pose of the character is shown |
 | `site` | The website |

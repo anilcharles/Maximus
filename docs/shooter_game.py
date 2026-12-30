@@ -30,8 +30,6 @@ PLANTS = ["fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01",
           "fern_02", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02", "tree_stump_01",
           "dry_branches_medium_01"]
 PROPS = ["service_pistol", "vintage_spacecraft_instrument", "portable_searchlight"]
-# Where each building of docs/scifi_buildings.py stands, and how far it is turned from +z.
-BUILDINGS = [(-14.0, -8.0, 40), (15.0, -7.0, -55), (1.0, -22.0, 0)]
 # The parts that make a loaded pistol. The others in the file are the same ones taken apart.
 PISTOL = ["pistol_a", "slide_a", "hammer_a", "trigger_a"]
 
@@ -124,14 +122,19 @@ def main():
         blocks.append([round(x, 3), round(z, 3), round(radius, 3)])
 
     # The buildings go first, so that nothing grows out of them.
-    footprints = scifi_buildings.build(OUT)
+    outpost = scifi_buildings.build(OUT)
+    layout, circles = outpost or ([], [])
     built = []
-    for n, ((half_x, half_z), (x, z, turn)) in enumerate(zip(footprints or [], BUILDINGS)):
+    for n, (name, x, z, turn, footprint) in enumerate(layout):
+        # What stretches between places was modelled there, heights and all.
+        ground = 0.0 if name in ("links", "props") else forest.height(x, z)
+        objects.append({"name": f"Outpost {name}", "shape": "model", "model": "scifi/scifi.gltf",
+                        "piece": n, "position": [x, round(ground, 3), z], "rotation": [0, turn, 0]})
+        if not footprint:
+            continue
+        half_x, half_z = footprint
         c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
         built.append((x, z, c, s, half_x, half_z))
-        objects.append({"name": f"Building {n}", "shape": "model", "model": "scifi/scifi.gltf",
-                        "piece": n, "position": [x, round(forest.height(x, z), 3), z],
-                        "rotation": [0, turn, 0]})
         # What can't be walked through is circles, so a ring of them along the walls.
         for side in (-1, 1):
             for along, across, turned in ((half_x, half_z, False), (half_z, half_x, True)):
@@ -140,6 +143,8 @@ def main():
                     a, b = along * (2 * i / steps - 1), side * across
                     px, pz = (b, a) if turned else (a, b)
                     block(x + px * c + pz * s, z - px * s + pz * c, 0.55)
+    for x, z, radius in circles:
+        block(x, z, radius)
 
     def inside(x, z):
         return any(abs((x - a) * c - (z - b) * s) < half_x + 0.4
@@ -278,7 +283,7 @@ def main():
         "version": 2,
         "world": {"sun_height": 26, "sun_direction": 200, "sun_strength": 3.8,
                   "sun_color": [1.0, 0.80, 0.55], "zenith": [0.30, 0.48, 0.80],
-                  "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.007 if footprints else 0.014, "exposure": 1.3},
+                  "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.0055 if outpost else 0.014, "exposure": 1.3},
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
