@@ -58,5 +58,34 @@ macOS (Apple silicon), Windows and Linux.
 release-please needs one setting, once: **Settings → Actions → General → Allow GitHub Actions to
 create and approve pull requests**.
 
+### Updates
+
+The last step of a release attaches `maximus-update.txt`: the version, what is new, and the size and
+hash of each download, signed. Installed copies read it from the newest release, and only accept it with
+a signature from a key in [assets/update-key.pub](assets/update-key.pub), which is built into them. To
+set this up, once, before the first release that should be able to update itself:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "Maximus updates" -f maximus-update-key
+gh secret set UPDATE_SIGNING_KEY < maximus-update-key
+mv maximus-update-key.pub assets/update-key.pub    # commit this one
+```
+
+Then keep `maximus-update-key` somewhere safe outside the repository, such as a password manager, and
+delete the file. Who has it can send a program to everyone who uses Maximus, and without it,
+installed copies can't be updated any more. Without the secret, a release has no list and isn't offered.
+
+To change the key, add the new one on a second line of `assets/update-key.pub` and release that with the
+old key. Later releases can use the new one. Copies that never got that release in between have to be
+downloaded again by hand.
+
+When the format of saved scenes changes in a way that older versions can't read, raise `VERSION` in
+[src/document.rs](src/document.rs). The update window then says so, and originals are kept.
+
+The Mac app isn't notarized by Apple, which needs a paid developer account. So macOS blocks it the
+first time, until **System Settings > Privacy & Security > Open Anyway**.
+
+### Checks on the release pull request
+
 GitHub does not start the checks on a pull request that release-please opens. To run them, close
 that pull request and open it again.

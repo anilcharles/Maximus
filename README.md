@@ -131,6 +131,18 @@ key can connect. They can open and save scenes in the folder of the open or last
 `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and `.glb` files from
 anywhere.
 
+## Updates
+
+Once a day, Maximus asks GitHub for the newest version, and sends nothing about you or your scenes. When
+there is one, a small notice shows in the menu bar and on the start screen. A copy from a
+[release](https://github.com/anilcharles/Maximus/releases) downloads it when you choose **Update**, checks
+that it is genuine, and installs it when you restart or quit. If the new version doesn't start, the one
+before comes back. You can also go back yourself in **Settings > Updates**, where the daily check can be
+turned off. A copy that you built from the source code only tells you, and you build the new one.
+
+When a newer version saves a scene in a new format, it keeps the original next to it, such as
+`Clearing (0.1.0).json`, for the version before.
+
 ## Presets
 
 High is the default. Change it in the **Render** menu, which is remembered for next time. To try
@@ -166,7 +178,7 @@ cargo run --release --features flip -- --reference  # make the path-traced pictu
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
-The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
+`--version` prints the version. The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
 and technique.
 
 Which rendering techniques are being tested, and the results so far:
@@ -183,6 +195,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/update.rs` | Finding, downloading and checking a new version |
+| `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
+| `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
