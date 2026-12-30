@@ -716,6 +716,11 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+        if let Some(virtualized) = &mut self.shared.virtualized
+            && self.clustered
+        {
+            virtualized.check_room();
+        }
     }
 
     /// True if virtualized geometry can draw this frame.

@@ -23,6 +23,10 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
    shared corners are only moved once, and they are
    lit, shaded and upscaled like everything else.
 
+There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
+million with holes, less on a graphics card with small buffers. If a view needs more, everything gets
+coarser until it fits, and the log says so.
+
 ## What the M1 Max allows
 
 | | M1 (Apple7) | Effect |
