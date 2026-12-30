@@ -593,7 +593,13 @@ impl Editor {
             return;
         }
         let editable = self.can_edit();
-        ui.add_enabled_ui(editable, |ui| {
+        // The panel is as high as what is in it, so this takes all of the room.
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, Sense::hover());
+        inside(ui, rect, |ui| {
+            if !editable {
+                ui.disable();
+            }
             ui.spacing_mut().item_spacing.y = 0.0;
             self.animation_bar(ui, editable);
             let line = Stroke::new(1.0, LINE);
@@ -634,7 +640,10 @@ impl Editor {
                     clip.name = "Clip".into();
                 }
             }
-            let menu = icon_button(ui, icons::DOWN, "Clips", Look::Plain, editable);
+            let menu = match chosen {
+                Some(_) => icon_button(ui, icons::DOWN, "Clips", Look::Plain, editable),
+                None => drop_button(ui, "No clip"),
+            };
             Popup::menu(&menu).show(|ui| {
                 for clip in &self.document.clips {
                     if menu_item(ui, &clip.name, "", Some(clip.id) == chosen, true) {
@@ -734,6 +743,7 @@ impl Editor {
                 if ui.add(field).on_hover_text("How long it is").changed() {
                     clip.length = snapped_time(clip.length).max(shortest);
                 }
+                ui.add_space(4.0);
                 ui.label(soft("Length"));
             });
         });
@@ -802,7 +812,7 @@ impl Editor {
                 if rows.is_empty() {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(12.0);
+                        ui.add_space(NAMES + 12.0);
                         ui.label(soft(
                             "This clip has no keys yet. Select an object and press K, or record.",
                         ));
@@ -832,7 +842,7 @@ impl Editor {
         };
         let color = if self.is_recording() { HALT } else { FOCUS };
         let x = scale.x(now);
-        painter.vline(x, right.y_range(), Stroke::new(1.0, color));
+        painter.vline(x, right.y_range(), Stroke::new(1.5, color));
         let top = ruler.top() + 4.0;
         let head = [
             (-5.0, 0.0),
