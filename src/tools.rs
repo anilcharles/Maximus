@@ -212,7 +212,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ImportModel,
         import_model,
-        "Adds a 3D model from a glTF file, with its textures. A file with several things in it, such \
+        "Adds a 3D model from a glTF or FBX file, with its textures. A file with several things in it, such \
          as a set of plants, becomes several objects. The scene only remembers where the file is, so \
          it has to stay there."
     ),

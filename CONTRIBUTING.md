@@ -2,7 +2,7 @@
 
 ## Develop
 
-You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On
+You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or `xdg-desktop-portal`.
 

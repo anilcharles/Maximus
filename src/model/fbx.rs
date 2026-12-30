@@ -1,6 +1,10 @@
 //! Reading FBX files, with their images. The reading itself is done by ufbx.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use image::{DynamicImage, RgbaImage, imageops};
@@ -46,17 +50,13 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         images: Vec::new(),
         places: HashMap::new(),
         materials: HashMap::new(),
+        unread: HashSet::new(),
         cache,
         has_written: false,
         notes: Vec::new(),
     };
     let mut pieces = Vec::new();
-    let roots: Vec<&ufbx::Node> = scene
-        .root_node
-        .children
-        .iter()
-        .map(|node| &**node)
-        .collect();
+    let roots = visible(&scene.root_node, &mut known.notes);
     let simpler = coarser(roots.iter().map(|node| &*node.element.name));
     for (root, is_coarser) in roots.into_iter().zip(simpler) {
         // No scene has used them yet, so they don't have to be kept at all.
@@ -68,10 +68,6 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         let mut parts = Vec::new();
         let mut waiting = vec![root];
         while let Some(node) = waiting.pop() {
-            if !node.visible {
-                note(&mut known.notes, HIDDEN);
-                continue;
-            }
             waiting.extend(children(node, &mut known.notes));
             if let Some(mesh) = &node.mesh {
                 let place = Mat4::from_translation(-position) * matrix(&node.geometry_to_world);
@@ -103,9 +99,19 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
     })
 }
 
+/// The objects inside one that aren't hidden.
+fn visible<'a>(node: &'a ufbx::Node, notes: &mut Notes) -> Vec<&'a ufbx::Node> {
+    let all = node.children.iter().map(|child| &**child);
+    let (shown, hidden): (Vec<_>, Vec<_>) = all.partition(|child: &&ufbx::Node| child.visible);
+    if !hidden.is_empty() {
+        note(notes, HIDDEN);
+    }
+    shown
+}
+
 /// The objects inside one that are shown.
 fn children<'a>(node: &'a ufbx::Node, notes: &mut Notes) -> Vec<&'a ufbx::Node> {
-    let all: Vec<&ufbx::Node> = node.children.iter().map(|child| &**child).collect();
+    let all = visible(node, notes);
     let names = || all.iter().map(|child| &*child.element.name);
     let simpler = coarser(names());
     // A group of levels of detail lists them from the finest on, whatever their names are.
@@ -173,13 +179,27 @@ struct Surface {
     moved: Option<Mat4>,
 }
 
+/// The images that something is made of, and what it is made for.
+type ImageKey = (Option<String>, Option<String>, u8);
+
+/// What says which image a texture has, so that textures of one file share it.
+fn source(texture: &ufbx::Texture) -> String {
+    let names = [&texture.relative_filename, &texture.absolute_filename];
+    match names.iter().find(|name| !name.is_empty()) {
+        Some(name) => name.to_string(),
+        None => format!("#{}", texture.element.element_id),
+    }
+}
+
 /// The images that are used, each once, and the materials.
 struct Known<'a> {
     folder: &'a Path,
     images: Vec<Arc<Image>>,
     /// By the textures that an image is made of, and what it is made for.
-    places: HashMap<(Option<u32>, Option<u32>, u8), Option<usize>>,
+    places: HashMap<ImageKey, Option<usize>>,
     materials: HashMap<u32, Surface>,
+    /// The images that textures name and that couldn't be read.
+    unread: HashSet<String>,
     cache: Option<&'a TextureCache>,
     /// The cache has new files.
     has_written: bool,
@@ -279,27 +299,45 @@ impl Known<'_> {
         }
         let pbr = &material.pbr;
         let colors = texture(&pbr.base_color);
-        let opacity = texture(&pbr.opacity);
+        let mut opacity = texture(&pbr.opacity);
+        if opacity.is_none() {
+            // Lambert and Phong materials say it as how see-through they are. Whether dark or
+            // bright is see-through differs between programs, but the alpha of an image doesn't.
+            let old = &material.fbx;
+            let named = texture(&old.transparency_color);
+            let named = named.or_else(|| texture(&old.transparency_factor));
+            if let Some(named) = named {
+                let image = self.open(named, false);
+                if image.is_some_and(|image| image.pixels().any(|pixel| pixel[3] < 255)) {
+                    opacity = Some(named);
+                } else {
+                    note(&mut self.notes, SEE_THROUGH);
+                }
+            }
+        }
         let cutoff = if opacity.is_some() { 0.5 } else { 0.0 };
         let color_image = self.color_image(colors, opacity, cutoff);
         let normal = texture(&pbr.normal_map);
         let normal = normal.and_then(|normal| {
-            let key = (Some(normal.element.element_id), None, 1);
+            let key = (Some(source(normal)), None, 1);
             self.image(key, false, 0.0, |known| known.open(normal, false))
         });
         let rough = texture(&pbr.roughness);
         let metal = texture(&pbr.metalness);
         let mixed = self.mixed_image(rough, metal);
         // Where an image says it, the number doesn't count. Without the image, the number does.
+        let read = |used: &ufbx::Texture| !self.unread.contains(&source(used));
         let value = |used: Option<&ufbx::Texture>, map, otherwise: f32| match used {
-            Some(_) if mixed.is_some() => 1.0,
+            Some(used) if mixed.is_some() && read(used) => 1.0,
             _ => number(map, otherwise).clamp(0.0, 1.0),
         };
         // With an image, the color of the file is replaced by it, and only its strength counts.
         let mut tint = color(&pbr.base_color, Vec3::splat(0.8));
-        if colors.is_some() && color_image.is_some() {
+        if colors.is_some_and(read) && color_image.is_some() {
             tint = Vec3::ONE;
         }
+        let roughness = value(rough, &pbr.roughness, 0.8);
+        let metallic = value(metal, &pbr.metalness, 0.0);
         let glow = color(&pbr.emission_color, Vec3::ZERO) * number(&pbr.emission_factor, 0.0);
         if glow.max_element() > 0.0 {
             note(&mut self.notes, "Its glow is left out.");
@@ -310,8 +348,8 @@ impl Known<'_> {
         let surface = Surface {
             material: Material {
                 color: tint * number(&pbr.base_factor, 1.0).clamp(0.0, 1.0),
-                roughness: value(rough, &pbr.roughness, 0.8),
-                metallic: value(metal, &pbr.metalness, 0.0),
+                roughness,
+                metallic,
                 images: Images {
                     color: color_image,
                     normal,
@@ -320,7 +358,9 @@ impl Known<'_> {
                 },
                 ..Material::plain([0.0; 3], 0.0)
             },
-            two_sided: material.features.double_sided.enabled,
+            // Few files say it, and leaves would vanish from behind.
+            two_sided: material.features.double_sided.enabled
+                || cutoff > 0.0 && color_image.is_some(),
             moved: colors
                 .filter(|texture| texture.has_uv_transform)
                 .map(|texture| matrix(&texture.uv_to_texture)),
@@ -336,11 +376,13 @@ impl Known<'_> {
         opacity: Option<&ufbx::Texture>,
         cutoff: f32,
     ) -> Option<usize> {
-        let id = |texture: &ufbx::Texture| texture.element.element_id;
-        let key = (colors.map(id), opacity.map(id), 0);
+        let key = (colors.map(source), opacity.map(source), 0);
+        // In the color image itself, only its alpha says where the holes are.
+        let own = colors.map(source) == opacity.map(source);
         self.image(key, true, cutoff, |known| {
             let mut image = colors.and_then(|colors| known.open(colors, true));
-            if let Some(mask) = opacity.and_then(|opacity| known.open(opacity, false)) {
+            let mask = opacity.filter(|_| !own || colors.is_none());
+            if let Some(mask) = mask.and_then(|mask| known.open(mask, false)) {
                 let size = image.as_ref().unwrap_or(&mask).dimensions();
                 let mask = resized(mask, size);
                 // An image with holes of its own says it in its alpha, a mask in its brightness.
@@ -361,8 +403,7 @@ impl Known<'_> {
         rough: Option<&ufbx::Texture>,
         metal: Option<&ufbx::Texture>,
     ) -> Option<usize> {
-        let id = |texture: &ufbx::Texture| texture.element.element_id;
-        let key = (rough.map(id), metal.map(id), 2);
+        let key = (rough.map(source), metal.map(source), 2);
         self.image(key, false, 0.0, |known| {
             let rough = rough.and_then(|rough| known.open(rough, false));
             let metal = metal.and_then(|metal| known.open(metal, false));
@@ -383,7 +424,7 @@ impl Known<'_> {
     /// Where the image is that `make` makes, which is only asked once.
     fn image(
         &mut self,
-        key: (Option<u32>, Option<u32>, u8),
+        key: ImageKey,
         is_color: bool,
         cutoff: f32,
         make: impl FnOnce(&mut Self) -> Option<RgbaImage>,
@@ -411,10 +452,10 @@ impl Known<'_> {
             let relative = texture.relative_filename.replace('\\', "/");
             let name = relative.rsplit('/').next().unwrap_or_default();
             let places = [
-                Path::new(&*texture.filename).to_path_buf(),
                 self.folder.join(&relative),
                 self.folder.join(name),
                 self.folder.join("textures").join(name),
+                PathBuf::from(&*texture.absolute_filename),
             ];
             let found = places.iter().find(|place| place.is_file());
             found.and_then(|place| {
@@ -424,10 +465,23 @@ impl Known<'_> {
             })
         } else {
             let content = std::io::Cursor::new(&texture.content[..]);
-            let reader = image::ImageReader::new(content).with_guessed_format().ok();
+            let mut reader = image::ImageReader::new(content);
+            // A TGA file can't be told from its bytes.
+            if texture
+                .relative_filename
+                .to_ascii_lowercase()
+                .ends_with(".tga")
+            {
+                reader.set_format(image::ImageFormat::Tga);
+            }
+            let reader = match reader.format() {
+                Some(_) => Some(reader),
+                None => reader.with_guessed_format().ok(),
+            };
             reader.and_then(|reader| reader.decode().ok())
         };
         if image.is_none() {
+            self.unread.insert(source(texture));
             note(&mut self.notes, MISSING_IMAGE);
         }
         image.map(|image| match image {
@@ -551,42 +605,6 @@ Connections:  {
 "#;
 
     #[test]
-    #[ignore]
-    fn dump() {
-        for path in std::env::var("DUMP").unwrap().split(',') {
-            let started = std::time::Instant::now();
-            let model = Model::open(Path::new(path), None).unwrap();
-            println!(
-                "{path} {:?} images {} {:?}",
-                started.elapsed(),
-                model.images.len(),
-                model.notes
-            );
-            for p in &model.pieces {
-                for (m, mat) in &p.parts {
-                    println!(
-                        "  {} coarser={} at {} corners {:?} tris {} color {} r {} m {} {:?}",
-                        p.name,
-                        p.coarser,
-                        p.position,
-                        m.corners(),
-                        m.indices.len() / 3,
-                        mat.color,
-                        mat.roughness,
-                        mat.metallic,
-                        (
-                            mat.images.color,
-                            mat.images.normal,
-                            mat.images.surface,
-                            mat.images.cutoff
-                        )
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn an_fbx_file_becomes_a_mesh_in_meters_without_its_simpler_versions() {
         let dir = std::env::temp_dir().join(format!("maximus-fbx-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -615,6 +633,42 @@ Connections:  {
         assert_eq!(mesh.uvs.len(), 4);
         assert_eq!(material.images.color, Some(0));
         assert_eq!(material.color, Vec3::ONE);
+        // A hidden object doesn't stand in the way of its simpler version.
+        let hidden = SQUARE.replace(
+            r#""A",0,0,300"#,
+            "\"A\",0,0,300\n            P: \"Visibility\", \"Visibility\", \"\", \"A\",0",
+        );
+        fs::write(&path, hidden).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        assert_eq!(model.pieces[0].name, "Square_LOD1");
+        // Where one of two images is missing, the number of the file still counts.
+        let shiny = SQUARE
+            .replace(
+                r#"1,0,0
+        }"#,
+                "1,0,0\n            P: \"ReflectionFactor\", \"Number\", \"\", \"A\",0\n        }",
+            )
+            .replace(
+                "ShadingModel: \"lambert\"",
+                "ShadingModel: \"phong\"",
+            )
+            .replace(
+                r#"C: "OP",400,300, "DiffuseColor""#,
+                "C: \"OP\",400,300, \"ShininessExponent\"\n    C: \"OP\",401,300, \"ReflectionFactor\"",
+            )
+            .replace(
+                r#"    Texture: 400"#,
+                "    Texture: 401, \"Texture::b\", \"\" {\n        RelativeFilename: \"gone.png\"\n    }\n    Texture: 400",
+            )
+            .replace(
+                "FBXVersion: 7400",
+                "FBXVersion: 7400\n    Creator: \"Blender (stable FBX IO) - 4.0.0 - 5.0.0\"",
+            );
+        fs::write(&path, shiny).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let material = model.pieces[0].parts[0].1;
+        assert!(material.images.surface.is_some());
+        assert_eq!((material.roughness, material.metallic), (1.0, 0.0));
         fs::write(&path, "not a model").unwrap();
         assert!(Model::open(&path, None).is_err());
         fs::remove_dir_all(dir).unwrap();
