@@ -116,7 +116,7 @@ struct Shared {
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     bounced_pipelines: bounced_light::Pipelines,
-    /// The way to find bounced light that is in use, and its name.
+    /// The way to find bounced light, and its name. It is kept while a picture is path traced.
     bounced: Option<(&'static str, Box<dyn BouncedLight>)>,
     /// Stands in for its result while there is none.
     no_light: wgpu::TextureView,
