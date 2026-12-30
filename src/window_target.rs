@@ -1,14 +1,16 @@
 //! Shows the editor in a window, with the scene in its viewport.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc, time::Instant};
 
 use glam::UVec2;
 use wgpu::CurrentSurfaceTexture as Current;
 use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
+    frame_timer::FrameTimer,
     gpu::Gpu,
     path_settings::PathSettings,
+    profiler::Profiler,
     reference::Live,
     renderer::{Frame, Renderer},
     scene::Scene,
@@ -26,6 +28,7 @@ pub struct WindowTarget {
     painter: UiPainter,
     /// What the renderer draws to, and the interface shows as `VIEWPORT`.
     viewport: wgpu::TextureView,
+    timer: Option<FrameTimer>,
 }
 
 pub const VIEWPORT: egui::TextureId = egui::TextureId::User(0);
@@ -61,11 +64,25 @@ impl WindowTarget {
             renderer: Renderer::new(&gpu, scene, config.format, size),
             viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
             path_tracer: None,
+            timer: None,
             painter,
             window,
             gpu,
             surface,
             config,
+        }
+    }
+
+    /// Writes the times of every frame from now on to a file.
+    pub fn log_frames(&mut self, file: &Path) -> Result<(), String> {
+        self.timer = Some(FrameTimer::new(&self.gpu, Some(file), false)?);
+        Ok(())
+    }
+
+    /// Call at the end, so that the times of the last frames are in the file as well.
+    pub fn finish_log(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.finish(&self.gpu);
         }
     }
 
@@ -121,9 +138,11 @@ impl WindowTarget {
     }
 
     /// Shows one frame, with a viewport of `size` pixels. Returns false if there was nothing to
-    /// draw to. With `path_trace`, light is followed through the scene.
+    /// draw to. With `path_trace`, light is followed through the scene. The work on the frame
+    /// started at `start`.
     pub fn show(
         &mut self,
+        start: Instant,
         frame: &Frame,
         mut interface: Picture,
         size: UVec2,
@@ -146,18 +165,42 @@ impl WindowTarget {
         let textures = &mut interface.textures;
         self.painter
             .update_textures(device, &self.gpu.queue, textures);
-        let shown = self.show_picture(frame, &interface, path_trace.unwrap_or_default());
+        let paths = path_trace.unwrap_or_default();
+        let mut shown = false;
+        match self.timer.take() {
+            Some(mut timer) => {
+                let gpu = self.gpu.clone();
+                timer.frame(&gpu, start, |profiler| {
+                    let waited;
+                    (shown, waited) = self.show_picture(frame, &interface, paths, profiler);
+                    waited
+                });
+                self.timer = Some(timer);
+            }
+            None => (shown, _) = self.show_picture(frame, &interface, paths, None),
+        }
         self.painter.free_textures(&mut interface.textures);
         shown
     }
 
-    fn show_picture(&mut self, frame: &Frame, interface: &Picture, paths: PathSettings) -> bool {
-        let (output, reconfigure) = match self.surface.get_current_texture() {
+    /// Returns whether something was shown, and how many milliseconds were spent waiting for the
+    /// screen to be ready for it.
+    fn show_picture(
+        &mut self,
+        frame: &Frame,
+        interface: &Picture,
+        paths: PathSettings,
+        profiler: Option<&mut Profiler>,
+    ) -> (bool, f64) {
+        let start = Instant::now();
+        let texture = self.surface.get_current_texture();
+        let waited = start.elapsed().as_secs_f64() * 1000.0;
+        let (output, reconfigure) = match texture {
             Current::Success(output) => (output, false),
             Current::Suboptimal(output) => (output, true),
             Current::Outdated => {
                 self.resize(self.window.inner_size());
-                return false;
+                return (false, waited);
             }
             Current::Lost => {
                 self.surface = self
@@ -166,9 +209,9 @@ impl WindowTarget {
                     .create_surface(self.window.clone())
                     .expect("could not recreate the drawing surface");
                 self.surface.configure(&self.gpu.device, &self.config);
-                return false;
+                return (false, waited);
             }
-            Current::Timeout | Current::Occluded | Current::Validation => return false,
+            Current::Timeout | Current::Occluded | Current::Validation => return (false, waited),
         };
 
         let view = output.texture.create_view(&Default::default());
@@ -176,7 +219,7 @@ impl WindowTarget {
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
-            None => self.renderer.draw(&self.viewport, frame, None),
+            None => self.renderer.draw(&self.viewport, frame, profiler),
         }
         let size = UVec2::new(self.config.width, self.config.height);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -187,7 +230,7 @@ impl WindowTarget {
         if reconfigure {
             self.resize(self.window.inner_size());
         }
-        true
+        (true, waited)
     }
 }
 

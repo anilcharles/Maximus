@@ -20,7 +20,7 @@ use crate::{
     document::{Document, Library},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
-    profiler::{PassTime, Profiler},
+    profiler::{PassTime, Profiler, frame_time},
     reference::Reference,
     renderer::{Frame, Renderer},
     scenes,
@@ -185,11 +185,6 @@ impl Bench<'_> {
         }
         Ok(scores)
     }
-}
-
-/// From the start of the first pass to the end of the last.
-fn frame_time(passes: &[PassTime]) -> f64 {
-    passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
 }
 
 fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {

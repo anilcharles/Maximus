@@ -1,6 +1,9 @@
 //! Times every pass of a frame on the graphics card.
 
-use std::error::Error;
+use std::{
+    error::Error,
+    sync::mpsc::{self, TryRecvError},
+};
 
 use crate::gpu::Gpu;
 
@@ -15,9 +18,12 @@ pub struct Profiler {
     readback: wgpu::Buffer,
     /// The names of the passes of each frame since the last `read`.
     frames: Vec<Vec<&'static str>>,
+    /// Tells that the times that were asked for with `start_reading` have arrived.
+    arriving: Option<mpsc::Receiver<bool>>,
 }
 
 /// When a pass started and ended, in milliseconds since the frame's first pass started.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PassTime {
     pub name: &'static str,
     pub start: f64,
@@ -57,11 +63,17 @@ impl Profiler {
                 wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             ),
             frames: Vec::new(),
+            arriving: None,
         })
     }
 
     pub fn start_frame(&mut self) {
         self.frames.push(Vec::new());
+    }
+
+    /// True if a frame was started since the last time that times were read.
+    pub fn has_frame(&self) -> bool {
+        !self.frames.is_empty()
     }
 
     /// Reserves two timers for a pass, and returns the first.
@@ -101,34 +113,81 @@ impl Profiler {
 
     /// The times of every frame since the last `read`.
     pub fn read(&mut self, gpu: &Gpu) -> Result<Vec<Vec<PassTime>>, Box<dyn Error>> {
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, self.resolved.size());
-        gpu.queue.submit([encoder.finish()]);
+        self.copy_times(gpu);
         let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&self.readback)?);
         let period = f64::from(gpu.queue.get_timestamp_period());
         let frames = std::mem::take(&mut self.frames);
         frames
             .into_iter()
             .zip(ticks.chunks(QUERIES as usize))
-            .map(|(names, ticks)| {
-                let ticks = &ticks[..names.len() * 2];
-                let first = ticks.iter().copied().min().unwrap_or(0);
-                let time = |tick: u64| (tick - first) as f64 * period / 1.0e6;
-                names
-                    .into_iter()
-                    .zip(ticks.as_chunks::<2>().0)
-                    .map(|(name, &[start, end])| {
-                        if start == 0 || end < start {
-                            return Err("the graphics card returned an invalid time".into());
-                        }
-                        Ok(PassTime {
-                            name,
-                            start: time(start),
-                            end: time(end),
-                        })
-                    })
-                    .collect()
-            })
+            .map(|(names, ticks)| pass_times(names, ticks, period))
             .collect()
     }
+
+    fn copy_times(&self, gpu: &Gpu) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, self.resolved.size());
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Asks for the times of the frames so far, without waiting for them. Call after submitting
+    /// the frames. No other frame can be timed until `arrived` has returned something.
+    pub fn start_reading(&mut self, gpu: &Gpu) {
+        self.copy_times(gpu);
+        let (sender, receiver) = mpsc::channel();
+        self.readback
+            .map_async(wgpu::MapMode::Read, .., move |result| {
+                let _ = sender.send(result.is_ok());
+            });
+        self.arriving = Some(receiver);
+    }
+
+    /// The times of the first frame that `start_reading` asked for, once they are there. The
+    /// inner `None` is for times that make no sense, which some graphics cards now and then give.
+    pub fn arrived(&mut self, gpu: &Gpu) -> Option<Option<Vec<PassTime>>> {
+        let arrived = match self.arriving.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            result => result == Ok(true),
+        };
+        self.arriving = None;
+        let names = std::mem::take(&mut self.frames).into_iter().next();
+        if !arrived {
+            return Some(None);
+        }
+        let ticks: Option<Vec<u64>> = (self.readback.get_mapped_range(..).ok())
+            .map(|range| bytemuck::pod_collect_to_vec(&range));
+        self.readback.unmap();
+        let period = f64::from(gpu.queue.get_timestamp_period());
+        Some((names.zip(ticks)).and_then(|(names, ticks)| pass_times(names, &ticks, period).ok()))
+    }
+}
+
+/// `ticks` has the start and end of each pass.
+fn pass_times(
+    names: Vec<&'static str>,
+    ticks: &[u64],
+    period: f64,
+) -> Result<Vec<PassTime>, Box<dyn Error>> {
+    let ticks = &ticks[..names.len() * 2];
+    let first = ticks.iter().copied().min().unwrap_or(0);
+    let time = |tick: u64| (tick - first) as f64 * period / 1.0e6;
+    names
+        .into_iter()
+        .zip(ticks.as_chunks::<2>().0)
+        .map(|(name, &[start, end])| {
+            if start == 0 || end < start {
+                return Err("the graphics card returned an invalid time".into());
+            }
+            Ok(PassTime {
+                name,
+                start: time(start),
+                end: time(end),
+            })
+        })
+        .collect()
+}
+
+/// From the start of the first pass to the end of the last.
+pub fn frame_time(passes: &[PassTime]) -> f64 {
+    passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
 }

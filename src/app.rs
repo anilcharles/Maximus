@@ -1,6 +1,8 @@
 //! The program: its window, input and main loop, and its command line.
 
-use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
+use std::{
+    collections::HashSet, error::Error, path::PathBuf, sync::Arc, time::Duration, time::Instant,
+};
 
 use glam::{UVec2, Vec3};
 use winit::{
@@ -39,10 +41,12 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Where the times of all frames are written.
+    frame_log: Option<PathBuf>,
 }
 
 impl App {
-    fn new(editor: Editor) -> Self {
+    fn new(editor: Editor, frame_log: Option<PathBuf>) -> Self {
         let interface = egui::Context::default();
         widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
@@ -58,6 +62,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            frame_log,
         }
     }
 
@@ -148,7 +153,7 @@ impl App {
         };
         let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
         let path_trace = path_trace.then_some(self.editor.path_settings);
-        let shown = target.show(&frame, picture, size, path_trace);
+        let shown = target.show(now, &frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
@@ -233,7 +238,12 @@ impl ApplicationHandler for App {
         );
         let scene = self.editor.scene();
         self.editor.triangles = scene.triangles();
-        let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
+        let mut target = pollster::block_on(WindowTarget::new(window.clone(), scene));
+        if let Some(file) = &self.frame_log
+            && let Err(error) = target.log_frames(file)
+        {
+            self.editor.say(Level::Warning, error);
+        }
         self.input = Some(egui_winit::State::new(
             self.interface.clone(),
             egui::ViewportId::ROOT,
@@ -303,6 +313,12 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(target) = &mut self.target {
+            target.finish_log();
+        }
+    }
+
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.mouse_captured
@@ -360,6 +376,7 @@ Options:
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
+  --frame-log FILE     write the time of every frame to a CSV file
   --out DIR            where --bench saves its results (default: target/bench)
   --pictures-only      let --bench skip the timing
   --quick              let --bench use short runs and one picture for each scene
@@ -373,6 +390,7 @@ struct Arguments {
     scenes: Vec<String>,
     settings: Vec<String>,
     out: String,
+    frame_log: Option<PathBuf>,
     pictures_only: bool,
     quick: bool,
     samples: u32,
@@ -386,6 +404,7 @@ impl Arguments {
             scenes: Vec::new(),
             settings: Vec::new(),
             out: "target/bench".into(),
+            frame_log: None,
             pictures_only: false,
             quick: false,
             samples: 1024,
@@ -398,6 +417,7 @@ impl Arguments {
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
+                "--frame-log" => parsed.frame_log = Some(value()?.into()),
                 "--out" => parsed.out = value()?,
                 "--pictures-only" => parsed.pictures_only = true,
                 "--quick" => parsed.quick = true,
@@ -491,7 +511,7 @@ impl Arguments {
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
-                event_loop()?.run_app(&mut App::new(editor))?;
+                event_loop()?.run_app(&mut App::new(editor, self.frame_log.clone()))?;
             }
         }
         Ok(())
