@@ -13,6 +13,7 @@ use rfd::{AsyncFileDialog, FileHandle};
 use crate::{
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
+    material_editor::{Act, IMAGE_FILES},
 };
 
 /// Names and endings of files.
@@ -31,6 +32,8 @@ pub enum Purpose {
     Folder,
     /// Another copy of this picture.
     Copy(PathBuf),
+    /// An image for the materials, and the node that asked for it.
+    Image(Option<(u32, u32)>),
 }
 
 pub struct FileWindow {
@@ -56,6 +59,7 @@ impl Editor {
         let (name, endings) = match purpose {
             Purpose::Import => MODELS,
             Purpose::Copy(_) => PICTURES,
+            Purpose::Image(_) => IMAGE_FILES,
             Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
         };
         let mut dialog = AsyncFileDialog::new();
@@ -67,7 +71,7 @@ impl Editor {
         }
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
-            Purpose::Open | Purpose::Import => {
+            Purpose::Open | Purpose::Import | Purpose::Image(_) => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -126,6 +130,7 @@ impl Editor {
         match purpose {
             Purpose::Open => self.run_now(Command::OpenFile(path)),
             Purpose::Import => self.run_now(Command::ImportFile(path)),
+            Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
                 None

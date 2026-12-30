@@ -48,6 +48,7 @@ impl Editor {
             || self.is_asking()
             || Popup::is_any_open(context)
             || !self.can_edit()
+            || !self.is_scene_seen()
             || self.selected.is_empty()
         {
             return;

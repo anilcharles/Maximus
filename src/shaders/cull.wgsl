@@ -1,6 +1,6 @@
 // Lists the objects that each view can see, and counts them in the view's indirect draws.
 
-// Must match `MeshInfo` in visibility.rs.
+// Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
 struct MeshInfo {
     // A ball around the mesh.
     center: vec3f,
@@ -46,7 +46,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let object = objects[id.x];
-    let mesh = meshes[object.mesh];
+    let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let rows = mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz);
     let axes = transpose(rows);

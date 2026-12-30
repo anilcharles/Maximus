@@ -122,6 +122,8 @@ impl Gpu {
                     max_storage_buffer_binding_size: adapter
                         .limits()
                         .max_storage_buffer_binding_size,
+                    // The path tracer reads nine.
+                    max_storage_buffers_per_shader_stage: 9,
                     ..limits
                         .clone()
                         .using_acceleration_structure_values(adapter.limits())

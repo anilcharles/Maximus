@@ -18,10 +18,11 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
-animate it with keyframes, let objects fall and collide, take pictures of it with cameras, save it and
-play it. It imports 3D models with their textures, and draws shadows, ambient occlusion and many
-lights, with automatic detail and upscaling. A rendering technique stays only after it is measured:
+Maximus is at an early stage. It has an editor where you build a scene, model its objects, make
+materials for them from nodes, light it, animate it with keyframes, let objects fall and collide, take
+pictures of it with cameras, save it and play it. It imports 3D models with their textures, and draws
+shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
+stays only after it is measured:
 how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -89,7 +90,7 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | F9 | Save a screenshot of the viewport |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
-| Drop a file on the window | Import a glTF model, or open a scene |
+| Drop a file on the window | Import a glTF model or an image, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 | M | In the full window: next of Realtime, Path Traced and Static |
 
@@ -116,13 +117,44 @@ this way.
 The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
 **Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
 
+## Materials
+
+An object has a simple color, or a material that several objects can share. Materials are made of
+nodes, and work like those in Unreal Engine.
+
+<img src="assets/material-editor.png" width="720" alt="The Material Editor: a ball with bricks and moss on the left, the nodes it is made of in the middle, and the list of nodes on the right">
+
+1. Select an object and choose **Material > New Material**. It opens in a tab next to the scene.
+2. Drop a `.png` or `.jpg` file on the window, which adds a node that reads it. Images that are in
+   **Assets** already can be dragged onto the nodes. Normal and roughness images are recognized by the
+   name of their file.
+3. Drag from **RGB** to **Base Color**. The ball shows it at once.
+4. Press Enter, or **Apply**, to see it in the scene.
+
+| Input | Action |
+|---|---|
+| Right click | Search for a node to add |
+| Hold the key of a node and click | Add that node. The list on the right has the keys |
+| Drag from a pin | Connect it. In an empty place, choose a node that fits |
+| Alt and click a pin or a wire | Disconnect |
+| C | Put a comment around the selected nodes |
+| Enter | Apply |
+
+A **Material Instance** looks like its parent, with other values for the parameters. Make one with
+**Create Instance**, and change it in the inspector. **Masked** cuts holes. Drag a material from
+**Assets** onto an object to put it there. A scene only remembers where images are, so keep them near it.
+
+A material can use 8 different images. On a model, a
+material covers all of its parts, and on a tree only the leaves. Lamps and cameras have no material.
+
 ## Animation
 
 Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
 on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
 scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
-right-click them to choose how a value goes on to the next key. An imported model can move, turn and
-change its size, but keeps its colors.
+right-click them to choose how a value goes on to the next key. While an object has a material, keys for
+its color, roughness and glow do nothing. An imported model can move, turn and
+change its size, but its colors can't have keys.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
@@ -160,16 +192,16 @@ it works follow Unreal Engine. Movies, depth of field and choosing a part of the
 
 An AI tool such as Claude Code can use the editor through the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
-them, change the sky and animations, import 3D models, play, take pictures, place cameras and render from
-them, change how the scene is drawn, and open and save scenes. You see what it changes, and can undo
-changes to the scene. How the scene is drawn is remembered like your own choice, and undo doesn't change
-it back.
+them, make materials, change the sky and animations, import 3D models and images, play, take pictures,
+place cameras and render from them, change how the scene is drawn, and open and save scenes. You see what
+it changes, and can undo changes to the scene. How the scene is drawn is remembered like your own choice,
+and undo doesn't change it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the
 key can connect. They can open and save scenes and save pictures in the folder of the open or last used
-scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and
-`.glb` files from anywhere.
+scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf`, `.glb`,
+`.png` and `.jpg` files from anywhere.
 
 ## Presets
 
@@ -228,6 +260,13 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/materials.rs` | Materials and images that objects share |
+| `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
+| `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
+| `src/graph_ui.rs` | The nodes in the Material Editor |
+| `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
+| `src/material_tools.rs` | What AI tools can do with materials |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
@@ -279,6 +318,6 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - [ ] Light that bounces, and shadows for lamps, without path tracing
 - [x] Loading 3D models with their textures
-- [ ] Textures on the built-in shapes
+- [x] Textures on the built-in shapes, with a node editor
 - [ ] Sound
 - [ ] A small trench level to walk through

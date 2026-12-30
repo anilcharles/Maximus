@@ -43,7 +43,7 @@ Every feature:
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
-- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`), by numbers and
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`), by numbers and
   names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene
   has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` (in `src/editor_windows.rs`)
