@@ -43,10 +43,7 @@ pub enum Held {
         unfit: HashSet<Pin>,
     },
     /// A box around nodes, and what was selected before.
-    Box {
-        start: [f32; 2],
-        before: Vec<u32>,
-    },
+    Box { start: [f32; 2], before: Vec<u32> },
 }
 
 /// An open menu in the graph.
@@ -176,7 +173,10 @@ fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
 
 fn pins_of(node: &Node) -> impl Iterator<Item = Pin> {
     let (id, info) = (node.id, node.kind.info());
-    let inputs = info.inputs.iter().map(move |input| Pin::input(id, input.id));
+    let inputs = info
+        .inputs
+        .iter()
+        .map(move |input| Pin::input(id, input.id));
     let outputs = info.outputs.iter();
     inputs.chain(outputs.map(move |output| Pin::output(id, output.id)))
 }
@@ -255,7 +255,10 @@ fn distance(point: Pos2, line: &[Pos2]) -> f32 {
 }
 
 fn wire_line(graph: &Graph, wire: &Wire) -> Option<Vec<Pos2>> {
-    let from = place_of(graph.node(wire.from)?, &Pin::output(wire.from, &wire.output))?;
+    let from = place_of(
+        graph.node(wire.from)?,
+        &Pin::output(wire.from, &wire.output),
+    )?;
     let to = place_of(graph.node(wire.to)?, &Pin::input(wire.to, &wire.input))?;
     Some(curve(from, to))
 }
@@ -337,7 +340,9 @@ impl Editor {
         if self.is_in_graph() {
             self.use_mouse(ui, &response, &graph, view);
         }
-        self.materials.pointer = response.hover_pos().map(|at| view.to_graph(rect, at).into());
+        self.materials.pointer = response
+            .hover_pos()
+            .map(|at| view.to_graph(rect, at).into());
         self.paint_graph(ui, rect, &graph, view);
         self.graph_menu(ui, &graph);
     }
@@ -391,8 +396,7 @@ impl Editor {
     }
 
     fn move_graph(&mut self, ui: &Ui, response: &egui::Response, material: u32) {
-        let (moved, space) =
-            ui.input(|input| (input.pointer.delta(), input.key_down(Key::Space)));
+        let (moved, space) = ui.input(|input| (input.pointer.delta(), input.key_down(Key::Space)));
         let is_moving = response.dragged_by(PointerButton::Secondary)
             || response.dragged_by(PointerButton::Middle)
             || response.dragged_by(PointerButton::Primary)
@@ -572,7 +576,9 @@ impl Editor {
                 }
                 moving.sort_unstable();
                 moving.dedup();
-                let places = moving.iter().filter_map(|id| Some((*id, graph.node(*id)?.place)));
+                let places = moving
+                    .iter()
+                    .filter_map(|id| Some((*id, graph.node(*id)?.place)));
                 Held::Nodes {
                     start,
                     places: places.collect(),
@@ -751,7 +757,11 @@ impl Editor {
             view.to_graph(rect, rect.min + Vec2::splat(12.0)),
             view.to_graph(rect, rect.max - Vec2::splat(12.0)),
         );
-        let others: Vec<_> = graph.nodes.iter().map(|n| rect_of(n).expand(10.0)).collect();
+        let others: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|n| rect_of(n).expand(10.0))
+            .collect();
         let mut best: Option<(f32, Pos2)> = None;
         let steps = |from: f32, to: f32| {
             let count = ((to - from) / 16.0).max(0.0) as usize;
@@ -839,6 +849,12 @@ impl Editor {
         self.edit_nodes(Edit::Paste(part.clone(), moved));
     }
 
+    pub fn select_all_nodes(&mut self) {
+        let nodes = self.shown_graph().map(|(_, graph)| graph.nodes.iter());
+        let nodes = nodes.into_iter().flatten().map(|node| node.id).collect();
+        self.materials.nodes = nodes;
+    }
+
     pub fn duplicate_nodes(&mut self) {
         if let Some(part) = self.chosen_part() {
             self.edit_nodes(Edit::Paste(part, [32.0; 2]));
@@ -870,7 +886,9 @@ impl Editor {
             }
             Event::Paste(text) => match Graph::from_text(text) {
                 Some(part) => self.paste_nodes(&part, self.materials.pointer),
-                None => self.materials.say("There are no nodes in the clipboard.", false),
+                None => self
+                    .materials
+                    .say("There are no nodes in the clipboard.", false),
             },
             Event::Key {
                 key,
@@ -887,13 +905,14 @@ impl Editor {
                         }
                     }
                     Key::A if control => {
-                        let nodes = self.shown_graph().map(|(_, graph)| graph.nodes.iter());
-                        let nodes = nodes.into_iter().flatten().map(|node| node.id).collect();
-                        self.materials.nodes = nodes;
+                        self.select_all_nodes();
                     }
                     Key::Enter if modifiers.is_none() => {
-                        self.commands
-                            .extend(self.materials.shown.map(|id| Command::Material(Act::Apply(id))));
+                        self.commands.extend(
+                            self.materials
+                                .shown
+                                .map(|id| Command::Material(Act::Apply(id))),
+                        );
                     }
                     Key::C if modifiers.is_none() => {
                         self.comment_nodes();
@@ -945,9 +964,7 @@ impl Editor {
         let wanted = self.materials.searches[0].trim().to_lowercase();
         for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
             let picture = match node.kind {
-                Kind::TextureSample => {
-                    self.picture_of(ui.ctx(), node.get("image").number() as u32)
-                }
+                Kind::TextureSample => self.picture_of(ui.ctx(), node.get("image").number() as u32),
                 _ => None,
             };
             let found = wanted.is_empty()
@@ -1085,9 +1102,14 @@ impl Editor {
             }
         };
         let id = Id::unique("pin hint");
-        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), id, egui::PopupAnchor::Pointer)
-            .gap(12.0)
-            .show(|ui| ui.label(text));
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            id,
+            egui::PopupAnchor::Pointer,
+        )
+        .gap(12.0)
+        .show(|ui| ui.label(text));
     }
 
     fn graph_menu(&mut self, ui: &Ui, graph: &Graph) {
@@ -1357,10 +1379,7 @@ fn letters(size: f32, zoom: f32) -> f32 {
 
 fn paint_comment(painter: &Painter, node: &Node, rect: Rect, view: View, selected: bool) {
     let own = rect_of(node);
-    let area = Rect::from_min_max(
-        view.to_window(rect, own.min),
-        view.to_window(rect, own.max),
-    );
+    let area = Rect::from_min_max(view.to_window(rect, own.min), view.to_window(rect, own.max));
     let tint = (node.get("tint").number().max(0.0) as usize).min(TINTS.len() - 1);
     let color = TINTS[tint];
     painter.rect_filled(area, 4.0, color.gamma_multiply(0.22));
@@ -1519,8 +1538,7 @@ impl NodeLook<'_> {
             };
             (input.name, width_color(width))
         };
-        let is_idle =
-            node.kind == Kind::Material && pin.id == "opacity_mask" && !self.graph.masked;
+        let is_idle = node.kind == Kind::Material && pin.id == "opacity_mask" && !self.graph.masked;
         let is_unfit = self.unfit.is_some_and(|unfit| unfit.contains(pin));
         let faint = |color: Color32| match is_unfit {
             true => color.gamma_multiply(0.25),
@@ -1531,13 +1549,23 @@ impl NodeLook<'_> {
         let stroke = Stroke::new(1.6 * zoom.max(0.7), faint(color));
         painter.circle(place, radius, faint(fill), stroke);
         let letters = font(letters(13.0, zoom));
-        let text = faint(if is_idle { DIM.gamma_multiply(0.7) } else { TEXT });
+        let text = faint(if is_idle {
+            DIM.gamma_multiply(0.7)
+        } else {
+            TEXT
+        });
         let gap = vec2(11.0 * zoom, 0.0);
         if pin.is_output {
             painter.text(place - gap, Align2::RIGHT_CENTER, name, letters, text);
             return;
         }
-        let shown = painter.text(place + gap, Align2::LEFT_CENTER, name, letters.clone(), text);
+        let shown = painter.text(
+            place + gap,
+            Align2::LEFT_CENTER,
+            name,
+            letters.clone(),
+            text,
+        );
         // What it is without a connection.
         let known = info.settings.iter().any(|setting| setting.id == pin.id);
         if wire.is_some() || !known {
@@ -1546,10 +1574,8 @@ impl NodeLook<'_> {
         let place = pos2(shown.right() + 6.0 * zoom, place.y);
         match node.get(&pin.id) {
             Value::Color(color) => {
-                let swatch = Rect::from_min_size(
-                    place - vec2(0.0, 5.0 * zoom),
-                    vec2(20.0, 10.0) * zoom,
-                );
+                let swatch =
+                    Rect::from_min_size(place - vec2(0.0, 5.0 * zoom), vec2(20.0, 10.0) * zoom);
                 paint_color(painter, swatch, color);
             }
             value => {

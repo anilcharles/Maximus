@@ -9,7 +9,7 @@ use egui::{
 use glam::UVec2;
 
 use crate::{
-    document::{Object, Shape},
+    document::Object,
     editor::{Command, Editor, Play},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
@@ -178,7 +178,7 @@ impl Editor {
                 self.act(Act::ShowScene);
             }
             for id in self.materials.open.clone() {
-                let Some(material) = self.document.material(id) else {
+                let Some(material) = self.document.material(id).cloned() else {
                     continue;
                 };
                 let mark = if material.is_waiting() { " *" } else { "" };
@@ -217,18 +217,16 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { left: 2, ..none }))
             .show(ui, |ui| self.palette(ui));
-        CentralPanel::no_frame()
-            .frame(panel(none))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.document_tabs(ui, &self.scene_tab());
-                self.graph_toolbar(ui);
-                let room = ui.available_height() - self.messages_height();
-                let size = vec2(ui.available_width(), room.max(40.0));
-                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                inside(ui, rect, |ui| self.graph_area(ui));
-                self.graph_messages(ui);
-            });
+        CentralPanel::no_frame().frame(panel(none)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.document_tabs(ui, &self.scene_tab());
+            self.graph_toolbar(ui);
+            let room = ui.available_height() - self.messages_height();
+            let size = vec2(ui.available_width(), room.max(40.0));
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            inside(ui, rect, |ui| self.graph_area(ui));
+            self.graph_messages(ui);
+        });
     }
 
     fn preview(&mut self, ui: &mut Ui) {
@@ -466,11 +464,7 @@ impl Editor {
                             slider(ui, &mut value, least..=most.max(least + 1e-3), false, "");
                         });
                         if value != known {
-                            edits.push(Edit::Set(
-                                node.id,
-                                "value".into(),
-                                Value::Number(value),
-                            ));
+                            edits.push(Edit::Set(node.id, "value".into(), Value::Number(value)));
                         }
                     }
                     (_, id) => edits.extend(node_value(ui, graph, node, id, setting.name)),
@@ -598,7 +592,8 @@ impl Editor {
                         painter.rect_filled(area, 3.0, group_color(info.group));
                         painter.galley(place + vec2(8.0, 3.0), text, BRIGHT);
                     }
-                    let hint = format!("{} Click to add it, or drag it into the graph.", info.about);
+                    let hint =
+                        format!("{} Click to add it, or drag it into the graph.", info.about);
                     row.on_hover_text(hint);
                 }
             }
@@ -623,7 +618,9 @@ impl Editor {
             let apply = ui.add_enabled_ui(is_waiting && editable, |ui| {
                 wide_button(ui, icons::TICK, "Apply", is_waiting && editable, 80.0)
             });
-            let apply = apply.inner.on_hover_text("Show the changes in the scene  Enter");
+            let apply = apply
+                .inner
+                .on_hover_text("Show the changes in the scene  Enter");
             if apply.clicked() {
                 self.act(Act::Apply(id));
             }
@@ -648,7 +645,7 @@ impl Editor {
                 let hint = "A variant with its own values, without nodes";
                 let button = flat_button(ui, "Create Instance");
                 if button.on_hover_text(hint).clicked() {
-                    self.act(Act::Instance(id, None));
+                    self.act(Act::Instance(id, Vec::new()));
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -726,7 +723,10 @@ impl Editor {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let nodes = count(compiled.used.len(), "node");
-                ui.label(soft(format!("{nodes} in use, {} of 8 images", images.len())));
+                ui.label(soft(format!(
+                    "{nodes} in use, {} of 8 images",
+                    images.len()
+                )));
                 ui.add_space(10.0);
                 let (text, color) = match &self.materials.note {
                     Some(note) if note.is_error => (note.text.as_str(), HALT),
@@ -767,8 +767,8 @@ impl Editor {
                 }));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let apply = !is_wrong
-                        && wide_button(ui, icons::TICK, "Apply", true, 90.0).clicked();
+                    let apply =
+                        !is_wrong && wide_button(ui, icons::TICK, "Apply", true, 90.0).clicked();
                     let apply = apply.then_some(Some(true));
                     let discard = ui.button("Discard Changes").clicked();
                     let discard = discard.then_some(Some(false));
@@ -788,7 +788,6 @@ impl Editor {
     pub fn material_menu(&mut self, ui: &mut Ui) {
         let editable = self.can_edit();
         let in_graph = self.is_in_graph();
-        let object = self.selected.filter(|_| !in_graph);
         let known = self.materials.shown.or(match self.materials.asset {
             Some(Asset::Material(id)) => Some(id),
             _ => self.selected_object().and_then(|object| object.material),
@@ -796,12 +795,15 @@ impl Editor {
         let act = |editor: &mut Self, ui: &mut Ui, name, keys: &str, enabled, act| {
             editor.item(ui, name, keys, enabled, Command::Material(act));
         };
-        act(self, ui, "New Material", "", editable, Act::New(None));
+        act(self, ui, "New Material", "", editable, Act::New(Vec::new()));
         let id = known.unwrap_or(0);
         let any = editable && known.is_some();
-        // The object that is selected gets it, because it is what one looks at.
-        let user = object.filter(|_| self.materials.asset.is_none());
-        let instance = Act::Instance(id, user);
+        // What is selected gets it, because it is what one looks at.
+        let users = match in_graph {
+            true => Vec::new(),
+            false => self.selected.clone(),
+        };
+        let instance = Act::Instance(id, users);
         act(self, ui, "Create Material Instance", "", any, instance);
         menu_line(ui);
         let root = known.and_then(|id| {
@@ -814,17 +816,27 @@ impl Editor {
         let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
         let enabled = is_waiting && in_graph;
         act(self, ui, "Apply", "Enter", enabled, Act::Apply(id));
-        let unused = self.shown_graph().is_some_and(|(_, graph)| !graph.unused().is_empty());
+        let unused = self
+            .shown_graph()
+            .is_some_and(|(_, graph)| !graph.unused().is_empty());
         let clean = Act::Edit(id, Edit::Clean);
         act(self, ui, "Clean Graph", "", in_graph && unused, clean);
         menu_line(ui);
         let keys = format!("{SHIFT}{COMMAND}I");
-        act(self, ui, "Import Image…", &keys, editable, Act::Import(None));
+        act(
+            self,
+            ui,
+            "Import Image…",
+            &keys,
+            editable,
+            Act::Import(None),
+        );
     }
 
-    /// The material of the selected object, in the inspector. Returns true if the object has one,
-    /// so that its own color doesn't count.
-    pub fn object_material(&mut self, ui: &mut Ui, index: usize, object: &Object) -> bool {
+    /// The material of the selected objects, in the inspector, where `object` is the main one.
+    /// Returns true if it has one, so that its own color doesn't count.
+    pub fn object_material(&mut self, ui: &mut Ui, object: &Object) -> bool {
+        let users = self.selected.clone();
         let known = object.material.and_then(|id| self.document.material(id));
         let known = known.cloned();
         ui.horizontal(|ui| {
@@ -860,7 +872,8 @@ impl Editor {
                 );
                 let chosen = known.as_ref().map_or(0, |known| known.id);
                 if let Some(id) = pick(ui, &button, &choices, Some(chosen)) {
-                    self.act(Act::Assign(index, Some(id).filter(|id| *id != 0)));
+                    let id = Some(id).filter(|id| *id != 0);
+                    self.act(Act::Assign(users.clone(), id));
                 }
                 ui.horizontal(|ui| {
                     let text = match &known {
@@ -879,7 +892,7 @@ impl Editor {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let hint = "Make a new material for this object";
                         if icon_button(ui, icons::PLUS, hint, Look::Plain, true).clicked() {
-                            self.act(Act::New(Some(index)));
+                            self.act(Act::New(users.clone()));
                         }
                         if let Some(known) = &known
                             && !known.is_instance()
@@ -890,7 +903,7 @@ impl Editor {
                             let hint = "Give this object a variant with values of its own";
                             let button = ui.button("Instance").on_hover_text(hint);
                             if button.clicked() {
-                                self.act(Act::Instance(known.id, Some(index)));
+                                self.act(Act::Instance(known.id, users.clone()));
                             }
                         }
                     });
@@ -965,25 +978,26 @@ impl Editor {
             let reset = inside(ui, place, |ui| {
                 ui.add_enabled_ui(parameter.is_own, |ui| {
                     let names = (place.width() * 0.38).clamp(60.0, 130.0);
-                    property_after(ui, names, &parameter.name, is_changed, |ui| {
-                        match parameter.value.clone() {
-                            Value::Color(known) => {
-                                let mut value = known;
-                                color_value(ui, &mut value);
-                                if value != known {
-                                    acts.push(set(Some(Value::Color(value))));
-                                }
+                    property_after(ui, names, &parameter.name, is_changed, |ui| match parameter
+                        .value
+                        .clone()
+                    {
+                        Value::Color(known) => {
+                            let mut value = known;
+                            color_value(ui, &mut value);
+                            if value != known {
+                                acts.push(set(Some(Value::Color(value))));
                             }
-                            known => {
-                                let known = known.number();
-                                let mut value = known;
-                                let [least, most] = ["least", "most"]
-                                    .map(|setting| parameter.node.get(setting).number());
-                                let limits = least..=most.max(least + 1e-3);
-                                slider(ui, &mut value, limits, false, "");
-                                if value != known {
-                                    acts.push(set(Some(Value::Number(value))));
-                                }
+                        }
+                        known => {
+                            let known = known.number();
+                            let mut value = known;
+                            let [least, most] = ["least", "most"]
+                                .map(|setting| parameter.node.get(setting).number());
+                            let limits = least..=most.max(least + 1e-3);
+                            slider(ui, &mut value, limits, false, "");
+                            if value != known {
+                                acts.push(set(Some(Value::Number(value))));
                             }
                         }
                     })
@@ -1033,7 +1047,7 @@ impl Editor {
                                 self.act(Act::Open(id));
                             }
                             if ui.button("Create Instance").clicked() {
-                                self.act(Act::Instance(id, None));
+                                self.act(Act::Instance(id, Vec::new()));
                             }
                         });
                     }
@@ -1067,7 +1081,8 @@ impl Editor {
                     property(ui, "File", false, |ui| {
                         let name = image.file.file_name().unwrap_or_default().to_string_lossy();
                         let label = egui::Label::new(soft(name)).truncate();
-                        ui.add(label).on_hover_text(image.file.display().to_string());
+                        ui.add(label)
+                            .on_hover_text(image.file.display().to_string());
                     });
                     if let Some(known) = self.library.image(&image.file) {
                         property(ui, "Size", false, |ui| {
@@ -1103,7 +1118,8 @@ impl Editor {
                 let response = self.asset_tile(ui, &material.name, asset, Some(ball(material.id)));
                 if material.is_instance() {
                     let rect = response.rect;
-                    let badge = Rect::from_min_size(rect.right_top() - vec2(28.0, 0.0), vec2(28.0, 17.0));
+                    let badge =
+                        Rect::from_min_size(rect.right_top() - vec2(28.0, 0.0), vec2(28.0, 17.0));
                     ui.painter().rect_filled(badge, 2.0, BAR);
                     text_in(ui, badge, Align::Center, "Inst", font(11.0), TEXT);
                 }
@@ -1120,7 +1136,13 @@ impl Editor {
                         self.item(ui, name, keys, enabled, Command::Material(act));
                     };
                     item(ui, "Edit", "", true, Act::Open(id));
-                    item(ui, "Create Instance", "", editable, Act::Instance(id, None));
+                    item(
+                        ui,
+                        "Create Instance",
+                        "",
+                        editable,
+                        Act::Instance(id, Vec::new()),
+                    );
                     menu_line(ui);
                     let keys = format!("{COMMAND}D");
                     item(ui, "Duplicate", &keys, editable, Act::Duplicate(id));
@@ -1188,10 +1210,11 @@ impl Editor {
         }
         if self.materials.asset == Some(asset) {
             let stroke = Stroke::new(1.5, FOCUS);
-            ui.painter().rect_stroke(rect, 3.0, stroke, StrokeKind::Inside);
+            ui.painter()
+                .rect_stroke(rect, 3.0, stroke, StrokeKind::Inside);
         }
         if response.clicked() || response.secondary_clicked() {
-            self.commands.push(Command::Choose(asset));
+            self.choose(asset);
         }
         if self.can_edit() {
             response.dnd_set_drag_payload(asset);
@@ -1208,19 +1231,24 @@ impl Editor {
         response
     }
 
-    /// Lets go of a material or an image over the scene.
-    pub fn drop_on_object(&mut self, ui: &Ui, response: &Response) {
+    /// Lets go of something from the assets over the scene.
+    pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
         let hovered = response.dnd_hover_payload::<Asset>();
         let dropped = response.dnd_release_payload::<Asset>();
         let Some(point) = point else { return };
         let is_material = |asset: &Asset| !matches!(asset, Asset::Shape(_));
-        if hovered.is_some_and(|asset| is_material(&asset)) {
+        if hovered.as_ref().is_some_and(|asset| !is_material(asset)) {
+            let stroke = Stroke::new(2.0, FOCUS);
+            ui.painter()
+                .rect_stroke(response.rect, 0.0, stroke, StrokeKind::Inside);
+        } else if hovered.is_some() {
             let place = point + vec2(28.0, 14.0);
             let text = match self.material_target(point) {
                 Some(index) => {
                     let stroke = Stroke::new(2.0, FOCUS);
-                    if let Some(line) = self.outline_of(index) {
+                    let line = self.outline(&self.document.objects[index]);
+                    if let Some(line) = line {
                         let painter = ui.painter_at(response.rect);
                         painter.add(egui::Shape::closed_line(line, stroke));
                     }
@@ -1236,7 +1264,7 @@ impl Editor {
                 self.commands.push(Command::Add(shape, Some(point)));
             }
             (Asset::Material(id), Some(index)) => {
-                self.act(Act::Assign(index, Some(id)));
+                self.act(Act::Assign(vec![index], Some(id)));
                 self.commands.push(Command::Select(Some(index)));
             }
             (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, index)),
@@ -1327,17 +1355,19 @@ fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bool>)
         rect.left() + before..=rect.right() - after + 2.0,
         rect.y_range(),
     );
-    text_in(ui, text.translate(vec2(0.0, 1.0)), Align::Min, name, font(13.0), color);
+    text_in(
+        ui,
+        text.translate(vec2(0.0, 1.0)),
+        Align::Min,
+        name,
+        font(13.0),
+        color,
+    );
     if let Some(close) = close {
-        let icon = Rect::from_center_size(
-            rect.left_center() + vec2(19.0, 1.0),
-            Vec2::splat(14.0),
-        );
+        let icon = Rect::from_center_size(rect.left_center() + vec2(19.0, 1.0), Vec2::splat(14.0));
         icons::MATERIAL.paint(ui.painter(), icon, color);
-        let place = Rect::from_center_size(
-            rect.right_center() - vec2(15.0, -1.0),
-            Vec2::splat(18.0),
-        );
+        let place =
+            Rect::from_center_size(rect.right_center() - vec2(15.0, -1.0), Vec2::splat(18.0));
         let button = ui.interact(place, response.id.with("close"), Sense::click());
         if button.hovered() {
             ui.painter().rect_filled(place, 3.0, HOVER);

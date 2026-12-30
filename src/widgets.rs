@@ -440,8 +440,12 @@ pub fn menu_line(ui: &mut Ui) {
 }
 
 pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
+    search_for(ui, text, width, "Search");
+}
+
+pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
     let field = TextEdit::singleline(text)
-        .hint_text("Search")
+        .hint_text(hint)
         .margin(Margin {
             left: 26,
             right: 6,
@@ -453,6 +457,7 @@ pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
     let middle = response.rect.left_center() + vec2(14.0, 0.0);
     let square = Rect::from_center_size(middle, Vec2::splat(14.0));
     icons::FIND.paint(ui.painter(), square, SOFT);
+    response
 }
 
 /// A part of the inspector that can be folded.
@@ -496,9 +501,20 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
 /// A value with its name in front, and an arrow behind it that puts back its usual value.
 /// Returns true if that was clicked.
 pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mut Ui)) -> bool {
+    property_after(ui, 70.0, name, changed, content)
+}
+
+/// The same with another width for the name.
+pub fn property_after(
+    ui: &mut Ui,
+    width: f32,
+    name: &str,
+    changed: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let label = rect.with_max_x(rect.left() + 70.0);
+    let label = rect.with_max_x(rect.left() + width);
     text_in(ui, label, Align::Min, name, font(NORMAL), TEXT);
     let place = Rect::from_x_y_ranges(label.right() + 2.0..=rect.right() - 20.0, rect.y_range());
     inside(ui, place, |ui| {
@@ -519,7 +535,7 @@ pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mu
 }
 
 /// A number that can be dragged or typed, with a colored edge and a letter if it is one of three.
-fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
+pub fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     ui.painter()
         .rect(rect, 3.0, FIELD, Stroke::new(1.0, LINE), StrokeKind::Inside);

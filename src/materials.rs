@@ -165,10 +165,6 @@ impl Graphs {
         Some(self.count)
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
     /// What comes between common.wgsl and a shader that uses materials.
     pub fn shader_code(&self) -> String {
         let mut colors = String::new();

@@ -16,6 +16,7 @@ use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     document::{self, Document, Library, Object, Shape},
+    material_editor::{Act, Asset, MaterialTabs},
     path_settings::PathSettings,
     preferences::Preferences,
     scene::Scene,
@@ -69,13 +70,18 @@ pub enum Command {
     ShowSettings(Page),
     ToggleFullscreen,
     Animate(Action),
+    Material(Act),
+    /// Puts the selected nodes into the clipboard.
+    CopyNodes,
 }
 
 /// What only the window can do.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Request {
     Quit,
     ToggleFullscreen,
+    /// Puts text into the clipboard.
+    Copy(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -325,6 +331,9 @@ pub struct Editor {
     pub show_start: bool,
     pub below: Below,
     pub timeline: Timeline,
+    pub materials: MaterialTabs,
+    /// Where the nodes of a material are in the window.
+    pub graph_rect: Rect,
     pub settings_page: Option<Page>,
     pub show_about: bool,
     /// The name in the inspector should get the keyboard.
@@ -405,6 +414,8 @@ impl Editor {
             show_start: false,
             below: Below::Assets,
             timeline: Timeline::default(),
+            materials: MaterialTabs::default(),
+            graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
             rename: false,
@@ -440,9 +451,19 @@ impl Editor {
     }
 
     /// Says that something did not work, also to those who don't look at the console.
-    fn fail(&mut self, text: String) {
+    pub fn fail(&mut self, text: String) {
         self.say(Level::Error, text.clone());
         self.alert = Some(text);
+    }
+
+    /// Since Maximus was started.
+    pub fn seconds(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
+    /// False if something else is in its place.
+    pub fn is_scene_seen(&self) -> bool {
+        !self.show_start && (self.materials.shown.is_none() || self.full_window)
     }
 
     /// Writes down what should be the same next time, if it changed.
@@ -553,7 +574,7 @@ impl Editor {
         if self.example.is_some() {
             return;
         }
-        self.changed |= self.document != self.sent || self.moves() != self.sent_moves;
+        self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
         if self.document == self.last {
             return;
         }
@@ -597,7 +618,11 @@ impl Editor {
             command,
             Command::ShowSettings(_) | Command::ToggleFullscreen
         );
-        if self.show_start && matches!(command, Command::ImportFile(_)) {
+        let imports = matches!(
+            command,
+            Command::ImportFile(_) | Command::Material(Act::ImportFile(_))
+        );
+        if self.show_start && imports {
             self.run_now(Command::New);
         }
         if self.show_start && !leaves_document && !works_anywhere {
@@ -607,7 +632,12 @@ impl Editor {
             self.waiting = Some(command);
             return None;
         }
-        self.run_now(command)
+        let request = self.run_now(command);
+        if !self.selected.is_empty() {
+            // The inspector shows the object instead.
+            self.materials.asset = None;
+        }
+        request
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.
@@ -619,7 +649,7 @@ impl Editor {
         self.run_now(command)
     }
 
-    fn run_now(&mut self, command: Command) -> Option<Request> {
+    pub fn run_now(&mut self, command: Command) -> Option<Request> {
         match command {
             Command::New => {
                 self.show_document(Document::default(), None);
@@ -633,6 +663,7 @@ impl Editor {
             Command::OpenFile(path) => self.open(&path),
             Command::OpenExample(name) => {
                 self.stop();
+                self.materials = MaterialTabs::default();
                 self.example = Some(name);
                 self.selected.clear();
                 self.show_start = false;
@@ -645,14 +676,17 @@ impl Editor {
                 self.show_start = true;
             }
             Command::Save => {
+                self.apply_before_saving();
                 self.save(false);
             }
             Command::SaveAs => {
+                self.apply_before_saving();
                 self.save(true);
             }
             Command::Quit => return Some(Request::Quit),
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
+            Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
             Command::Focus => self.focus(),
             Command::Look(view) => {
                 let center = self.camera.position + self.camera.forward() * self.distance;
@@ -679,8 +713,12 @@ impl Editor {
                 }
             }
             Command::Stop => self.stop(),
+            Command::Select(None) if self.materials.shown.is_some() => {
+                self.materials.nodes.clear();
+            }
             Command::Select(index) => {
                 self.selected = index.into_iter().collect();
+                self.materials.asset = None;
                 self.timeline.select_nothing();
                 self.tab = Tab::Inspector;
             }
@@ -735,6 +773,22 @@ impl Editor {
             Command::Delete if self.timeline.has_selected_keys() => {
                 self.animate(Action::DeleteKeys);
             }
+            Command::Material(act) => self.run_act(act),
+            Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
+            Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
+            Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),
+            Command::Rename if self.materials.shown.is_some() => self.materials.rename = true,
+            Command::SelectAll if self.materials.shown.is_some() => self.select_all_nodes(),
+            Command::Duplicate if self.materials.asset.is_some() => {
+                if let Some(Asset::Material(id)) = self.materials.asset {
+                    self.run_act(Act::Duplicate(id));
+                }
+            }
+            Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
+                Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
+                Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
+                _ => {}
+            },
             Command::Duplicate => {
                 let copies = self.selected_objects();
                 let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
@@ -745,7 +799,7 @@ impl Editor {
                 self.selected = (0..self.document.objects.len()).collect();
             }
             Command::Rename => {
-                self.rename = !self.selected.is_empty();
+                self.rename = !self.selected.is_empty() || self.materials.asset.is_some();
                 self.tab = Tab::Inspector;
             }
             Command::ToggleHidden(index) => {
@@ -810,6 +864,7 @@ impl Editor {
             self.timeline.playing = false;
             self.timeline.recording = false;
             self.timeline.select_nothing();
+            self.materials.shown = None;
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
@@ -971,6 +1026,8 @@ impl Editor {
         let count = self.document.objects.len();
         self.selected.retain(|index| *index < count);
         self.check_selected_keys();
+        self.materials.held = None;
+        self.materials.check(&self.document);
         self.changed = true;
     }
 
@@ -985,6 +1042,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.timeline = Timeline::default();
+        self.materials = MaterialTabs::default();
         self.go_to(document);
         self.selected.clear();
         self.reset_view();
@@ -1076,7 +1134,7 @@ impl Editor {
     }
 
     /// Shows the system's window to choose a file.
-    fn ask_for_file(
+    pub fn ask_for_file(
         &mut self,
         (name, endings): &(&str, &[&str]),
         ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
@@ -1349,6 +1407,10 @@ impl Editor {
     /// The keys that work whenever nobody is typing.
     pub fn shortcuts(&mut self, input: &egui::InputState) {
         for event in &input.events {
+            let in_graph = self.is_in_graph();
+            if in_graph && self.graph_shortcut(event) {
+                continue;
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -1375,7 +1437,7 @@ impl Editor {
                 }
             } else if let Some(command) = shortcut(*key, *modifiers) {
                 self.commands.push(command);
-            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() {
+            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
                 match key {
                     Key::Q => self.tool = Tool::Select,
                     Key::W => self.tool = Tool::Move,
@@ -1435,6 +1497,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
         (true, false, Key::A) => Command::SelectAll,
+        (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
         (false, false, Key::F2) => Command::Rename,
         (false, false, Key::F) => Command::Focus,

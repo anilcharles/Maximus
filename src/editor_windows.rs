@@ -100,6 +100,31 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Material Editor",
+        &[
+            ("Right click", "Search for a node to add, or change one"),
+            (
+                "Hold 1, 3, S, V, T, U, P, M, A, L, O, E or C and click",
+                "Add the node with that key",
+            ),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag a node, or a box", "Move / select nodes"),
+            ("Shift or ⌘ + click", "Select more nodes"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            (
+                "Drag with the right or middle mouse button",
+                "Move the view",
+            ),
+            ("Mouse wheel, or pinch", "Closer or further away"),
+            ("F", "Show what is selected, or everything"),
+            ("Enter", "Apply"),
+            ("⇧ ⌘ I", "Import an image"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),
@@ -503,6 +528,7 @@ impl Editor {
             }
             return None;
         }
+        self.closing_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -542,10 +568,11 @@ impl Editor {
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.materials.closing.is_some()
     }
 }
 
-fn dialog_frame() -> Frame {
+pub fn dialog_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -553,7 +580,7 @@ fn dialog_frame() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(bold(14.0)).color(BRIGHT));
     ui.add_space(4.0);
 }

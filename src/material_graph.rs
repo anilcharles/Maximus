@@ -951,7 +951,12 @@ impl Graph {
             return None;
         }
         let main = Node {
-            id: graph.nodes.iter().map(|node| node.id).max()?.checked_add(1)?,
+            id: graph
+                .nodes
+                .iter()
+                .map(|node| node.id)
+                .max()?
+                .checked_add(1)?,
             ..Self::default().nodes.remove(0)
         };
         graph.nodes.push(main);

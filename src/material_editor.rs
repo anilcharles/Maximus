@@ -25,17 +25,17 @@ use crate::{
 /// named by their id, and objects by their place in the list.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
-    /// Makes a material and opens it. An object can get it at once.
-    New(Option<usize>),
+    /// Makes a material and opens it. Objects can get it at once.
+    New(Vec<usize>),
     /// Makes a material that shows an image, for an object.
     FromImage(u32, usize),
-    /// Makes an instance of a material. An object can get it at once.
-    Instance(u32, Option<usize>),
+    /// Makes an instance of a material. Objects can get it at once.
+    Instance(u32, Vec<usize>),
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
-    /// Gives an object a material, or its own simple color.
-    Assign(usize, Option<u32>),
+    /// Gives objects a material, or their own simple color. Lamps have none.
+    Assign(Vec<usize>, Option<u32>),
     /// Makes an instance follow another material.
     SetParent(u32, u32),
     /// Changes a parameter of an instance. Without a value, it follows the parent again.
@@ -184,9 +184,7 @@ impl Document {
 
     /// The instances that follow a material directly.
     pub fn instances(&self, id: u32) -> impl Iterator<Item = &Arc<MaterialAsset>> {
-        let follows = move |material: &&Arc<MaterialAsset>| {
-            matches!(material.source, Source::Instance { parent, .. } if parent == id)
-        };
+        let follows = move |material: &&Arc<MaterialAsset>| matches!(material.source, Source::Instance { parent, .. } if parent == id);
         self.materials.iter().filter(follows)
     }
 
@@ -211,17 +209,24 @@ impl Document {
         id
     }
 
-    fn assign(&mut self, object: usize, material: Option<u32>) -> Result<(), String> {
+    fn assign(&mut self, objects: &[usize], material: Option<u32>) -> Result<(), String> {
         if let Some(id) = material
             && self.material(id).is_none()
         {
             return Err(format!("There is no material {id}."));
         }
-        let object = self.objects.get_mut(object).ok_or("No such object.")?;
-        if object.shape == Shape::Lamp && material.is_some() {
+        let known = |index: &usize| self.objects.get(*index).ok_or("No such object.");
+        let mut shapes = objects.iter().map(|index| Ok(known(index)?.shape));
+        let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
+        if !objects.is_empty() && shapes.iter().all(|shape| *shape == Shape::Lamp) {
             return Err("A lamp has a color, but no material.".into());
         }
-        object.material = material;
+        for &index in objects {
+            let object = &mut self.objects[index];
+            if object.shape != Shape::Lamp {
+                object.material = material;
+            }
+        }
         Ok(())
     }
 
@@ -380,20 +385,21 @@ impl Editor {
     pub fn act_now(&mut self, act: Act) -> Result<Option<u32>, String> {
         let unknown = |id: u32| format!("There is no material {id}.");
         match act {
-            Act::New(object) => {
+            Act::New(objects) => {
                 let source = Source::Nodes {
                     graph: Graph::default(),
                     draft: None,
                 };
                 let id = self.document.add_material("Material", source);
-                if let Some(object) = object {
-                    self.document.assign(object, Some(id))?;
-                }
+                self.give(&objects, id)?;
                 self.open_material(id);
                 return Ok(Some(id));
             }
             Act::FromImage(image, object) => {
-                let known = self.document.image(image).ok_or("There is no such image.")?;
+                let known = self
+                    .document
+                    .image(image)
+                    .ok_or("There is no such image.")?;
                 let (name, reading) = (plain_name(&known.name), known.reading());
                 let mut graph = Graph::default();
                 let node = graph.add(Kind::TextureSample, [-240.0, 0.0])?;
@@ -407,15 +413,11 @@ impl Editor {
                 graph.connect(node, output, 1, input)?;
                 let source = Source::Nodes { graph, draft: None };
                 let id = self.document.add_material(&name, source);
-                let given = self.document.assign(object, Some(id));
-                if given.is_err() {
-                    self.document.materials.pop();
-                }
-                given?;
+                self.give(&[object], id)?;
                 self.commands.push(Command::Select(Some(object)));
                 return Ok(Some(id));
             }
-            Act::Instance(parent, object) => {
+            Act::Instance(parent, objects) => {
                 let known = self.document.material(parent);
                 let name = known.ok_or_else(|| unknown(parent))?.name.clone();
                 if self.materials.shown == Some(parent) {
@@ -427,9 +429,9 @@ impl Editor {
                 };
                 let name = format!("{name} Instance");
                 let id = self.document.add_material(&name, source);
-                match object {
-                    Some(object) => self.document.assign(object, Some(id))?,
-                    None => self.choose(Asset::Material(id)),
+                self.give(&objects, id)?;
+                if objects.is_empty() {
+                    self.choose(Asset::Material(id));
                 }
                 return Ok(Some(id));
             }
@@ -464,7 +466,7 @@ impl Editor {
                 self.document.materials.retain(|known| known.id != id);
                 self.materials.check(&self.document);
             }
-            Act::Assign(object, material) => self.document.assign(object, material)?,
+            Act::Assign(objects, material) => self.document.assign(&objects, material)?,
             Act::SetParent(id, parent) => {
                 let mut next = self.document.clone();
                 match &mut next.material_mut(id)?.source {
@@ -488,8 +490,7 @@ impl Editor {
                     (Value::Color(_), Some(value)) => Some(Value::Color(value.color())),
                     (_, Some(value)) => Some(Value::Number(value.number())),
                 };
-                let is_finite =
-                    |value: &Value| value.color().iter().all(|part| part.is_finite());
+                let is_finite = |value: &Value| value.color().iter().all(|part| part.is_finite());
                 if !value.as_ref().is_none_or(is_finite) {
                     return Err("That number is too large.".into());
                 }
@@ -562,6 +563,15 @@ impl Editor {
             Act::Edit(id, edit) => return self.edit_graph(id, edit),
         }
         Ok(None)
+    }
+
+    /// Gives objects a material that was just made. It is gone again if they can't have one.
+    fn give(&mut self, objects: &[usize], id: u32) -> Result<(), String> {
+        let given = self.document.assign(objects, Some(id));
+        if given.is_err() {
+            self.document.materials.pop();
+        }
+        given
     }
 
     /// What lets a node read another image.

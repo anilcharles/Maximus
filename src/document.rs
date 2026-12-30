@@ -201,7 +201,7 @@ impl Object {
             )*};
         }
         take!(
-            shape, hidden, color, roughness, metallic, glow, power, reach
+            shape, hidden, material, color, roughness, metallic, glow, power, reach
         );
         take!(turning, tumbling, circling, circle_start);
         if before.shape != after.shape {

@@ -129,9 +129,8 @@ impl Editor {
         let materials = &self.document.materials;
         let same_images = shown.images == self.document.images;
         let is_same = |material: &Arc<MaterialAsset>| {
-            by_id(&shown.materials, material.id).is_some_and(|known| {
-                Arc::ptr_eq(known, material) || known.looks_like(material)
-            })
+            by_id(&shown.materials, material.id)
+                .is_some_and(|known| Arc::ptr_eq(known, material) || known.looks_like(material))
         };
         let changed: Vec<u32> = materials
             .iter()
@@ -247,9 +246,8 @@ impl Previews {
             show(&mut renderer, scene, |scene| {
                 Renderer::for_previews(gpu, scene, format, size)
             });
-            let view = view.unwrap_or_else(|| {
-                create_shown(&gpu.device, painter, PREVIEW, format, size)
-            });
+            let view =
+                view.unwrap_or_else(|| create_shown(&gpu.device, painter, PREVIEW, format, size));
             self.preview = renderer.map(|renderer| (renderer, view));
         }
         let Some((renderer, view)) = &mut self.preview else {

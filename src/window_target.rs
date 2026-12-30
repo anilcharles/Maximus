@@ -141,7 +141,13 @@ impl WindowTarget {
         let device = &self.gpu.device;
         let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
         if size != self.viewport_size() {
-            self.viewport = create_shown(device, &mut self.painter, VIEWPORT, self.config.format, size);
+            self.viewport = create_shown(
+                device,
+                &mut self.painter,
+                VIEWPORT,
+                self.config.format,
+                size,
+            );
             self.renderer.resize(size);
         }
         if path_trace.is_none() || !self.can_path_trace() {
