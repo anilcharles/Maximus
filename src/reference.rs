@@ -297,6 +297,8 @@ pub struct Live {
     paths: PathSettings,
     /// Hides noise, if it is turned on.
     denoiser: Option<Denoiser>,
+    /// The denoiser was there for all of the picture. It can't start in the middle.
+    is_denoiser_ready: bool,
     /// How many whole pictures the denoiser got, to follow other paths in each.
     previews: u32,
     /// How many of them since something changed.
@@ -325,6 +327,7 @@ impl Live {
             placed: None,
             paths: PathSettings::default(),
             denoiser: None,
+            is_denoiser_ready: false,
             previews: 0,
             settled: 0,
             preview_block: 1,
@@ -391,6 +394,13 @@ impl Live {
             }
             self.create_denoiser(gpu, renderer, paths.denoise);
         }
+        // The exact picture may need more samples than when the denoiser was turned on.
+        if self.denoiser.is_some()
+            && !self.is_denoiser_ready
+            && exact_share(self.samples, paths.samples) < 1.0
+        {
+            self.shown = None;
+        }
         if let Some(time) = self.timer.read(gpu) {
             let (rows, expected) = self.timed.clone();
             // Slow down at once, but don't trust one fast time.
@@ -449,6 +459,7 @@ impl Live {
                 }
                 if self.denoiser.is_some() {
                     renderer.draw_surfaces(&mut encoder);
+                    self.is_denoiser_ready = true;
                 }
                 self.shown = Some((frame, uniform));
                 self.samples = 0;
@@ -542,6 +553,7 @@ impl Live {
 
     /// Or removes it. Also call this when the renderer has new textures.
     fn create_denoiser(&mut self, gpu: &Gpu, renderer: &Renderer, wanted: bool) {
+        self.is_denoiser_ready = false;
         let known = &mut self.reference;
         let size = if wanted {
             renderer.size().into()
@@ -975,6 +987,41 @@ mod tests {
                     .all(|error| *error < settled * 1.1)
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_finished_picture_can_be_denoised_and_go_on() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let scene = scenes::by_name("indoor").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let frame = frame(&renderer, 59);
+        let mut draw = |samples, denoise, until| {
+            let paths = PathSettings {
+                samples,
+                denoise,
+                ..PathSettings::default()
+            };
+            for _ in 0..10_000 {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if live.samples().0 == until {
+                    return canvas.read(&gpu).unwrap();
+                }
+            }
+            panic!("the picture was never finished");
+        };
+        let finished = draw(4, false, 4);
+        assert!(draw(4, true, 4) == finished);
+        // It starts again, because the denoiser knows nothing about the first samples.
+        let denoised = draw(1024, true, 4);
+        let expected = expected(&gpu, "indoor");
+        assert!(denoised.difference(&expected) < finished.difference(&expected));
     }
 
     fn frame(renderer: &Renderer, number: u32) -> Frame {

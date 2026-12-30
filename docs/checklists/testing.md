@@ -24,7 +24,7 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again. Choose Static while playing: the game should pause, and
+   path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
    Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
