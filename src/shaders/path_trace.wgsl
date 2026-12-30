@@ -24,6 +24,9 @@ enable wgpu_ray_query;
 // needs them, they have a single pixel, and writing past the edge does nothing.
 @group(0) @binding(15) var matte_output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(16) var glossy_output: texture_storage_2d<rgba16float, write>;
+// How much the samples of each pixel differ: the sum of the squared differences of their
+// brightness from the average. Only kept while there is a noise threshold.
+@group(0) @binding(17) var spread: texture_storage_2d<r32float, read_write>;
 
 // Must match `Part` in reference.rs.
 struct Part {
@@ -44,6 +47,8 @@ struct Paths {
     filter_glossy: f32,
     direct_limit: f32,
     indirect_limit: f32,
+    noise_threshold: f32,
+    minimum_samples: u32,
 }
 
 // Must match the masks in reference.rs.
@@ -374,6 +379,22 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     return fog(light, start_direction, first.distance);
 }
 
+// How bright the light is on the screen, before tone mapping.
+fn exposed(light: vec3f) -> f32 {
+    return dot(light, vec3f(0.2126, 0.7152, 0.0722)) * frame.zenith.w;
+}
+
+// True if the average of a pixel's samples would hardly change with more of them.
+fn is_clean(sum: vec4f, pixel: vec2u) -> bool {
+    let threshold = part.paths.noise_threshold;
+    if threshold == 0.0 || sum.w < f32(part.paths.minimum_samples) {
+        return false;
+    }
+    let of_average = textureLoad(spread, pixel).r / (sum.w * (sum.w - 1.0));
+    // The same difference shows more in the dark than in the light.
+    return sqrt(of_average / (exposed(sum.rgb / sum.w) + 0.01)) <= threshold;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let size = vec2u(frame.size.xy);
@@ -381,10 +402,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(pixel >= size) {
         return;
     }
+    let index = pixel.y * size.x + pixel.x;
+    // Previews have numbers of their own, far above those of real samples.
+    if part.block == 1u && frame.sample > 0u && frame.sample < (1u << 31u)
+        && is_clean(total[index], pixel) {
+        // Nothing new, which the denoiser is told by a distance of 0.
+        textureStore(matte_output, pixel, vec4f(0.0));
+        textureStore(output, pixel, vec4f(total[index].rgb / total[index].w, 1.0));
+        return;
+    }
     seed_random(pixel, frame.sample ^ (part.paths.seed * 0x9e3779b9u));
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
     let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
-    let index = pixel.y * size.x + pixel.x;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;
@@ -398,8 +427,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         return;
     }
+    var old = vec4f(0.0);
     if frame.sample > 0u {
-        sum += total[index];
+        old = total[index];
+    }
+    let found = sum.rgb;
+    sum += old;
+    if part.paths.noise_threshold > 0.0 {
+        var differences = 0.0;
+        if old.w > 0.0 {
+            // As described by Welford, which stays exact with many samples.
+            let x = exposed(found);
+            differences = textureLoad(spread, pixel).r
+                + (x - exposed(old.rgb / old.w)) * (x - exposed(sum.rgb / sum.w));
+        }
+        textureStore(spread, pixel, vec4f(differences));
     }
     total[index] = sum;
     textureStore(output, pixel, vec4f(sum.rgb / sum.w, 1.0));

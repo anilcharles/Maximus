@@ -692,6 +692,13 @@ const PATHS: &[Field] = &[
          own number.",
     ),
     field(
+        "noise_threshold",
+        Kind::Number(0.0, 1.0),
+        "A pixel that is less noisy than this gets no more samples, so the time goes to the noisy \
+         ones. Lower is cleaner and slower. 0.01 is a good start, and 0 gives every pixel all of \
+         them.",
+    ),
+    field(
         "denoise",
         Kind::Flag,
         "Hides noise in the mode path_traced. Pictures of take_picture never use it.",
