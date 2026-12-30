@@ -21,6 +21,7 @@ use crate::{
     random::Random,
     scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
     solid::{SharedSolid, Solid},
+    texture_cache::TextureCache,
 };
 
 /// Changes when older versions of the engine can't read the files any more.
@@ -774,6 +775,8 @@ pub struct Library {
     images: Vec<Arc<Image>>,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
+    /// Where compressed textures are kept from one start to the next, if anywhere.
+    pub cache: Option<TextureCache>,
     /// Stands for a model whose file can't be read: an empty box.
     missing: Look,
 }
@@ -815,6 +818,7 @@ impl Library {
             images: Vec::new(),
             // What every graphics card has.
             largest_buffer: 128 << 20,
+            cache: None,
             missing: Look {
                 meshes: Vec::new(),
                 corners: [Vec3::splat(-0.5), Vec3::splat(0.5)],
@@ -847,7 +851,7 @@ impl Library {
         {
             return Ok(known.notes.clone());
         }
-        let model = Model::open(path)?;
+        let model = Model::open(path, self.cache.as_ref())?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
         if first_image + model.images.len() > MOST_IMAGES {
             return Err(format!(
