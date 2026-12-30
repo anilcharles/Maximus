@@ -26,7 +26,7 @@ use crate::{
     settings::Settings,
     texture_cache::TextureCache,
     ui_painter::Picture,
-    window_target::WindowTarget,
+    window_target::{VIEWPORT, WindowTarget},
 };
 use rules::{Block, Embers, Light};
 
@@ -444,6 +444,9 @@ impl App {
         let output = self.interface.run_ui(input, |ui| {
             let painter = ui.painter();
             let area = ui.ctx().content_rect();
+            // The scene is drawn to an image of its own, so it has to be painted under the text.
+            let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            painter.image(VIEWPORT, area, whole, egui::Color32::WHITE);
             let write = |at, align, text: &str, size| {
                 let font = egui::FontId::proportional(size);
                 painter.text(at, align, text, font, egui::Color32::WHITE);

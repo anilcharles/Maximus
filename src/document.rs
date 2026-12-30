@@ -152,7 +152,7 @@ pub struct Object {
     /// What `shape` was made into in the editor. It is drawn instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<SharedSolid>,
-    /// The glTF file of a `Shape::Model`, and which of its pieces this is.
+    /// The glTF or FBX file of a `Shape::Model`, and which of its pieces this is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<PathBuf>,
     #[serde(skip_serializing_if = "is_first")]
@@ -945,13 +945,19 @@ struct Picture {
 /// How large images are at most in pictures of materials.
 const SMALL_IMAGE: u32 = 512;
 
+struct LoadedPiece {
+    name: String,
+    position: Vec3,
+    coarser: bool,
+    look: Look,
+}
+
 /// A file that was read.
 struct Loaded {
     path: PathBuf,
     /// To notice when it is exported again.
     changed: Option<SystemTime>,
-    /// The name, place and look of each piece.
-    pieces: Vec<(String, Vec3, Look)>,
+    pieces: Vec<LoadedPiece>,
     /// What the file has that is not shown.
     notes: Vec<&'static str>,
 }
@@ -1070,7 +1076,12 @@ impl Library {
                 self.meshes.push(Arc::new(mesh.with_lods()));
             }
             let look = Look::new(meshes, &self.meshes);
-            pieces.push((piece.name, piece.position, look));
+            pieces.push(LoadedPiece {
+                name: piece.name,
+                position: piece.position,
+                coarser: piece.coarser,
+                look,
+            });
         }
         let too_large = |meshes: &[Arc<Mesh>]| {
             let bytes = meshes.iter().map(|mesh| mesh.bytes());
@@ -1204,7 +1215,8 @@ impl Library {
         let known = self.models.iter().find(|model| model.path == path);
         let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
         let pieces = known.iter().flat_map(|model| &model.pieces).enumerate();
-        let objects = pieces.map(|(piece, (name, position, _))| Object {
+        let shown = pieces.filter(|(_, piece)| !piece.coarser);
+        let objects = shown.map(|(piece, LoadedPiece { name, position, .. })| Object {
             name: if name.trim().is_empty() {
                 file_name.clone().into_owned()
             } else {
@@ -1226,7 +1238,7 @@ impl Library {
         models
             .find(|model| Some(&model.path) == object.model.as_ref())
             .and_then(|model| model.pieces.get(object.piece))
-            .map_or(&self.missing, |(.., look)| look)
+            .map_or(&self.missing, |piece| &piece.look)
     }
 
     /// Before the object's own transform.

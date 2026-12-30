@@ -69,7 +69,7 @@ struct Lists {
 
 /// The sides of what a view can see. From "Fast Extraction of Viewing Frustum Planes from the
 /// World-View-Projection Matrix" (Gribb and Hartmann, 2001).
-fn planes(view_projection: Mat4) -> [Vec4; 6] {
+pub fn planes(view_projection: Mat4) -> [Vec4; 6] {
     let [x, y, z, w] = [0, 1, 2, 3].map(|row| view_projection.row(row));
     [w + x, w - x, w + y, w - y, z, w - z].map(|plane| {
         let length = plane.truncate().length();

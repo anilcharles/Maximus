@@ -24,6 +24,7 @@ use crate::{
     settings::Settings,
     shadows::{self, Shadows},
     upscaler::{self, Upscaler},
+    virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
 };
 
@@ -143,6 +144,8 @@ struct Shared {
     /// Made when they are first needed.
     probes: Option<Probes>,
     no_probes: probes::Textures,
+    /// Made when it is first switched on.
+    virtualized: Option<VirtualizedGeometry>,
 }
 
 pub struct Renderer {
@@ -162,6 +165,13 @@ pub struct Renderer {
     number: u32,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
+    /// Whether this frame draws clusters instead of whole meshes.
+    clustered: bool,
+    /// The half a pixel of the last frame, as a length for each meter from the camera.
+    detail: f32,
+    /// Clusters are made in the background, and whole meshes are drawn until they are there.
+    /// Otherwise a frame waits for them.
+    pub builds_in_background: bool,
 }
 
 impl Renderer {
@@ -247,6 +257,7 @@ impl Renderer {
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
+            virtualized: None,
             no_probes: probes::Textures::empty(device),
             data,
             panorama,
@@ -269,6 +280,9 @@ impl Renderer {
             previous: None,
             number: 0,
             hides_sky: false,
+            clustered: false,
+            detail: 0.0,
+            builds_in_background: false,
         }
     }
 
@@ -293,6 +307,9 @@ impl Renderer {
         if old.glow != graphs.glow || old.shader_code() != graphs.shader_code() {
             self.gbuffer_pipelines = create_gbuffer_pipelines(device, graphs);
             shared.shadows.graphs_replaced(device, graphs);
+            if let Some(virtualized) = &mut shared.virtualized {
+                virtualized.replace_pipelines(create_cluster_pipelines(device, graphs));
+            }
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
@@ -310,6 +327,9 @@ impl Renderer {
             probes.scene_changed(device, &self.queue, &self.scene, inputs, edit);
         }
         if edit != Edit::Kept {
+            if let Some(virtualized) = &mut shared.virtualized {
+                virtualized.objects_replaced();
+            }
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
             (shared.shadows).objects_replaced(device, frame_buffer, data, &shared.visibility);
@@ -540,6 +560,7 @@ impl Renderer {
             }
         }
         self.shared.visibility.update(&self.queue, views);
+        self.detail = half_pixel;
         self.previous = Some(Previous {
             view_projection: clean,
             time: frame.time,
@@ -612,8 +633,20 @@ impl Renderer {
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
+        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         let shared = &self.shared;
         shared.visibility.cull(encoder, &mut profiler);
+        if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
+            let lod = frame.settings.has("lod");
+            let choice = virtualized_geometry::Choice {
+                object_count: shared.data.object_count,
+                view_projection: uniform.view_projection,
+                culling: frame.settings.has("culling"),
+                error_per_meter: if lod { self.detail } else { 0.0 },
+                show_clusters: frame.settings.has("showclusters"),
+            };
+            virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
+        }
         if frame.settings.has("shadows") {
             shared
                 .shadows
@@ -683,6 +716,27 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+        if let Some(virtualized) = &mut self.shared.virtualized
+            && self.clustered
+        {
+            virtualized.check_room();
+        }
+    }
+
+    /// True if virtualized geometry can draw this frame.
+    fn prepare_clusters(&mut self) -> bool {
+        let (device, graphs) = (&self.device, &self.scene.graphs);
+        let shared = &mut self.shared;
+        let virtualized = shared.virtualized.get_or_insert_with(|| {
+            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs))
+        });
+        virtualized.is_ready(
+            device,
+            &self.scene,
+            &shared.data,
+            &shared.frame_buffer,
+            !self.builds_in_background,
+        )
     }
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.
@@ -748,6 +802,11 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
+        let virtualized = self.shared.virtualized.as_ref();
+        if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
+            virtualized.draw(&mut pass);
+            return;
+        }
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -1021,13 +1080,39 @@ fn create_glow(device: &wgpu::Device, size: UVec2, has_glow: bool) -> wgpu::Text
 
 /// See `Renderer::gbuffer_pipelines`.
 fn create_gbuffer_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+    let source = gbuffer_source(graphs);
+    let module = gfx::shader_with(device, "gbuffer", &graphs.shader_code(), &source);
+    let buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+    })];
+    gbuffer_pipelines_of(device, graphs, &module, "vs_main", &buffers)
+}
+
+/// The same for the clusters of virtualized geometry, which read their own vertices.
+fn create_cluster_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+    let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
+    let module = gfx::shader_with(device, "clusters", &graphs.shader_code(), &source);
+    gbuffer_pipelines_of(device, graphs, &module, "vs_cluster", &[])
+}
+
+fn gbuffer_source(graphs: &Graphs) -> String {
     let source = include_str!("shaders/gbuffer.wgsl");
-    let source = if graphs.glow {
+    if graphs.glow {
         source.replace("//#glow ", "")
     } else {
         source.into()
-    };
-    let module = gfx::shader_with(device, "gbuffer", &graphs.shader_code(), &source);
+    }
+}
+
+fn gbuffer_pipelines_of(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    module: &wgpu::ShaderModule,
+    vertex: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+) -> [wgpu::RenderPipeline; 3] {
     let mut formats = GBUFFER_FORMATS.to_vec();
     if graphs.glow {
         formats.push(HDR_FORMAT);
@@ -1037,7 +1122,10 @@ fn create_gbuffer_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::Re
         (None, "fs_main"),
         (None, "fs_cutout"),
     ]
-    .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &module, cull_mode, entry, &formats))
+    .map(|(cull_mode, fragment)| {
+        let entries = (vertex, fragment);
+        create_gbuffer_pipeline(device, module, cull_mode, entries, buffers, &formats)
+    })
 }
 
 /// The lamps that reach each block of the view.
@@ -1070,7 +1158,8 @@ fn create_gbuffer_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
-    entry_point: &str,
+    (vertex, fragment): (&str, &str),
+    buffers: &[Option<wgpu::VertexBufferLayout>],
     formats: &[Format],
 ) -> wgpu::RenderPipeline {
     let targets: Vec<_> = formats
@@ -1082,13 +1171,9 @@ fn create_gbuffer_pipeline(
         layout: None,
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
+            buffers,
         },
         primitive: wgpu::PrimitiveState {
             cull_mode,
@@ -1104,7 +1189,7 @@ fn create_gbuffer_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(entry_point),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &targets,
         }),
@@ -1829,6 +1914,62 @@ mod tests {
             let expected = trace(&gpu, &mut still, &mut still_live, 1.0);
             assert!(start != expected);
             assert!(trace(&gpu, &mut moving, &mut live, 1.0) == expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn virtualized_geometry_draws_the_same_with_fewer_triangles() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        for name in ["demo", "outdoor", "stress"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let canvas = Canvas::new(&gpu, SIZE);
+            let [whole, clustered] = [false, true].map(|on| {
+                let mut frame = frame(&renderer, 0.0);
+                frame.settings.switch("virtualizedgeometry", on);
+                frame.settings.switch("gi", false);
+                frame.settings.switch("upscaling", false);
+                renderer.number = 0;
+                renderer.previous = None;
+                renderer.draw(&canvas.view, &frame, None);
+                canvas.read(&gpu).unwrap()
+            });
+            let (clusters, triangles) = renderer.shared.virtualized.as_ref().unwrap().counts(&gpu);
+            assert!(clusters > 0 && triangles > 0, "{name}");
+            let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
+            println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
+            assert!(difference < 0.02, "{name}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn too_little_room_for_clusters_leaves_no_holes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // Enough for a coarser picture, and too little for any.
+        for room in [200_000, 100] {
+            let scene = crate::scenes::by_name("outdoor").unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
+            renderer.draw(&canvas.view, &frame, None);
+            let whole = canvas.read(&gpu).unwrap();
+            frame.settings.switch("virtualizedgeometry", true);
+            renderer.prepare_clusters();
+            let virtualized = renderer.shared.virtualized.as_mut().unwrap();
+            virtualized.limit(room);
+            let mut last = None;
+            for _ in 0..30 {
+                renderer.number = 0;
+                renderer.draw(&canvas.view, &frame, None);
+                last = Some(canvas.read(&gpu).unwrap());
+            }
+            let last = last.unwrap();
+            let difference = whole.sum().abs_diff(last.sum()) as f64 / whole.sum() as f64;
+            assert!(difference < 0.02, "room for {room}: {difference}");
         }
     }
 }

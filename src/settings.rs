@@ -26,6 +26,14 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "let light bounce between surfaces, with probes lit by ray queries",
     ),
     ("lampshadows", "shadows for the two strongest lamps"),
+    (
+        "virtualizedgeometry",
+        "draw each part of a mesh only as detailed as can be seen",
+    ),
+    (
+        "showclusters",
+        "with virtualized geometry, give each cluster a color of its own",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

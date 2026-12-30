@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models and materials made of nodes |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -59,7 +59,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
 | Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
-| Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
+| Mesh shaders | Reported | Of little use for virtualized geometry: no indirect draws of them before M3. It uses ordinary draws, see [virtualized geometry](virtualized-geometry.md) |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
 | Variable rate shading | wgpu 31's Metal backend has no support | Needs Metal calls outside wgpu, or lower-resolution passes instead |
@@ -70,7 +70,9 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
-| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials |
+| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
+| `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
+| `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
@@ -101,8 +103,9 @@ Foundations first, then techniques that others depend on, then the most complex.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
-12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
-    a design without 64-bit atomics on the M1 Max.
+12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
+    [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
+    default. It was not faster than whole meshes on the M1 Max.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -351,8 +354,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
-  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtualized geometry:** built, off in every preset. Not faster: see
+  [virtualized geometry](virtualized-geometry.md#speed).
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -393,7 +397,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
-- The test scenes have no textures. Imported glTF models and materials made of nodes can have them, but
+- The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.

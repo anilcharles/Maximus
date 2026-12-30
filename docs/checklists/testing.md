@@ -15,7 +15,8 @@ different settings, and check that lamps cast shadows and bounced light follows 
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
-checks that simpler meshes cast no shadows on themselves. One checks that the pictures of materials
+checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
+the same picture. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -40,7 +41,7 @@ Do these by hand:
    be there after a restart.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
-7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change

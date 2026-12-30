@@ -57,7 +57,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a glTF model or an image, or open a scene",
+                "Import a 3D model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],
@@ -818,7 +818,11 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
                 true => "every preset".into(),
                 false => names.join(", "),
             };
-            let more = format!("On in {names}. On the command line: {}.", technique.name);
+            let on = match names.is_empty() {
+                true => "Off in every preset".into(),
+                false => format!("On in {names}"),
+            };
+            let more = format!("{on}. On the command line: {}.", technique.name);
             return (technique.title, technique.more, more);
         }
     };

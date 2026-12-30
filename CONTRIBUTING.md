@@ -2,7 +2,7 @@
 
 ## Develop
 
-You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On
+You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or `xdg-desktop-portal`.
 
@@ -91,6 +91,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
+| `src/model/fbx.rs` | Reading FBX models |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
@@ -104,6 +105,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
