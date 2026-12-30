@@ -94,6 +94,16 @@ struct Targets {
     grid: wgpu::BindGroup,
 }
 
+/// Everything for another picture of the same scene, drawn next to the main one. Changing places
+/// with it takes no time.
+pub struct Side {
+    targets: Targets,
+    output_size: UVec2,
+    previous: Option<Previous>,
+    /// Each picture needs its own, because the places of its samples depend on it.
+    number: u32,
+}
+
 /// What stays the same when the size of the picture changes.
 struct Shared {
     data: SceneData,
@@ -229,6 +239,25 @@ impl Renderer {
         Ok(edit)
     }
 
+    /// Prepares for another picture. It has to be thrown away after `edit` returned
+    /// anything else than `Edit::Kept`.
+    pub fn side(&self, size: UVec2, settings: Settings) -> Side {
+        Side {
+            targets: Targets::new(&self.device, size, settings, &self.shared),
+            output_size: size,
+            previous: None,
+            number: 0,
+        }
+    }
+
+    /// Draws the other picture from now on. The same call goes back to this one.
+    pub fn swap(&mut self, side: &mut Side) {
+        std::mem::swap(&mut self.targets, &mut side.targets);
+        std::mem::swap(&mut self.output_size, &mut side.output_size);
+        std::mem::swap(&mut self.previous, &mut side.previous);
+        std::mem::swap(&mut self.number, &mut side.number);
+    }
+
     pub fn resize(&mut self, size: UVec2) {
         let settings = self.targets.settings;
         self.output_size = size;
@@ -317,8 +346,9 @@ impl Renderer {
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
-        // shadow, can't be seen.
-        let half_pixel = frame.camera.slopes(size.x / size.y).y / self.output_size.y as f32;
+        // shadow, can't be seen. When more pixels are drawn than that, those count.
+        let pixels = size.y.max(self.output_size.y as f32);
+        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
