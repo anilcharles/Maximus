@@ -983,6 +983,8 @@ mod tests {
     fn draw(gpu: &Gpu, renderer: &mut Renderer, time: f32) -> Picture {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
+        // MetalFX mixes a frame with those before it, which a new renderer doesn't have.
+        renderer.previous = None;
         let canvas = Canvas::new(gpu, SIZE);
         let world = Simulation::new(&renderer.scene, time);
         renderer.draw(&canvas.view, &frame(renderer, time), world.snapshot(), None);
@@ -1150,6 +1152,8 @@ mod tests {
             world.update(0.0);
             let draw = |renderer: &mut Renderer| {
                 renderer.number = 0;
+                // As in `draw` above.
+                renderer.previous = None;
                 let canvas = Canvas::new(&gpu, SIZE);
                 let frame = frame(renderer, 0.0);
                 renderer.draw(&canvas.view, &frame, world.snapshot(), None);
