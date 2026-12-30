@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import forest  # noqa: E402
 import hero  # noqa: E402
 import mixamo_hero  # noqa: E402
+import scifi_buildings  # noqa: E402
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "shooter"
 forest.OUT = OUT
@@ -29,6 +30,8 @@ PLANTS = ["fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01",
           "fern_02", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02", "tree_stump_01",
           "dry_branches_medium_01"]
 PROPS = ["service_pistol", "vintage_spacecraft_instrument", "portable_searchlight"]
+# Where each building of docs/scifi_buildings.py stands, and how far it is turned from +z.
+BUILDINGS = [(-14.0, -8.0, 40), (15.0, -7.0, -55), (1.0, -22.0, 0)]
 # The parts that make a loaded pistol. The others in the file are the same ones taken apart.
 PISTOL = ["pistol_a", "slide_a", "hammer_a", "trigger_a"]
 
@@ -120,9 +123,32 @@ def main():
     def block(x, z, radius):
         blocks.append([round(x, 3), round(z, 3), round(radius, 3)])
 
+    # The buildings go first, so that nothing grows out of them.
+    footprints = scifi_buildings.build(OUT)
+    built = []
+    for n, ((half_x, half_z), (x, z, turn)) in enumerate(zip(footprints or [], BUILDINGS)):
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        built.append((x, z, c, s, half_x, half_z))
+        objects.append({"name": f"Building {n}", "shape": "model", "model": "scifi/scifi.gltf",
+                        "piece": n, "position": [x, round(forest.height(x, z), 3), z],
+                        "rotation": [0, turn, 0]})
+        # What can't be walked through is circles, so a ring of them along the walls.
+        for side in (-1, 1):
+            for along, across, turned in ((half_x, half_z, False), (half_z, half_x, True)):
+                steps = math.ceil(2 * along / 0.7)
+                for i in range(steps + 1):
+                    a, b = along * (2 * i / steps - 1), side * across
+                    px, pz = (b, a) if turned else (a, b)
+                    block(x + px * c + pz * s, z - px * s + pz * c, 0.55)
+
+    def inside(x, z):
+        return any(abs((x - a) * c - (z - b) * s) < half_x + 0.4
+                   and abs((x - a) * s + (z - b) * c) < half_z + 0.4
+                   for a, b, c, s, half_x, half_z in built)
+
     def free(x, z, room):
         # The start stays clear.
-        return math.hypot(x, z - 8) > 4 + room and all(
+        return not inside(x, z) and math.hypot(x, z - 8) > 4 + room and all(
             math.hypot(x - a, z - b) > radius + room for a, b, radius in blocks)
 
     def spot(low, high, room):
@@ -193,6 +219,8 @@ def main():
         x, z = far * math.cos(angle), far * math.sin(angle)
         if math.sin(x * 0.7 + 2) * math.cos(z * 0.6 + x * 0.3) + chance.uniform(-0.2, 1.4) < 0:
             continue
+        if inside(x, z):
+            continue
         count += 1
         put(*chance.choice(grass), x, z, chance.uniform(1.2, 2.2), 0.02)
 
@@ -250,7 +278,7 @@ def main():
         "version": 2,
         "world": {"sun_height": 26, "sun_direction": 200, "sun_strength": 3.8,
                   "sun_color": [1.0, 0.80, 0.55], "zenith": [0.30, 0.48, 0.80],
-                  "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.014, "exposure": 1.3},
+                  "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.007 if footprints else 0.014, "exposure": 1.3},
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
