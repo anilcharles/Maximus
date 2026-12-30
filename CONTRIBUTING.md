@@ -125,7 +125,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/shooter_game.py` | Building the forest that the shooter is played in |
 | `docs/hero.py` | Building its character |
 | `docs/scifi_buildings.py` | Modelling its sci-fi outpost with Blender |
+| `docs/drones.py` | Modelling its enemy drones and their bullet with Blender |
 | `docs/mixamo_hero.py` | Building it from Mixamo downloads instead |
+| `src/shooter/drones.rs` | The kinds of enemy drone |
 | `src/shooter/rig.rs` | Which pose of the character is shown |
 | `site` | The website |
 

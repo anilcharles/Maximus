@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import drones  # noqa: E402
 import forest  # noqa: E402
 import hero  # noqa: E402
 import mixamo_hero  # noqa: E402
@@ -25,7 +26,7 @@ forest.OUT = OUT
 
 # How far from the middle the player can walk. Beyond it the forest gets dense.
 ARENA = 24.0
-DRONES, BOLTS = 4, 12
+DRONES, BOLTS = 4, 16
 PLANTS = ["fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01", "grass_medium_02",
           "fern_02", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02", "tree_stump_01",
           "dry_branches_medium_01"]
@@ -344,21 +345,39 @@ def main():
         if name.removeprefix("service_pistol_") in PISTOL:
             prop("gun", "service_pistol", index, at)
     glow("flash", ball(0.025, 2.0), [1.0, 0.7, 0.3], 40)
-    for n in range(DRONES):
-        # A drone looks towards +z.
-        prop(f"drone {n}", "vintage_spacecraft_instrument", 0, (0, 0, 0), 2.0)
-        prop(f"drone {n}", "portable_searchlight", 0, (0, -0.3, 0.08), 1.8)
-        glow(f"drone {n}", ball(0.06), [1.0, 0.08, 0.03], 25, (0, -0.3, 0.32))
-        # Four arms with rotors, so that it reads as something that flies.
-        for x in (-0.6, 0.6):
-            for z in (-0.45, 0.45):
-                metal(f"drone {n}", bar([x, 0, z], 0.022))
-                metal(f"drone {n}", ring(0.23, 0.018), (x, 0.06, z))
-                metal(f"drone {n}", ring(0.04, 0.035), (x, 0.03, z))
-                metal(f"drone {n}", bar([0.2, 0, 0.03], 0.006), (x, 0.08, z))
-                metal(f"drone {n}", bar([-0.2, 0, -0.03], 0.006), (x, 0.08, z))
-    for n in range(BOLTS):
-        glow(f"bolt {n}", ball(0.05, 4.0), [1.0, 0.15, 0.05], 30)
+    # Drones modelled with Blender where it is there, else put together from what is downloaded.
+    kinds = drones.build(OUT) if outpost else None
+    if kinds:
+        gltf = json.loads((OUT / "scifi" / "drones.gltf").read_text())
+        order = [gltf["nodes"][node]["name"] for node in gltf["scenes"][0]["nodes"]]
+
+        def piece(group, name):
+            objects.append({"name": f"{group}|{len(objects)}", "shape": "model",
+                            "model": "scifi/drones.gltf", "piece": order.index(name),
+                            "position": [0, 0, 0]})
+
+        for n, kind in enumerate(kinds):
+            piece(f"drone {n}", kind["name"])
+            for k in range(len(kind["rotors"])):
+                piece(f"rotor {n} {k}", f"rotor_{kind['name']}")
+        for n in range(BOLTS):
+            piece(f"bolt {n}", "bullet")
+    else:
+        for n in range(DRONES):
+            # A drone looks towards +z.
+            prop(f"drone {n}", "vintage_spacecraft_instrument", 0, (0, 0, 0), 2.0)
+            prop(f"drone {n}", "portable_searchlight", 0, (0, -0.3, 0.08), 1.8)
+            glow(f"drone {n}", ball(0.06), [1.0, 0.08, 0.03], 25, (0, -0.3, 0.32))
+            # Four arms with rotors, so that it reads as something that flies.
+            for x in (-0.6, 0.6):
+                for z in (-0.45, 0.45):
+                    metal(f"drone {n}", bar([x, 0, z], 0.022))
+                    metal(f"drone {n}", ring(0.23, 0.018), (x, 0.06, z))
+                    metal(f"drone {n}", ring(0.04, 0.035), (x, 0.03, z))
+                    metal(f"drone {n}", bar([0.2, 0, 0.03], 0.006), (x, 0.08, z))
+                    metal(f"drone {n}", bar([-0.2, 0, -0.03], 0.006), (x, 0.08, z))
+        for n in range(BOLTS):
+            glow(f"bolt {n}", ball(0.05, 4.0), [1.0, 0.15, 0.05], 30)
     glow("spark", ball(0.07), [1.0, 0.75, 0.35], 30)
 
     lamps = [("muzzle", [1.0, 0.65, 0.3], 8)]
@@ -380,7 +399,7 @@ def main():
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
-    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks, "grip": grip, "rig": rig}))
+    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks, "grip": grip, "rig": rig, "drones": kinds}))
     print(len(objects), "objects in", OUT / "game.json")
 
 

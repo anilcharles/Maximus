@@ -1,6 +1,7 @@
 //! A third-person shooter in the fir forest that docs/shooter_game.py builds: hostile drones
 //! come through the trees, and you have a pistol.
 
+mod drones;
 mod rig;
 mod rules;
 
@@ -30,8 +31,9 @@ use crate::{
     ui_painter::Picture,
     window_target::{VIEWPORT, WindowTarget},
 };
+use drones::{KINDS, Parts};
 use rig::{Gait, Pose, Rig};
-use rules::{Block, DRONE_HITS, HEALTH, MAGAZINE, height};
+use rules::{Block, HEALTH, MAGAZINE, height};
 
 const SCENE: &str = "target/shooter/game.json";
 const LEVEL: &str = "target/shooter/level.json";
@@ -46,9 +48,7 @@ const RUN: f32 = 6.0;
 /// As many as are in the air at once, and as many as have to be shot down.
 const SLOTS: usize = 4;
 const TO_DESTROY: u32 = 12;
-const BOLTS: usize = 12;
-const BOLT_SPEED: f32 = 13.0;
-const BOLT_DAMAGE: f32 = 9.0;
+const BOLTS: usize = 16;
 const RELOAD: f32 = 1.3;
 /// Arrow keys turn as much as this many dots of mouse movement in a second.
 const KEY_TURN: f32 = 800.0;
@@ -80,6 +80,8 @@ struct Bolt {
     at: Vec3,
     way: Vec3,
     left: f32,
+    speed: f32,
+    damage: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -121,6 +123,8 @@ struct Game {
     spark: (Vec3, f32),
     marker: f32,
     drones: [Drone; SLOTS],
+    /// Where each kind of drone has its guns and rotors. The drone in slot n is of kind n.
+    parts: [Parts; SLOTS],
     bolts: [Bolt; BOLTS],
     destroyed: u32,
     time: f32,
@@ -140,7 +144,7 @@ impl Game {
             there: false,
             flinch: 0.0,
             side: if n.is_multiple_of(2) { 1.0 } else { -1.0 },
-            high: 1.5 + 0.25 * n as f32,
+            high: KINDS[n].high,
         };
         let eyes = vec3(at.x, height(at.x, at.y) + PIVOT, at.y);
         let mut game = Self {
@@ -161,6 +165,7 @@ impl Game {
             spark: (Vec3::ZERO, 0.0),
             marker: 0.0,
             drones: std::array::from_fn(drone),
+            parts: Default::default(),
             bolts: [Bolt::default(); BOLTS],
             destroyed: 0,
             time: 0.0,
@@ -234,17 +239,20 @@ impl Game {
             radius,
         };
         let rig = Rig::read(&level)?;
-        Ok(Self::new(
-            arena,
-            blocks.into_iter().map(block).collect(),
-            rig,
-        ))
+        let mut game = Self::new(arena, blocks.into_iter().map(block).collect(), rig);
+        // A level made without Blender says nothing of the drones' parts.
+        if !level["drones"].is_null() {
+            game.parts = serde_json::from_value(level["drones"].clone())?;
+        }
+        Ok(game)
     }
 
     fn restart(&mut self) {
         let time = self.time;
         let rig = std::mem::take(&mut self.rig);
+        let parts = std::mem::take(&mut self.parts);
         *self = Self::new(self.arena, std::mem::take(&mut self.blocks), rig);
+        self.parts = parts;
         // Time only goes on, for what moves.
         self.time = time;
     }
@@ -328,7 +336,7 @@ impl Game {
         let mut hit = None;
         for (n, drone) in self.drones.iter().enumerate() {
             if drone.there
-                && let Some(distance) = rules::hits_ball(from, way, drone.at, 0.45)
+                && let Some(distance) = rules::hits_ball(from, way, drone.at, KINDS[n].radius)
                 && distance < far
             {
                 (far, hit) = (distance, Some(n));
@@ -340,7 +348,7 @@ impl Game {
             drone.hits += 1;
             drone.flinch = 0.15;
             self.marker = 0.15;
-            if drone.hits >= DRONE_HITS {
+            if drone.hits >= KINDS[n].hits {
                 drone.there = false;
                 drone.comes_in = 2.0;
                 self.destroyed += 1;
@@ -353,7 +361,8 @@ impl Game {
         let eyes = self.chest();
         let coming = self.drones.iter().filter(|drone| drone.there).count() as u32;
         let mut wanted = TO_DESTROY - self.destroyed.min(TO_DESTROY) - coming;
-        for drone in &mut self.drones {
+        for (n, drone) in self.drones.iter_mut().enumerate() {
+            let kind = &KINDS[n];
             if !drone.there {
                 drone.comes_in -= seconds;
                 if drone.comes_in <= 0.0 && wanted > 0 {
@@ -376,45 +385,66 @@ impl Game {
             let far = flat.length().max(0.01);
             let toward = flat / far;
             let around = vec2(-toward.y, toward.x) * drone.side;
-            let closing = ((far - 8.0) / 3.0).clamp(-1.0, 1.0);
-            let step = (toward * closing * 2.6 + around * 1.1) * seconds;
+            let closing = ((far - kind.keeps) / 3.0).clamp(-1.0, 1.0);
+            // What flies into the player comes straight on, with a little weaving.
+            let sideways = if kind.keeps > 0.0 { 1.1 } else { 0.4 };
+            let step = (toward * closing * 2.6 + around * sideways) * kind.speed * seconds;
             let moved = rules::step(
                 vec2(drone.at.x, drone.at.z) + step,
-                0.4,
+                kind.radius,
                 self.arena,
                 &self.blocks,
             );
-            let wanted_height = height(moved.x, moved.y)
+            let mut wanted_height = height(moved.x, moved.y)
                 + drone.high
                 + 0.25 * (self.time * 2.0 + drone.high * 7.0).sin();
+            // A mine drops to the chest as it gets close.
+            if kind.keeps == 0.0 && far < 5.0 {
+                wanted_height = eyes.y;
+            }
             let up = (wanted_height - drone.at.y) * (seconds * 2.0).min(1.0);
             drone.at = vec3(moved.x, drone.at.y + up, moved.y);
+            if kind.keeps == 0.0 {
+                // It goes off against the player, which doesn't count as shot down.
+                if drone.at.distance(eyes) < 1.1 {
+                    self.health -= kind.damage;
+                    self.since_hit = 0.0;
+                    self.spark = (drone.at, 0.3);
+                    drone.there = false;
+                    drone.comes_in = 3.0;
+                }
+                continue;
+            }
             drone.wait -= seconds;
             let way = (eyes - drone.at).normalize_or_zero();
             let seen = rules::reaches(drone.at, way, 8.0, &self.blocks) > to.length();
-            if drone.wait <= 0.0
-                && seen
-                && far < 22.0
-                && let Some(bolt) = self.bolts.iter_mut().find(|bolt| bolt.left <= 0.0)
-            {
-                *bolt = Bolt {
-                    at: drone.at + way * 0.5,
-                    way,
-                    left: 3.0,
-                };
-                drone.wait = self.random.between(1.6, 2.8);
+            if drone.wait <= 0.0 && seen && far < 24.0 {
+                let turn = Quat::from_rotation_y(to.x.atan2(to.z));
+                for muzzle in self.parts[n].muzzles() {
+                    let from = drone.at + turn * muzzle;
+                    if let Some(bolt) = self.bolts.iter_mut().find(|bolt| bolt.left <= 0.0) {
+                        *bolt = Bolt {
+                            at: from,
+                            way: (eyes - from).normalize_or_zero(),
+                            left: 3.0,
+                            speed: kind.bullet,
+                            damage: kind.damage,
+                        };
+                    }
+                }
+                drone.wait = self.random.between(kind.waits[0], kind.waits[1]);
             }
         }
         for bolt in &mut self.bolts {
             if bolt.left <= 0.0 {
                 continue;
             }
-            let length = BOLT_SPEED * seconds;
+            let length = bolt.speed * seconds;
             bolt.left -= seconds;
             // The player, as a ball around the chest, so that stepping aside dodges a bolt.
             let hit = rules::hits_ball(bolt.at, bolt.way, eyes, 0.4).is_some_and(|d| d <= length);
             if hit {
-                self.health -= BOLT_DAMAGE;
+                self.health -= bolt.damage;
                 self.since_hit = 0.0;
                 bolt.left = 0.0;
             } else if rules::reaches(bolt.at, bolt.way, 8.0, &self.blocks) <= length {
@@ -452,18 +482,32 @@ impl Game {
                 let size = 1.0 + (self.spark.1 - 0.08).max(0.0) * 25.0;
                 Mat4::from_translation(self.spark.0) * Mat4::from_scale(Vec3::splat(size))
             }),
-            ("drone", Some(n)) => self.drones.get(n).filter(|d| d.there).map(|drone| {
-                let to = self.camera.position - drone.at;
-                Mat4::from_translation(drone.at + Vec3::Y * drone.flinch * 0.6)
-                    * Mat4::from_rotation_y(to.x.atan2(to.z))
-                    * Mat4::from_rotation_z(drone.flinch * 3.0)
-            }),
+            ("drone", Some(n)) => self.drone_place(n),
+            // A rotor of drone n, the k-th of them.
+            ("rotor", Some(n)) => {
+                let k: usize = words.next()?.parse().ok()?;
+                let hub = Vec3::from(*self.parts.get(n)?.rotors.get(k)?);
+                let way = if k.is_multiple_of(2) { 37.0 } else { -37.0 };
+                let turn = Mat4::from_rotation_y(self.time * way);
+                Some(self.drone_place(n)? * Mat4::from_translation(hub) * turn)
+            }
             ("bolt", Some(n)) => (self.bolts.get(n).filter(|b| b.left > 0.0)).map(|bolt| {
                 let turn = Quat::from_rotation_arc(Vec3::Z, bolt.way);
                 Mat4::from_rotation_translation(turn, bolt.at)
             }),
             _ => None,
         }
+    }
+
+    /// Where a drone is and how it is turned: towards the player.
+    fn drone_place(&self, n: usize) -> Option<Mat4> {
+        let drone = self.drones.get(n).filter(|d| d.there)?;
+        let to = self.chest() - drone.at;
+        Some(
+            Mat4::from_translation(drone.at + Vec3::Y * drone.flinch * 0.6)
+                * Mat4::from_rotation_y(to.x.atan2(to.z))
+                * Mat4::from_rotation_z(drone.flinch * 3.0),
+        )
     }
 
     fn text(&self) -> (String, Option<&'static str>) {
@@ -917,6 +961,17 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn a_mine_goes_off_against_the_player() {
+        let mut game = Game::new(24.0, Vec::new(), Rig::default());
+        let mine = &mut game.drones[3];
+        (mine.there, mine.at) = (true, vec3(0.0, 1.5, 7.0));
+        game.advance(1.0 / 60.0, &Wish::default());
+        assert!(!game.drones[3].there);
+        assert_eq!(game.health, HEALTH - KINDS[3].damage);
+        assert_eq!(game.destroyed, 0);
     }
 
     #[test]

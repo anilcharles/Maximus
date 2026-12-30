@@ -5,7 +5,6 @@ use glam::{Vec2, Vec3, vec2};
 pub const HEALTH: f32 = 100.0;
 /// Shots before the pistol has to be loaded again.
 pub const MAGAZINE: u32 = 12;
-pub const DRONE_HITS: u32 = 3;
 
 /// Something round that can't be walked or shot through: a trunk or a rock.
 #[derive(Clone, Copy)]
