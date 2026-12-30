@@ -268,6 +268,23 @@ impl Renderer {
         &self.targets.hdr
     }
 
+    /// The color, normal and motion of what each pixel shows, and its depth.
+    pub fn surfaces(&self) -> ([&wgpu::TextureView; 3], &wgpu::TextureView) {
+        (self.targets.gbuffer.each_ref(), &self.targets.depth)
+    }
+
+    /// The light that surfaces give off. A single pixel if none does.
+    pub fn glow(&self) -> &wgpu::TextureView {
+        &self.targets.glow
+    }
+
+    /// Only finds out what each pixel shows, also of surfaces seen from behind, because rays hit
+    /// those too. Call `prepare` first.
+    pub fn draw_surfaces(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.shared.visibility.cull(encoder, &mut None);
+        self.draw_gbuffer(encoder, &mut None, true);
+    }
+
     pub fn data(&self) -> &SceneData {
         &self.shared.data
     }
@@ -378,7 +395,7 @@ impl Renderer {
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
         }
-        self.draw_gbuffer(encoder, &mut profiler);
+        self.draw_gbuffer(encoder, &mut profiler, false);
         if frame.settings.has("clusters") {
             // The shader has groups of 64 blocks in a row, instead of 8 x 8 pixels.
             gfx::compute(
@@ -439,6 +456,7 @@ impl Renderer {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         profiler: &mut Option<&mut Profiler>,
+        from_behind: bool,
     ) {
         let glow = Some(&self.targets.glow).filter(|_| self.scene.graphs.glow);
         let views = self.targets.gbuffer.iter().chain(glow);
@@ -469,9 +487,11 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        for (kind, pipeline) in self.gbuffer_pipelines.iter().enumerate() {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.gbuffer_bindings[kind], &[]);
+        for kind in 0..self.gbuffer_pipelines.len() {
+            // The second doesn't leave out either side.
+            let pipeline = if from_behind { kind.max(1) } else { kind };
+            pass.set_pipeline(&self.gbuffer_pipelines[pipeline]);
+            pass.set_bind_group(0, &self.gbuffer_bindings[pipeline], &[]);
             let shared = &self.shared;
             shared
                 .visibility
@@ -860,6 +880,7 @@ mod tests {
         document::{Document, Library, Object, SHAPES, Shape},
         material_graph::{Graph, Kind, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
+        path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
     };
@@ -875,13 +896,29 @@ mod tests {
     }
 
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
+        let paths = PathSettings {
+            samples: 2,
+            // It would also show what was there before.
+            denoise: false,
+            ..PathSettings::default()
+        };
+        trace_with(gpu, renderer, live, time, paths)
+    }
+
+    fn trace_with(
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        live: &mut Live,
+        time: f32,
+        paths: PathSettings,
+    ) -> Picture {
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
         let frame = frame(renderer, time);
         for _ in 0..10_000 {
-            live.draw(gpu, renderer, &canvas.view, &frame);
+            live.draw(gpu, renderer, &canvas.view, &frame, paths);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
-            if live.samples().0 == 2 {
+            if live.samples().0 == paths.samples {
                 return canvas.read(gpu).unwrap();
             }
         }
@@ -1067,6 +1104,61 @@ mod tests {
                 assert!(traced(renderer).largest_difference(&expected) <= 2);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, like the test above"]
+    fn path_tracing_follows_its_settings() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        // Many shapes and lamps, with a floor and a mirror that throw light at each other.
+        let mut document = edits().swap_remove(2);
+        for (index, object) in document.objects.iter_mut().enumerate() {
+            object.roughness = 0.2;
+            object.metallic = index % 2 == 1;
+        }
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let usual = PathSettings {
+            samples: 8,
+            denoise: false,
+            ..PathSettings::default()
+        };
+        let mut trace = |paths| trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);
+        let expected = trace(usual);
+        type Change = fn(&mut PathSettings);
+        let darker: [(&str, Change); 6] = [
+            ("bounces", |paths| paths.bounces = 0),
+            ("diffuse", |paths| paths.diffuse = 0),
+            ("glossy", |paths| paths.glossy = 0),
+            ("caustics", |paths| paths.caustics = false),
+            ("direct limit", |paths| paths.direct_limit = 0.1),
+            ("indirect limit", |paths| paths.indirect_limit = 0.01),
+        ];
+        for (name, change) in darker {
+            let mut paths = usual;
+            change(&mut paths);
+            assert!(trace(paths).sum() < expected.sum(), "{name}");
+        }
+        let others: [(&str, Change); 2] = [
+            ("seed", |paths| paths.seed = 1),
+            ("filter", |paths| paths.filter = 1.0),
+        ];
+        for (name, change) in others {
+            let mut paths = usual;
+            change(&mut paths);
+            assert!(trace(paths) != expected, "{name}");
+        }
+        // More samples go on from fewer, and end at the same picture.
+        let few = PathSettings {
+            samples: 3,
+            ..usual
+        };
+        assert!(trace(few) != expected);
+        assert!(trace(usual) == expected);
     }
 
     /// A scene that moved for a while, next to one that was made the way it is then.
