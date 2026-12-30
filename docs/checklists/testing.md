@@ -68,7 +68,10 @@ Do these by hand:
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-15. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+15. After a change to Last Light, run `python3 docs/last_light_game.py` and
+   `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
+   the gate.
+16. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide

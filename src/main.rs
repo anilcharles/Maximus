@@ -21,6 +21,7 @@ mod graph_ui;
 mod icons;
 mod install;
 mod lamp_shadows;
+mod last_light;
 mod material_editor;
 mod material_graph;
 mod material_preview;
@@ -560,6 +561,8 @@ Commands:
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
   --version            show which version this is
+  --last-light         play Last Light: see docs/last_light_game.py. With
+                       --pictures-only, save pictures of it to --out instead
   --help               show this text
 
 Options:
@@ -570,8 +573,10 @@ Options:
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
-  --out DIR            where --bench saves its results (default: target/bench)
-  --pictures-only      let --bench skip the timing
+  --out DIR            where --bench saves its results, and --last-light its
+                       pictures (default: target/bench)
+  --pictures-only      let --bench skip the timing, or --last-light save
+                       pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
@@ -604,7 +609,8 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help" => {
+                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
+                | "--last-light" => {
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
@@ -676,6 +682,8 @@ impl Arguments {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());
             }
+            Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
+            Some("--last-light") => last_light::play()?,
             Some("--bench") => bench::run(&bench::Options {
                 dir: self.out.clone().into(),
                 scenes: self.scenes(),
