@@ -392,7 +392,7 @@ pub struct Editor {
     pub waiting: Option<Command>,
     /// While the person chooses a file.
     pub file_window: Option<FileWindow>,
-    /// The window of the editor, which that one belongs to.
+    /// The window of the editor. That one stays in front of it if the system can do that.
     pub window: Option<Arc<Window>>,
     pub alert: Option<String>,
     pub messages: Vec<Message>,

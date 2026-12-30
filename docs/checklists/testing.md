@@ -10,7 +10,8 @@ Some tests are left out of the automatic checks, because they draw. Run them you
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
 different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+the game is paused, shows surfaces from behind and ends at the exact picture. One checks that
+simpler meshes cast no shadows on themselves. They also work with a software graphics card.
 
 Do these by hand:
 
