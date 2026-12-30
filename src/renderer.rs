@@ -9,6 +9,7 @@ use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
+    bounced_light::{self, BouncedLight, Moment, Views},
     camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
@@ -114,6 +115,11 @@ struct Shared {
     tonemap_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
+    bounced_pipelines: bounced_light::Pipelines,
+    /// The way to find bounced light that is in use, and its name.
+    bounced: Option<(&'static str, Box<dyn BouncedLight>)>,
+    /// Stands in for its result while there is none.
+    no_light: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
 }
 
@@ -134,6 +140,8 @@ pub struct Renderer {
     number: u32,
     /// Counts how often the buffers with the scene in them were replaced by larger ones.
     buffers: u32,
+    /// The buffers and the lit picture that bounced light was bound to.
+    bounced_for: Option<(u32, wgpu::TextureView)>,
 }
 
 impl Renderer {
@@ -193,6 +201,15 @@ impl Renderer {
                 },
             ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
+            bounced_pipelines: bounced_light::Pipelines::new(device),
+            bounced: None,
+            no_light: gfx::texture(
+                device,
+                "no bounced light",
+                (1, 1),
+                HDR_FORMAT,
+                Usage::empty(),
+            ),
             linear_sampler,
             data,
             frame_buffer,
@@ -213,6 +230,7 @@ impl Renderer {
             previous: None,
             number: 0,
             buffers: 0,
+            bounced_for: None,
         }
     }
 
@@ -246,6 +264,17 @@ impl Renderer {
             let (caster, data) = (&shared.shadows.caster, &shared.data);
             shared.lamp_shadows =
                 LampShadows::new(&self.device, caster, data, &shared.visibility, on);
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
+        let method = bounced_light::method(settings);
+        if method != shared.bounced.as_ref().map(|(name, _)| *name) {
+            shared.bounced = method.and_then(|name| {
+                let pipelines = &shared.bounced_pipelines;
+                let made =
+                    bounced_light::create(name, &self.device, &self.queue, pipelines, &self.scene);
+                Some((name, made?))
+            });
+            self.bounced_for = None;
             self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
         }
         let known = self.targets.settings;
@@ -404,6 +433,7 @@ impl Renderer {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         self.prepare(frame, snapshot);
+        self.follow_bounced_light(frame, snapshot);
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
@@ -445,6 +475,9 @@ impl Renderer {
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
         }
+        if let Some((_, method)) = &shared.bounced {
+            method.draw(encoder, &mut profiler);
+        }
         gfx::compute(
             encoder,
             &mut profiler,
@@ -478,6 +511,35 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+    }
+
+    /// Gets the way to find bounced light ready for a frame.
+    fn follow_bounced_light(&mut self, frame: &Frame, snapshot: &Snapshot) {
+        let shared = &mut self.shared;
+        let Some((_, method)) = &mut shared.bounced else {
+            return;
+        };
+        let moment = Moment {
+            snapshot,
+            camera: &frame.camera,
+        };
+        method.update(&self.device, &self.queue, &moment);
+        // The renderer's buffers, or its textures, can be new as well.
+        let now = (self.buffers, self.targets.hdr.clone());
+        if !method.is_bound() || self.bounced_for.as_ref() != Some(&now) {
+            method.bind(
+                &self.device,
+                &Views {
+                    size: self.targets.size,
+                    normal: &self.targets.gbuffer[1],
+                    depth: &self.targets.depth,
+                    frame_buffer: &shared.frame_buffer,
+                    data: &shared.data,
+                },
+            );
+            self.bounced_for = Some(now);
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
     }
 
     fn draw_gbuffer(
@@ -676,6 +738,7 @@ fn bind_lighting(
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let sampler = wgpu::BindingResource::Sampler;
+    let bounced = (shared.bounced.as_ref()).and_then(|(_, method)| method.light());
     gfx::bind(
         device,
         &shared.lighting_pipeline.get_bind_group_layout(0),
@@ -694,6 +757,7 @@ fn bind_lighting(
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
             (13, view(&shared.lamp_shadows.map)),
+            (14, view(bounced.unwrap_or(&shared.no_light))),
         ],
     )
 }

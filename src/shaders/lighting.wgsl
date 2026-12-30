@@ -13,6 +13,11 @@
 @group(0) @binding(11) var<storage, read> clusters: array<u32>;
 @group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
 @group(0) @binding(13) var lamp_shadow_map: texture_depth_2d_array;
+// See `BouncedLight::light` in bounced_light.rs.
+@group(0) @binding(14) var bounced_texture: texture_2d<f32>;
+
+// The techniques that fill it. Each also has the light of the sky, where that gets in.
+const USE_BOUNCED = USE_PROBES;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -197,11 +202,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.roughness = normal.z;
         surface.metallic = color.a;
         light = direct_light(surface, uv, depth);
-        if uses(USE_SKY) {
+        let bounced = uses(USE_BOUNCED);
+        if bounced || uses(USE_SKY) {
             var diffuse = sky_irradiance(surface.normal);
             let mirrored = sky(reflect(-view, surface.normal));
             var reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
-            if uses(USE_GTAO) {
+            var is_blocked = true;
+            if bounced {
+                let found = textureLoad(bounced_texture, pixel, 0);
+                diffuse = found.rgb;
+                // What a mirror would show is not known, so it shows the light around it.
+                reflected = diffuse / PI;
+                is_blocked = found.a > 0.5;
+            }
+            if uses(USE_GTAO) && is_blocked {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);
                 reflected *= reflection_visibility(

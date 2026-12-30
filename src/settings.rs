@@ -22,6 +22,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "sharpen the picture with earlier frames (MetalFX)",
     ),
     ("lampshadows", "shadows for the two strongest lamps"),
+    ("probes", "bounced light from a grid of probes"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

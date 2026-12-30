@@ -1454,7 +1454,7 @@ pub struct Technique {
 }
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 10] = [
+pub const EXPLAINED: [Technique; 11] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1488,6 +1488,13 @@ pub const EXPLAINED: [Technique; 10] = [
         title: "Lamp shadows",
         about: "Shadows cast by the two strongest lamps near the camera.",
         more: "Other lamps still shine through walls.",
+        is_light: true,
+    },
+    Technique {
+        name: "probes",
+        title: "Bounced light: probes",
+        about: "Light that bounces off walls and objects, from a grid of probes.",
+        more: "Also keeps the sky out of closed rooms. Replaces the plain light from the sky.",
         is_light: true,
     },
     Technique {
