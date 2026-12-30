@@ -34,11 +34,11 @@ struct ViewData {
 struct MeshInfo {
     center: [f32; 3],
     radius: f32,
-    /// Which indirect draw this mesh has, and where its list of objects starts. Its simpler
+    /// Which indirect draw this batch has, and where its list of objects starts. Its simpler
     /// versions have the draws and lists after that.
     draw: u32,
     first_slot: u32,
-    /// How many objects have this mesh, and so how long each list is.
+    /// How many objects are in the batch, and so how long each list is.
     object_count: u32,
     lod_count: u32,
     /// How far each version is from the full mesh.
@@ -87,7 +87,7 @@ impl Lists {
         frame_buffer: &wgpu::Buffer,
         data: &SceneData,
     ) -> Self {
-        let mut infos = vec![MeshInfo::zeroed(); data.meshes.len()];
+        let mut infos = Vec::with_capacity(data.batches.len());
         let mut batch_draws = Vec::new();
         // For one view: the mesh, the version and the first slot of each draw.
         let mut draws = Vec::new();
@@ -99,7 +99,7 @@ impl Lists {
             for (error, (_, known)) in errors.iter_mut().zip(&mesh.lods) {
                 *error = *known;
             }
-            infos[batch.mesh] = MeshInfo {
+            infos.push(MeshInfo {
                 center: mesh.center.to_array(),
                 radius: mesh.radius,
                 draw: draws.len() as u32,
@@ -107,7 +107,7 @@ impl Lists {
                 object_count,
                 lod_count: mesh.lods.len() as u32,
                 errors,
-            };
+            });
             batch_draws.push((draws.len(), mesh.lods.len()));
             for (indices, _) in &mesh.lods {
                 draws.push((indices.clone(), mesh.vertices.start, slots));

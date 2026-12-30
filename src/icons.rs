@@ -129,6 +129,23 @@ pub const ERROR: Icon = Icon(
     "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
      C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM6 6L10 10M10 6L6 10",
 );
+/// Nothing, but it takes the same room.
+pub const EMPTY: Icon = Icon("");
+pub const IMAGE: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 11L6 7L9 10L11 8L14 11M10.2 5.8L10.3 5.8");
+pub const MATERIAL: Icon = Icon(
+    "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
+     C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM5 7.2 \
+     C5.2 5.9 6.1 5 7.4 4.8",
+);
+/// To the middle, and everything.
+pub const TARGET: Icon = Icon(
+    "M8 2L8 5M8 11L8 14M2 8L5 8M11 8L14 8M5.5 8C5.5 6.6 6.6 5.5 8 5.5 \
+     C9.4 5.5 10.5 6.6 10.5 8C10.5 9.4 9.4 10.5 8 10.5C6.6 10.5 5.5 9.4 5.5 8Z",
+);
+pub const FIT: Icon = Icon(
+    "M2.5 6L2.5 2.5L6 2.5M10 2.5L13.5 2.5L13.5 6M13.5 10L13.5 13.5L10 13.5 \
+     M6 13.5L2.5 13.5L2.5 10M5.5 5.5L10.5 5.5L10.5 10.5L5.5 10.5Z",
+);
 pub const CLOSE: Icon = Icon("M4 4L12 12M12 4L4 12");
 pub const GEAR: Icon = Icon(
     "M5.8 8C5.8 6.78 6.78 5.8 8 5.8C9.22 5.8 10.2 6.78 10.2 8 \

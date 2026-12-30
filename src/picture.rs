@@ -27,6 +27,14 @@ impl Picture {
         self.rgb.iter().map(|part| u64::from(*part)).sum()
     }
 
+    /// How many colors are darker than in another picture by more than `least`, from 0 to 255.
+    pub fn darker_parts(&self, other: &Self, least: u8) -> usize {
+        let parts = self.rgb.iter().zip(&other.rgb);
+        parts
+            .filter(|(own, other)| other.saturating_sub(**own) > least)
+            .count()
+    }
+
     /// The usual difference between the colors of two pictures, from 0 to 255.
     pub fn difference(&self, other: &Self) -> f32 {
         let squares = (self.rgb.iter().zip(&other.rgb))
@@ -177,6 +185,13 @@ impl Picture {
         writer.write_image_data(&self.rgb)?;
         writer.finish()?;
         Ok(())
+    }
+
+    /// The largest difference of any color, from 0 to 255.
+    #[cfg(test)]
+    pub fn largest_difference(&self, other: &Self) -> u8 {
+        let pairs = self.rgb.iter().zip(&other.rgb);
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {

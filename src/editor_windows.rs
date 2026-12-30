@@ -56,7 +56,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a glTF model, or open a scene",
+                "Import a glTF model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],
@@ -138,6 +138,31 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⇧ click", "Select more keys"),
             ("⌘ D / Delete", "Duplicate / delete the selected keys"),
             ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
+        ],
+    ),
+    (
+        "Material Editor",
+        &[
+            ("Right click", "Search for a node to add, or change one"),
+            (
+                "Hold the key of a node and click",
+                "Add the node with that key",
+            ),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag a node, or a box", "Move / select nodes"),
+            ("Shift or ⌘ + click", "Select more nodes"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            (
+                "Drag with the right or middle mouse button",
+                "Move the view",
+            ),
+            ("Mouse wheel, or pinch", "Closer or further away"),
+            ("F", "Show what is selected, or everything"),
+            ("Enter", "Apply"),
+            ("⇧ ⌘ I", "Import an image"),
         ],
     ),
     (
@@ -505,9 +530,10 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, play it, import models, take pictures, render from cameras, change how the \
-                 scene is drawn, and open and save scenes. You see what it changes, and can undo its \
-                 changes to the scene. Only programs on this computer that have the key can connect.",
+                 objects, make materials, play it, import models and images, take pictures, render from \
+                 cameras, change how the scene is drawn, and open and save scenes. You see what it \
+                 changes, and can undo its changes to the scene. Only programs on this computer that \
+                 have the key can connect.",
             ));
             ui.add_space(14.0);
             let (address, key) = match &settings.state {
@@ -610,6 +636,24 @@ impl Editor {
             }
             return None;
         }
+        if let Some(window) = &self.file_window {
+            let what = window.title();
+            let modal = Modal::new(Id::unique("file"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    heading(ui, what);
+                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.add_space(10.0);
+                    ui.button("Cancel").clicked()
+                });
+            if modal.inner {
+                // The window may stay open, but what is chosen there does nothing any more.
+                self.file_window = None;
+            }
+            return self.check_file_window();
+        }
+        self.closing_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -646,10 +690,12 @@ impl Editor {
     /// True while keys belong to a window in front of the editor.
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
+            || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
             || self.updates.window.is_some()
+            || self.materials.closing.is_some()
             || self.pictures.screen.is_some()
     }
 }

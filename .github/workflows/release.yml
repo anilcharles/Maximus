@@ -71,6 +71,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
       - run: cargo build --locked --release --target "$TARGET"
+      - run: ./get-denoiser.sh "$TARGET"
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
@@ -78,7 +79,7 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
-          codesign --verify --verbose "$program"
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib
           mkdir "$NAME"
           .github/mac_app.sh "$program" "$TAG" "$NAME"
       - name: Pack and attach to the release
@@ -88,10 +89,14 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               cp "target/$TARGET/release/maximus.exe" "$NAME/"
+              cp -R target/oidn "$NAME/"
               7z a "$NAME.zip" "$NAME"
               gh release upload "$TAG" "$NAME.zip" --clobber
               ;;
-            Linux) cp "target/$TARGET/release/maximus" "$NAME/" ;;
+            Linux)
+              cp "target/$TARGET/release/maximus" "$NAME/"
+              cp -R target/oidn "$NAME/"
+              ;;
           esac
           # Without it, a Mac adds files of its own.
           export COPYFILE_DISABLE=1

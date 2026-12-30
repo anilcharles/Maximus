@@ -4,13 +4,13 @@ use std::{ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use wgpu::BufferUsages as Usage;
+use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
     gfx,
     mesh::Mesh,
-    model::Image,
-    scene::{Images, Light, Scene},
+    model::{Image, decompress},
+    scene::{Images, Light, Object, Scene},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -21,7 +21,8 @@ struct ObjectData {
     previous_model: [Vec4; 3],
     material: u32,
     mesh: u32,
-    padding: [u32; 2],
+    batch: u32,
+    tiled: u32,
 }
 
 /// Must match `Material` in common.wgsl.
@@ -33,6 +34,9 @@ struct MaterialData {
     metallic: f32,
     emission: f32,
     images: [u32; 2],
+    graph: u32,
+    parameters: u32,
+    padding: [u32; 2],
 }
 
 /// Must match `Light` in common.wgsl.
@@ -57,6 +61,7 @@ pub struct MeshRange {
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
+#[derive(PartialEq)]
 pub struct Batch {
     pub mesh: usize,
     pub objects: Range<u32>,
@@ -69,8 +74,8 @@ pub struct Batch {
 pub enum Edit {
     /// All buffers are still the same ones.
     Kept,
-    /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
-    /// are new buffers, so whatever was bound to them has to be bound again.
+    /// Something was added or removed, or has another mesh. The buffers of objects, materials and
+    /// lights are new ones, and the images can be, so whatever was bound to them has to be bound again.
     Replaced,
     /// A mesh was changed, added or removed. All buffers are new ones.
     ReplacedMeshes,
@@ -87,12 +92,15 @@ pub struct SceneData {
     pub image_sampler: wgpu::Sampler,
     pub objects: wgpu::Buffer,
     pub materials: wgpu::Buffer,
+    /// The settings of materials with nodes.
+    pub parameters: wgpu::Buffer,
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
     material_count: usize,
+    parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
     sources: Vec<Arc<Mesh>>,
     image_sources: Vec<Arc<Image>>,
@@ -108,14 +116,21 @@ pub fn rows(transform: Mat4) -> [Vec4; 3] {
     [transform.row(0), transform.row(1), transform.row(2)]
 }
 
-fn object_data(scene: &Scene, index: usize, time: f32, previous_time: f32) -> ObjectData {
+fn object_data(
+    scene: &Scene,
+    batches: &[Batch],
+    index: usize,
+    time: f32,
+    previous_time: f32,
+) -> ObjectData {
     let object = &scene.objects[index];
     ObjectData {
         model: rows(object.transform_at(time)),
         previous_model: rows(object.transform_at(previous_time)),
         material: object.material as u32,
         mesh: object.mesh as u32,
-        padding: [0; 2],
+        batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
+        tiled: u32::from(scene.meshes[object.mesh].tiled),
     }
 }
 
@@ -152,6 +167,9 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             metallic: material.metallic,
             emission: material.emission,
             images: image_numbers(&material.images),
+            graph: material.graph,
+            parameters: material.parameters,
+            padding: [0; 2],
         })
         .collect()
 }
@@ -164,13 +182,15 @@ fn moving(scene: &Scene) -> Vec<usize> {
 
 fn batches(scene: &Scene) -> Vec<Batch> {
     let mut batches = Vec::new();
-    for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
+    let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
+    let same = |a: &Object, b: &Object| a.mesh == b.mesh && cutout(a) == cutout(b);
+    for group in scene.objects.chunk_by(same) {
         let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
         batches.push(Batch {
             mesh: group[0].mesh,
             objects: first..first + group.len() as u32,
             two_sided: scene.meshes[group[0].mesh].two_sided,
-            cutout: scene.meshes[group[0].mesh].cutout,
+            cutout: cutout(&group[0]),
         });
     }
     batches
@@ -180,19 +200,21 @@ fn batches(scene: &Scene) -> Vec<Batch> {
 struct Changing {
     objects: wgpu::Buffer,
     materials: wgpu::Buffer,
+    parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
     object_copy: Vec<ObjectData>,
 }
 
 impl Changing {
-    fn new(device: &wgpu::Device, scene: &Scene, time: f32) -> Self {
+    fn new(device: &wgpu::Device, scene: &Scene, batches: &[Batch], time: f32) -> Self {
         let usage = Usage::STORAGE | Usage::COPY_DST;
         let object_copy: Vec<_> = (0..scene.objects.len())
-            .map(|index| object_data(scene, index, time, time))
+            .map(|index| object_data(scene, batches, index, time, time))
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
+            parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
             object_copy,
         }
@@ -260,12 +282,14 @@ impl SceneData {
             meshes,
         } = Geometry::new(device, scene);
         let [colors, values] = upload_images(device, queue, &scene.images);
+        let batches = batches(scene);
         let Changing {
             objects,
             materials,
+            parameters,
             lights,
             object_copy,
-        } = Changing::new(device, scene, 0.0);
+        } = Changing::new(device, scene, &batches, 0.0);
         Self {
             vertices,
             indices,
@@ -284,13 +308,15 @@ impl SceneData {
             }),
             objects,
             materials,
+            parameters,
             lights,
             meshes,
-            batches: batches(scene),
+            batches,
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
             material_count: scene.materials.len(),
+            parameter_count: scene.graphs.parameters.len(),
             sources: scene.meshes.clone(),
             image_sources: scene.images.clone(),
             object_copy,
@@ -307,7 +333,10 @@ impl SceneData {
     fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
-            && self.image_sources.len() == scene.images.len()
+    }
+
+    fn has_images_of(&self, scene: &Scene) -> bool {
+        self.image_sources.len() == scene.images.len()
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
@@ -333,31 +362,44 @@ impl SceneData {
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
+        let batches = batches(scene);
+        let new_images = !self.has_images_of(scene);
+        if new_images {
+            [self.colors, self.values] = upload_images(device, queue, &scene.images);
+            self.image_sources = scene.images.clone();
+        }
         if !same_meshes
+            || new_images
             || !same_objects
+            || self.batches != batches
+            || self.parameter_count != scene.graphs.parameters.len()
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {
-            let new = Changing::new(device, scene, time);
+            let new = Changing::new(device, scene, &batches, time);
             self.objects = new.objects;
             self.materials = new.materials;
+            self.parameters = new.parameters;
             self.lights = new.lights;
             self.object_copy = new.object_copy;
-            self.batches = batches(scene);
+            self.batches = batches;
             self.object_count = scene.objects.len() as u32;
             self.light_count = scene.lights.len() as u32;
             self.material_count = scene.materials.len();
+            self.parameter_count = scene.graphs.parameters.len();
             return match same_meshes {
                 true => Edit::Replaced,
                 false => Edit::ReplacedMeshes,
             };
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
-            *data = object_data(scene, index, time, time);
+            *data = object_data(scene, &self.batches, index, time, time);
         }
         queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
         let materials = material_data(scene, time);
         queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+        let parameters = bytemuck::cast_slice(&scene.graphs.parameters);
+        queue.write_buffer(&self.parameters, 0, parameters);
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
         Edit::Kept
@@ -366,7 +408,7 @@ impl SceneData {
     /// Moves everything that moves to where it is at `time`.
     pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
         for &index in &self.moving {
-            self.object_copy[index] = object_data(scene, index, time, previous_time);
+            self.object_copy[index] = object_data(scene, &self.batches, index, time, previous_time);
         }
         // One large write is much faster than many small ones, even with unchanged objects
         // in between.
@@ -390,10 +432,12 @@ impl SceneData {
 const IMAGE_MEMORY: usize = 1 << 30;
 
 /// The size that all images get: that of the largest one, or less if there are too many.
-fn image_size(images: &[Arc<Image>]) -> u32 {
+fn image_size(images: &[Arc<Image>], pixel_bytes: usize) -> u32 {
     let mut size = images.iter().map(|image| image.size()).max().unwrap_or(1);
-    // Four bytes for each pixel, and a third more for the smaller versions.
-    while size > 1 && images.len() * (size as usize).pow(2) * 16 / 3 > IMAGE_MEMORY {
+    // Compressed images have at least one block.
+    size = size.max(4);
+    // The smaller versions take a third more.
+    while size > 4 && images.len() * (size as usize).pow(2) * pixel_bytes * 4 / 3 > IMAGE_MEMORY {
         size /= 2;
     }
     size
@@ -411,7 +455,16 @@ fn upload_images(
         log::warn!("only {most} of {} images are shown", images.len());
     }
     let images = &images[..images.len().min(most)];
-    let size = image_size(images);
+    // Graphics cards of computers have it. Others get plain pixels.
+    let compressed = device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let (color_format, value_format, pixel_bytes) = if compressed {
+        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm, 1)
+    } else {
+        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm, 4)
+    };
+    let size = image_size(images, pixel_bytes);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("images"),
         size: wgpu::Extent3d {
@@ -422,14 +475,21 @@ fn upload_images(
         mip_level_count: size.ilog2() + 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: value_format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        view_formats: &[color_format],
         texture_binding_view_dimension: None,
     });
     for (layer, image) in images.iter().enumerate() {
-        for (level, pixels) in image.levels_for(size).iter().enumerate() {
-            let side = size >> level;
+        for (level, blocks) in image.levels_for(size).into_iter().enumerate() {
+            let mut side = size >> level;
+            let data = if compressed {
+                // Only whole blocks can be written.
+                side = side.max(4);
+                blocks
+            } else {
+                decompress(&blocks, side as usize).into()
+            };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     mip_level: level as u32,
@@ -439,9 +499,10 @@ fn upload_images(
                     },
                     ..texture.as_image_copy()
                 },
-                pixels,
+                &data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
+                    // The same for a row of pixels and one of blocks.
                     bytes_per_row: Some(side * 4),
                     rows_per_image: None,
                 },
@@ -455,11 +516,7 @@ fn upload_images(
         // Hands the image over, so that the copies on the way don't pile up.
         queue.submit([]);
     }
-    [
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        wgpu::TextureFormat::Rgba8Unorm,
-    ]
-    .map(|format| {
+    [color_format, value_format].map(|format| {
         texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(format),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
