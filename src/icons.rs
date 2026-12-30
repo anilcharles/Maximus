@@ -27,6 +27,13 @@ pub const PLAY: Icon = Icon("M4.5 2.8L13 8L4.5 13.2Z");
 pub const PAUSE: Icon = Icon("M5.2 3L5.2 13M10.8 3L10.8 13");
 pub const STEP: Icon = Icon("M3 3.2L10 8L3 12.8ZM12.8 3L12.8 13");
 pub const STOP: Icon = Icon("M3.5 3.5L12.5 3.5L12.5 12.5L3.5 12.5Z");
+pub const RECORD: Icon = Icon(
+    "M3.5 8C3.5 5.51 5.51 3.5 8 3.5C10.49 3.5 12.5 5.51 12.5 8 \
+     C12.5 10.49 10.49 12.5 8 12.5C5.51 12.5 3.5 10.49 3.5 8Z",
+);
+pub const BEFORE: Icon = Icon("M3.2 3L3.2 13M13 3.2L6 8L13 12.8Z");
+pub const AFTER: Icon = STEP;
+pub const KEY: Icon = Icon("M8 2.5L13.5 8L8 13.5L2.5 8Z");
 pub const SELECT: Icon = Icon("M3.5 2.5L12.5 7.5L8.5 8.7L6.7 12.7Z");
 pub const MOVE: Icon = Icon(
     "M8 1.8L8 14.2M1.8 8L14.2 8M6.3 3.5L8 1.8L9.7 3.5M6.3 12.5L8 14.2L9.7 12.5 \
@@ -93,6 +100,21 @@ pub const LAMP: Icon = Icon(
      C11.8 8.6 10.1 10.3 8 10.3C5.9 10.3 4.2 8.6 4.2 6.5ZM6.5 10L6.5 12.5L9.5 12.5 \
      L9.5 10M7 14.2L9 14.2",
 );
+pub const CAMERA: Icon =
+    Icon("M1.8 5L10 5L10 12L1.8 12ZM10 8L14.2 5.6L14.2 11.4L10 9M3.6 2.9L6.4 2.9");
+/// Looking through a camera, and no longer.
+pub const PILOT: Icon = Icon("M8 2.2L13 13.4L8 10.6L3 13.4Z");
+pub const LEAVE: Icon =
+    Icon("M9 2.8L2.8 2.8L2.8 13.2L9 13.2M6.2 8L13.6 8M10.8 5.2L13.6 8L10.8 10.8");
+pub const FRAME: Icon = Icon(
+    "M2 5.5L2 3L4.5 3M11.5 3L14 3L14 5.5M14 10.5L14 13L11.5 13M4.5 13L2 13L2 10.5 \
+     M5.5 6L10.5 6L10.5 10L5.5 10Z",
+);
+pub const THIRDS: Icon =
+    Icon("M2 3L14 3L14 13L2 13ZM6 3L6 13M10 3L10 13M2 6.3L14 6.3M2 9.7L14 9.7");
+pub const PIN: Icon = Icon("M5 2.5L11 2.5M6 2.5L6 7L4 9.5L12 9.5L10 7L10 2.5M8 9.5L8 14");
+pub const PICTURE: Icon =
+    Icon("M2 3L14 3L14 13L2 13ZM2.2 11L5.8 7.2L8.4 10L10.3 8.2L13.8 11.4M10.6 5.6L10.6 5.7");
 pub const FOLDER: Icon = Icon("M1.8 4L1.8 12.5L14.2 12.5L14.2 5.2L7.8 5.2L6.5 3.5L1.8 3.5Z");
 pub const FILE: Icon = Icon("M3.5 1.8L9.5 1.8L12.5 4.8L12.5 14.2L3.5 14.2ZM9.5 2L9.5 5L12.5 5");
 pub const TICK: Icon = Icon("M3 8.5L6.2 11.5L13 4.5");

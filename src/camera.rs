@@ -3,7 +3,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use glam::{
-    Mat4, Vec2, Vec3,
+    EulerRot, Mat4, Quat, Vec2, Vec3,
     camera::rh::{proj::directx, view},
 };
 
@@ -11,7 +11,7 @@ const SPEED: f32 = 4.0;
 const FAST_MULTIPLIER: f32 = 4.0;
 const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
-const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
+pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
 /// Anything closer than this is not drawn.
 pub const NEAR: f32 = 0.05;
 /// Stops just short of straight up or down, where the view would flip.
@@ -22,6 +22,10 @@ pub struct Camera {
     pub position: Vec3,
     yaw: f32,
     pitch: f32,
+    /// How far it leans to the left.
+    roll: f32,
+    /// How far the top of the picture is from its center, at a distance of 1.
+    slope: f32,
 }
 
 impl Camera {
@@ -31,7 +35,50 @@ impl Camera {
             position,
             yaw: direction.x.atan2(-direction.z),
             pitch: direction.y.asin().clamp(-MAX_PITCH, MAX_PITCH),
+            roll: 0.0,
+            slope: (FIELD_OF_VIEW / 2.0).tan(),
         }
+    }
+
+    /// A camera that was turned around z, then x, then y. Without a turn, it looks along -z.
+    pub fn turned(position: Vec3, turn: Quat) -> Self {
+        let (y, x, z) = turn.to_euler(EulerRot::YXZ);
+        Self {
+            position,
+            yaw: -y,
+            pitch: x.clamp(-MAX_PITCH, MAX_PITCH),
+            roll: z,
+            slope: (FIELD_OF_VIEW / 2.0).tan(),
+        }
+    }
+
+    /// The other way around from `turned`.
+    pub fn turn(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, -self.yaw, self.pitch, self.roll)
+    }
+
+    /// The same camera with another lens. `slope` is how far the top of the picture is from its
+    /// center, at a distance of 1.
+    pub fn with_slope(self, slope: f32) -> Self {
+        Self { slope, ..self }
+    }
+
+    /// Standing upright, with the usual lens.
+    pub fn upright(self) -> Self {
+        Self {
+            roll: 0.0,
+            ..self.with_slope((FIELD_OF_VIEW / 2.0).tan())
+        }
+    }
+
+    /// Looking neither up nor down.
+    pub fn level(self) -> Self {
+        Self { pitch: 0.0, ..self }
+    }
+
+    /// If both are in the same place and look the same way, whatever their lenses.
+    pub fn is_like(&self, other: &Self) -> bool {
+        self.with_slope(1.0) == other.with_slope(1.0)
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -49,7 +96,9 @@ impl Camera {
     /// To the right and up in the picture.
     pub fn sides(&self) -> [Vec3; 2] {
         let right = self.forward().cross(Vec3::Y).normalize();
-        [right, right.cross(self.forward())]
+        let up = right.cross(self.forward());
+        let (sin, cos) = self.roll.sin_cos();
+        [right * cos + up * sin, up * cos - right * sin]
     }
 
     /// Turns like `look`, but around the point `distance` in front of the camera.
@@ -70,13 +119,13 @@ impl Camera {
 
     /// From the world to the camera: x is right, y is up and z is towards the viewer.
     pub fn view(&self) -> Mat4 {
-        view::look_to_mat4(self.position, self.forward(), Vec3::Y)
+        let [_, up] = self.sides();
+        view::look_to_mat4(self.position, self.forward(), up)
     }
 
     /// How far the edges of the picture are from its center, at a distance of 1.
     pub fn slopes(&self, aspect: f32) -> Vec2 {
-        let up = (FIELD_OF_VIEW / 2.0).tan();
-        Vec2::new(up * aspect, up)
+        Vec2::new(self.slope * aspect, self.slope)
     }
 
     /// How far the corners of the picture are from its center, at a distance of 1.
@@ -87,7 +136,7 @@ impl Camera {
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         // wgpu uses the same clip space as DirectX. Depth goes from 1 at the closest point to
         // 0 at infinity, which is precise at any distance.
-        directx::perspective_infinite_reverse(FIELD_OF_VIEW, aspect, NEAR) * self.view()
+        directx::perspective_infinite_reverse(self.slope.atan() * 2.0, aspect, NEAR) * self.view()
     }
 }
 

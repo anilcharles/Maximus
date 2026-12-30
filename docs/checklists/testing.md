@@ -6,6 +6,12 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
+Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
+the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
+animated scene with one that was built the way it looks at that time, and path-traced pictures with
+different settings. One draws textures with and without block compression. Others check the denoiser:
+that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
@@ -15,10 +21,32 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
-5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
-   all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
-   choices should still be there after a restart.
-6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+   Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
+   noise back on. Pause: it should not flicker or jump while the first samples come in.
+   Raise the samples in the Render tab: it should go on from the picture that is there. Any other
+   path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
+   Play should go on in the mode from before. Try M in the full window.
+5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
+   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
+   open it again from the start screen, and quit with unsaved changes. Render choices should still
+   be there after a restart.
+6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
+   viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
+7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+   Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
+   seen from the same place.
+8. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+   Save the scene and open it again.
+9. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+   the floor and comes back. Do it once with Path Traced too.
+10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+   falls, model it, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
+   save. Undo what it did, then turn it off: the tool should lose its connection.
+11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+   Pin its preview and select something else. Press F9, also in the full window. Then render two
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
+   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
@@ -26,4 +54,6 @@ Do these by hand:
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
+   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+     1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs)

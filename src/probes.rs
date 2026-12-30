@@ -13,7 +13,7 @@ use crate::{
     rays::World,
     renderer::HDR_FORMAT,
     scene::Scene,
-    scene_data::SceneData,
+    scene_data::{Edit, SceneData},
     settings::Settings,
 };
 
@@ -90,9 +90,20 @@ struct Step {
     size: (u32, u32),
 }
 
+/// The buffers that only the probes use. They stay when the scene is edited.
+struct Buffers {
+    rays: wgpu::Buffer,
+    /// Exact copies of the textures, which can't be read and written at once.
+    known_light: wgpu::Buffer,
+    known_distance: wgpu::Buffer,
+}
+
 pub struct Probes {
     pub textures: Textures,
+    buffers: Buffers,
     world: World,
+    /// What follows the rays, and then what takes in what they found.
+    pipelines: [wgpu::ComputePipeline; 4],
     steps: [Step; 4],
     /// The next probes to light.
     turn: u32,
@@ -104,100 +115,45 @@ pub struct Probes {
     edited: u32,
 }
 
+/// What the probes are bound to, besides their own things.
+#[derive(Clone, Copy)]
+pub struct Inputs<'a> {
+    pub data: &'a SceneData,
+    pub frame_buffer: &'a wgpu::Buffer,
+    pub sampler: &'a wgpu::Sampler,
+}
+
 impl Probes {
     /// Only call this if `World::is_possible`.
-    pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene: &Scene,
-        data: &SceneData,
-        frame_buffer: &wgpu::Buffer,
-        sampler: &wgpu::Sampler,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, inputs: Inputs) -> Self {
         let size = |tile| (COLUMNS * tile, PROBES / COLUMNS * tile);
         let textures = Textures::new(device, size(LIGHT_TILE), size(DISTANCE_TILE), PROBES);
-        let world = World::new(device, queue, scene, data);
-        let rays = storage(device, "probe rays", PER_FRAME * RAYS, 32);
-        // Exact copies of the textures, which can't be read and written at once.
+        let world = World::new(device, queue, scene, inputs.data);
         let known = |tile| storage(device, "known by probes", PROBES * tile * tile, 16);
-        let (known_light, known_distance) = (known(LIGHT_TILE), known(DISTANCE_TILE));
+        let buffers = Buffers {
+            rays: storage(device, "probe rays", PER_FRAME * RAYS, 32),
+            known_light: known(LIGHT_TILE),
+            known_distance: known(DISTANCE_TILE),
+        };
         let trace = gfx::shader(
             device,
             "probe rays",
             include_str!("shaders/probe_trace.wgsl"),
         );
         let update = gfx::shader(device, "probes", include_str!("shaders/probe_update.wgsl"));
-        let step = |name, module, entry, size, resources: &[(u32, wgpu::BindingResource)]| {
-            let pipeline = gfx::compute_pipeline(device, name, module, entry);
-            let layout = pipeline.get_bind_group_layout(0);
-            let mut all = vec![(0, frame_buffer.as_entire_binding())];
-            all.extend_from_slice(resources);
-            Step {
-                name,
-                bindings: gfx::bind(device, &layout, &all),
-                pipeline,
-                size,
-            }
-        };
-        let found = (1, rays.as_entire_binding());
-        let states = (2, textures.states.as_entire_binding());
-        let steps = [
-            step(
-                "probe rays",
-                &trace,
-                "main",
-                (RAYS, PER_FRAME),
-                &[
-                    (1, world.tlas.as_binding()),
-                    (2, data.objects.as_entire_binding()),
-                    (3, data.materials.as_entire_binding()),
-                    (4, world.meshes.as_entire_binding()),
-                    (5, data.vertices.as_entire_binding()),
-                    (6, data.indices.as_entire_binding()),
-                    (7, data.lights.as_entire_binding()),
-                    (8, rays.as_entire_binding()),
-                    (13, view(&textures.light)),
-                    (14, view(&textures.distance)),
-                    (15, textures.states.as_entire_binding()),
-                    (16, wgpu::BindingResource::Sampler(sampler)),
-                ],
-            ),
-            step(
-                "probe light",
-                &update,
-                "light",
-                (LIGHT_TILE, LIGHT_TILE * PER_FRAME),
-                &[
-                    found.clone(),
-                    states.clone(),
-                    (3, known_light.as_entire_binding()),
-                    (4, view(&textures.light)),
-                ],
-            ),
-            step(
-                "probe distance",
-                &update,
-                "distance_seen",
-                (DISTANCE_TILE, DISTANCE_TILE * PER_FRAME),
-                &[
-                    found.clone(),
-                    states.clone(),
-                    (3, known_distance.as_entire_binding()),
-                    (4, view(&textures.distance)),
-                ],
-            ),
-            // The shader has groups of 64 in a row, instead of 8 x 8.
-            step(
-                "probe states",
-                &update,
-                "settle",
-                (PER_FRAME / 8, 1),
-                &[found, states],
-            ),
-        ];
+        let pipelines = [
+            ("probe rays", &trace, "main"),
+            ("probe light", &update, "light"),
+            ("probe distance", &update, "distance_seen"),
+            ("probe states", &update, "settle"),
+        ]
+        .map(|(name, module, entry)| gfx::compute_pipeline(device, name, module, entry));
+        let steps = create_steps(device, &pipelines, &textures, &buffers, &world, inputs);
         Self {
             textures,
+            buffers,
             world,
+            pipelines,
             steps,
             turn: 0,
             placed: None,
@@ -205,6 +161,43 @@ impl Probes {
             // The first light has not bounced yet, so it should soon be forgotten.
             edited: (FIRST_ROUNDS - 2) * TURNS,
         }
+    }
+
+    /// Call when the renderer has an edited version of the scene. What the probes know stays,
+    /// and is soon forgotten.
+    pub fn scene_changed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        inputs: Inputs,
+        edit: Edit,
+    ) {
+        self.world.edit(device, queue, scene, inputs.data, edit);
+        if edit != Edit::Kept {
+            let (textures, buffers) = (&self.textures, &self.buffers);
+            self.steps = create_steps(
+                device,
+                &self.pipelines,
+                textures,
+                buffers,
+                &self.world,
+                inputs,
+            );
+        }
+        self.outdate();
+    }
+
+    /// Everything has to be placed again, and what is known is old.
+    fn outdate(&mut self) {
+        self.placed = None;
+        self.edited = EDITED_ROUNDS * TURNS;
+    }
+
+    /// Lights all probes many times again before the next picture, as the first time.
+    pub fn restart(&mut self) {
+        self.turn = 0;
+        self.edited = (FIRST_ROUNDS - 2) * TURNS;
     }
 
     /// Call before every turn with everything besides the scene that decides how much light there is.
@@ -215,7 +208,7 @@ impl Probes {
             .is_some_and(|placed| (time - placed).abs() > LONGEST_STEP);
         let lights = settings.path_traced();
         if jumped || self.lights != Some(lights) {
-            self.scene_changed();
+            self.outdate();
         }
         self.lights = Some(lights);
     }
@@ -223,12 +216,6 @@ impl Probes {
     /// Call when a frame doesn't use the probes, so that they know that they are out of date.
     pub fn pause(&mut self) {
         self.lights = None;
-    }
-
-    /// Call when the renderer has an edited version of the scene.
-    pub fn scene_changed(&mut self) {
-        self.placed = None;
-        self.edited = EDITED_ROUNDS * TURNS;
     }
 
     /// How many frames to light the probes for before the first picture.
@@ -255,7 +242,10 @@ impl Probes {
 
     /// Lets rays hit the objects where they are at `time`.
     pub fn place(&mut self, encoder: &mut wgpu::CommandEncoder, scene: &Scene, time: f32) {
-        let moves = || scene.objects.iter().any(|object| object.motion.is_some());
+        let moves = || {
+            !scene.changing_materials.is_empty()
+                || scene.objects.iter().any(|object| object.motion.is_some())
+        };
         if self.placed.is_none_or(|placed| placed != time && moves()) {
             let only_moving = self.placed.is_some();
             self.world.place(encoder, scene, time, only_moving);
@@ -269,6 +259,85 @@ impl Probes {
             gfx::compute(encoder, profiler, step.name, pipeline, bindings, step.size);
         }
     }
+}
+
+fn create_steps(
+    device: &wgpu::Device,
+    [trace, light, distance, settle]: &[wgpu::ComputePipeline; 4],
+    textures: &Textures,
+    buffers: &Buffers,
+    world: &World,
+    Inputs {
+        data,
+        frame_buffer,
+        sampler,
+    }: Inputs,
+) -> [Step; 4] {
+    let step = |name,
+                pipeline: &wgpu::ComputePipeline,
+                size,
+                resources: &[(u32, wgpu::BindingResource)]| {
+        let layout = pipeline.get_bind_group_layout(0);
+        let mut all = vec![(0, frame_buffer.as_entire_binding())];
+        all.extend_from_slice(resources);
+        Step {
+            name,
+            bindings: gfx::bind(device, &layout, &all),
+            pipeline: pipeline.clone(),
+            size,
+        }
+    };
+    let found = (1, buffers.rays.as_entire_binding());
+    let states = (2, textures.states.as_entire_binding());
+    [
+        step(
+            "probe rays",
+            trace,
+            (RAYS, PER_FRAME),
+            &[
+                (1, world.tlas.as_binding()),
+                (2, data.objects.as_entire_binding()),
+                (3, data.materials.as_entire_binding()),
+                (4, world.meshes.as_entire_binding()),
+                (5, data.vertices.as_entire_binding()),
+                (6, data.indices.as_entire_binding()),
+                (7, data.lights.as_entire_binding()),
+                (8, buffers.rays.as_entire_binding()),
+                (13, view(&textures.light)),
+                (14, view(&textures.distance)),
+                (15, textures.states.as_entire_binding()),
+                (16, wgpu::BindingResource::Sampler(sampler)),
+                (17, data.uvs.as_entire_binding()),
+                (18, view(&data.colors)),
+                (19, view(&data.values)),
+                (20, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            ],
+        ),
+        step(
+            "probe light",
+            light,
+            (LIGHT_TILE, LIGHT_TILE * PER_FRAME),
+            &[
+                found.clone(),
+                states.clone(),
+                (3, buffers.known_light.as_entire_binding()),
+                (4, view(&textures.light)),
+            ],
+        ),
+        step(
+            "probe distance",
+            distance,
+            (DISTANCE_TILE, DISTANCE_TILE * PER_FRAME),
+            &[
+                found.clone(),
+                states.clone(),
+                (3, buffers.known_distance.as_entire_binding()),
+                (4, view(&textures.distance)),
+            ],
+        ),
+        // The shader has groups of 64 in a row, instead of 8 x 8.
+        step("probe states", settle, (PER_FRAME / 8, 1), &[found, states]),
+    ]
 }
 
 /// The first cell of each grid around a camera, and how large the cells are.

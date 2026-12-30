@@ -1,10 +1,44 @@
 //! What a scene is made of. The same time always gives the same scene.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh};
+use crate::{camera::Camera, mesh::Mesh, model::Image};
 
-#[derive(Clone, Copy)]
+/// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Images {
+    pub color: Option<usize>,
+    /// Small bumps, as the direction the surface faces.
+    pub normal: Option<usize>,
+    /// Green is how rough it is, and blue how metallic.
+    pub surface: Option<usize>,
+    /// Where the color has less alpha than this, there is nothing. 0 if it is solid.
+    pub cutoff: f32,
+}
+
+impl Images {
+    pub const NONE: Self = Self {
+        color: None,
+        normal: None,
+        surface: None,
+        cutoff: 0.0,
+    };
+
+    /// The same images in a list where they start at `first`.
+    pub fn moved(self, first: usize) -> Self {
+        let place = |image: Option<usize>| image.map(|image| image + first);
+        Self {
+            color: place(self.color),
+            normal: place(self.normal),
+            surface: place(self.surface),
+            cutoff: self.cutoff,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Material {
     pub color: Vec3,
     pub roughness: f32,
@@ -12,6 +46,7 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    pub images: Images,
 }
 
 impl Material {
@@ -22,6 +57,7 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            images: Images::NONE,
         }
     }
 
@@ -38,34 +74,111 @@ impl Material {
             roughness: 1.0,
             metallic: 0.0,
             emission,
+            images: Images::NONE,
         }
     }
 }
 
+/// What a material is like at a time.
+pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
+
 /// How something moves around the place it was put.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
-    Spin { vertical: f32, horizontal: f32 },
-    /// Turns around an upright line through the object, in radians per second. Unlike `Spin`, this
-    /// keeps the shape of an object that is longer in one direction.
-    Turn { speed: f32 },
+    Spin {
+        vertical: f32,
+        horizontal: f32,
+    },
+    /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
+    /// It turns around an upright line, tumbles around its own x axis, and goes around a level
+    /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
+    /// is longer in one direction.
+    Edited {
+        turning: f32,
+        tumbling: f32,
+        /// The size of the object, which tumbling must not bend.
+        scale: Vec3,
+        radii: [f32; 2],
+        speed: f32,
+        phase: f32,
+    },
     /// Goes around a level ellipse.
     Circle {
         radii: [f32; 2],
         speed: f32,
         phase: f32,
     },
+    /// Is where the function says at each time, wherever it was put.
+    Keys(Arc<dyn Fn(f32) -> Mat4>),
+    Placed(Box<Placed>),
+}
+
+/// Where something was in the last frames, which physics decides.
+#[derive(Clone, Copy)]
+pub struct Placed {
+    /// Its place in the document.
+    pub object: usize,
+    pub start: Vec3,
+    /// Times and places, the newest last. Path tracing can skip some frames, and then compares with
+    /// one from before them.
+    frames: [(f32, Mat4); 8],
+    /// Since when it is where it is now.
+    since: f32,
+}
+
+impl Placed {
+    pub fn new(object: usize, start: Vec3, place: Mat4) -> Self {
+        Self {
+            object,
+            start,
+            frames: [(0.0, place); 8],
+            since: 0.0,
+        }
+    }
+
+    pub fn add(&mut self, time: f32, place: Mat4) {
+        let last = self.frames[7];
+        if last == (time, place) {
+            return;
+        }
+        if last.1 != place {
+            self.since = time;
+        }
+        self.frames.rotate_left(1);
+        self.frames[7] = (time, place);
+    }
+
+    fn at(&self, time: f32) -> Mat4 {
+        let mut newest = self.frames.iter().rev();
+        newest
+            .find(|frame| frame.0 <= time)
+            .unwrap_or(&self.frames[0])
+            .1
+    }
+
+    fn knows(&self, time: f32) -> bool {
+        time >= self.since || self.frames.iter().any(|frame| frame.0 == time)
+    }
 }
 
 impl Motion {
-    fn at(self, time: f32) -> Mat4 {
-        match self {
+    fn at(&self, time: f32) -> Mat4 {
+        match *self {
             Self::Spin {
                 vertical,
                 horizontal,
             } => Mat4::from_rotation_y(time * vertical) * Mat4::from_rotation_x(time * horizontal),
-            Self::Turn { speed } => Mat4::from_rotation_y(time * speed),
+            // Only the way it goes: turning needs the object's own place.
+            Self::Edited {
+                radii,
+                speed,
+                phase,
+                ..
+            } => Mat4::from_translation(around_ellipse(radii, speed, phase, time)),
+            Self::Placed(ref placed) => {
+                Mat4::from_translation(placed.at(time).w_axis.truncate() - placed.start)
+            }
             Self::Circle {
                 radii: [x, z],
                 speed,
@@ -74,11 +187,18 @@ impl Motion {
                 let (sin, cos) = (time * speed + phase).sin_cos();
                 Mat4::from_translation(Vec3::new(cos * x, 0.0, sin * z))
             }
+            Self::Keys(ref place) => place(time),
         }
     }
 }
 
-#[derive(Clone, Copy)]
+/// How far something that goes around an ellipse is from where it started.
+pub fn around_ellipse([x, z]: [f32; 2], speed: f32, phase: f32, time: f32) -> Vec3 {
+    let at = |angle: f32| Vec3::new(angle.cos() * x, 0.0, angle.sin() * z);
+    at(time * speed + phase) - at(phase)
+}
+
+#[derive(Clone)]
 pub struct Object {
     pub mesh: usize,
     pub material: usize,
@@ -88,21 +208,38 @@ pub struct Object {
 
 impl Object {
     pub fn transform_at(&self, time: f32) -> Mat4 {
-        match self.motion {
+        match &self.motion {
             None => self.transform,
+            Some(Motion::Placed(placed)) => placed.at(time),
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
-            Some(motion @ Motion::Turn { .. }) => {
+            Some(
+                motion @ Motion::Edited {
+                    turning,
+                    tumbling,
+                    scale,
+                    ..
+                },
+            ) => {
+                let (turning, tumbling, scale) = (*turning, *tumbling, *scale);
                 let place = Mat4::from_translation(self.transform.w_axis.truncate());
-                place * motion.at(time) * place.inverse() * self.transform
+                let turn = place * Mat4::from_rotation_y(time * turning) * place.inverse();
+                let tumble = Mat4::from_scale(scale.recip())
+                    * Mat4::from_rotation_x(time * tumbling)
+                    * Mat4::from_scale(scale);
+                motion.at(time) * turn * self.transform * tumble
             }
             Some(motion @ Motion::Circle { .. }) => motion.at(time) * self.transform,
+            Some(motion @ Motion::Keys(_)) => motion.at(time),
         }
     }
 }
 
+/// What a light is like at a time.
+pub type LightKeys = Arc<dyn Fn(f32) -> Light>;
+
 /// A lamp that shines in every direction.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Light {
     pub position: Vec3,
     /// Radiant intensity, so the light at distance d is `color / d²`.
@@ -110,14 +247,24 @@ pub struct Light {
     /// Beyond this distance it lights nothing.
     pub range: f32,
     pub motion: Option<Motion>,
+    /// Also its color and range can change. Then nothing else of it counts.
+    pub keys: Option<LightKeys>,
 }
 
 impl Light {
-    pub fn position_at(&self, time: f32) -> Vec3 {
-        match self.motion {
-            None => self.position,
-            Some(motion) => motion.at(time).transform_point3(Vec3::ZERO) + self.position,
+    pub fn at(&self, time: f32) -> Self {
+        let mut light = match &self.keys {
+            Some(keys) => keys(time),
+            None => self.clone(),
+        };
+        if let Some(motion) = &self.motion {
+            light.position += motion.at(time).transform_point3(Vec3::ZERO);
         }
+        light
+    }
+
+    pub fn changes(&self) -> bool {
+        self.motion.is_some() || self.keys.is_some()
     }
 }
 
@@ -166,8 +313,14 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    pub meshes: Vec<Mesh>,
+    /// Edited versions of a scene share those that didn't change, which is how to tell that they
+    /// are the same.
+    pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
+    /// These are shared too.
+    pub images: Vec<Arc<Image>>,
+    /// The materials that are different at other times, each only once.
+    pub changing_materials: Vec<(usize, MaterialKeys)>,
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
@@ -179,10 +332,33 @@ pub struct Scene {
 impl Scene {
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        // Physics only knows the last frames, so before them, only what rests is known.
+        let known = |motion: &Option<Motion>| match motion {
+            Some(Motion::Placed(placed)) => placed.knows(a) && placed.knows(b),
+            _ => true,
+        };
+        let same_object = |object: &Object| {
+            object.motion.is_none()
+                || known(&object.motion) && object.transform_at(a) == object.transform_at(b)
+        };
+        let same_light = |light: &Light| {
+            let [a, b] = [a, b].map(|time| light.at(time));
+            known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
+        };
         a == b
-            || self.objects.iter().all(|object| object.motion.is_none())
-                && self.lights.iter().all(|light| light.motion.is_none())
+            || self.objects.iter().all(same_object)
+                && self.lights.iter().all(same_light)
+                && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
+    }
+
+    /// The materials as they are at a time.
+    pub fn materials_at(&self, time: f32) -> Vec<Material> {
+        let mut materials = self.materials.clone();
+        for (index, keys) in &self.changing_materials {
+            materials[*index] = keys(time);
+        }
+        materials
     }
 
     pub fn new(
@@ -194,6 +370,8 @@ impl Scene {
             name,
             meshes: Vec::new(),
             materials: Vec::new(),
+            images: Vec::new(),
+            changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
@@ -202,7 +380,7 @@ impl Scene {
     }
 
     pub fn mesh(&mut self, mesh: Mesh) -> usize {
-        self.meshes.push(mesh.with_lods());
+        self.meshes.push(Arc::new(mesh.with_lods()));
         self.meshes.len() - 1
     }
 

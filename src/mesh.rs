@@ -1,4 +1,4 @@
-//! Vertex data for the built-in shapes.
+//! Vertex data: the built-in shapes, and what imported models are made of.
 
 use std::f32::consts::{PI, TAU};
 
@@ -18,8 +18,12 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Where each vertex is on the images of its material. Empty if there are none.
+    pub uvs: Vec<[f32; 2]>,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
+    /// The color of its material has holes, such as the space between needles.
+    pub cutout: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
     /// Simpler versions, each simpler than the one before it.
@@ -40,6 +44,23 @@ pub const MAX_LODS: usize = 5;
 const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
+    /// From points and the directions they face.
+    pub fn new(
+        points: impl IntoIterator<Item = (Vec3, Vec3)>,
+        indices: Vec<u32>,
+        uvs: Option<Vec<[f32; 2]>>,
+    ) -> Self {
+        let mut mesh = Self {
+            indices,
+            uvs: uvs.unwrap_or_default(),
+            ..Self::default()
+        };
+        for (position, normal) in points {
+            mesh.vertex(position, normal);
+        }
+        mesh
+    }
+
     fn vertex(&mut self, position: Vec3, normal: Vec3) -> u32 {
         self.vertices.push(Vertex {
             position: position.to_array(),
@@ -89,6 +110,8 @@ impl Mesh {
     pub fn with_lods(mut self) -> Self {
         match self.piece {
             Some(piece) => self.thin_out(piece),
+            // Its leaves are loose, and simplifying them would make most of them vanish.
+            None if self.cutout => {}
             None => self.simplify(),
         }
         self
@@ -163,6 +186,41 @@ impl Mesh {
         let corners = &self.vertices[index * piece..(index + 1) * piece];
         let distance = |v: &Vertex| center.distance(v.position.into());
         corners.iter().map(distance).fold(0.0, f32::max)
+    }
+
+    /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
+    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
+    pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
+        self.hit_triangle(from, along).map(|(_, distance)| distance)
+    }
+
+    /// Also which triangle that is.
+    pub fn hit_triangle(&self, from: Vec3, along: Vec3) -> Option<(usize, f32)> {
+        let mut nearest: Option<(usize, f32)> = None;
+        for (index, triangle) in self.indices.as_chunks::<3>().0.iter().enumerate() {
+            let corner = |i: usize| Vec3::from(self.vertices[triangle[i] as usize].position);
+            let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
+            let across = along.cross(ac);
+            let scale = 1.0 / ab.dot(across);
+            let u = (from - a).dot(across) * scale;
+            let turned = (from - a).cross(ab);
+            let v = along.dot(turned) * scale;
+            let distance = ac.dot(turned) * scale;
+            let is_hit = u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0;
+            if is_hit && nearest.is_none_or(|(_, nearest)| distance < nearest) {
+                nearest = Some((index, distance));
+            }
+        }
+        nearest
+    }
+
+    /// How many bytes its vertices, and all its indices, take on the graphics card.
+    pub fn bytes(&self) -> [u64; 2] {
+        let indices = self.lods.iter().map(|lod| lod.indices.len()).sum::<usize>();
+        [
+            size_of_val(&self.vertices[..]) as u64,
+            ((self.indices.len() + indices) * size_of::<u32>()) as u64,
+        ]
     }
 
     /// The lowest and highest corner of a box around the mesh.
@@ -277,6 +335,38 @@ pub fn post(sides: u32) -> Mesh {
     let mut mesh = Mesh::default();
     mesh.tube(Vec3::ZERO, Vec3::Y, [1.0, 1.0], sides);
     mesh
+}
+
+/// A film camera about 1 long with two reels, which looks along -z from the front of its lens. The
+/// light parts, and the dark ones.
+pub fn camera() -> [Mesh; 2] {
+    let (mut light, mut dark) = (Mesh::default(), Mesh::default());
+    let (low, high) = (vec3(-0.17, -0.21, 0.32), vec3(0.17, 0.21, 0.92));
+    for normal in Vec3::AXES.into_iter().flat_map(|axis| [axis, -axis]) {
+        let u = normal.any_orthonormal_vector();
+        let v = normal.cross(u);
+        let [a, b, c, d] = [-u - v, u - v, u + v, -u + v].map(|corner| {
+            let place = (normal + corner + 1.0) / 2.0;
+            light.vertex(low + (high - low) * place, normal)
+        });
+        light.indices.extend([a, b, c, a, c, d]);
+    }
+    let cylinder = |mesh: &mut Mesh, from: Vec3, to: Vec3, radii: [f32; 2], sides| {
+        mesh.tube(from, to, radii, sides);
+        // Its ends, as very flat cones.
+        let out = (to - from).normalize() * 1e-3;
+        mesh.tube(to, to + out, [radii[1], 0.0], sides);
+        mesh.tube(from, from - out, [radii[0], 0.0], sides);
+    };
+    for (z, radius) in [(0.44, 0.2), (0.84, 0.24)] {
+        let place = |x: f32| vec3(x, 0.19 + radius, z);
+        cylinder(&mut light, place(-0.08), place(0.08), [radius; 2], 28);
+        cylinder(&mut dark, place(-0.09), place(0.09), [radius * 0.4; 2], 16);
+    }
+    let along = |z: f32| vec3(0.0, 0.0, z);
+    cylinder(&mut dark, along(0.32), along(0.15), [0.13; 2], 20);
+    cylinder(&mut dark, along(0.16), along(0.0), [0.14, 0.24], 4);
+    [light, dark]
 }
 
 /// The trunk and branches of a tree about 6 high, and a crown of loose leaves.

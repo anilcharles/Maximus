@@ -8,9 +8,11 @@ use egui::{
 };
 
 use crate::{
-    editor::{Command, Editor, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, NO_BOUNCES, SHIFT, capitalized, example_picture},
-    icons,
+    editor::{Command, Editor, Mode, Page, Request},
+    editor_ui::{COMMAND, EXPLAINED, NO_BOUNCES, SHIFT, capitalized, example_picture, path_value},
+    icons, mcp,
+    path_settings::{GROUPS, OPTIONS, PathSettings},
+    pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
     widgets::*,
@@ -24,6 +26,13 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Q / W / E / R", "Select / move / rotate / scale"),
             ("Click", "Select"),
+            ("Shift or ⌘ + click", "Add to what is selected, or take out"),
+            ("Shift + drag", "Select what has its middle in a box"),
+            (
+                "⌘ or Shift + click in the hierarchy",
+                "Add one, or all up to there",
+            ),
+            ("⌘ A", "Select all"),
             (
                 "Drag an arrow, a ring or a box",
                 "Move, rotate or scale along one axis",
@@ -33,12 +42,51 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "⌘ while dragging",
                 "Snap to steps, or not if snapping is on",
             ),
-            ("Esc", "Put back what is being dragged, or select nothing"),
+            (
+                "Esc",
+                "Put back what is dragged, end a box, stop piloting, or select nothing",
+            ),
+            (
+                "Click the right mouse button",
+                "Open the menu of what is under it",
+            ),
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
             ("H", "Hide or show"),
+            (
+                "Drop a file on the window",
+                "Import a glTF model, or open a scene",
+            ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
+        ],
+    ),
+    (
+        "Editing a mesh",
+        &[
+            ("Tab", "Start and stop"),
+            ("Double click an object", "Start"),
+            ("1 / 2 / 3", "Points / edges / faces"),
+            ("⇧ click", "Select more, or less"),
+            ("Double click an edge", "Select the whole line of edges"),
+            ("⌘ A", "Select everything"),
+            ("Drag with Q, or ⇧ and drag", "Select with a box"),
+            ("Alt and drag with Q", "Turn around the scene"),
+            ("⇧ and drag an arrow", "Pull new faces out"),
+            (
+                "⇧ E / I / B",
+                "Extrude / inset / bevel, then move and click",
+            ),
+            ("C", "Cut around the mesh, at the edge you click"),
+            ("Click, or Enter", "Keep what a tool is doing"),
+            ("Right click, or Esc", "Take it back"),
+            ("J / M", "Connect / merge points"),
+            (
+                "Delete",
+                "Delete the selected faces, or those at the selected points and edges",
+            ),
+            ("F", "Look at what is selected"),
+            ("Esc", "Select nothing, then stop"),
         ],
     ),
     (
@@ -53,7 +101,15 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag, or two fingers", "Turn around the scene"),
             ("Middle mouse, or Shift + two fingers", "Move the view"),
             ("Mouse wheel, or pinch", "Closer or further away"),
-            ("F", "Look at the selected object, or at everything"),
+            ("F", "Look at what is selected, or at everything"),
+        ],
+    ),
+    (
+        "Cameras and pictures",
+        &[
+            ("⇧ ⌘ P", "Pilot the selected camera, or stop"),
+            ("Esc", "Stop piloting"),
+            ("F9", "Take a screenshot of the viewport"),
         ],
     ),
     (
@@ -67,6 +123,24 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "1 to 9 and 0 in the full window",
                 "Switch a technique on or off",
             ),
+            (
+                "M in the full window",
+                "Next of Realtime, Path Traced and Static",
+            ),
+        ],
+    ),
+    (
+        "Animation",
+        &[
+            ("K", "Add a key for the selected object"),
+            ("Space", "Preview the clip, or stop there"),
+            ("← / →", "A step back / forward"),
+            (", / .", "Previous / next key"),
+            ("Drag a key, or a box around several", "Move / select keys"),
+            ("⌘ while dragging a key", "Place it between steps"),
+            ("⇧ click", "Select more keys"),
+            ("⌘ D / Delete", "Duplicate / delete the selected keys"),
+            ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
         ],
     ),
     (
@@ -266,7 +340,12 @@ impl Editor {
                 });
                 inside(ui, left.shrink2(vec2(0.0, 6.0)), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (name, other) in [("Render", Page::Render), ("Controls", Page::Controls)] {
+                    for (name, other) in [
+                        ("Render", Page::Render),
+                        ("Path Tracing", Page::PathTracing),
+                        ("Controls", Page::Controls),
+                        ("AI Tools", Page::AiTools),
+                    ] {
                         let row = Row {
                             icon: None,
                             text: name,
@@ -281,7 +360,9 @@ impl Editor {
                 });
                 match page {
                     Page::Render => self.render_page(ui, main),
+                    Page::PathTracing => self.path_page(ui, main),
                     Page::Controls => controls_page(ui, main),
+                    Page::AiTools => self.ai_tools_page(ui, main),
                 }
                 close
                     | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
@@ -289,7 +370,12 @@ impl Editor {
                         ui.horizontal_centered(|ui| {
                             if page == Page::Render && ui.button("Reset to High").clicked() {
                                 self.settings = Settings::default();
-                                self.path_tracing = false;
+                                self.set_mode(Mode::Realtime);
+                            }
+                            if page == Page::PathTracing
+                                && ui.button("Reset to usual values").clicked()
+                            {
+                                self.path_settings = PathSettings::default();
                             }
                             let right = Layout::right_to_left(Align::Center);
                             ui.with_layout(right, |ui| ui.button("Close").clicked())
@@ -337,13 +423,7 @@ impl Editor {
                     });
                     for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
                         ui.add_space(12.0);
-                        let width = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-                        let rect = rect.shrink2(vec2(8.0, 0.0));
-                        text_in(ui, rect, Align::Min, title, bold(13.0), BRIGHT);
-                        let line = Stroke::new(1.0, LINE);
-                        ui.painter().hline(rect.x_range(), rect.bottom(), line);
-                        ui.add_space(3.0);
+                        group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
                             if technique.is_light != is_light {
                                 continue;
@@ -366,21 +446,117 @@ impl Editor {
                 });
             },
         );
-        ui.painter()
-            .rect_filled(about, 0.0, Color32::from_rgb(31, 33, 35));
-        let line = Stroke::new(1.0, LINE);
-        ui.painter().hline(about.x_range(), about.top(), line);
         let (title, first, more) = explanation(self.explained);
-        inside(ui, about.shrink2(vec2(20.0, 9.0)), |ui| {
-            let mut job = egui::text::LayoutJob::default();
-            for (text, font, color) in [
-                (format!("{title}.  "), bold(13.0), BRIGHT),
-                (format!("{first} "), font(13.0), TEXT),
-                (more, font(13.0), SOFT),
-            ] {
-                job.append(&text, 0.0, egui::TextFormat::simple(font, color));
+        explain(ui, about, title, first, &more);
+    }
+
+    fn path_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let list = rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0));
+        // The rows of the other page have numbers too.
+        self.explained = self.explained.min(OPTIONS.len() - 1);
+        inside(ui, list, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (place, group) in GROUPS.into_iter().enumerate() {
+                    if place > 0 {
+                        ui.add_space(12.0);
+                    }
+                    group_heading(ui, group);
+                    for (index, option) in OPTIONS.iter().enumerate() {
+                        if option.group != group {
+                            continue;
+                        }
+                        self.option(ui, index, |editor, ui| {
+                            setting_name(ui, option.name);
+                            ui.allocate_ui(vec2(330.0, 22.0), |ui| {
+                                path_value(ui, option, &mut editor.path_settings);
+                            });
+                            if option.is_changed(editor.path_settings)
+                                && icon_button(
+                                    ui,
+                                    icons::BACK,
+                                    "Back to the usual value",
+                                    Look::Plain,
+                                    true,
+                                )
+                                .clicked()
+                            {
+                                option.put_back(&mut editor.path_settings);
+                            }
+                        });
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(soft(match self.can_path_trace {
+                    true => {
+                        "These change the picture while Rendering is set to Path Traced or Static."
+                    }
+                    false => "Path tracing needs a graphics card with ray queries and timers.",
+                }));
+            });
+        });
+        let option = &OPTIONS[self.explained];
+        explain(ui, about, option.name, option.about, option.more);
+    }
+
+    fn ai_tools_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let settings = &mut self.ai_tools;
+        inside(ui, rect.shrink2(vec2(20.0, 12.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().button_padding = vec2(12.0, 5.0);
+            check(ui, &mut settings.on, "Let AI tools use the editor");
+            ui.label(soft(
+                "An AI tool such as Claude Code can then look at the open scene, change it, model \
+                 objects, play it, import models, take pictures, render from cameras, change how the \
+                 scene is drawn, and open and save scenes. You see what it changes, and can undo its \
+                 changes to the scene. Only programs on this computer that have the key can connect.",
+            ));
+            ui.add_space(14.0);
+            let (address, key) = match &settings.state {
+                mcp::State::Off => return,
+                mcp::State::Failed(error) => {
+                    ui.label(egui::RichText::new(error).color(HALT));
+                    ui.add_space(6.0);
+                    port(ui, &mut settings.port);
+                    if ui.button("Try Again").clicked() {
+                        settings.attempt += 1;
+                    }
+                    return;
+                }
+                mcp::State::On { address, key } => (address, key),
+            };
+            heading(ui, "Claude Code");
+            ui.label(soft(
+                "Paste this command in a terminal once. It has the key in it.",
+            ));
+            if ui.button("Copy Command").clicked() {
+                ui.copy_text(mcp::claude_command(address, key));
             }
-            ui.label(job);
+            ui.add_space(14.0);
+            heading(ui, "Other tools");
+            ui.label(soft(
+                "Any tool that speaks MCP over HTTP works. Most read these settings from a file.",
+            ));
+            if ui.button("Copy Settings").clicked() {
+                ui.copy_text(mcp::settings_text(address, key));
+            }
+            ui.add_space(14.0);
+            heading(ui, "Connection");
+            ui.horizontal(|ui| {
+                setting_name(ui, "Address");
+                ui.label(address);
+            });
+            ui.spacing_mut().button_padding.y = 2.0;
+            port(ui, &mut settings.port);
+            ui.horizontal(|ui| {
+                setting_name(ui, "Key");
+                if ui.button("Make a New Key").clicked() {
+                    settings.new_key = true;
+                    settings.attempt += 1;
+                }
+                ui.label(soft("Connected tools need the new one."));
+            });
         });
     }
 
@@ -476,10 +652,11 @@ impl Editor {
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.pictures.screen.is_some()
     }
 }
 
-fn dialog_frame() -> Frame {
+pub fn dialog_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -495,6 +672,47 @@ fn heading(ui: &mut Ui, text: &str) {
 fn setting_name(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
     text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
+}
+
+fn port(ui: &mut Ui, port: &mut u16) {
+    ui.horizontal(|ui| {
+        setting_name(ui, "Port");
+        // Only typed, because every number on the way would start the server again.
+        let field = egui::DragValue::new(port)
+            .speed(0.0)
+            .range(1024..=65535)
+            .update_while_editing(false);
+        ui.add(field).on_hover_text("Click and type");
+    });
+}
+
+fn group_heading(ui: &mut Ui, title: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    let rect = rect.shrink2(vec2(8.0, 0.0));
+    text_in(ui, rect, Align::Min, title, bold(13.0), BRIGHT);
+    let line = Stroke::new(1.0, LINE);
+    ui.painter().hline(rect.x_range(), rect.bottom(), line);
+    ui.add_space(3.0);
+}
+
+/// The text below the settings.
+fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
+    ui.painter()
+        .rect_filled(rect, 0.0, Color32::from_rgb(31, 33, 35));
+    let line = Stroke::new(1.0, LINE);
+    ui.painter().hline(rect.x_range(), rect.top(), line);
+    inside(ui, rect.shrink2(vec2(20.0, 9.0)), |ui| {
+        let mut job = egui::text::LayoutJob::default();
+        for (text, font, color) in [
+            (format!("{title}.  "), bold(13.0), BRIGHT),
+            (format!("{first} "), font(13.0), TEXT),
+            (more.into(), font(13.0), SOFT),
+        ] {
+            job.append(&text, 0.0, egui::TextFormat::simple(font, color));
+        }
+        ui.label(job);
+    });
 }
 
 fn controls_page(ui: &mut Ui, rect: Rect) {
@@ -527,9 +745,9 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         ),
         1 => (
             "Rendering",
-            "Realtime draws many pictures a second, for working and playing.",
-            "Path Traced follows light as it bounces, and gets better while nothing moves. Of the \
-             options below, only Sun, Lamps and Sky change it.",
+            "Realtime is for working and playing.",
+            "Path Traced follows light, and gets better while nothing moves. Static does that for \
+             one moment and pauses the game. Below, only Sun, Lamps and Sky change them.",
         ),
         2 => (
             "Drawn at",
@@ -554,9 +772,8 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
 }
 
 /// A path that starts with ~ if it is in the home folder.
-fn short(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+pub fn short(path: &Path) -> String {
+    match home().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }

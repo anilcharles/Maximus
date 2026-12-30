@@ -1,7 +1,11 @@
 //! Maximus: a small 3D game engine.
 
+mod animation;
 mod bench;
 mod camera;
+mod camera_ui;
+mod cameras;
+mod denoiser;
 mod document;
 mod editor;
 mod editor_ui;
@@ -9,8 +13,17 @@ mod editor_windows;
 mod gfx;
 mod gpu;
 mod icons;
+mod mcp;
 mod mesh;
+mod mesh_edit;
+mod mesh_tools;
+mod mesh_ui;
+mod model;
+mod path_settings;
+mod physics;
 mod picture;
+mod picture_ui;
+mod pictures;
 mod preferences;
 mod probes;
 mod profiler;
@@ -23,6 +36,10 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod solid;
+mod texture_cache;
+mod timeline;
+mod tools;
 mod ui_painter;
 mod upscaler;
 mod visibility;
@@ -34,15 +51,16 @@ use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::I
 use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use editor::{Command, Editor, Level, Play, Request};
+use editor::{Command, Editor, Level, Mode, Play, Request};
 use gpu::Gpu;
+use path_settings::PathSettings;
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
@@ -59,12 +77,19 @@ struct App {
     /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
+    /// Where the hidden mouse pointer goes back to, on systems that can't hold it in place.
+    pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Takes the calls of AI tools, while they may connect.
+    server: Option<mcp::Server>,
+    /// What the last server was started for, whether that worked or not.
+    server_for: Option<(u16, u32)>,
+    waker: EventLoopProxy<()>,
 }
 
 impl App {
-    fn new(editor: Editor) -> Self {
+    fn new(editor: Editor, waker: EventLoopProxy<()>) -> Self {
         let interface = egui::Context::default();
         widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
@@ -77,8 +102,77 @@ impl App {
             editor,
             keys: HashSet::new(),
             mouse_captured: false,
+            pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            server: None,
+            server_for: None,
+            waker,
+        }
+    }
+
+    /// Starts or stops the server for AI tools when the settings say so, and answers their calls.
+    fn serve_ai_tools(&mut self) {
+        let settings = &mut self.editor.ai_tools;
+        let wanted = settings.wanted();
+        if wanted != self.server_for {
+            self.server_for = wanted;
+            // The port has to be free before it is used again.
+            self.server = None;
+            settings.state = mcp::State::Off;
+            if let Some((port, _)) = wanted {
+                let new = std::mem::take(&mut settings.new_key);
+                let waker = self.waker.clone();
+                let wake = move || {
+                    let _ = waker.send_event(());
+                };
+                let file = Preferences::file().map(|file| file.with_file_name("ai-tools-key"));
+                let server = mcp::key(file.as_deref(), new)
+                    .and_then(|key| mcp::Server::start(port, key, wake));
+                settings.state = match server {
+                    Ok(server) => {
+                        let (address, key) = (server.address.clone(), server.key.clone());
+                        self.server = Some(server);
+                        mcp::State::On { address, key }
+                    }
+                    Err(error) => mcp::State::Failed(error),
+                };
+            }
+        }
+        let (Some(server), Some(target)) = (&self.server, &self.target) else {
+            return;
+        };
+        // Nobody else changes what the person holds or types in. Only the front window has a text
+        // field that is being typed in: see `Focused` below.
+        let context = &self.interface;
+        if self.editor.drag.is_some()
+            || self.editor.timeline.is_dragging()
+            || self.editor.is_following()
+            || context.input(|input| input.pointer.any_down())
+            || context.text_edit_focused()
+        {
+            return;
+        }
+        // One event can stand for several calls, so none may be left without a new one.
+        let start = Instant::now();
+        while let Some(call) = server.next_call() {
+            let editor = &mut self.editor;
+            call.run(|tool, given| {
+                tools::run(editor, tool, given, |order| {
+                    let picture =
+                        target.picture(order.scene, &order.frame, order.size, order.paths);
+                    let mut file = Vec::new();
+                    let written = picture.and_then(|picture| picture.write(&mut file));
+                    written
+                        .map(|()| file)
+                        .map_err(|error| format!("Could not draw the picture: {error}"))
+                })
+            });
+            // The window has to go on too.
+            if start.elapsed() > Duration::from_millis(30) {
+                let _ = self.waker.send_event(());
+                break;
+            }
         }
     }
 
@@ -89,12 +183,24 @@ impl App {
         }
         self.mouse_captured = if capture {
             // Not every platform supports both modes, so fall back to the other.
+            let pointer = self.interface.pointer_latest_pos();
+            let scale = self.interface.pixels_per_point();
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                .or_else(|_| {
+                    let confined = window.set_cursor_grab(CursorGrabMode::Confined);
+                    // It can still move around in the window, unseen.
+                    confined.inspect(|()| {
+                        self.pointer_home =
+                            pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
+                    })
+                })
                 .inspect_err(|e| log::warn!("could not capture the mouse: {e}"))
                 .is_ok()
         } else {
+            if let Some(home) = self.pointer_home.take() {
+                let _ = window.set_cursor_position(home);
+            }
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             false
         };
@@ -117,9 +223,7 @@ impl App {
         // Cap the step so a long pause does not fling the camera away.
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.editor.play == Play::Playing {
-            self.editor.time += dt;
-        }
+        self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
                 self.axis(KeyCode::KeyD, KeyCode::KeyA),
@@ -130,6 +234,7 @@ impl App {
                 .iter()
                 .any(|key| self.keys.contains(key));
             self.editor.camera.fly(input, fast, dt);
+            self.editor.flew |= input != Vec3::ZERO;
         }
 
         let Some(picture) = self.draw_interface(event_loop) else {
@@ -145,19 +250,48 @@ impl App {
         let Some(target) = &mut self.target else {
             return;
         };
-        if let Some(scene) = self.editor.take_changed_scene() {
+        if target.is_making_still() && self.editor.pictures.current().is_none() {
+            target.stop_still();
+        }
+        if !target.is_tracing_still()
+            && let Some(scene) = self.editor.take_changed_scene()
+        {
             self.editor.triangles = scene.triangles();
-            target.set_scene(scene, self.editor.time);
+            target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            // Nothing may move in a picture while it gets clearer.
+            if !target.is_tracing_still() {
+                physics.place(&mut target.renderer.scene, self.editor.time);
+            }
+        }
+        if let Some(result) = target.continue_still() {
+            self.editor.finish_still(result);
+        }
+        if let Some(still) = self.editor.pictures.next()
+            && let Err(error) = target.start_still(still)
+        {
+            self.editor.finish_still(Err(error));
+        }
+        self.editor.pictures.progress = target.still_samples();
+        if !target.is_tracing_still() {
+            target.show_previews(&self.editor.preview_frames(picture.pixels_per_point));
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
         let frame = Frame {
             camera: self.editor.camera,
-            time: self.editor.time,
+            time: self.editor.shown_time(),
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.path_tracing && !self.editor.show_start;
+        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
+        let path_trace = path_trace.then(|| PathSettings {
+            // A static picture is exact.
+            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+            ..self.editor.path_settings
+        });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
@@ -172,7 +306,9 @@ impl App {
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;
-        let output = context.run_ui(input.take_egui_input(&window), |ui| {
+        let mut events = input.take_egui_input(&window);
+        editor.take_tab(&context, &mut events);
+        let output = context.run_ui(events, |ui| {
             // A menu closes with Esc, which should do nothing else then.
             let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
@@ -213,10 +349,14 @@ impl App {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
             self.stop_flying();
+        } else if key == KeyCode::F9 {
+            self.editor.commands.push(Command::Screenshot(1));
         } else if !self.editor.full_window {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
             settings.next_preset();
+        } else if key == KeyCode::KeyM {
+            self.editor.next_mode();
         } else if let Some(index) = technique_key(key) {
             settings.toggle(index);
         } else {
@@ -252,7 +392,9 @@ impl ApplicationHandler for App {
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
+        self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
+        self.editor.pictures.largest = target.largest_texture();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);
@@ -284,8 +426,26 @@ impl ApplicationHandler for App {
                     target.resize(size);
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                let is_scene = path.extension().is_some_and(|ending| ending == "json");
+                self.editor.commands.push(if is_scene {
+                    Command::OpenFile(path)
+                } else {
+                    Command::ImportFile(path)
+                });
+            }
             // Key releases are not delivered while unfocused.
-            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::Focused(false) => {
+                self.stop_flying();
+                // A forgotten text field would keep AI tools waiting.
+                if self.server.is_some() {
+                    self.interface.memory_mut(|memory| {
+                        if let Some(field) = memory.focused() {
+                            memory.surrender_focus(field);
+                        }
+                    });
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Right,
@@ -312,6 +472,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        // Not in `frame`, which doesn't run while the window is minimized.
+        self.serve_ai_tools();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -354,7 +516,8 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit
+  --open FILE          a saved scene to edit, or to make a picture of with
+                       --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
@@ -474,12 +637,16 @@ impl Arguments {
                 quick: self.quick,
             })?,
             Some("--reference") => {
+                if let Some(file) = &self.file {
+                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
@@ -488,7 +655,9 @@ impl Arguments {
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
-                event_loop()?.run_app(&mut App::new(editor))?;
+                let event_loop = event_loop()?;
+                let waker = event_loop.create_proxy();
+                event_loop.run_app(&mut App::new(editor, waker))?;
             }
         }
         Ok(())

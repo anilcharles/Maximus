@@ -23,6 +23,7 @@ description: What the owner of Maximus wants from its features and interface. Us
    - `src/editor_ui.rs`: the menus and panels
    - `src/editor_windows.rs`: the start screen and settings, and `CONTROLS`, the list in Help >
      Keys and Mouse
+   - `src/camera_ui.rs` and `src/picture_ui.rs`: cameras, screenshots and the Render Queue
    - `src/widgets.rs` and `src/icons.rs`: colors, controls and icons. Use these, don't make new ones
    - `src/document.rs`: what a scene file holds
 3. If the request can be read in two very different ways, ask one short question first.
@@ -31,6 +32,8 @@ description: What the owner of Maximus wants from its features and interface. Us
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`), by numbers and
+  names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` lists it.
 - Follow their conventions, but don't copy their icons, logos or code.
 - Keys must work on a German Mac keyboard. Avoid the backtick, and keys that a Mac doesn't have.
@@ -41,12 +44,15 @@ Decided on 29 December 2026 from the documentation of all three, and approved by
 mockup. Keep to it.
 
 - **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
-  quality on the right.
+  Render Queue and quality on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
-- **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime or Path Traced.
+- **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime, Path
+  Traced or Static (one moment, path traced, with the game paused).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it.
-- **Assets and Console** along the bottom. Assets can be dragged into the scene.
+- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene.
+- **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
+  the viewport. Screenshots and the Render Queue save PNG files.
 - **Playing** happens inside the editor. Stop puts everything back as it was.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
   the right mouse button and use W A S D to fly; drag to turn around.

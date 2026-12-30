@@ -15,10 +15,13 @@ use glam::UVec2;
 use wgpu::BufferUsages as Usage;
 
 use crate::{
+    denoiser::{self, Denoiser, Work},
     gfx::{self, view},
     gpu::Gpu,
+    path_settings::{PathSettings, PathUniform},
     rays::World,
     renderer::{Frame, FrameUniform, Renderer},
+    scene_data::Edit,
 };
 
 /// The part of the picture to draw. Must match `Part` in path_trace.wgsl.
@@ -29,19 +32,27 @@ struct Part {
     /// Follows one path for each block of this many pixels on a side.
     block: u32,
     padding: [u32; 2],
+    paths: PathUniform,
 }
 
 impl Part {
-    const EVERYTHING: Self = Self {
-        first_row: 0,
-        block: 1,
-        padding: [0; 2],
-    };
+    fn everything(paths: PathSettings) -> Self {
+        Self {
+            first_row: 0,
+            block: 1,
+            padding: [0; 2],
+            paths: paths.uniform(),
+        }
+    }
 }
 
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     part: wgpu::Buffer,
+    /// The light of every pixel, from all samples so far.
+    total: wgpu::Buffer,
+    /// The same for the denoiser. Only a single pixel if there is none.
+    for_denoiser: denoiser::Samples,
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
@@ -62,14 +73,48 @@ impl Reference {
         );
         let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
         let part = Usage::UNIFORM | Usage::COPY_DST;
-        let part = gfx::buffer(device, "part", &[Part::EVERYTHING], part);
+        // The pictures to compare with always use these. Others change them.
+        let usual = Part::everything(PathSettings::default());
+        let part = gfx::buffer(device, "part", &[usual], part);
+        let total = create_total(device, renderer);
+        let for_denoiser = denoiser::create_samples(device, (1, 1));
         Ok(Self {
-            bindings: bind(device, renderer, &pipeline, &world, &part),
+            bindings: bind(
+                device,
+                renderer,
+                &pipeline,
+                &world,
+                &part,
+                &total,
+                &for_denoiser,
+            ),
+            total,
+            for_denoiser,
             hdr: renderer.hdr().clone(),
             pipeline,
             part,
             world,
         })
+    }
+
+    /// Call when the renderer has new textures or buffers.
+    fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        self.bindings = bind(
+            device,
+            renderer,
+            &self.pipeline,
+            &self.world,
+            &self.part,
+            &self.total,
+            &self.for_denoiser,
+        );
+    }
+
+    /// Changes how `draw` makes pictures.
+    pub fn set(&self, gpu: &Gpu, paths: PathSettings) {
+        let part = Part::everything(paths);
+        gpu.queue
+            .write_buffer(&self.part, 0, bytemuck::bytes_of(&part));
     }
 
     /// Draws a frame to `output`, following `samples` paths of light for each pixel.
@@ -110,20 +155,25 @@ impl Reference {
     }
 }
 
+fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("total light"),
+        size: u64::from(renderer.size().element_product()) * 16,
+        usage: Usage::STORAGE,
+        mapped_at_creation: false,
+    })
+}
+
 fn bind(
     device: &wgpu::Device,
     renderer: &Renderer,
     pipeline: &wgpu::ComputePipeline,
     world: &World,
     part: &wgpu::Buffer,
+    total: &wgpu::Buffer,
+    [matte, glossy]: &denoiser::Samples,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
-    let total = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("total light"),
-        size: u64::from(renderer.size().element_product()) * 16,
-        usage: Usage::STORAGE,
-        mapped_at_creation: false,
-    });
     gfx::bind(
         device,
         &pipeline.get_bind_group_layout(0),
@@ -139,25 +189,44 @@ fn bind(
             (8, total.as_entire_binding()),
             (9, view(renderer.hdr())),
             (10, part.as_entire_binding()),
+            (17, data.uvs.as_entire_binding()),
+            (18, view(&data.colors)),
+            (19, view(&data.values)),
+            (20, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (15, view(matte)),
+            (16, view(glossy)),
         ],
     )
 }
 
 /// The graphics card's time for one frame of a live picture, in milliseconds.
 const BUDGET: f32 = 20.0;
+/// The same while something moves and there is a denoiser, which needs time too.
+const MOVING_BUDGET: f32 = 12.0;
+/// The same while a picture is made to be saved, which should not take longer than needed.
+const STILL_BUDGET: f32 = 45.0;
 /// How long a path is expected to take before any have been timed. Rather too long.
 const FIRST_COST: f32 = 0.0005;
 /// The parts of the picture, from top to bottom, whose speed is known separately.
 const STRIPS: usize = 32;
 /// The largest block of pixels that one path stands for in a preview.
 const LARGEST_BLOCK: u32 = 16;
-/// After this many samples the picture hardly changes, and the graphics card can rest.
-const ENOUGH: u32 = 1024;
+/// For how many frames the denoiser gets blocks from the whole picture once nothing moves, before
+/// real samples start. They would only change a part of the picture in each frame.
+const SETTLING: u32 = 12;
+/// How many samples the light from blocks counts for, with the first real one.
+const PREVIEW_WORTH: u32 = 6;
+/// The most frames that the denoiser keeps light for: after an edit, while the scene moves, while
+/// only the camera moves, and while nothing does.
+const LONGEST: [f32; 4] = [3.0, 8.0, 48.0, 4096.0];
+/// The exact picture has replaced the denoised one after this many samples, or after all of them.
+const EXACT: u32 = 512;
 
 /// A picture for the editor, which gets better for as long as nothing changes.
 ///
 /// Every frame does a small part of the work, so that the interface stays quick. A change is
 /// shown at once, in blocks of pixels. The blocks get smaller, and then samples are added up.
+/// With the denoiser, the blocks stay as they are for a few frames before the samples start.
 pub struct Live {
     reference: Reference,
     timer: Timer,
@@ -170,9 +239,23 @@ pub struct Live {
     shown: Option<(Frame, FrameUniform)>,
     /// What the objects were last placed for. `None` if the scene itself changed.
     placed: Option<f32>,
+    /// How the picture is made.
+    paths: PathSettings,
+    /// Hides noise, if it is turned on.
+    denoiser: Option<Denoiser>,
+    /// The denoiser was there for all of the picture. It can't start in the middle.
+    is_denoiser_ready: bool,
+    /// How many whole pictures the denoiser got, to follow other paths in each.
+    previews: u32,
+    /// How many of them since something changed.
+    settled: u32,
+    /// The size of their blocks.
+    preview_block: u32,
     /// What to draw next.
     part: Part,
     samples: u32,
+    /// How long one frame may take the graphics card, in milliseconds.
+    budget: f32,
 }
 
 impl Live {
@@ -190,20 +273,44 @@ impl Live {
             timed: (0..0, 0.0),
             shown: None,
             placed: None,
-            part: Part::EVERYTHING,
+            paths: PathSettings::default(),
+            denoiser: None,
+            is_denoiser_ready: false,
+            previews: 0,
+            settled: 0,
+            preview_block: 1,
+            part: Part::everything(PathSettings::default()),
             samples: 0,
+            budget: BUDGET,
         })
     }
 
     /// Call when the renderer has an edited version of the scene.
-    pub fn scene_changed(&mut self) {
+    pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
+        let (scene, data) = (&renderer.scene, renderer.data());
+        (self.reference.world).edit(&gpu.device, &gpu.queue, scene, data, edit);
+        if edit != Edit::Kept {
+            self.reference.bind(&gpu.device, renderer);
+        }
         self.shown = None;
         self.placed = None;
     }
 
+    /// Starts a new picture, which is saved once it has all of its samples.
+    pub fn start_still(&mut self) {
+        self.shown = None;
+        self.budget = STILL_BUDGET;
+    }
+
+    /// Goes back to what the viewport shows.
+    pub fn end_still(&mut self) {
+        self.shown = None;
+        self.budget = BUDGET;
+    }
+
     /// The samples in the picture, and how many it will get.
     pub fn samples(&self) -> (u32, u32) {
-        (self.samples, ENOUGH)
+        (self.samples, self.paths.samples)
     }
 
     /// Does the next part of the picture, and shows it in `output`, which must still have what
@@ -214,9 +321,20 @@ impl Live {
         renderer: &mut Renderer,
         output: &wgpu::TextureView,
         frame: &Frame,
+        paths: PathSettings,
     ) {
+        // More samples go on from the ones that are there.
+        if !paths.looks_like(self.paths) {
+            self.shown = None;
+        }
+        self.paths = paths;
+        let mut settings = frame.settings.path_traced();
+        // The denoiser looks at what the renderer draws. This makes that faster, and changes
+        // nothing for the paths.
+        settings.switch("culling", true);
+        settings.switch("lod", true);
         let frame = Frame {
-            settings: frame.settings.path_traced(),
+            settings,
             grid: false,
             ..*frame
         };
@@ -225,13 +343,24 @@ impl Live {
         if resized {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
-            known.bindings = bind(
-                &gpu.device,
-                renderer,
-                &known.pipeline,
-                &known.world,
-                &known.part,
-            );
+            known.total = create_total(&gpu.device, renderer);
+        }
+        if resized || paths.denoise != self.denoiser.is_some() {
+            if resized || !self.keeps_samples(paths) {
+                self.shown = None;
+            } else if let Some(denoiser) = &self.denoiser {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                denoiser.show_exact(&gpu.queue, &mut encoder, renderer);
+                renderer.tonemap(&mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
+            }
+            self.create_denoiser(gpu, renderer, paths.denoise);
+        }
+        // The exact picture may need more samples than when the denoiser was turned on.
+        if self.denoiser.is_some()
+            && !self.is_denoiser_ready
+            && exact_share(self.samples, paths.samples) < 1.0
+        {
             self.shown = None;
         }
         if let Some(time) = self.timer.read(gpu) {
@@ -250,21 +379,40 @@ impl Live {
         let size = renderer.size();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         // Time alone changes nothing if nothing moves, so the samples stay right.
+        let mut longest = LONGEST[0];
         let frame = match self.shown {
-            Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => Frame {
-                time: known.time,
-                ..frame
-            },
-            _ => frame,
+            Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => {
+                longest = LONGEST[2];
+                Frame {
+                    time: known.time,
+                    ..frame
+                }
+            }
+            Some(_) => {
+                longest = LONGEST[1];
+                frame
+            }
+            None => frame,
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
+        let moved = known.is_none();
         let (uniform, rows) = match known {
-            Some(_) if self.samples == ENOUGH => return,
-            Some((_, uniform)) => (uniform, self.rows_in_budget(size)),
+            Some(_) if self.samples >= paths.samples => return,
+            Some((_, uniform)) => {
+                longest = LONGEST[3];
+                let rows = match self.is_settling() {
+                    true => size.y,
+                    false => self.rows_in_budget(size),
+                };
+                (uniform, rows)
+            }
             None => {
                 let uniform = renderer.prepare(&frame);
                 let scene = &renderer.scene;
-                let moves = || scene.objects.iter().any(|object| object.motion.is_some());
+                let moves = || {
+                    !scene.changing_materials.is_empty()
+                        || scene.objects.iter().any(|object| object.motion.is_some())
+                };
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference
@@ -272,23 +420,35 @@ impl Live {
                         .place(&mut encoder, scene, frame.time, only_moving);
                     self.placed = Some(frame.time);
                 }
+                if self.denoiser.is_some() {
+                    renderer.draw_surfaces(&mut encoder);
+                    self.is_denoiser_ready = true;
+                }
                 self.shown = Some((frame, uniform));
                 self.samples = 0;
+                self.settled = 0;
                 // All of it at once, or it would show two moments.
                 self.part = Part {
                     block: self.first_block(size),
-                    ..Part::EVERYTHING
+                    ..Part::everything(paths)
                 };
+                self.preview_block = self.part.block;
                 (uniform, size.y)
             }
         };
 
+        // The first picture after a change is a preview, even if it has a path for every pixel.
+        // Its random numbers have to differ from the last one, and the real samples' must not.
+        let preview = self.denoiser.is_some() && (moved || self.is_settling());
         let mut uniform = uniform;
-        uniform.sample = self.samples;
+        uniform.sample = match preview {
+            true => (1 << 31) + self.previews,
+            false => self.samples,
+        };
         renderer.write_frame(&uniform);
         let part = bytemuck::bytes_of(&self.part);
         gpu.queue.write_buffer(&self.reference.part, 0, part);
-        let paths = UVec2::new(size.x, rows).map(|length| length.div_ceil(self.part.block));
+        let paths_in = UVec2::new(size.x, rows).map(|length| length.div_ceil(self.part.block));
         let time = self.expected_time(size, self.part.first_row..self.part.first_row + rows);
         let timed = !self.timer.is_busy();
         {
@@ -298,7 +458,31 @@ impl Live {
             });
             pass.set_pipeline(&self.reference.pipeline);
             pass.set_bind_group(0, &self.reference.bindings, &[]);
-            pass.dispatch_workgroups(paths.x.div_ceil(8), paths.y.div_ceil(8), 1);
+            pass.dispatch_workgroups(paths_in.x.div_ceil(8), paths_in.y.div_ceil(8), 1);
+        }
+        if let Some(denoiser) = &mut self.denoiser
+            && exact_share(self.samples, paths.samples) < 1.0
+        {
+            // The last rows of a sample complete it.
+            let is_last = !preview && self.part.first_row + rows >= size.y;
+            let exact = exact_share(self.samples + u32::from(is_last), paths.samples);
+            // Light from blocks is worth no more than a few real samples.
+            if !preview && self.preview_block > 1 {
+                longest = (self.samples + PREVIEW_WORTH) as f32;
+            }
+            let work = Work {
+                first_row: self.part.first_row,
+                end_row: self.part.first_row + rows,
+                block: self.part.block,
+                seed: paths.seed_of(uniform.sample),
+                moved: moved.into(),
+                longest,
+                exact,
+                preview_block: self.preview_block,
+                samples: self.samples,
+                padding: [0; 3],
+            };
+            denoiser.draw(&gpu.queue, &mut encoder, renderer, work, &mut None);
         }
         renderer.tonemap(&mut encoder, output, &mut None);
         if timed {
@@ -311,6 +495,14 @@ impl Live {
             self.timed = (strip(size, self.part.first_row)..last + 1, time);
         }
 
+        if preview {
+            self.previews = (self.previews + 1) % (1 << 31);
+            self.settled += 1;
+            if !self.is_settling() {
+                self.part.block = 1;
+            }
+            return;
+        }
         self.part.first_row += rows;
         if self.part.first_row >= size.y {
             self.part.first_row = 0;
@@ -320,6 +512,32 @@ impl Live {
                 self.part.block /= 2;
             }
         }
+    }
+
+    /// Or removes it. Also call this when the renderer has new textures.
+    fn create_denoiser(&mut self, gpu: &Gpu, renderer: &Renderer, wanted: bool) {
+        self.is_denoiser_ready = false;
+        let known = &mut self.reference;
+        let size = if wanted {
+            renderer.size().into()
+        } else {
+            (1, 1)
+        };
+        known.for_denoiser = denoiser::create_samples(&gpu.device, size);
+        known.bind(&gpu.device, renderer);
+        self.denoiser =
+            wanted.then(|| Denoiser::new(&gpu.device, renderer, &known.for_denoiser, &known.total));
+    }
+
+    /// True if the picture can go on when the denoiser is turned on or off. To start in the middle,
+    /// it would have to know the light from before.
+    fn keeps_samples(&self, paths: PathSettings) -> bool {
+        self.samples > 0 && (!paths.denoise || exact_share(self.samples, paths.samples) >= 1.0)
+    }
+
+    /// True while the denoiser still gets blocks, although nothing moves any more.
+    fn is_settling(&self) -> bool {
+        self.denoiser.is_some() && self.part.block > 1 && self.settled < SETTLING
     }
 
     /// The time to draw `rows` with the current blocks, in milliseconds.
@@ -340,7 +558,7 @@ impl Live {
             let next = (end + group).min(size.y);
             time += self.expected_time(size, end..next);
             // At least one group, or there would be no end to it.
-            if end > self.part.first_row && time > BUDGET || end == size.y {
+            if end > self.part.first_row && time > self.budget || end == size.y {
                 return end - self.part.first_row;
             }
             end = next;
@@ -350,10 +568,22 @@ impl Live {
     /// The smallest blocks that let the whole picture be drawn in one frame.
     fn first_block(&self, size: UVec2) -> u32 {
         let average = self.costs.iter().sum::<f32>() / STRIPS as f32;
-        let paths = (BUDGET / average).max(1.0);
+        let budget = match self.denoiser {
+            Some(_) => MOVING_BUDGET,
+            None => self.budget,
+        };
+        let paths = (budget / average).max(1.0);
         let block = (size.as_vec2().element_product() / paths).sqrt().ceil();
         (block as u32).clamp(1, LARGEST_BLOCK)
     }
+}
+
+/// How much of the exact picture to show instead of the denoised one, from 0 to 1.
+/// `all` is how many samples there will be.
+fn exact_share(samples: u32, all: u32) -> f32 {
+    let end = all.min(EXACT) as f32;
+    let start = end / 4.0;
+    ((samples as f32 - start) / (end - start)).clamp(0.0, 1.0)
 }
 
 /// The strip of `Live::costs` that a row of pixels is in.
@@ -438,5 +668,316 @@ impl Timer {
         // Some graphics cards now and then give times that make no sense.
         let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
         Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        picture::{self, Canvas, Picture},
+        profiler::Profiler,
+        scenes,
+        settings::Settings,
+    };
+
+    const SIZE: UVec2 = UVec2::new(320, 180);
+
+    /// As if the graphics card were as slow as it takes for blocks of this size.
+    fn set_block(gpu: &Gpu, live: &mut Live, block: u32, budget: f32) {
+        live.timer.read(gpu);
+        let pixels = SIZE.element_product() as f32;
+        live.costs = [budget * (block * block) as f32 * 0.99 / pixels; STRIPS];
+    }
+
+    /// Plays a scene for a while with one path for each `block`, and returns the last picture.
+    fn play(gpu: &Gpu, scene: &str, block: u32, frames: Range<u32>, denoise: bool) -> Picture {
+        let scene = scenes::by_name(scene).unwrap();
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(gpu, &renderer).unwrap();
+        let canvas = Canvas::new(gpu, SIZE);
+        let paths = PathSettings {
+            denoise,
+            ..PathSettings::default()
+        };
+        for number in frames {
+            let frame = frame(&renderer, number);
+            let budget = if denoise { MOVING_BUDGET } else { BUDGET };
+            set_block(gpu, &mut live, block, budget);
+            live.draw(gpu, &mut renderer, &canvas.view, &frame, paths);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        canvas.read(gpu).unwrap()
+    }
+
+    /// Shows what the denoiser costs, with `--nocapture` and `--release`.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_denoiser_can_be_timed() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let frames = if gpu.is_software() { 2 } else { 120 };
+        let Some(mut profiler) = Profiler::new(&gpu, frames).filter(|_| Live::is_possible(&gpu))
+        else {
+            return;
+        };
+        let size = UVec2::new(2560, 1440);
+        let scene = scenes::by_name("indoor").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        live.create_denoiser(&gpu, &renderer, true);
+        for number in 0..frames {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            renderer.prepare(&frame(&renderer, number));
+            renderer.draw_surfaces(&mut encoder);
+            profiler.start_frame();
+            let work = Work {
+                first_row: 0,
+                end_row: size.y,
+                block: 4,
+                seed: number,
+                moved: 1,
+                longest: LONGEST[1],
+                exact: 0.0,
+                preview_block: 4,
+                samples: 0,
+                padding: [0; 3],
+            };
+            let denoiser = live.denoiser.as_mut().unwrap();
+            denoiser.draw(
+                &gpu.queue,
+                &mut encoder,
+                &renderer,
+                work,
+                &mut Some(&mut profiler),
+            );
+            profiler.end_frame(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+        }
+        let times = profiler.read(&gpu).unwrap();
+        let total = (times.iter().flatten())
+            .map(|pass| pass.end - pass.start)
+            .sum::<f64>();
+        println!(
+            "{:.2} ms for each frame at {size}",
+            total / f64::from(frames)
+        );
+        assert!(total > 0.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn enough_samples_give_the_exact_picture() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let size = UVec2::new(48, 27);
+        for samples in [1, 20, EXACT] {
+            let [exact, denoised, turned_off] = [0, samples, samples.div_ceil(2)].map(|denoised| {
+                let scene = scenes::by_name("indoor").unwrap();
+                let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                let canvas = Canvas::new(&gpu, size);
+                let mut paths = PathSettings {
+                    samples,
+                    ..PathSettings::default()
+                };
+                let frame = frame(&renderer, 0);
+                for _ in 0..10_000 {
+                    // Sometimes it is turned off half way, as when changing to Static.
+                    paths.denoise = live.samples().0 < denoised;
+                    live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                    (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                    if live.samples().0 == paths.samples {
+                        return canvas.read(&gpu).unwrap();
+                    }
+                }
+                panic!("the picture was never finished");
+            });
+            assert!(
+                exact == denoised && exact == turned_off,
+                "{samples} samples"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn surfaces_seen_from_behind_stay_with_the_denoiser() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let [plain, denoised] = [false, true].map(|denoise| {
+            let scene = scenes::by_name("demo").unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut frame = frame(&renderer, 0);
+            // Under the floor.
+            frame.camera.position.y = -1.0;
+            let paths = PathSettings {
+                samples: 64,
+                denoise,
+                ..PathSettings::default()
+            };
+            for _ in 0..10_000 {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if live.samples().0 >= 8 {
+                    return canvas.read(&gpu).unwrap();
+                }
+            }
+            panic!("the picture was never finished");
+        });
+        let difference = plain.difference(&denoised);
+        assert!(difference < 12.0, "{difference}");
+    }
+
+    /// Frame 59, with enough samples to compare with.
+    fn expected(gpu: &Gpu, name: &str) -> Picture {
+        let scene = scenes::by_name(name).unwrap();
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
+        let mut reference = Reference::new(gpu, &renderer).unwrap();
+        let canvas = Canvas::new(gpu, SIZE);
+        let mut last = frame(&renderer, 59);
+        last.settings = last.settings.path_traced();
+        reference
+            .draw(gpu, &mut renderer, &canvas.view, &last, 64)
+            .unwrap();
+        canvas.read(gpu).unwrap()
+    }
+
+    /// When a game is paused, the picture should only get better.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn pausing_does_not_make_the_picture_jump() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        for name in ["indoor", "night"] {
+            let (expected, block) = (expected(&gpu, name), 4);
+            let scene = scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut errors = Vec::new();
+            let mut last: Option<Picture> = None;
+            let mut jumps = Vec::new();
+            for number in 45..125 {
+                set_block(&gpu, &mut live, block, MOVING_BUDGET);
+                let frame = frame(&renderer, number.min(59));
+                live.draw(
+                    &gpu,
+                    &mut renderer,
+                    &canvas.view,
+                    &frame,
+                    PathSettings::default(),
+                );
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if number >= 59 {
+                    let picture = canvas.read(&gpu).unwrap();
+                    errors.push(picture.difference(&expected));
+                    jumps.extend(last.map(|last| picture.difference(&last)));
+                    last = Some(picture);
+                }
+            }
+            println!("{name}\n{errors:.1?}\n{jumps:.1?}");
+            let settled = errors[SETTLING as usize - 1];
+            assert!(
+                errors[SETTLING as usize..]
+                    .iter()
+                    .all(|error| *error < settled * 1.1)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_finished_picture_can_be_denoised_and_go_on() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let scene = scenes::by_name("indoor").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let frame = frame(&renderer, 59);
+        let mut draw = |samples, denoise, until| {
+            let paths = PathSettings {
+                samples,
+                denoise,
+                ..PathSettings::default()
+            };
+            for _ in 0..10_000 {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if live.samples().0 == until {
+                    return canvas.read(&gpu).unwrap();
+                }
+            }
+            panic!("the picture was never finished");
+        };
+        let finished = draw(4, false, 4);
+        assert!(draw(4, true, 4) == finished);
+        // It starts again, because the denoiser knows nothing about the first samples.
+        let denoised = draw(1024, true, 4);
+        let expected = expected(&gpu, "indoor");
+        assert!(denoised.difference(&expected) < finished.difference(&expected));
+    }
+
+    fn frame(renderer: &Renderer, number: u32) -> Frame {
+        let time = number as f32 / 30.0;
+        Frame {
+            camera: (renderer.scene.path)(time),
+            time,
+            settings: Settings::default(),
+            grid: false,
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_denoised_room_looks_more_like_the_reference() {
+        compare("indoor");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_denoised_night_looks_more_like_the_reference() {
+        compare("night");
+    }
+
+    fn compare(name: &str) {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let expected = expected(&gpu, name);
+        {
+            for block in [1, 4] {
+                let [plain, denoised] = [false, true].map(|denoise| {
+                    let picture = play(&gpu, name, block, 40..60, denoise);
+                    // To look at them.
+                    if let Some(dir) = std::env::var_os("PICTURES") {
+                        let file = format!("{name}-{block}-{denoise}.png");
+                        picture
+                            .save(&std::path::Path::new(&dir).join(file))
+                            .unwrap();
+                        expected
+                            .save(&std::path::Path::new(&dir).join(format!("{name}-expected.png")))
+                            .unwrap();
+                    }
+                    picture.difference(&expected)
+                });
+                println!("{name}, blocks of {block}: {plain:.1} without, {denoised:.1} with");
+                assert!(denoised < plain * 0.6, "{name}, blocks of {block}");
+            }
+        }
     }
 }

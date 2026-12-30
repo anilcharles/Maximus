@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::path_settings::PathSettings;
+use crate::pictures::Output;
+
 /// How many scenes are remembered.
 const RECENT: usize = 8;
 
@@ -15,7 +18,14 @@ pub struct Preferences {
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
     pub path_tracing: bool,
+    pub still: bool,
+    pub path_settings: PathSettings,
     pub snapping: bool,
+    /// AI tools may connect to the editor, at this port if it isn't the usual one.
+    pub ai_tools: bool,
+    pub ai_port: Option<u16>,
+    /// How pictures from cameras and screenshots are saved.
+    pub output: Output,
 }
 
 impl Preferences {

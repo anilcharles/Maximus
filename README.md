@@ -11,16 +11,18 @@
 [![Website](https://img.shields.io/badge/Website-FF7A00?style=for-the-badge)](https://anilcharles.github.io/Maximus/)
 [![Docs](https://img.shields.io/badge/Docs-D95300?style=for-the-badge)](https://anilcharles.github.io/Maximus/docs/)
 [![Results](https://img.shields.io/badge/Results-FFA033?style=for-the-badge)](https://anilcharles.github.io/Maximus/rendering/)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3tzEaXnjR2)
 [![CI](https://img.shields.io/github/actions/workflow/status/anilcharles/Maximus/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/anilcharles/Maximus/actions/workflows/ci.yml?query=branch%3Amain)
 [![Rust](https://img.shields.io/badge/Rust-2024-15161A?style=for-the-badge&logo=rust)](https://rustup.rs)
 [![macOS, Windows, Linux](https://img.shields.io/badge/macOS_%7C_Windows_%7C_Linux-555555?style=for-the-badge)](CONTRIBUTING.md)
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, save it and play
-it. It draws shadows, ambient occlusion and many lights, with automatic
-detail and upscaling. A rendering technique stays only after it is
-measured: how long it takes, and how close it brings the picture to a path-traced one.
+Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
+animate it with keyframes, let objects fall and collide, take pictures of it with cameras, save it and
+play it. It imports 3D models with their textures, and draws shadows, ambient occlusion and many
+lights, with automatic detail and upscaling. A rendering technique stays only after it is measured:
+how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
 
@@ -30,29 +32,141 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens a start screen with your recent scenes and the examples. The examples are written in code,
-so they can be looked at but not edited.
+This opens a start screen with your recent scenes and the examples. The examples are written in code
+and stay as they are. To change one, open it and choose **File > Edit a Copy**.
+
+On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or
+`xdg-desktop-portal`. Most desktops come with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
+
+![Fir trees around a clearing with tall grass and rocks, path traced by Maximus](docs/images/forest.jpg)
+
+This forest is path traced by Maximus. Its plants, rocks and ground are free models from
+[Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
+which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/forest.json`.
+
+## 3D models
+
+**File > Import 3D Model** adds a `.gltf` or `.glb` file to the scene, and so does dropping it on the
+window. A file with several objects, such as a set of plants, becomes several objects. A saved scene
+remembers where the file is, so keep the two together. It also remembers where you looked from.
+
+- Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
+- Textures are compressed when a model is read (BC7), so they take a quarter of the graphics memory
+  and look about the same. That takes a moment for each, but only the first time: the result is kept in
+  `~/Library/Caches/Maximus` on macOS, `%LOCALAPPDATA%\Maximus\cache` on Windows and `~/.cache/maximus`
+  on Linux (or in `$XDG_CACHE_HOME`).
+  That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
+- Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
+  Glass is drawn solid, or cut out where its color image is mostly clear.
+- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
+
+Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
+`docs/forest.py` shows how to add it.
 
 ## Controls
 
 | Input | Action |
 |---|---|
 | Right mouse button, held | Fly: W A S D, Q and E for down and up, Shift for faster |
+| Right click | A menu for what is under the mouse |
 | Drag, or two fingers | Turn around the scene |
 | Middle mouse, or Shift and two fingers | Move the view |
 | Mouse wheel, or pinch | Closer or further away |
-| Left click | Select |
+| Left click | Select. With Shift, add to what is selected or take out |
+| Shift and drag | Select everything in a box |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
-| F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete |
+| F | Look at what is selected, or at everything |
+| Cmd or Ctrl A | Select all |
+| Cmd or Ctrl D / Delete | Duplicate / delete the objects, or the selected keys |
 | F2 / H | Rename / hide or show |
+| Tab, or double click an object | Edit its mesh: points, edges and faces |
+| K | Add a key for the selected object, in the **Animation** tab |
+| Space | Preview the animation, while that tab is open |
+| Shift Cmd or Ctrl P | Look through the selected camera and steer it, or stop |
+| F9 | Save a screenshot of the viewport |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
+| Drop a file on the window | Import a glTF model, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
+| M | In the full window: next of Realtime, Path Traced and Static |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
+
+## Modelling
+
+Select an object and press Tab, with the mouse over the viewport, to edit its points, edges and faces.
+Tab again, or **Done**, goes back. Trees, grass, lamps, cameras and imported models can't be edited
+this way.
+
+| Input | Action |
+|---|---|
+| 1 / 2 / 3 | Points / edges / faces |
+| Shift and click | Select more, or less |
+| Drag with Q, or Shift and drag | Select with a box. With Q, hold Alt to turn around the scene |
+| Double click an edge | Select the whole line of edges |
+| W / E / R | Move / rotate / scale what is selected. Hold Shift while dragging to extrude it |
+| Shift E / I / B | Extrude / inset / bevel: move the mouse, then click |
+| C | Cut around the mesh |
+| J / M | Connect / merge points |
+| Delete | Delete the selected faces, or those at the selected points and edges |
+
+The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
+**Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
+
+## Animation
+
+Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
+on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
+scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
+right-click them to choose how a value goes on to the next key. An imported model can move, turn and
+change its size, but keeps its colors.
+
+A scene can have several clips. Those with **In game** checked start when you play.
+
+## Physics
+
+Select an object and set **Body** to **Moving** in the Inspector. When you play, it falls and collides
+with everything else, and **Stop** puts it back. All other objects stay in place or follow their own
+motion and keys. Set **Body** to **None** for what others should go through. The status bar shows how
+long a step of the physics takes. A moving object ignores its keys for location, rotation and scale
+while you play. Others hit the triangles of an imported model or of an object that you modelled, also
+where its texture is clear, but one that falls has no dents or holes. Physics doesn't notice keys that
+change the size.
+
+## Cameras and pictures
+
+Drag a **Camera** from **Assets** into the scene, or choose **Create Camera Here** in the menu that says
+**Perspective**. While it is selected, a preview shows what it sees. The pin keeps the preview open.
+
+**Pilot** looks through the camera, and flying or turning then moves it. The orange frame is the edge
+of its picture. In the Inspector, **Filmback** sets the shape of the picture and **Current Focal Length**
+how much fits in it. A camera's location and rotation can have keys in the **Animation** tab.
+
+- **F9** saves what the viewport shows, without the grid, handles and cameras. While you pilot, it saves
+  what is inside the frame. **Render > High Resolution Screenshot** makes it up to 8 times larger, and
+  as far as the graphics card allows, up to 67 million pixels.
+- **Render Queue** in the toolbar saves a picture from each checked camera, in realtime or path
+  traced, in the size you choose.
+
+Pictures are PNG files in `Pictures/Maximus`, and never replace one that is there. The names and the way
+it works follow Unreal Engine. Movies, depth of field and choosing a part of the viewport are left out for now.
+
+## AI tools
+
+An AI tool such as Claude Code can use the editor through the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
+them, change the sky and animations, import 3D models, play, take pictures, place cameras and render from
+them, change how the scene is drawn, and open and save scenes. You see what it changes, and can undo
+changes to the scene. How the scene is drawn is remembered like your own choice, and undo doesn't change
+it back.
+
+Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
+the copied command in a terminal. It is off until you do. Only programs on this computer that have the
+key can connect. They can open and save scenes and save pictures in the folder of the open or last used
+scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and
+`.glb` files from anywhere.
 
 ## Presets
 
@@ -68,10 +182,15 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
-**Render > Path Traced** follows light as it bounces through the scene. The picture starts out rough
-and gets better while nothing moves, up to 1,024 samples for each pixel. It needs a graphics card with
-ray queries and timers. The one in an M1 Max works from about 10 ms on a sample in a new scene to about
-a second in `outdoor`.
+**Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
+nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
+game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
+samples come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment
+without it: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
+and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
+the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
+in Blender. Both modes need a graphics card with ray queries and timers. The one in an M1 Max works
+from about 10 ms on a sample in a new scene to about a second in `outdoor`.
 
 ## Measure it
 
@@ -79,6 +198,7 @@ a second in `outdoor`.
 cargo run --release -- --gpu-info   # what the graphics card supports
 cargo run --release -- --scene night  # open an example
 cargo run --release -- --open my.json # open a scene you saved
+cargo run --release -- --reference --open my.json   # path trace a scene you saved
 cargo run --release --features flip -- --reference  # make the path-traced pictures
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
@@ -101,8 +221,23 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/physics.rs` | Objects that fall and collide while a scene plays |
+| `src/animation.rs` | Clips, keys, and the values between them |
+| `src/mcp.rs` | The server that AI tools connect to |
+| `src/tools.rs` | What AI tools can do in the editor |
+| `src/mesh_tools.rs` | How AI tools model |
+| `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
+| `src/cameras.rs` | Cameras in a scene: lens, piloting, previews |
+| `src/camera_ui.rs` | The camera's menu, frame, previews and properties |
+| `src/pictures.rs` | Screenshots and the Render Queue |
+| `src/picture_ui.rs` | The windows for them |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
+| `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
+| `src/mesh_ui.rs` | How modelling looks |
+| `src/model.rs` | Reading glTF models and their textures |
+| `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
@@ -110,17 +245,20 @@ Which rendering techniques are being tested, and the results so far:
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing the editor and the scene in the window |
+| `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
+| `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
+| `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |
 
 ## Contributing
@@ -130,7 +268,7 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Next steps
 
 - [ ] Light that bounces, and shadows for lamps, without path tracing
-- [ ] Textures
-- [ ] Loading 3D models
-- [ ] Physics and sound
+- [x] Loading 3D models with their textures
+- [ ] Textures on the built-in shapes
+- [ ] Sound
 - [ ] A small trench level to walk through

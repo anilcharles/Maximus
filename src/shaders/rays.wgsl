@@ -7,6 +7,11 @@
 @group(0) @binding(5) var<storage, read> vertices: array<f32>;
 @group(0) @binding(6) var<storage, read> indices: array<u32>;
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
+// After the bindings of the shaders that use this.
+@group(0) @binding(17) var<storage, read> uvs: array<vec2f>;
+@group(0) @binding(18) var colors: texture_2d_array<f32>;
+@group(0) @binding(19) var values: texture_2d_array<f32>;
+@group(0) @binding(20) var image_sampler: sampler;
 
 // Must match the masks in rays.rs.
 const EVERYTHING = 0xffu;
@@ -21,6 +26,8 @@ struct Hit {
     emission: f32,
     // The ray came from inside something solid.
     inside: bool,
+    // Without its reflections, which would be caustics.
+    only_matte: bool,
 }
 
 fn load_vertex(index: u32, offset: u32) -> vec3f {
@@ -28,10 +35,34 @@ fn load_vertex(index: u32, offset: u32) -> vec3f {
     return vec3f(vertices[i], vertices[i + 1u], vertices[i + 2u]);
 }
 
+// The places of a triangle's corners in `vertices` and `uvs`.
+fn corners(mesh: vec4u, triangle: u32) -> vec3u {
+    let first = mesh.x + triangle * 3u;
+    return vec3u(indices[first], indices[first + 1u], indices[first + 2u]) + mesh.y;
+}
+
+// Rays go through the parts of a triangle that are cut out. Only things with such parts ask.
+fn is_solid(found: RayIntersection) -> bool {
+    let object = objects[found.instance_custom_data];
+    let material = materials[object.material];
+    let image = material.images.x & 0xffffu;
+    if image == 0u {
+        return true;
+    }
+    let corner = corners(meshes[object.mesh], found.primitive_index);
+    let w = found.barycentrics;
+    let uv = uvs[corner.x] * (1.0 - w.x - w.y) + uvs[corner.y] * w.x + uvs[corner.z] * w.y;
+    return textureSampleLevel(colors, image_sampler, uv, image - 1u, 0.0).a >= cutoff(material);
+}
+
 fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
     var query: ray_query;
     rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
-    while rayQueryProceed(&query) {}
+    while rayQueryProceed(&query) {
+        if is_solid(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     let found = rayQueryGetCommittedIntersection(&query);
     if found.kind == RAY_QUERY_INTERSECTION_NONE {
         return false;
@@ -40,10 +71,10 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     let material = materials[object.material];
     // x: the first index, y: the first vertex, z: 1 if it is seen from both sides
     let mesh = meshes[object.mesh];
-    let first = mesh.x + found.primitive_index * 3u;
-    let a = mesh.y + indices[first];
-    let b = mesh.y + indices[first + 1u];
-    let c = mesh.y + indices[first + 2u];
+    let corner = corners(mesh, found.primitive_index);
+    let a = corner.x;
+    let b = corner.y;
+    let c = corner.z;
     let pa = transform_point(object.model, load_vertex(a, 0u));
     let pb = transform_point(object.model, load_vertex(b, 0u));
     let pc = transform_point(object.model, load_vertex(c, 0u));
@@ -63,6 +94,14 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
+    if any(material.images != vec2u(0u)) {
+        let uv_x = uvs[b] - uvs[a];
+        let uv_y = uvs[c] - uvs[a];
+        let place = Place(uvs[a] + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        // Many samples of the largest images look better than smaller ones.
+        (*hit).surface = add_images(
+            (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);
+    }
     return true;
 }
 
@@ -70,7 +109,11 @@ fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
     var query: ray_query;
     let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT;
     rayQueryInitialize(&query, world, RayDesc(flags, NOT_GLOWING, 0.0, distance, origin, direction));
-    while rayQueryProceed(&query) {}
+    while rayQueryProceed(&query) {
+        if is_solid(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
@@ -80,13 +123,35 @@ fn leave(hit: Hit) -> vec3f {
     return hit.surface.position + hit.flat_normal * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
 }
 
+// How much light from `light` goes on to where the ray came from, including the cosine.
+fn reflected(hit: Hit, light: vec3f) -> vec3f {
+    if !hit.only_matte {
+        return brdf(hit.surface, light);
+    }
+    let surface = hit.surface;
+    let n_l = max(dot(surface.normal, light), 0.0);
+    let f = fresnel(reflectance(surface), saturate(dot(surface.view, normalize(light + surface.view))));
+    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI * n_l;
+}
+
+// How much of the light from `light` that a surface sends on is matte, not glossy.
+fn matte_share(hit: Hit, light: vec3f) -> vec3f {
+    var matte = hit;
+    matte.only_matte = true;
+    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
+}
+
+// Where the light came from that `sunlight` or `lamplight` found last.
+var<private> found_direction: vec3f;
+
 fn sunlight(hit: Hit, origin: vec3f) -> vec3f {
     // Anywhere on the sun's disc.
     let u = random2();
     let radius = sqrt(u.x) * frame.sun_direction.w;
     let around = vec2f(cos(u.y * 2.0 * PI), sin(u.y * 2.0 * PI)) * radius;
     let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
-    let light = brdf(hit.surface, direction) * frame.sun_color.rgb;
+    found_direction = direction;
+    let light = reflected(hit, direction) * frame.sun_color.rgb;
     if all(light == vec3f(0.0)) || dot(hit.flat_normal, direction) <= 0.0
         || blocked(origin, direction, 1.0e5) {
         return vec3f(0.0);
@@ -106,7 +171,7 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
         if distance >= lights[i].range {
             continue;
         }
-        let light = brdf(hit.surface, to_light / distance)
+        let light = reflected(hit, to_light / distance)
             * lights[i].color * falloff(distance, lights[i].range);
         let weight = light.r + light.g + light.b;
         sum += weight;
@@ -119,6 +184,7 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
     if chosen_weight == 0.0 {
         return vec3f(0.0);
     }
+    found_direction = normalize(chosen_position - hit.surface.position);
     let to_light = chosen_position - origin;
     let distance = length(to_light);
     if dot(hit.flat_normal, to_light) <= 0.0 || blocked(origin, to_light / distance, distance) {

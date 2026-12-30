@@ -16,6 +16,8 @@ use std::{
 use glam::{UVec2, uvec2};
 
 use crate::{
+    animation::Moves,
+    document::{Document, Library},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
     profiler::{PassTime, Profiler},
@@ -23,6 +25,7 @@ use crate::{
     renderer::{Frame, Renderer},
     scenes,
     settings::Settings,
+    texture_cache::TextureCache,
 };
 
 const SIZE: UVec2 = uvec2(2560, 1440);
@@ -359,6 +362,39 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     }
     fs::write(options.dir.join("report.md"), &report)?;
     println!("{report}\nSaved in {}", options.dir.display());
+    Ok(())
+}
+
+/// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
+pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), Box<dyn Error>> {
+    let document = Document::open(file)?;
+    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+    let mut library = Library::new();
+    library.largest_buffer = gpu.largest_buffer();
+    library.cache = TextureCache::of_this_computer();
+    if let Some(error) = library.load_all(&document).into_iter().next() {
+        return Err(error.into());
+    }
+    let mut renderer = Renderer::new(
+        &gpu,
+        library.scene(&document, Moves::Nothing),
+        picture::FORMAT,
+        SIZE,
+    );
+    let mut reference = Reference::new(&gpu, &renderer)?;
+    let canvas = Canvas::new(&gpu, SIZE);
+    let start = Instant::now();
+    let frame = Frame {
+        camera: document
+            .view
+            .map_or((renderer.scene.path)(0.0), |view| view.camera()),
+        ..frame(&renderer, 0, settings)
+    };
+    reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let path = Path::new(REFERENCE_DIR).join(format!("{name}.png"));
+    canvas.read(&gpu)?.save(&path)?;
+    println!("{} ({:.0?})", path.display(), start.elapsed());
     Ok(())
 }
 

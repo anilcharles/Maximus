@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -58,6 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
+| Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
 | Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
@@ -69,10 +70,14 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
+| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures |
+| `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
+| `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
-| `png` 0.18 | MIT or Apache-2.0 | In use, for benchmark pictures and the pictures of the examples |
+| `png` 0.18 | MIT or Apache-2.0 | In use, for every picture that is saved or shown |
+| `rapier3d` 0.36 | Apache-2.0 | In use, for objects that fall and collide |
 | `objc2-metal` 0.3 and `objc2` 0.6 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory and for MetalFX |
 
 No Unreal Engine source code is used.
@@ -217,6 +222,61 @@ Each picture shows, from left to right: before, now, and the reference.
 The indoor scene is still far too bright. The sky lights every surface as if there were no roof,
 and ambient occlusion only sees what is close by. That is what GI has to solve.
 
+### Denoiser for path tracing
+
+Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light
+from earlier frames, follows it as surfaces move, and blurs what is still rough without crossing
+edges, after [SVGF](https://cwyman.org/papers/hpg17_svgf.pdf). Matte and glossy light are kept apart, without
+the color of the surface.
+
+The difference from the path-traced reference, from 0 to 255, after playing 20 frames with a moving
+camera and moving lamps. At 320×180, against 64 samples, on a software graphics card:
+
+| Scene | Paths | Without | With |
+|---|---|---|---|
+| indoor | 1 for each pixel | 48.7 | 15.8 |
+| indoor | 1 for each 4×4 pixels | 52.0 | 17.7 |
+| night | 1 for each pixel | 20.9 | 10.2 |
+| night | 1 for each 4×4 pixels | 25.0 | 11.5 |
+
+Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
+
+The reference still has noise of its own, which is part of every number. The M1 Max gives the same
+numbers, to within 0.1.
+
+**On the M1 Max it takes 11.7 ms** of graphics card time for each frame at 2560×1440, in five runs from
+11.72 to 11.77 ms on 30 December 2026. That is without following paths, which may take another 12 ms while
+something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+To measure it again:
+
+```sh
+cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
+```
+
+### Block compression of textures
+
+Textures of imported models are stored as BC7, which graphics cards read directly. Measured with five
+models from [Poly Haven](https://polyhaven.com), with 15 textures of 2048×2048, on a software graphics card:
+
+| | Before | With BC7 |
+|---|---|---|
+| Graphics memory of the textures | 320 MiB, by calculation | 80 MiB, by calculation |
+| Growth of the graphics memory when they were added | 314 MiB | 74 MiB |
+| Memory of the whole program | 843 MiB | 356 MiB |
+| Reading the five models, with 4 processor cores | 0.8 s | 3.9 s |
+
+The usual difference between the two pictures in Realtime was 0.6 of 255. The compressed
+textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
+compressor took 3 to 4 times as long and gained less than 1 dB.
+
+All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
+that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
+graphics memory are as before.
+
+Compressing takes about 0.2 s for each texture with 4 cores. The result is kept in a file, so that only
+happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
+
 ### Rejected or not tested
 
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
@@ -251,12 +311,14 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
+- With the denoiser, shadows and reflections that move leave a short trail, and edges are not smoothed
+  until the exact picture takes over.
 - Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.
-- Materials have no textures yet.
+- The test scenes have no textures. Imported glTF models do, but their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
 - The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.
