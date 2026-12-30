@@ -36,6 +36,6 @@ RUST_LOG=maximus=info,warn target/release/maximus "$@" --out "$results" --gpu-te
     >"$results/engine.log" 2>&1 || code=$?
 cat "$results/engine.log"
 if [ "$code" != 0 ]; then
-    finish "FAIL: the engine stopped with exit code $code, see engine.log and report.md"
+    finish "FAIL: the engine stopped with exit code $code, see engine.log"
 fi
 finish PASS

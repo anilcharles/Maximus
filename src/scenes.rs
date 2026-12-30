@@ -40,7 +40,7 @@ pub fn title(name: &str) -> String {
     first.to_uppercase() + rest
 }
 
-/// A small picture of a scene, to choose it by.
+/// A small picture of a scene, to choose it by and to compare the GPU test with.
 pub fn picture(name: &str) -> Option<egui::ColorImage> {
     let bytes: &[u8] = match name {
         "demo" => include_bytes!("../assets/examples/demo.png"),

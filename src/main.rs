@@ -266,6 +266,9 @@ impl ApplicationHandler for App {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);
         }
+        if let Some(test) = &mut self.test {
+            test.real = target.is_real();
+        }
         self.target = Some(target);
         self.window = Some(window);
         self.last_frame = Instant::now();
@@ -366,7 +369,8 @@ Commands:
 Options:
   --open FILE          a saved scene to edit
   --scene NAMES        an example to look at, or scenes to measure, separated by
-                       commas
+                       commas. --gpu-test uses indoor if none is named, and
+                       doesn't accept demo
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
@@ -458,16 +462,21 @@ impl Arguments {
         } else {
             self.scenes.clone()
         };
-        let settings = self.settings()?;
-        let report = gpu_test::run(self.out("target/gpu-test"), &scenes, settings)?;
+        if !self.settings.is_empty() {
+            return Err("--gpu-test always draws with the preset high, so leave out --with".into());
+        }
+        let report = gpu_test::run(self.out("target/gpu-test"), &scenes)?;
         println!("Opening the editor");
         // Without a file, so that nothing the person chose earlier is used or changed.
-        let mut editor = Editor::new(Some(settings), None);
+        let mut editor = Editor::new(Some(Settings::default()), None);
         editor.commands.push(open_example(&scenes[0])?);
         let mut app = App::new(editor);
         app.test = Some(WindowTest::new());
         event_loop()?.run_app(&mut app)?;
-        report.finish(app.test.as_ref().ok_or("the window was not tested")?)
+        let window = app.test.take().ok_or("the window was not tested")?;
+        // Closing has to work too before the test can pass.
+        drop(app);
+        report.finish(&window)
     }
 
     fn run(&self) -> Result<(), Box<dyn Error>> {

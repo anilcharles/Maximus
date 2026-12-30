@@ -29,8 +29,8 @@ const EXAMPLE_FRAME: u32 = 270;
 /// How far a picture may be from the example, from 0 to 255. The same frame on another graphics
 /// card is about 1 away, a scene without its lamps more than 3, and another scene more than 40.
 const MOST_DIFFERENCE: f32 = 2.5;
-/// The whole test takes much less. This is for a graphics card that never answers.
-const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// Testing a scene takes much less. This is for a graphics card that never answers.
+const TIME_LIMIT: Duration = Duration::from_secs(10 * 60); // For each scene.
 
 /// What was found, and whether it is good.
 pub struct Report {
@@ -68,12 +68,14 @@ impl Report {
             None => self.check(
                 false,
                 &format!(
-                    "the editor showed only {} of {} frames. Is the screen on and unlocked?",
+                    "the editor showed only {} of {} frames in {:?}. It may have been closed, hidden or slow, or the screen was off or locked",
                     window.shown,
-                    WindowTest::FRAMES
+                    WindowTest::FRAMES,
+                    WindowTest::PATIENCE
                 ),
             ),
         }
+        self.check(window.real, "a real graphics card drew the editor");
         if self.failures.is_empty() {
             return self.save("PASS");
         }
@@ -88,6 +90,8 @@ pub struct WindowTest {
     first: Option<Instant>,
     last: Option<Instant>,
     shown: u32,
+    /// If a real graphics card drew the window. It can be another one than for the pictures.
+    pub real: bool,
 }
 
 impl WindowTest {
@@ -101,6 +105,7 @@ impl WindowTest {
             first: None,
             last: None,
             shown: 0,
+            real: false,
         }
     }
 
@@ -124,10 +129,11 @@ impl WindowTest {
 }
 
 /// Draws and measures the scenes, and saves the pictures. The window comes after this.
-pub fn run(dir: PathBuf, names: &[String], settings: Settings) -> Result<Report, Box<dyn Error>> {
-    std::thread::spawn(|| {
-        std::thread::sleep(TIME_LIMIT);
-        eprintln!("the GPU test failed: it did not finish in {TIME_LIMIT:?}");
+pub fn run(dir: PathBuf, names: &[String]) -> Result<Report, Box<dyn Error>> {
+    let limit = TIME_LIMIT * names.len() as u32;
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        eprintln!("the GPU test failed: it did not finish in {limit:?}");
         std::process::exit(1);
     });
     if let Some(name) = names
@@ -146,29 +152,27 @@ pub fn run(dir: PathBuf, names: &[String], settings: Settings) -> Result<Report,
         text: gpu.report() + "\n## Checks\n\n",
         failures: Vec::new(),
     };
-    let software = gpu.is_software();
     report.check(
-        !software,
-        &if software {
-            format!("{name} is not a graphics card, so this says nothing about one")
-        } else {
+        gpu.is_real(),
+        &if gpu.is_real() {
             format!("{name} is a real graphics card")
+        } else {
+            format!("{name} is not a graphics card, so this says nothing about one")
         },
     );
     report.check(!cfg!(debug_assertions), "this is a release build");
     for name in names {
-        test_scene(&mut report, &gpu, name, settings)?;
+        // What is known so far, in case drawing stops the program.
+        report.save("not finished")?;
+        test_scene(&mut report, &gpu, name)?;
     }
     report.save("not finished")?;
     Ok(report)
 }
 
-fn test_scene(
-    report: &mut Report,
-    gpu: &Gpu,
-    name: &str,
-    settings: Settings,
-) -> Result<(), Box<dyn Error>> {
+fn test_scene(report: &mut Report, gpu: &Gpu, name: &str) -> Result<(), Box<dyn Error>> {
+    // What the examples show.
+    let settings = Settings::default();
     println!("Drawing {name}");
     write!(report.text, "\n## {name}\n\n")?;
     let (warm_up, frames) = if gpu.is_software() {

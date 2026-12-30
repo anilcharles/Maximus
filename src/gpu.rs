@@ -159,6 +159,15 @@ impl Gpu {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
+    /// True for a graphics card, and not for the processor or a virtual one.
+    pub fn is_real(&self) -> bool {
+        let kind = self.adapter.get_info().device_type;
+        matches!(
+            kind,
+            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+        )
+    }
+
     /// Bytes of graphics memory this program has allocated, if it can be known.
     #[cfg(target_os = "macos")]
     pub fn allocated_memory(&self) -> Option<u64> {
