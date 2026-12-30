@@ -12,10 +12,14 @@ fi
 
 cargo build --locked --release
 
+# The app of a release has another name for it.
+engine="$app/Contents/MacOS/engine"
+[ -f "$engine" ] || engine="$app/Contents/MacOS/maximus"
+
 # Moved into place, because macOS can refuse a signed program that was written over.
-cp target/release/maximus "$app/Contents/MacOS/engine.new"
-mv -f "$app/Contents/MacOS/engine.new" "$app/Contents/MacOS/engine"
-codesign --force --sign - "$app/Contents/MacOS/engine"
+cp target/release/maximus "$engine.new"
+mv -f "$engine.new" "$engine"
+codesign --force --sign - "$engine"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 echo "Updated $app"

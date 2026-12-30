@@ -4,6 +4,11 @@ name: Release
 # that PR creates the tag (v0.2.0) and the GitHub Release, and the job below
 # builds the engine and attaches it:
 #   maximus-macos-arm64.tar.gz, maximus-windows-x64.zip, maximus-linux-x64.tar.gz
+# maximus-windows-x64.tar.gz has the same as the zip, for updates.
+#
+# Last, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
+# on, the installed versions offer the release. Without the secret UPDATE_SIGNING_KEY there is no
+# list, and they don't. CONTRIBUTING.md says how to make that key.
 #
 # To rebuild the files of an existing release:
 #   gh workflow run release.yml --ref v0.2.0 -f tag=v0.2.0
@@ -58,6 +63,8 @@ jobs:
       TAG: ${{ needs.release-please.outputs.tag }}
       NAME: maximus-${{ matrix.name }}
       TARGET: ${{ matrix.target }}
+      # Lets this copy replace itself: see is_release in src/update.rs.
+      MAXIMUS_RELEASE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.release-please.outputs.tag }}" }
@@ -72,16 +79,53 @@ jobs:
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
           codesign --verify --verbose "$program"
+          mkdir "$NAME"
+          .github/mac_app.sh "$program" "$TAG" "$NAME"
       - name: Pack and attach to the release
         run: |
-          mkdir "$NAME"
+          mkdir -p "$NAME"
           cp README.md "$NAME/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/maximus.exe" "$NAME/"
-            7z a "$NAME.zip" "$NAME"
-            gh release upload "$TAG" "$NAME.zip" --clobber
-          else
-            cp "target/$TARGET/release/maximus" "$NAME/"
-            tar czf "$NAME.tar.gz" "$NAME"
-            gh release upload "$TAG" "$NAME.tar.gz" --clobber
+          case "$RUNNER_OS" in
+            Windows)
+              cp "target/$TARGET/release/maximus.exe" "$NAME/"
+              7z a "$NAME.zip" "$NAME"
+              gh release upload "$TAG" "$NAME.zip" --clobber
+              ;;
+            Linux) cp "target/$TARGET/release/maximus" "$NAME/" ;;
+          esac
+          tar czf "$NAME.tar.gz" "$NAME"
+          gh release upload "$TAG" "$NAME.tar.gz" --clobber
+
+  offer:
+    needs: [release-please, build]
+    name: Offer the update
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.release-please.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: "${{ needs.release-please.outputs.tag }}" }
+      - name: Sign the list of files and attach it
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::There is no UPDATE_SIGNING_KEY, so installed versions don't offer $TAG."
+            exit 0
           fi
+          work=$(mktemp -d)
+          (umask 077 && printf '%s\n' "$KEY" > "$work/key")
+          gh release download "$TAG" --pattern 'maximus-*.tar.gz' --dir "$work"
+          gh release view "$TAG" --json body --jq .body > "$work/notes.md"
+          date=$(gh release view "$TAG" --json publishedAt --jq '.publishedAt[:10]')
+          python3 .github/update_list.py "$TAG" "$date" "$work/notes.md" "$work"/maximus-*.tar.gz > "$work/list"
+          ssh-keygen -Y sign -n maximus-update -f "$work/key" "$work/list"
+          # The program has to know the other half of the key.
+          sed 's/^/release /' assets/update-key.pub > "$work/signers"
+          ssh-keygen -Y verify -n maximus-update -I release -f "$work/signers" -s "$work/list.sig" < "$work/list"
+          cat "$work/list" "$work/list.sig" > "$work/maximus-update.txt"
+          gh release upload "$TAG" "$work/maximus-update.txt" --clobber
+          rm "$work/key"

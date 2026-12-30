@@ -163,7 +163,7 @@ pub fn text_in(ui: &Ui, rect: Rect, align: Align, text: &str, font: FontId, colo
 }
 
 /// A line around what the keyboard would use.
-fn show_focus(ui: &Ui, response: &Response) {
+pub fn show_focus(ui: &Ui, response: &Response) {
     if response.has_focus() {
         let stroke = Stroke::new(1.0, FOCUS);
         ui.painter()

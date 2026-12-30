@@ -21,8 +21,12 @@ use crate::{
     solid::{SharedSolid, Solid},
 };
 
-/// Changes when older versions of the engine can't read the files any more.
-const VERSION: u32 = 2;
+/// Why a file from a newer version can't be opened.
+pub const NEWER: &str = "it was saved by a newer version of Maximus";
+
+/// Changes when older versions of the engine can't read the files any more. The releases say it
+/// too: see .github/update_list.py.
+pub const VERSION: u32 = 2;
 /// What scenes without models and edited meshes are saved as, so that older versions can still
 /// read them.
 const SIMPLE: u32 = 1;
@@ -384,6 +388,9 @@ impl View {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Document {
     version: u32,
+    /// Only in files: the oldest version of Maximus that is known to open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<String>,
     /// Only in files. While editing, looking around is not a change to the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
@@ -410,11 +417,40 @@ impl Default for Document {
         lamp.power = 2.0;
         Self {
             version: VERSION,
+            engine: None,
             view: None,
             world: World::default(),
             objects: vec![ground, cube, lamp],
             clips: Vec::new(),
         }
+    }
+}
+
+/// What a file says about the versions that can open it.
+#[derive(Deserialize)]
+struct Written {
+    version: u32,
+    #[serde(default)]
+    engine: Option<String>,
+}
+
+impl Written {
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    /// Copies the file next to itself, such as to `Clearing (0.1.0).json`.
+    fn keep(self, path: &Path) -> std::io::Result<PathBuf> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let engine = self.engine.as_deref().unwrap_or("old");
+        let mut names = std::iter::once(format!("{name} ({engine}).json"))
+            .chain((2..).map(|number| format!("{name} ({engine}) {number}.json")))
+            .map(|name| path.with_file_name(name));
+        let copy = names
+            .find(|copy| !copy.exists())
+            .expect("there are more numbers than files");
+        std::fs::copy(path, &copy)?;
+        Ok(copy)
     }
 }
 
@@ -462,6 +498,7 @@ impl Document {
         }
         Self {
             version: VERSION,
+            engine: None,
             view: None,
             world: World::from_sky(&(scene.sky)(0.0)),
             objects,
@@ -496,10 +533,11 @@ impl Document {
     fn parse(text: &str) -> Result<Self, String> {
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
-            return Err("it was saved by a newer version of Maximus".into());
+            return Err(NEWER.into());
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
+        document.engine = None;
         if let Some(View { from, to }) = document.view
             && !(from.is_finite() && to.is_finite() && from.distance(to) > 0.01)
         {
@@ -585,15 +623,35 @@ impl Document {
         posed
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// If an older Maximus wrote the file and could not read the new one, a copy of it is kept.
+    /// Returns where.
+    pub fn save(&self, path: &Path) -> Result<Option<PathBuf>, String> {
         let failed = |error: String| format!("Could not save {}: {error}", path.display());
-        let text = serde_json::to_string_pretty(&self.for_file(path))
-            .map_err(|error| failed(error.to_string()))?;
+        let mut document = self.for_file(path);
+        let old = Written::read(path);
+        let is_new = old
+            .as_ref()
+            .is_none_or(|old| old.version < document.version);
+        if let Some(old) = &old
+            && !is_new
+        {
+            document.engine = old.engine.clone();
+        }
+        let text =
+            serde_json::to_string_pretty(&document).map_err(|error| failed(error.to_string()))?;
+        let kept = old
+            .filter(|old| is_new && old.engine != document.engine)
+            .map(|old| old.keep(path))
+            .transpose()
+            .map_err(|error| {
+                failed(format!("the file from before could not be copied: {error}"))
+            })?;
         // Never leaves half a file behind.
         let part = path.with_extension("json.part");
         std::fs::write(&part, text + "\n")
             .and_then(|()| std::fs::rename(&part, path))
-            .map_err(|error| failed(error.to_string()))
+            .map_err(|error| failed(error.to_string()))?;
+        Ok(kept)
     }
 
     /// How it is written to a file. Models near the file are named relative to it, so that a
@@ -602,6 +660,7 @@ impl Document {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.version = SIMPLE;
+        document.engine = Some(env!("CARGO_PKG_VERSION").into());
         for object in &mut document.objects {
             if object.mesh.is_some() {
                 document.version = VERSION;
@@ -1022,6 +1081,38 @@ mod tests {
     use crate::{scene, scenes};
 
     #[test]
+    fn a_file_from_an_older_version_is_kept_when_its_format_changes() {
+        let folder = std::env::temp_dir().join(format!("maximus-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Clearing.json");
+        let old = r#"{"version": 1, "engine": "0.0.9", "objects": []}"#;
+        std::fs::write(&path, old).unwrap();
+        // It can still be read by the version that wrote it, which has to be remembered.
+        let mut document = Document::default();
+        assert_eq!(document.save(&path), Ok(None));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""engine": "0.0.9""#));
+
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        document.objects[1].mesh = Some(SharedSolid::new(solid));
+        let kept = document.save(&path).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+        std::fs::remove_file(kept).unwrap();
+        // This version wrote it a moment ago.
+        assert_eq!(document.save(&path), Ok(None));
+        for name in ["Clearing (0.0.9).json", "Clearing (0.0.9) 2.json"] {
+            std::fs::write(&path, old).unwrap();
+            let kept = folder.join(name);
+            assert_eq!(document.save(&path), Ok(Some(kept.clone())));
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+        }
+        std::fs::write(&path, r#"{"version": 1}"#).unwrap();
+        let kept = document.save(&path).unwrap().unwrap();
+        assert!(kept.ends_with("Clearing (old).json"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn a_saved_scene_opens_the_same() {
         let mut document = Document::default();
         document
@@ -1302,6 +1393,7 @@ mod tests {
     fn ai_tools_know_every_part_of_a_scene() {
         let Document {
             version: _,
+            engine: _,
             // The place of the editor's camera, for move_camera.
             view: _,
             world: _,

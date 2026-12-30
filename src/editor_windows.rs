@@ -178,6 +178,7 @@ impl Editor {
                         self.commands.push(command);
                     }
                 }
+                self.update_row(ui);
             });
         });
         let pane = rect
@@ -329,6 +330,7 @@ impl Editor {
                         ("Path Tracing", Page::PathTracing),
                         ("Controls", Page::Controls),
                         ("AI Tools", Page::AiTools),
+                        ("Updates", Page::Updates),
                     ] {
                         let row = Row {
                             icon: None,
@@ -347,6 +349,7 @@ impl Editor {
                     Page::PathTracing => self.path_page(ui, main),
                     Page::Controls => controls_page(ui, main),
                     Page::AiTools => self.ai_tools_page(ui, main),
+                    Page::Updates => self.updates_page(ui, main),
                 }
                 close
                     | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
@@ -368,7 +371,8 @@ impl Editor {
                         .inner
                     })
             });
-        if modal.inner || modal.should_close() && self.alert.is_none() {
+        let is_front = self.alert.is_none() && self.updates.window.is_none();
+        if modal.inner || modal.should_close() && is_front {
             self.settings_page = None;
         }
     }
@@ -632,10 +636,11 @@ impl Editor {
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.updates.window.is_some()
     }
 }
 
-fn dialog_frame() -> Frame {
+pub fn dialog_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -643,12 +648,12 @@ fn dialog_frame() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(bold(14.0)).color(BRIGHT));
     ui.add_space(4.0);
 }
 
-fn setting_name(ui: &mut Ui, text: &str) {
+pub fn setting_name(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
     text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
 }
@@ -665,7 +670,7 @@ fn port(ui: &mut Ui, port: &mut u16) {
     });
 }
 
-fn group_heading(ui: &mut Ui, title: &str) {
+pub fn group_heading(ui: &mut Ui, title: &str) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let rect = rect.shrink2(vec2(8.0, 0.0));
@@ -676,7 +681,7 @@ fn group_heading(ui: &mut Ui, title: &str) {
 }
 
 /// The text below the settings.
-fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
+pub fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
     ui.painter()
         .rect_filled(rect, 0.0, Color32::from_rgb(31, 33, 35));
     let line = Stroke::new(1.0, LINE);
@@ -759,7 +764,7 @@ fn short(path: &Path) -> String {
     }
 }
 
-fn ago(time: SystemTime) -> String {
+pub fn ago(time: SystemTime) -> String {
     let minutes = time.elapsed().map_or(0, |passed| passed.as_secs() / 60);
     let (number, name) = match minutes {
         0 => return "Just now".into(),

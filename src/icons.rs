@@ -23,6 +23,7 @@ pub const REDO: Icon = Icon(
     "M10.5 3L13.5 6L10.5 9M13.2 6L6 6C4.07 6 2.5 7.57 2.5 9.5 \
      C2.5 11.43 4.07 13 6 13L10 13",
 );
+pub const GET: Icon = Icon("M8 2.5L8 10.5M4.6 7.2L8 10.6L11.4 7.2M3 13.5L13 13.5");
 pub const PLAY: Icon = Icon("M4.5 2.8L13 8L4.5 13.2Z");
 pub const PAUSE: Icon = Icon("M5.2 3L5.2 13M10.8 3L10.8 13");
 pub const STEP: Icon = Icon("M3 3.2L10 8L3 12.8ZM12.8 3L12.8 13");

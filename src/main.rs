@@ -11,6 +11,7 @@ mod editor_windows;
 mod gfx;
 mod gpu;
 mod icons;
+mod install;
 mod mcp;
 mod mesh;
 mod mesh_edit;
@@ -32,6 +33,8 @@ mod solid;
 mod timeline;
 mod tools;
 mod ui_painter;
+mod update;
+mod update_ui;
 mod upscaler;
 mod visibility;
 mod widgets;
@@ -259,6 +262,9 @@ impl App {
         });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
+        if let Some(text) = self.editor.updates.go_on() {
+            self.editor.say(Level::Info, text);
+        }
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
@@ -473,6 +479,7 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --version            show which version this is
   --help               show this text
 
 Options:
@@ -517,7 +524,9 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help" => {
+                    parsed.command = Some(arg);
+                }
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
@@ -581,6 +590,8 @@ impl Arguments {
                     "scale67"
                 );
             }
+            // Also how an update checks that a new version runs: see install.rs.
+            Some("--version") => println!("Maximus {}", update::VERSION),
             Some("--gpu-info") => {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());
@@ -603,6 +614,9 @@ impl Arguments {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
+                if update::recover() {
+                    return Ok(());
+                }
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
@@ -616,7 +630,14 @@ impl Arguments {
                 }
                 let event_loop = event_loop()?;
                 let waker = event_loop.create_proxy();
-                event_loop.run_app(&mut App::new(editor, waker))?;
+                let mut app = App::new(editor, waker);
+                event_loop.run_app(&mut app)?;
+                let order = app.editor.updates.order.take();
+                // The window has to be gone before another version opens one.
+                drop(app);
+                if let Some(order) = order {
+                    order.carry_out();
+                }
             }
         }
         Ok(())

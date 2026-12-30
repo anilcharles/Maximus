@@ -2111,6 +2111,8 @@ mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        // What runs on the computer is up to the person.
+        Command::InstallUpdate | Command::GoBack => "",
         // The tools for modelling follow.
         Command::Mesh(_) => "",
         Command::Animate(Action::NewClip) => "add_clip",
