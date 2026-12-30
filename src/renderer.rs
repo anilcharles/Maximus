@@ -998,6 +998,8 @@ mod tests {
         let mut frame = frame(renderer, time);
         // Bounced light also shows what was there before. It has a test of its own.
         frame.settings.switch("gi", false);
+        // So does upscaling, and MetalFX leaves its very first picture black.
+        frame.settings.switch("upscaling", false);
         renderer.draw(&canvas.view, &frame, None);
         canvas.read(gpu).unwrap()
     }
@@ -1012,6 +1014,7 @@ mod tests {
         let [without, with] = [false, true].map(|on| {
             let mut frame = frame(&renderer, 0.0);
             frame.settings.switch("lampshadows", on);
+            frame.settings.switch("upscaling", false);
             renderer.number = 0;
             renderer.draw(&canvas.view, &frame, None);
             canvas.read(&gpu).unwrap()
