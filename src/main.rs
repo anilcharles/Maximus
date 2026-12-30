@@ -20,6 +20,7 @@ mod mesh_tools;
 mod mesh_ui;
 mod model;
 mod path_settings;
+mod physics;
 mod picture;
 mod picture_ui;
 mod pictures;
@@ -34,6 +35,7 @@ mod scenes;
 mod settings;
 mod shadows;
 mod solid;
+mod texture_cache;
 mod timeline;
 mod tools;
 mod ui_painter;
@@ -254,6 +256,13 @@ impl App {
         {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            // Nothing may move in a picture while it gets clearer.
+            if !target.is_tracing_still() {
+                physics.place(&mut target.renderer.scene, self.editor.time);
+            }
         }
         if let Some(result) = target.continue_still() {
             self.editor.finish_still(result);
@@ -633,6 +642,7 @@ impl Arguments {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
