@@ -2,7 +2,11 @@
 //!
 //! Both are drawn like the scene itself, by a renderer of their own, and only when they change.
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, mpsc},
+    thread,
+};
 
 use egui::TextureId;
 use glam::{Mat4, UVec2, Vec3};
@@ -193,8 +197,9 @@ impl Editor {
 /// The pictures on the graphics card.
 #[derive(Default)]
 pub struct Previews {
-    preview: Option<(Renderer, wgpu::TextureView)>,
-    balls: Option<Renderer>,
+    preview: Compiled,
+    view: Option<wgpu::TextureView>,
+    balls: Compiled,
     /// The materials in the order of the balls, and those whose picture still has to be drawn.
     places: Vec<u32>,
     waiting: VecDeque<u32>,
@@ -216,13 +221,16 @@ impl Previews {
         let size = UVec2::splat(BALL_SIZE);
         if let Some(scene) = order.balls {
             self.places = order.places;
-            show(&mut self.balls, scene, |scene| {
-                Renderer::for_previews(gpu, scene, format, size)
-            });
+            self.balls.wanted = Some(scene);
         }
+        self.balls.update(gpu, format, size);
         self.waiting.retain(|id| !order.changed.contains(id));
         self.waiting.extend(order.changed);
-        let Some(renderer) = &mut self.balls else {
+        // Until the shaders are there, the old pictures stay.
+        if self.balls.is_compiling() {
+            return;
+        }
+        let Some(renderer) = &mut self.balls.renderer else {
             return;
         };
         let count = self.waiting.len().min(BALLS_PER_FRAME);
@@ -243,29 +251,28 @@ impl Previews {
         scene: Option<Scene>,
         size: Option<(UVec2, f32)>,
     ) {
+        // While it is not seen, it is kept, because making it again takes a while.
         let Some((size, time)) = size else {
-            self.preview = None;
             return;
         };
         let size = size.clamp(UVec2::splat(16), UVec2::splat(2048));
-        let mut is_new = scene.is_some();
         if let Some(scene) = scene {
-            let (renderer, view) = self.preview.take().unzip();
-            let mut renderer = renderer;
-            show(&mut renderer, scene, |scene| {
-                Renderer::for_previews(gpu, scene, format, size)
-            });
-            let view =
-                view.unwrap_or_else(|| create_shown(&gpu.device, painter, PREVIEW, format, size));
-            self.preview = renderer.map(|renderer| (renderer, view));
+            self.preview.wanted = Some(scene);
         }
-        let Some((renderer, view)) = &mut self.preview else {
+        let mut is_new = self.preview.update(gpu, format, size);
+        let view = self
+            .view
+            .get_or_insert_with(|| create_shown(&gpu.device, painter, PREVIEW, format, size));
+        let Some(renderer) = &mut self.preview.renderer else {
             return;
         };
         let texture = view.texture();
         if UVec2::new(texture.width(), texture.height()) != size {
-            renderer.resize(size);
             *view = create_shown(&gpu.device, painter, PREVIEW, format, size);
+            is_new = true;
+        }
+        if renderer.size() != size {
+            renderer.resize(size);
             is_new = true;
         }
         if is_new || renderer.scene.graphs.change {
@@ -274,16 +281,64 @@ impl Previews {
     }
 }
 
-/// Lets a renderer show another scene.
-fn show(known: &mut Option<Renderer>, scene: Scene, make: impl FnOnce(Scene) -> Renderer) {
-    let scene = match known {
-        Some(renderer) => match renderer.edit(scene, 0.0) {
-            Ok(_) => return,
-            Err(scene) => *scene,
-        },
-        None => scene,
-    };
-    *known = Some(make(scene));
+/// A renderer for one of the pictures. Its shaders are compiled by another thread, so that the
+/// window does not stop while they are.
+#[derive(Default)]
+struct Compiled {
+    renderer: Option<Renderer>,
+    /// The scene to show next.
+    wanted: Option<Scene>,
+    compiling: Option<mpsc::Receiver<Renderer>>,
+}
+
+impl Compiled {
+    /// True if the renderer doesn't show the last scene yet.
+    fn is_compiling(&self) -> bool {
+        self.compiling.is_some() || self.wanted.is_some()
+    }
+
+    /// Returns true if the renderer now shows something else.
+    fn update(&mut self, gpu: &Gpu, format: wgpu::TextureFormat, size: UVec2) -> bool {
+        let mut is_new = false;
+        if let Some(compiling) = &self.compiling {
+            match compiling.try_recv() {
+                Ok(renderer) => {
+                    self.renderer = Some(renderer);
+                    self.compiling = None;
+                    is_new = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.compiling = None;
+                    // Compiling it again would only fail again.
+                    self.wanted = None;
+                }
+            }
+        }
+        let Some(scene) = self.wanted.take() else {
+            return is_new;
+        };
+        if let Some(renderer) = &mut self.renderer
+            && renderer.has_shaders_for(&scene)
+        {
+            // What is being compiled is out of date, such as after undo.
+            self.compiling = None;
+            let edited = renderer.edit(scene, 0.0);
+            debug_assert!(edited.is_ok(), "it has the same meshes");
+            return true;
+        }
+        if self.compiling.is_none() {
+            let (sender, receiver) = mpsc::channel();
+            let gpu = gpu.clone();
+            thread::spawn(move || {
+                let _ = sender.send(Renderer::for_previews(&gpu, scene, format, size));
+            });
+            self.compiling = Some(receiver);
+        } else {
+            self.wanted = Some(scene);
+        }
+        is_new
+    }
 }
 
 fn draw(renderer: &mut Renderer, view: &wgpu::TextureView, center: Vec3, time: f32) {
@@ -295,4 +350,81 @@ fn draw(renderer: &mut Renderer, view: &wgpu::TextureView, center: Vec3, time: f
         grid: false,
     };
     renderer.draw(view, &frame, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{
+        document::{Document, Library},
+        material_graph::{Graph, Kind, Wire},
+    };
+
+    fn wire(from: u32, to: u32, input: &str) -> Wire {
+        Wire {
+            from,
+            output: "out".into(),
+            to,
+            input: input.into(),
+        }
+    }
+
+    /// A ball whose color goes through this many nodes. Each makes another shader.
+    fn scene(library: &Library, nodes: usize) -> Scene {
+        let mut graph = Graph::default();
+        let mut from = graph
+            .add(Kind::Constant, [0.0; 2])
+            .expect("it can be added");
+        for _ in 0..nodes {
+            let next = graph
+                .add(Kind::OneMinus, [0.0; 2])
+                .expect("it can be added");
+            graph.wires.push(wire(from, next, "input"));
+            from = next;
+        }
+        let main = graph.main().id;
+        graph.wires.push(wire(from, main, "base_color"));
+        let document = Document::default();
+        library.stage(&document, std::iter::empty(), |maker| {
+            let material = maker.graph(&graph, None).expect("the graph works");
+            vec![(Shape::Sphere, material, Mat4::IDENTITY)]
+        })
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn shaders_are_compiled_while_the_old_picture_stays() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut compiled = Compiled::default();
+        // Scenes of one library have the same meshes.
+        let library = Library::new();
+        let wait = |compiled: &mut Compiled| {
+            while !compiled.update(&gpu, format, UVec2::splat(64)) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        compiled.wanted = Some(scene(&library, 0));
+        assert!(!compiled.update(&gpu, format, UVec2::splat(64)));
+        assert!(compiled.renderer.is_none() && compiled.is_compiling());
+        wait(&mut compiled);
+        assert!(!compiled.is_compiling());
+
+        compiled.wanted = Some(scene(&library, 1));
+        compiled.update(&gpu, format, UVec2::splat(64));
+        let shown = compiled.renderer.as_ref().expect("the old one stays");
+        assert!(!shown.has_shaders_for(&scene(&library, 1)) && compiled.is_compiling());
+        wait(&mut compiled);
+        let shown = compiled.renderer.as_ref().expect("it was compiled");
+        assert!(shown.has_shaders_for(&scene(&library, 1)));
+
+        // Going back before the next one is there needs no compiling.
+        compiled.wanted = Some(scene(&library, 2));
+        compiled.update(&gpu, format, UVec2::splat(64));
+        compiled.wanted = Some(scene(&library, 1));
+        assert!(compiled.update(&gpu, format, UVec2::splat(64)));
+        assert!(!compiled.is_compiling());
+    }
 }

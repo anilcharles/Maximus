@@ -272,6 +272,14 @@ impl Renderer {
         }
     }
 
+    /// False if `edit` would have to compile shaders for this scene, which takes a while.
+    pub fn has_shaders_for(&self, scene: &Scene) -> bool {
+        let (known, wanted) = (&self.scene.graphs, &scene.graphs);
+        self.shared.data.shares_meshes_with(scene)
+            && known.glow == wanted.glow
+            && known.shader_code() == wanted.shader_code()
+    }
+
     /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
     /// because it has nothing in common with the last one.
     pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
