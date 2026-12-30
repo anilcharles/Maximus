@@ -18,7 +18,7 @@ use crate::{
 
 /// Names and endings of files.
 const SCENES: (&str, &[&str]) = ("Maximus scene", &["json"]);
-const MODELS: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
+const MODELS: (&str, &[&str]) = ("3D model", &["gltf", "glb", "fbx"]);
 const PICTURES: (&str, &[&str]) = ("PNG picture", &["png"]);
 const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 
