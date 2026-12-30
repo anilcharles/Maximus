@@ -321,7 +321,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Outside of path tracing, thick things that let light through are too bright, because the sky lights
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
-  real one.
+  real one, and so is fog.
 - The test scenes have no textures. Imported glTF models do, but their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
