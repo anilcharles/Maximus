@@ -1357,7 +1357,7 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         editor.set_viewport(rect);
         let steps = |editor: &mut Editor| {
-            editor.start_drag(Handle::Middle, pos2(400.0, 300.0));
+            editor.start_drag(Handle::Middle, pos2(400.0, 300.0), false);
             for x in [410.0, 430.0, 450.0] {
                 editor.drag_to(pos2(x, 300.0), false);
                 editor.finish_frame(true);
@@ -1403,7 +1403,7 @@ mod tests {
             [1, 2].map(|index| editor.shown(&editor.document.objects[index]).position)
         };
         let before = seen(&editor);
-        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        editor.start_drag(Handle::Middle, Pos2::ZERO, false);
         editor.drag_to(pos2(40.0, 0.0), false);
         let after = seen(&editor);
         let moved = [0, 1].map(|index| after[index] - before[index]);
@@ -1443,6 +1443,23 @@ mod tests {
         assert!(times(&editor).is_empty() && editor.document.objects.len() == 3);
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document, before);
+    }
+
+    #[test]
+    fn delete_takes_away_what_was_selected_last() {
+        use crate::mesh_edit::MeshCommand;
+        let mut editor = recorded();
+        editor.selected = vec![1];
+        run(&mut editor, Command::Mesh(MeshCommand::Toggle));
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Delete);
+        assert!(times(&editor).is_empty() && editor.mesh().unwrap().faces.len() == 6);
+        run(&mut editor, Command::Undo);
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        run(&mut editor, Command::Delete);
+        assert!(!times(&editor).is_empty() && editor.mesh().unwrap().faces.is_empty());
     }
 
     #[test]
@@ -1488,7 +1505,7 @@ mod tests {
         editor.go_to_time(0.2);
         run(&mut editor, Command::Animate(Action::Preview));
         editor.advance(0.111);
-        editor.start_drag(Handle::Middle, pos2(400.0, 300.0));
+        editor.start_drag(Handle::Middle, pos2(400.0, 300.0), false);
         editor.advance(0.1);
         editor.drag_to(pos2(440.0, 300.0), false);
         assert_eq!(times(&editor), [0.0, 1.0]);

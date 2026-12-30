@@ -10,13 +10,15 @@ use egui::{
 
 use crate::{
     animation::Property,
-    document::{Object, SHAPES, Shape, World},
+    camera_ui::note_at,
+    document::{Body, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
     },
     icons::{self, Icon},
     mcp::State,
+    mesh_edit::MeshCommand,
     path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
@@ -61,6 +63,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Camera => icons::CAMERA,
         Shape::Model => icons::CUBE,
     }
 }
@@ -68,6 +71,9 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        self.check_editing();
+        self.previews.clear();
+        self.pictures.scale = ui.ctx().pixels_per_point();
         if self.full_window {
             CentralPanel::no_frame().show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -83,6 +89,8 @@ impl Editor {
             self.workspace(ui);
         }
         self.settings_window(ui.ctx());
+        self.queue_window(ui.ctx());
+        self.saved_screenshot(ui.ctx());
         self.dialogs(ui.ctx())
     }
 
@@ -163,7 +171,7 @@ impl Editor {
             .show(ui, |ui| self.middle(ui));
     }
 
-    fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, enabled: bool, command: Command) {
+    pub fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, enabled: bool, command: Command) {
         if menu_item(ui, name, keys, false, enabled) {
             self.commands.push(command);
         }
@@ -234,10 +242,21 @@ impl Editor {
                         self.show_grid = !self.show_grid;
                     }
                 });
-                ui.menu_button("Object", |ui| self.shapes(ui, editable));
+                ui.menu_button("Object", |ui| {
+                    self.shapes(ui, editable);
+                    menu_line(ui);
+                    self.movement(ui);
+                });
+                ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Animation", |ui| self.animation_menu(ui));
                 ui.menu_button("Render", |ui| {
                     self.modes(ui);
+                    menu_line(ui);
+                    let queue = Command::ShowQueue(None);
+                    self.item(ui, "Render Queue…", "", editable, queue);
+                    let window = Command::ShowScreenshot;
+                    self.item(ui, "High Resolution Screenshot…", "", true, window);
+                    self.item(ui, "Take Screenshot", "F9", true, Command::Screenshot(1));
                     menu_line(ui);
                     presets(ui, &mut self.settings);
                     menu_line(ui);
@@ -304,17 +323,15 @@ impl Editor {
         }
     }
 
-    fn views(&mut self, ui: &mut Ui) {
-        for view in View::ALL {
-            if menu_item(ui, view.name(), "", self.view == view, true) {
-                self.commands.push(Command::Look(view));
-            }
-        }
-    }
-
     fn shapes(&mut self, ui: &mut Ui, enabled: bool) {
         for (name, shape) in SHAPES {
-            let name = format!("Add {name}");
+            let name = match shape {
+                Shape::Camera => {
+                    menu_line(ui);
+                    "Create Camera Here".into()
+                }
+                _ => format!("Add {name}"),
+            };
             self.item(ui, &name, "", enabled, Command::Add(shape, None));
         }
     }
@@ -385,6 +402,12 @@ impl Editor {
                 Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
                 ui.add_space(6.0);
                 ui.label(soft("Quality"));
+                ui.add_space(10.0);
+                let about = "Render pictures from the cameras in the scene";
+                let queue = wide_button(ui, icons::PICTURE, "Render Queue", false, 128.0);
+                if queue.on_hover_text(about).clicked() {
+                    self.commands.push(Command::ShowQueue(None));
+                }
             });
             whole
         });
@@ -498,7 +521,7 @@ impl Editor {
         let row = Row {
             icon: Some(shape_icon(object.shape)),
             text: &object.name,
-            right: object.shape.name(),
+            right: object.kind(),
             selected,
             dim: hidden,
         };
@@ -549,14 +572,7 @@ impl Editor {
             self.commands.push(Command::ToggleHidden(index));
         }
         response.context_menu(|ui| {
-            self.item(ui, "Look at Selected", "F", true, Command::Focus);
-            menu_line(ui);
-            self.item(ui, "Rename", "F2", editable, Command::Rename);
-            let keys = format!("{COMMAND}D");
-            self.item(ui, "Duplicate", &keys, editable, Command::Duplicate);
-            self.item(ui, "Hide or Show", "H", editable, Command::HideSelected);
-            menu_line(ui);
-            self.item(ui, "Delete", "Delete", editable, Command::Delete);
+            self.object_menu(ui, editable);
         });
     }
 
@@ -571,7 +587,15 @@ impl Editor {
         tabs(ui, &[&format!("{}{state}", self.name())], 0);
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let editable = self.can_edit();
+            // A camera has no size.
+            let camera = self.selected.len() == 1 && self.selected_camera().is_some();
             for (icon, hint, tool) in TOOLS {
+                let sizes_camera = camera && tool == Tool::Scale;
+                let hint = match sizes_camera {
+                    true => "A camera has no size",
+                    false => hint,
+                };
+                let editable = editable && !sizes_camera;
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -606,14 +630,17 @@ impl Editor {
                     self.mode_buttons(ui);
                 }
                 ui.add_space(6.0);
-                Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
+                self.view_button(ui);
             });
         });
+        self.mesh_bar(ui);
         self.viewport_area(ui);
     }
 
     fn viewport_area(&mut self, ui: &mut Ui) {
         let rect = ui.available_rect_before_wrap();
+        self.viewport.rect = rect;
+        self.follow_pilot();
         self.set_viewport(rect);
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         paint_scene(ui, rect);
@@ -623,11 +650,20 @@ impl Editor {
         }
         self.navigate(ui, &response);
         // The camera may have moved since.
+        self.follow_pilot();
         self.set_viewport(rect);
         if self.can_edit() {
+            self.paint_cameras(&ui.painter_at(rect));
             self.paint_selection(ui);
         }
-        self.paint_axes(ui, rect);
+        self.viewport_menu(ui, &response);
+        self.paint_pilot(ui);
+        if self.piloted().is_none() {
+            self.paint_axes(ui, rect);
+        }
+        self.show_previews(ui);
+        self.pilot_bar(ui);
+        self.screenshot_window(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, GO);
@@ -635,19 +671,20 @@ impl Editor {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, HALT);
         }
+        let (samples, enough) = self.pictures.progress;
         let note = if self.flying {
-            "W A S D to move, Q and E for down and up, Shift to go faster".into()
-        } else if let Some(progress) = self.path_progress() {
-            progress
+            Some("W A S D to move, Q and E for down and up, Shift to go faster".into())
+        } else if enough > 0 && self.pictures.screen.is_none() {
+            Some(format!(
+                "Screenshot: {samples} of {enough} samples. Esc stops it."
+            ))
         } else {
-            return;
+            let pilot = || self.pilot_note().map(String::from);
+            self.path_progress().or_else(pilot)
         };
-        label_at(
-            ui,
-            rect.left_bottom() + vec2(8.0, -8.0),
-            Align2::LEFT_BOTTOM,
-            &note,
-        );
+        if let Some(note) = note {
+            note_at(ui, rect, &note);
+        }
     }
 
     fn navigate(&mut self, ui: &Ui, response: &Response) {
@@ -655,8 +692,12 @@ impl Editor {
         if response.dragged_by(PointerButton::Middle) {
             self.pan(moved);
         }
+        if ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary)) {
+            self.flew = false;
+        }
         // The window sees when it is let go: until then, all keys are for flying.
         if response.contains_pointer()
+            && !self.is_following()
             && ui.input(|input| {
                 // After a quick click, the button is up again already.
                 input.pointer.button_pressed(PointerButton::Secondary)
@@ -668,6 +709,8 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.is_following()
+            && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
             self.orbit(moved);
         }
@@ -698,19 +741,32 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
+        if self.model_with_mouse(ui, response) {
+            return;
+        }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
+            && self.editing.is_none()
             && let Some(point) = pointer.interact_pos()
         {
             let adds = modifiers.shift || modifiers.command;
-            match self.pick(point) {
+            let picked = self.pick(point);
+            match picked {
                 Some(index) if adds => self.commands.push(Command::ToggleSelected(index)),
                 // Missing an object doesn't lose the others.
                 None if adds => {}
                 index => self.commands.push(Command::Select(index)),
             }
+            let object = picked.and_then(|index| self.document.objects.get(index));
+            let can_start = !adds && object.is_some_and(Object::can_be_modelled);
+            if response.double_clicked() && can_start {
+                self.commands.push(Command::Mesh(MeshCommand::Toggle));
+            }
         }
-        if response.drag_started_by(PointerButton::Primary) && modifiers.shift {
+        if response.drag_started_by(PointerButton::Primary)
+            && modifiers.shift
+            && self.editing.is_none()
+        {
             self.select_box = pointer.press_origin();
         }
         if let (Some(from), Some(to)) = (self.select_box, pointer.latest_pos()) {
@@ -730,7 +786,7 @@ impl Editor {
             && let Some(point) = pointer.press_origin()
             && let Some(handle) = self.handle_at(point)
         {
-            self.start_drag(handle, point);
+            self.start_drag(handle, point, modifiers.shift);
         }
         if self.drag.is_some() {
             if let Some(point) = pointer.latest_pos() {
@@ -768,11 +824,15 @@ impl Editor {
             }
         }
         let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
+        if self.editing.is_some() {
+            self.paint_mesh(ui);
+        }
         // More lines than this can't be told apart, and would take long to draw.
         const MOST: usize = 100;
         let seen = self.selected.iter().rev();
-        let seen = seen.filter_map(|&index| self.document.objects.get(index));
-        let seen = seen.filter(|object| !object.hidden);
+        let seen = seen.filter(|_| self.editing.is_none());
+        let seen = seen.filter(|&&index| self.is_shown(index));
+        let seen = seen.map(|&index| &self.document.objects[index]);
         for object in seen.take(MOST) {
             if let Some(outline) = self.outline(object) {
                 for (width, color) in edges {
@@ -902,21 +962,16 @@ impl Editor {
                 "Nothing is selected. Click an object to see and change it here.",
             );
         };
-        let shown = self.shown(object);
+        let mut shown = self.shown(object);
         let object = &mut shown.clone();
-        let mut key = None;
-        let mut mark = |ui: &mut Ui, property: Property| {
-            if key_button(ui, property, self.key_state(property)) {
-                key = Some(property);
-            }
-        };
         let usual = Object::new(object.shape);
+        let kind = object.kind();
         bar(ui, 36.0, PANEL, 10.0, |ui| {
             let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             shape_icon(object.shape).paint(ui.painter(), square, TEXT);
             ui.add_space(5.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(soft(object.shape.name()).size(SMALL));
+                ui.label(soft(kind).size(SMALL));
                 ui.add_space(5.0);
                 let field = TextEdit::singleline(&mut object.name)
                     .font(bold(13.0))
@@ -943,6 +998,17 @@ impl Editor {
                     ui.label(soft(text));
                 });
         }
+        self.mesh_section(ui);
+        // It can have changed the mesh already.
+        shown.mesh.clone_from(&self.document.objects[index].mesh);
+        object.mesh.clone_from(&shown.mesh);
+        let mut key = None;
+        let mut new_shape = false;
+        let mut mark = |ui: &mut Ui, property: Property| {
+            if key_button(ui, property, self.key_state(property)) {
+                key = Some(property);
+            }
+        };
         let meters = Range {
             limits: -1e5..=1e5,
             speed: 0.02,
@@ -964,10 +1030,14 @@ impl Editor {
             vector(ui, "Location", &mut object.position, zero, &meters);
             mark(ui, Property::Rotation);
             vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
-            mark(ui, Property::Scale);
-            vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+            if object.shape != Shape::Camera {
+                mark(ui, Property::Scale);
+                vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+            }
         });
-        if object.shape == Shape::Lamp {
+        if object.shape == Shape::Camera {
+            self.camera_section(ui, index, object);
+        } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
                 mark(ui, Property::Color);
                 color(ui, "Color", &mut object.color, usual.color);
@@ -1017,12 +1087,18 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else {
+            } else if object.shape != Shape::Camera {
                 property(ui, "Shape", false, |ui| {
-                    Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
-                        for (name, shape) in SHAPES {
-                            if menu_item(ui, name, "", object.shape == shape, true) {
+                    Popup::menu(&drop_button(ui, kind)).show(|ui| {
+                        let shapes = SHAPES.into_iter();
+                        // A camera is something else.
+                        let shapes = shapes.filter(|(_, shape)| *shape != Shape::Camera);
+                        for (name, shape) in shapes {
+                            let chosen = object.mesh.is_none() && object.shape == shape;
+                            if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.mesh = None;
+                                new_shape = true;
                             }
                         }
                     });
@@ -1030,12 +1106,65 @@ impl Editor {
             }
             property(ui, "Visible", false, |ui| {
                 let mut visible = !object.hidden;
-                check(ui, &mut visible, "");
+                let visible_box = check(ui, &mut visible, "");
+                if object.shape == Shape::Camera {
+                    let text = "Hides it in the viewport. It can still take pictures.";
+                    visible_box.on_hover_text(text);
+                }
                 object.hidden = !visible;
             });
         });
-        // Seen while the scene plays.
-        section(ui, "Motion", |ui| {
+        // Both are only seen while the scene plays.
+        let moves = object.shape != Shape::Camera;
+        let physics = |ui: &mut Ui| {
+            if object.shape == Shape::Grass {
+                ui.label(soft("Everything goes through grass."));
+                return;
+            }
+            const BODIES: [(&str, Body, &str); 3] = [
+                ("None", Body::None, "Others go through"),
+                ("Fixed", Body::Fixed, "Stays in place"),
+                ("Moving", Body::Moving, "Falls and collides"),
+            ];
+            property(ui, "Body", false, |ui| {
+                let name = BODIES.iter().find(|(_, body, _)| *body == object.body);
+                Popup::menu(&drop_button(ui, name.map_or("", |(name, ..)| name))).show(|ui| {
+                    for (name, body, about) in BODIES {
+                        if menu_item(ui, name, about, object.body == body, true) {
+                            object.body = body;
+                        }
+                    }
+                });
+            });
+            if object.shape == Shape::Tree && object.body != Body::None {
+                ui.label(soft("Others only hit the trunk."));
+            }
+            if (object.shape == Shape::Model || object.mesh.is_some())
+                && object.body == Body::Moving
+            {
+                ui.label(soft("Collides without its dents and holes."));
+            }
+            if object.body == Body::Moving {
+                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
+            }
+            if object.body != Body::None {
+                number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);
+            }
+        };
+        if moves {
+            section(ui, "Physics", physics);
+        }
+        let motion = |ui: &mut Ui| {
+            if object.body == Body::Moving && object.shape != Shape::Grass {
+                ui.label(soft(match object.tracks.is_empty() {
+                    true => "Physics moves this object.",
+                    false => {
+                        "Physics moves this object in the game, instead of its keys for location, \
+                         rotation and scale."
+                    }
+                }));
+                return;
+            }
             let [width, depth] = &mut object.circle;
             for (name, value, limits) in [
                 ("Turning", &mut object.turning, -360.0..=360.0),
@@ -1047,7 +1176,13 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-        });
+        };
+        if moves {
+            section(ui, "Motion", motion);
+        }
+        if new_shape {
+            self.editing = None;
+        }
         if *object != shown {
             for &other in &self.selected.clone() {
                 let Some(known) = self.document.objects.get(other).filter(|_| other != index)
@@ -1264,7 +1399,13 @@ impl Editor {
                             let square = Rect::from_center_size(point, Vec2::splat(28.0));
                             shape_icon(shape).paint(&painter, square, Color32::WHITE);
                         }
-                        response.on_hover_text("Click to add, or drag into the scene");
+                        response.on_hover_text(match shape {
+                            Shape::Camera => {
+                                "Click to create it where you are looking from, or drag it into \
+                                 the scene"
+                            }
+                            _ => "Click to add, or drag into the scene",
+                        });
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
@@ -1375,8 +1516,17 @@ impl Editor {
     fn status(&mut self, ui: &mut Ui) {
         let time = self.time;
         let left = match self.play {
-            Play::Playing => format!("Playing {time:.1} s. Stop puts everything back."),
-            Play::Paused => format!("Paused at {time:.1} s. Stop puts everything back."),
+            Play::Playing | Play::Paused => {
+                let state = match self.play {
+                    Play::Paused => "Paused at",
+                    _ => "Playing",
+                };
+                let physics = self.physics.as_ref().map_or(String::new(), |physics| {
+                    let cost = physics.cost().as_secs_f32() * 1000.0;
+                    format!(", physics {cost:.2} ms a step")
+                });
+                format!("{state} {time:.1} s{physics}. Stop puts everything back.")
+            }
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();
                 format!("Recording at {time:.2} s. Changes to an object become keys.")
@@ -1427,12 +1577,11 @@ fn empty(ui: &mut Ui, text: &str) {
 }
 
 fn paint_scene(ui: &Ui, rect: Rect) {
-    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    ui.painter().image(VIEWPORT, rect, whole, Color32::WHITE);
+    ui.painter().image(VIEWPORT, rect, WHOLE, Color32::WHITE);
 }
 
 /// Text over the scene, on a dark background so that it can be read on any color.
-fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
+pub fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.into(), font(13.0), TEXT);
     let rect = align.anchor_size(place, galley.size() + vec2(16.0, 6.0));
     let fill = FIELD.gamma_multiply(0.9);
@@ -1622,14 +1771,14 @@ pub fn capitalized(text: &str) -> String {
 }
 
 /// A number with commas, such as 1,234,567.
-fn grouped(number: impl ToString) -> String {
+pub fn grouped(number: impl ToString) -> String {
     let digits = number.to_string();
     let groups = digits.as_bytes().rchunks(3).rev();
     let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
     groups.join(",")
 }
 
-fn count(number: usize, name: &str) -> String {
+pub fn count(number: usize, name: &str) -> String {
     let end = if number == 1 { "" } else { "s" };
     format!("{} {name}{end}", grouped(number))
 }

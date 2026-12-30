@@ -42,6 +42,12 @@ pub const AXES: [Color32; 3] = [
     Color32::from_rgb(117, 169, 245),
 ];
 
+/// All of a picture, for showing it.
+pub const WHOLE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1.0, 1.0),
+};
+
 pub const SMALL: f32 = 12.0;
 const NORMAL: f32 = 13.0;
 
@@ -274,6 +280,15 @@ pub fn wide_button(ui: &mut Ui, icon: Icon, text: &str, main: bool, width: f32) 
 
 /// Buttons side by side, of which one is chosen. Returns the one that was clicked.
 pub fn choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usize> {
+    choices_with(ui, names, chosen, 20.0)
+}
+
+/// The same with less room around short names.
+pub fn tight_choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usize> {
+    choices_with(ui, names, chosen, 11.0)
+}
+
+fn choices_with(ui: &mut Ui, names: &[&str], chosen: Option<usize>, margin: f32) -> Option<usize> {
     let galleys: Vec<_> = names
         .iter()
         .map(|name| {
@@ -284,14 +299,14 @@ pub fn choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usi
         .collect();
     let width = galleys
         .iter()
-        .map(|galley| galley.size().x.ceil() + 20.0)
+        .map(|galley| galley.size().x.ceil() + margin)
         .sum();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     ui.painter().rect_filled(rect, 3.0, FIELD);
     let mut clicked = None;
     let mut left = rect.left();
     for (index, galley) in galleys.into_iter().enumerate() {
-        let size = vec2(galley.size().x.ceil() + 20.0, 24.0);
+        let size = vec2(galley.size().x.ceil() + margin, 24.0);
         let part = Rect::from_min_size(pos2(left, rect.top()), size);
         left = part.right();
         let id = ui
@@ -401,7 +416,7 @@ impl Row<'_> {
 
 /// An entry of a menu. Returns true if it was chosen.
 pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: bool) -> bool {
-    ui.set_width(220.0);
+    ui.set_width(245.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -431,6 +446,14 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
         ui.close();
     }
     response.clicked()
+}
+
+/// What the entries below it in a menu are about.
+pub fn menu_title(ui: &mut Ui, name: &str) {
+    ui.set_width(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let place = rect.with_min_x(rect.left() + 8.0);
+    text_in(ui, place, Align::Min, name, font(SMALL), DIM);
 }
 
 pub fn menu_line(ui: &mut Ui) {
@@ -496,9 +519,20 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
 /// A value with its name in front, and an arrow behind it that puts back its usual value.
 /// Returns true if that was clicked.
 pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mut Ui)) -> bool {
+    wide_property(ui, name, 70.0, changed, content)
+}
+
+/// The same, with this much room for the name.
+pub fn wide_property(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    changed: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let label = rect.with_max_x(rect.left() + 70.0);
+    let label = rect.with_max_x(rect.left() + width);
     text_in(ui, label, Align::Min, name, font(NORMAL), TEXT);
     let place = Rect::from_x_y_ranges(label.right() + 2.0..=rect.right() - 20.0, rect.y_range());
     inside(ui, place, |ui| {

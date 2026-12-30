@@ -28,6 +28,11 @@ const FEATURES: &[(Features, &str, &str)] = &[
         "texture arrays (bindless)",
         "GPU-driven rendering, virtual texturing",
     ),
+    (
+        Features::TEXTURE_COMPRESSION_BC,
+        "block compression (BC7)",
+        "textures in a quarter of the memory",
+    ),
     (Features::SUBGROUP, "subgroups", "faster compute passes"),
     (Features::SHADER_F16, "16-bit floats", "faster denoising"),
     (
@@ -92,8 +97,15 @@ impl Gpu {
             "{} can't run Maximus: it has no indirect draws with a first instance",
             info.name
         );
+        // Screenshots can be much larger than a window.
+        let limits = wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
+            ..wgpu::Limits::default()
+        };
         let plain = wgpu::DeviceDescriptor {
-            required_features: adapter.features() & (Features::TIMESTAMP_QUERY | needed),
+            required_features: adapter.features()
+                & (Features::TIMESTAMP_QUERY | Features::TEXTURE_COMPRESSION_BC | needed),
+            required_limits: limits.clone(),
             ..Default::default()
         };
         let mut opened = None;
@@ -110,7 +122,9 @@ impl Gpu {
                     max_storage_buffer_binding_size: adapter
                         .limits()
                         .max_storage_buffer_binding_size,
-                    ..wgpu::Limits::default().using_acceleration_structure_values(adapter.limits())
+                    ..limits
+                        .clone()
+                        .using_acceleration_structure_values(adapter.limits())
                 },
                 // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
                 // Nothing uses them until path tracing is turned on.

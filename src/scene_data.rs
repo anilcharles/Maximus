@@ -4,12 +4,12 @@ use std::{ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use wgpu::BufferUsages as Usage;
+use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
     gfx,
     mesh::Mesh,
-    model::Image,
+    model::{Image, decompress},
     scene::{Images, Light, Scene},
 };
 
@@ -72,6 +72,8 @@ pub enum Edit {
     /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
     /// are new buffers, so whatever was bound to them has to be bound again.
     Replaced,
+    /// A mesh was changed, added or removed. All buffers are new ones.
+    ReplacedMeshes,
 }
 
 pub struct SceneData {
@@ -197,8 +199,16 @@ impl Changing {
     }
 }
 
-impl SceneData {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
+/// The buffers with every mesh.
+struct Geometry {
+    vertices: wgpu::Buffer,
+    uvs: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    meshes: Vec<MeshRange>,
+}
+
+impl Geometry {
+    fn new(device: &wgpu::Device, scene: &Scene) -> Self {
         let mut vertices = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         let mut indices = Vec::new();
@@ -225,13 +235,30 @@ impl SceneData {
             });
         }
 
-        let mut geometry = Usage::STORAGE;
+        let mut usage = Usage::STORAGE;
         if device
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
-            geometry |= Usage::BLAS_INPUT;
+            usage |= Usage::BLAS_INPUT;
         }
+        Self {
+            vertices: gfx::buffer(device, "vertices", &vertices, usage | Usage::VERTEX),
+            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
+            indices: gfx::buffer(device, "indices", &indices, usage | Usage::INDEX),
+            meshes,
+        }
+    }
+}
+
+impl SceneData {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
+        let Geometry {
+            vertices,
+            uvs,
+            indices,
+            meshes,
+        } = Geometry::new(device, scene);
         let [colors, values] = upload_images(device, queue, &scene.images);
         let Changing {
             objects,
@@ -240,9 +267,9 @@ impl SceneData {
             object_copy,
         } = Changing::new(device, scene, 0.0);
         Self {
-            vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
-            indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
-            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
+            vertices,
+            indices,
+            uvs,
             colors,
             values,
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -271,16 +298,23 @@ impl SceneData {
         }
     }
 
+    /// True if the scene is a version of the one that is already here, and not another one.
+    pub fn shares_meshes_with(&self, scene: &Scene) -> bool {
+        (self.sources.iter()).any(|known| scene.meshes.iter().any(|mesh| Arc::ptr_eq(known, mesh)))
+    }
+
     /// True if the scene is made of the meshes that are already here.
-    pub fn has_meshes_of(&self, scene: &Scene) -> bool {
+    fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
-            && self.image_sources.len() == scene.images.len()
+    }
+
+    fn has_images_of(&self, scene: &Scene) -> bool {
+        self.image_sources.len() == scene.images.len()
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
-    /// Changes to an edited version of the scene, which must have the same meshes: see
-    /// `has_meshes_of`. The meshes stay where they are.
+    /// Changes to an edited version of the scene. Meshes that didn't change stay where they are.
     pub fn edit(
         &mut self,
         device: &wgpu::Device,
@@ -293,7 +327,23 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        if !same_objects
+        let same_meshes = self.has_meshes_of(scene);
+        if !same_meshes {
+            let new = Geometry::new(device, scene);
+            self.vertices = new.vertices;
+            self.uvs = new.uvs;
+            self.indices = new.indices;
+            self.meshes = new.meshes;
+            self.sources = scene.meshes.clone();
+        }
+        let new_images = !self.has_images_of(scene);
+        if new_images {
+            [self.colors, self.values] = upload_images(device, queue, &scene.images);
+            self.image_sources = scene.images.clone();
+        }
+        if !same_meshes
+            || new_images
+            || !same_objects
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {
@@ -306,7 +356,10 @@ impl SceneData {
             self.object_count = scene.objects.len() as u32;
             self.light_count = scene.lights.len() as u32;
             self.material_count = scene.materials.len();
-            return Edit::Replaced;
+            return match same_meshes {
+                true => Edit::Replaced,
+                false => Edit::ReplacedMeshes,
+            };
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
             *data = object_data(scene, index, time, time);
@@ -346,10 +399,12 @@ impl SceneData {
 const IMAGE_MEMORY: usize = 1 << 30;
 
 /// The size that all images get: that of the largest one, or less if there are too many.
-fn image_size(images: &[Arc<Image>]) -> u32 {
+fn image_size(images: &[Arc<Image>], pixel_bytes: usize) -> u32 {
     let mut size = images.iter().map(|image| image.size()).max().unwrap_or(1);
-    // Four bytes for each pixel, and a third more for the smaller versions.
-    while size > 1 && images.len() * (size as usize).pow(2) * 16 / 3 > IMAGE_MEMORY {
+    // Compressed images have at least one block.
+    size = size.max(4);
+    // The smaller versions take a third more.
+    while size > 4 && images.len() * (size as usize).pow(2) * pixel_bytes * 4 / 3 > IMAGE_MEMORY {
         size /= 2;
     }
     size
@@ -367,7 +422,16 @@ fn upload_images(
         log::warn!("only {most} of {} images are shown", images.len());
     }
     let images = &images[..images.len().min(most)];
-    let size = image_size(images);
+    // Graphics cards of computers have it. Others get plain pixels.
+    let compressed = device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let (color_format, value_format, pixel_bytes) = if compressed {
+        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm, 1)
+    } else {
+        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm, 4)
+    };
+    let size = image_size(images, pixel_bytes);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("images"),
         size: wgpu::Extent3d {
@@ -378,14 +442,21 @@ fn upload_images(
         mip_level_count: size.ilog2() + 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: value_format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        view_formats: &[color_format],
         texture_binding_view_dimension: None,
     });
     for (layer, image) in images.iter().enumerate() {
-        for (level, pixels) in image.levels_for(size).iter().enumerate() {
-            let side = size >> level;
+        for (level, blocks) in image.levels_for(size).into_iter().enumerate() {
+            let mut side = size >> level;
+            let data = if compressed {
+                // Only whole blocks can be written.
+                side = side.max(4);
+                blocks
+            } else {
+                decompress(&blocks, side as usize).into()
+            };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     mip_level: level as u32,
@@ -395,9 +466,10 @@ fn upload_images(
                     },
                     ..texture.as_image_copy()
                 },
-                pixels,
+                &data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
+                    // The same for a row of pixels and one of blocks.
                     bytes_per_row: Some(side * 4),
                     rows_per_image: None,
                 },
@@ -411,11 +483,7 @@ fn upload_images(
         // Hands the image over, so that the copies on the way don't pile up.
         queue.submit([]);
     }
-    [
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        wgpu::TextureFormat::Rgba8Unorm,
-    ]
-    .map(|format| {
+    [color_format, value_format].map(|format| {
         texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(format),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
