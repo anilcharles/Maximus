@@ -1,5 +1,7 @@
 //! What a scene is made of. The same time always gives the same scene.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3};
 
 use crate::{camera::Camera, mesh::Mesh};
@@ -166,7 +168,8 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    pub meshes: Vec<Mesh>,
+    /// Edited versions of a scene share these, which is how to tell that they are the same.
+    pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
@@ -202,7 +205,7 @@ impl Scene {
     }
 
     pub fn mesh(&mut self, mesh: Mesh) -> usize {
-        self.meshes.push(mesh.with_lods());
+        self.meshes.push(Arc::new(mesh.with_lods()));
         self.meshes.len() - 1
     }
 

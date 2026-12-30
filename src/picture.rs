@@ -9,6 +9,7 @@ use crate::gpu::Gpu;
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// The colors of a picture: red, green and blue for each pixel.
+#[derive(PartialEq)]
 pub struct Picture {
     size: UVec2,
     rgb: Vec<u8>,

@@ -19,7 +19,7 @@ use crate::{
     gpu::Gpu,
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
-    scene_data,
+    scene_data::{self, Edit},
 };
 
 /// What rays can hit. Must match the masks in path_trace.wgsl.
@@ -48,6 +48,8 @@ pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     meshes: wgpu::Buffer,
     part: wgpu::Buffer,
+    /// The light of every pixel, from all samples so far.
+    total: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
@@ -68,12 +70,7 @@ impl Reference {
         let blases = create_blases(gpu, renderer);
         // Without this wait, the first picture of a large scene came out empty on Metal.
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("world"),
-            max_instances: renderer.scene.objects.len().max(1) as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-        });
+        let tlas = create_tlas(device, &renderer.scene);
 
         let module = gfx::shader(
             device,
@@ -89,8 +86,10 @@ impl Reference {
         let meshes = gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         let part = gfx::buffer(device, "part", &[Part::EVERYTHING], part);
+        let total = create_total(device, renderer);
         Ok(Self {
-            bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part),
+            bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part, &total),
+            total,
             hdr: renderer.hdr().clone(),
             pipeline,
             meshes,
@@ -98,6 +97,19 @@ impl Reference {
             blases,
             tlas,
         })
+    }
+
+    /// Call when the renderer has new textures or buffers.
+    fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        self.bindings = bind(
+            device,
+            renderer,
+            &self.pipeline,
+            &self.tlas,
+            &self.meshes,
+            &self.part,
+            &self.total,
+        );
     }
 
     /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
@@ -163,6 +175,25 @@ impl Reference {
     }
 }
 
+/// Room for all objects of a scene, which still have to be placed.
+fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
+    device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("world"),
+        max_instances: scene.objects.len().max(1) as u32,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    })
+}
+
+fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("total light"),
+        size: u64::from(renderer.size().element_product()) * 16,
+        usage: Usage::STORAGE,
+        mapped_at_creation: false,
+    })
+}
+
 fn bind(
     device: &wgpu::Device,
     renderer: &Renderer,
@@ -170,14 +201,9 @@ fn bind(
     tlas: &wgpu::Tlas,
     meshes: &wgpu::Buffer,
     part: &wgpu::Buffer,
+    total: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
-    let total = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("total light"),
-        size: u64::from(renderer.size().element_product()) * 16,
-        usage: Usage::STORAGE,
-        mapped_at_creation: false,
-    });
     gfx::bind(
         device,
         &pipeline.get_bind_group_layout(0),
@@ -250,7 +276,11 @@ impl Live {
     }
 
     /// Call when the renderer has an edited version of the scene.
-    pub fn scene_changed(&mut self) {
+    pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
+        if edit == Edit::Replaced {
+            self.reference.tlas = create_tlas(&gpu.device, &renderer.scene);
+            self.reference.bind(&gpu.device, renderer);
+        }
         self.shown = None;
         self.placed = None;
     }
@@ -279,14 +309,8 @@ impl Live {
         if resized {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
-            known.bindings = bind(
-                &gpu.device,
-                renderer,
-                &known.pipeline,
-                &known.tlas,
-                &known.meshes,
-                &known.part,
-            );
+            known.total = create_total(&gpu.device, renderer);
+            known.bind(&gpu.device, renderer);
             self.shown = None;
         }
         if let Some(time) = self.timer.read(gpu) {

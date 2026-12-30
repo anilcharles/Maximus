@@ -1,12 +1,12 @@
 //! A scene's data on the graphics card.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
 
-use crate::{gfx, scene::Scene};
+use crate::{gfx, mesh::Mesh, scene::Scene};
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
 #[repr(C)]
@@ -57,6 +57,16 @@ pub struct Batch {
     pub two_sided: bool,
 }
 
+/// What `SceneData::edit` had to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edit {
+    /// All buffers are still the same ones.
+    Kept,
+    /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
+    /// are new buffers, so whatever was bound to them has to be bound again.
+    Replaced,
+}
+
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
@@ -68,6 +78,8 @@ pub struct SceneData {
     pub object_count: u32,
     pub light_count: u32,
     material_count: usize,
+    /// What `vertices` and `indices` were made from.
+    sources: Vec<Arc<Mesh>>,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
     /// A copy of `objects`, so that everything that changed can be sent at once.
@@ -124,6 +136,42 @@ fn moving(scene: &Scene) -> Vec<usize> {
         .collect()
 }
 
+fn batches(scene: &Scene) -> Vec<Batch> {
+    let mut batches = Vec::new();
+    for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
+        let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
+        batches.push(Batch {
+            mesh: group[0].mesh,
+            objects: first..first + group.len() as u32,
+            two_sided: scene.meshes[group[0].mesh].two_sided,
+        });
+    }
+    batches
+}
+
+/// The buffers that depend on how much is in the scene.
+struct Changing {
+    objects: wgpu::Buffer,
+    materials: wgpu::Buffer,
+    lights: wgpu::Buffer,
+    object_copy: Vec<ObjectData>,
+}
+
+impl Changing {
+    fn new(device: &wgpu::Device, scene: &Scene, time: f32) -> Self {
+        let usage = Usage::STORAGE | Usage::COPY_DST;
+        let object_copy: Vec<_> = (0..scene.objects.len())
+            .map(|index| object_data(scene, index, time, time))
+            .collect();
+        Self {
+            objects: gfx::buffer(device, "objects", &object_copy, usage),
+            materials: gfx::buffer(device, "materials", &material_data(scene), usage),
+            lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
+            object_copy,
+        }
+    }
+}
+
 impl SceneData {
     pub fn new(device: &wgpu::Device, scene: &Scene) -> Self {
         let mut vertices = Vec::new();
@@ -148,21 +196,6 @@ impl SceneData {
             });
         }
 
-        let mut batches = Vec::new();
-        for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
-            let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
-            batches.push(Batch {
-                mesh: group[0].mesh,
-                objects: first..first + group.len() as u32,
-                two_sided: scene.meshes[group[0].mesh].two_sided,
-            });
-        }
-
-        let objects: Vec<_> = (0..scene.objects.len())
-            .map(|index| object_data(scene, index, 0.0, 0.0))
-            .collect();
-        let materials = material_data(scene);
-
         let mut geometry = Usage::STORAGE;
         if device
             .features()
@@ -170,27 +203,47 @@ impl SceneData {
         {
             geometry |= Usage::BLAS_INPUT;
         }
-        let changing = Usage::STORAGE | Usage::COPY_DST;
+        let Changing {
+            objects,
+            materials,
+            lights,
+            object_copy,
+        } = Changing::new(device, scene, 0.0);
         Self {
             vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
             indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
-            objects: gfx::buffer(device, "objects", &objects, changing),
-            materials: gfx::buffer(device, "materials", &materials, changing),
-            lights: gfx::buffer(device, "lights", &light_data(scene, 0.0), changing),
+            objects,
+            materials,
+            lights,
             meshes,
-            batches,
+            batches: batches(scene),
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
             material_count: scene.materials.len(),
-            object_copy: objects,
+            sources: scene.meshes.clone(),
+            object_copy,
             lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
         }
     }
 
-    /// Changes to an edited version of the scene. Returns false if that needs new buffers, because
-    /// something was added or removed, or has another mesh. The meshes themselves must be the same.
-    pub fn edit(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32) -> bool {
+    /// True if the scene is made of the meshes that are already here.
+    pub fn has_meshes_of(&self, scene: &Scene) -> bool {
+        self.sources.len() == scene.meshes.len()
+            && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
+    /// Changes to an edited version of the scene, which must have the same meshes: see
+    /// `has_meshes_of`. The meshes stay where they are.
+    pub fn edit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        time: f32,
+    ) -> Edit {
+        self.moving = moving(scene);
+        self.lights_move = scene.lights.iter().any(|light| light.motion.is_some());
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
@@ -198,19 +251,26 @@ impl SceneData {
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {
-            return false;
+            let new = Changing::new(device, scene, time);
+            self.objects = new.objects;
+            self.materials = new.materials;
+            self.lights = new.lights;
+            self.object_copy = new.object_copy;
+            self.batches = batches(scene);
+            self.object_count = scene.objects.len() as u32;
+            self.light_count = scene.lights.len() as u32;
+            self.material_count = scene.materials.len();
+            return Edit::Replaced;
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
             *data = object_data(scene, index, time, time);
         }
-        self.moving = moving(scene);
-        self.lights_move = scene.lights.iter().any(|light| light.motion.is_some());
         queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
         let materials = material_data(scene);
         queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
-        true
+        Edit::Kept
     }
 
     /// Moves everything that moves to where it is at `time`.
