@@ -12,6 +12,7 @@ use crate::{
     camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
+    lamp_shadows::{self, FACES, LampShadows},
     mesh::Vertex,
     profiler::Profiler,
     scene::{Scene, Sky},
@@ -57,8 +58,9 @@ pub struct FrameUniform {
     settings: u32,
     number: u32,
     pub sample: u32,
+    shadowed_lamps: [u32; lamp_shadows::LAMPS],
     object_count: u32,
-    padding: [u32; 3],
+    padding: u32,
 }
 
 /// What to draw.
@@ -102,6 +104,7 @@ struct Shared {
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
+    lamp_shadows: LampShadows,
     clusters: wgpu::Buffer,
     cluster_pipeline: wgpu::ComputePipeline,
     cluster_bindings: wgpu::BindGroup,
@@ -152,6 +155,7 @@ impl Renderer {
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
+        let lamp_shadows = LampShadows::new(device, &shadows.caster, &data, &visibility, false);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
         let gbuffer_pipelines = [
             (Some(wgpu::Face::Back), "fs_main"),
@@ -194,6 +198,7 @@ impl Renderer {
             frame_buffer,
             visibility,
             shadows,
+            lamp_shadows,
         };
         Self {
             device: device.clone(),
@@ -235,6 +240,14 @@ impl Renderer {
 
     /// Makes new textures if the picture should be drawn at a different size.
     pub fn fit(&mut self, settings: Settings) {
+        let shared = &mut self.shared;
+        if settings.has("lampshadows") != shared.lamp_shadows.is_on() {
+            let on = settings.has("lampshadows");
+            let (caster, data) = (&shared.shadows.caster, &shared.data);
+            shared.lamp_shadows =
+                LampShadows::new(&self.device, caster, data, &shared.visibility, on);
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
         let known = self.targets.settings;
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
             self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
@@ -282,6 +295,8 @@ impl Renderer {
         if new_buffers {
             self.buffers += 1;
             (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).objects_replaced(device, caster, data, &shared.visibility);
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -300,6 +315,7 @@ impl Renderer {
         });
         self.take(snapshot);
         let sky = snapshot.sky;
+        let shadowed_lamps = lamp_shadows::choose(&snapshot.lamps, &frame.camera);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -322,8 +338,9 @@ impl Renderer {
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            shadowed_lamps,
             object_count: self.shared.data.object_count,
-            padding: [0; 3],
+            padding: 0,
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -333,6 +350,15 @@ impl Renderer {
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
+        }
+        let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
+        for (sides, lamp) in sides.zip(shadowed_lamps) {
+            if let Some(lamp) = snapshot.lamps.get(lamp as usize) {
+                for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
+                    // As detailed as the camera sees it, so that shadows fit what casts them.
+                    *view = (from_lamp, [half_pixel, 0.0]);
+                }
+            }
         }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
@@ -390,6 +416,12 @@ impl Renderer {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if frame.settings.has("lampshadows") {
+            let count = snapshot.lamps.len().min(lamp_shadows::LAMPS);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler);
         if frame.settings.has("clusters") {
@@ -661,6 +693,7 @@ fn bind_lighting(
             (10, sampler(&shared.shadows.sampler)),
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
+            (13, view(&shared.lamp_shadows.map)),
         ],
     )
 }

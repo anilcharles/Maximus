@@ -1,16 +1,19 @@
 //! Decides on the graphics card what each view has to draw.
 //!
-//! A view is anything the scene is drawn from: the camera, and each part of the sun's shadow.
+//! A view is anything the scene is drawn from: the camera, each part of the sun's shadow, and the
+//! sides of the lamps that cast shadows.
 //! A compute pass goes through all objects and makes a list of the visible ones for each view.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::BufferUsages as Usage;
 
-use crate::{gfx, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
+use crate::{gfx, lamp_shadows, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
 
-/// The camera, then the parts of the sun's shadow. Must match `VIEWS` in common.wgsl.
-pub const VIEWS: usize = 1 + CASCADES;
+/// The camera, then the parts of the sun's shadow, then the sides of lamps. Must match `VIEWS` in
+/// common.wgsl.
+pub const VIEWS: usize = FIRST_LAMP_VIEW + lamp_shadows::VIEWS;
+pub const FIRST_LAMP_VIEW: usize = 1 + CASCADES;
 pub const CAMERA: usize = 0;
 /// The numbers that describe one indirect draw.
 const DRAW_LENGTH: usize = 5;
@@ -187,6 +190,7 @@ impl Lists {
                 (3, views.as_entire_binding()),
                 (4, draw_buffer.as_entire_binding()),
                 (5, visible.as_entire_binding()),
+                (6, data.materials.as_entire_binding()),
             ],
         );
         let lists = Self {

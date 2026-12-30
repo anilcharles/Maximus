@@ -21,6 +21,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "upscaling",
         "sharpen the picture with earlier frames (MetalFX)",
     ),
+    ("lampshadows", "shadows for the two strongest lamps"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

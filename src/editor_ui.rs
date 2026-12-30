@@ -1454,7 +1454,7 @@ pub struct Technique {
 }
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 9] = [
+pub const EXPLAINED: [Technique; 10] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1481,6 +1481,13 @@ pub const EXPLAINED: [Technique; 9] = [
         title: "Shadows",
         about: "Shadows cast by the sun, sharper near the camera.",
         more: "Uses cascaded shadow maps.",
+        is_light: true,
+    },
+    Technique {
+        name: "lampshadows",
+        title: "Lamp shadows",
+        about: "Shadows cast by the two strongest lamps near the camera.",
+        more: "Other lamps still shine through walls.",
         is_light: true,
     },
     Technique {

@@ -1,4 +1,4 @@
-//! The sun's shadow: cascaded shadow maps.
+//! The sun's shadow: cascaded shadow maps. Also what draws anything's shadow.
 //!
 //! The scene is drawn as the sun sees it, once for each of four distances from the camera. The
 //! closest part covers a small area in detail, and the furthest a large area roughly.
@@ -20,7 +20,7 @@ const SIZE: u32 = 2048;
 const DISTANCE: f32 = 120.0;
 /// How far towards the sun something can be and still cast a shadow into view.
 const REACH: f32 = 200.0;
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Where each part ends. A mix of even steps and steps that keep multiplying, from
 /// "Parallel-Split Shadow Maps for Large-scale Virtual Environments" (Zhang et al., 2006).
@@ -64,16 +64,102 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
     })
 }
 
+/// Draws how far things are from a light, in one view.
+pub struct Caster {
+    pipeline: wgpu::RenderPipeline,
+    /// For meshes with holes.
+    cutout_pipeline: wgpu::RenderPipeline,
+}
+
+/// What a `Caster` needs for one view: for solid meshes, and for those with holes.
+pub struct Bindings([wgpu::BindGroup; 2]);
+
+impl Caster {
+    fn new(device: &wgpu::Device) -> Self {
+        Self {
+            pipeline: create_pipeline(device, false),
+            cutout_pipeline: create_pipeline(device, true),
+        }
+    }
+
+    pub fn bind(
+        &self,
+        device: &wgpu::Device,
+        data: &SceneData,
+        visibility: &Visibility,
+        view: usize,
+    ) -> Bindings {
+        let solid = [
+            (1, data.objects.as_entire_binding()),
+            (2, visibility.visible()),
+            (3, visibility.view(view)),
+        ];
+        let mut cutout = solid.to_vec();
+        cutout.extend([
+            (4, data.materials.as_entire_binding()),
+            (5, data.uvs.as_entire_binding()),
+            (6, gfx::view(&data.colors)),
+            (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+        ]);
+        let layouts = [&self.pipeline, &self.cutout_pipeline].map(|p| p.get_bind_group_layout(0));
+        Bindings([
+            gfx::bind(device, &layouts[0], &solid),
+            gfx::bind(device, &layouts[1], &cutout),
+        ])
+    }
+
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        name: &str,
+        output: &wgpu::TextureView,
+        bindings: &Bindings,
+        (data, visibility, view): (&SceneData, &Visibility, usize),
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(name),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: output,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes,
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bindings.0[0], &[]);
+        visibility.draw(&mut pass, data, view, |batch| !batch.cutout);
+        pass.set_pipeline(&self.cutout_pipeline);
+        pass.set_bind_group(0, &bindings.0[1], &[]);
+        visibility.draw(&mut pass, data, view, |batch| batch.cutout);
+    }
+}
+
+/// Each layer of a texture by itself, to draw to.
+pub fn layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
+    (0..texture.depth_or_array_layers())
+        .map(|layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 pub struct Shadows {
     /// All parts, for the lighting to read.
     pub map: wgpu::TextureView,
-    parts: [wgpu::TextureView; CASCADES],
-    pipeline: wgpu::RenderPipeline,
-    bindings: [wgpu::BindGroup; CASCADES],
-    /// For meshes with holes.
-    cutout_pipeline: wgpu::RenderPipeline,
-    cutout_bindings: [wgpu::BindGroup; CASCADES],
-    /// Tells how much of a small area is closer to the sun than a point.
+    parts: Vec<wgpu::TextureView>,
+    pub caster: Caster,
+    bindings: [Bindings; CASCADES],
+    /// Tells how much of a small area is closer to the light than a point.
     pub sampler: wgpu::Sampler,
 }
 
@@ -94,22 +180,12 @@ impl Shadows {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let pipeline = create_pipeline(device, false);
-        let cutout_pipeline = create_pipeline(device, true);
+        let caster = Caster::new(device);
         Self {
             map: texture.create_view(&Default::default()),
-            parts: std::array::from_fn(|index| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: index as u32,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            }),
-            bindings: bind(device, &pipeline, data, visibility, false),
-            pipeline,
-            cutout_bindings: bind(device, &cutout_pipeline, data, visibility, true),
-            cutout_pipeline,
+            parts: layers(&texture),
+            bindings: bind(device, &caster, data, visibility),
+            caster,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -127,8 +203,7 @@ impl Shadows {
         data: &SceneData,
         visibility: &Visibility,
     ) {
-        self.bindings = bind(device, &self.pipeline, data, visibility, false);
-        self.cutout_bindings = bind(device, &self.cutout_pipeline, data, visibility, true);
+        self.bindings = bind(device, &self.caster, data, visibility);
     }
 
     pub fn draw(
@@ -139,52 +214,26 @@ impl Shadows {
         profiler: &mut Option<&mut Profiler>,
     ) {
         for (index, name) in NAMES.into_iter().enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(name),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.parts[index],
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: profiler.as_mut().map(|profiler| profiler.render(name)),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bindings[index], &[]);
-            visibility.draw(&mut pass, data, index + 1, |batch| !batch.cutout);
-            pass.set_pipeline(&self.cutout_pipeline);
-            pass.set_bind_group(0, &self.cutout_bindings[index], &[]);
-            visibility.draw(&mut pass, data, index + 1, |batch| batch.cutout);
+            let timer = profiler.as_mut().map(|profiler| profiler.render(name));
+            self.caster.draw(
+                encoder,
+                name,
+                &self.parts[index],
+                &self.bindings[index],
+                (data, visibility, index + 1),
+                timer,
+            );
         }
     }
 }
 
 fn bind(
     device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
+    caster: &Caster,
     data: &SceneData,
     visibility: &Visibility,
-    cutout: bool,
-) -> [wgpu::BindGroup; CASCADES] {
-    std::array::from_fn(|index| {
-        let mut resources = vec![
-            (1, data.objects.as_entire_binding()),
-            (2, visibility.visible()),
-            (3, visibility.view(index + 1)),
-        ];
-        if cutout {
-            resources.extend([
-                (4, data.materials.as_entire_binding()),
-                (5, data.uvs.as_entire_binding()),
-                (6, gfx::view(&data.colors)),
-                (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-            ]);
-        }
-        gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
-    })
+) -> [Bindings; CASCADES] {
+    std::array::from_fn(|index| caster.bind(device, data, visibility, index + 1))
 }
 
 fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {

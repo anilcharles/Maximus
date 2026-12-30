@@ -12,6 +12,7 @@ mod frame_timer;
 mod gfx;
 mod gpu;
 mod icons;
+mod lamp_shadows;
 mod long_run;
 mod mesh;
 mod model;
