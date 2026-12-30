@@ -714,6 +714,9 @@ impl Editor {
         }
         self.show_previews(ui);
         self.pilot_bar(ui);
+        if self.can_edit() {
+            self.paint_mesh_warning(ui);
+        }
         self.screenshot_window(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
@@ -1670,8 +1673,8 @@ pub fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
 }
 
 /// A message over the scene about why something did nothing, centered below `top`.
-pub fn warning_at(ui: &Ui, top: Pos2, text: &str) {
-    let galley = ui.painter().layout_no_wrap(text.into(), font(13.0), BRIGHT);
+pub fn warning_at(ui: &Ui, top: Pos2, width: f32, text: &str) {
+    let galley = ui.painter().layout(text.into(), font(13.0), BRIGHT, width);
     let rect = Align2::CENTER_TOP.anchor_size(top, galley.size() + vec2(20.0, 10.0));
     let edge = Stroke::new(1.0, WARNING);
     let inside = egui::StrokeKind::Inside;

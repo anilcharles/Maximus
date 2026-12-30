@@ -359,15 +359,27 @@ impl Editor {
         self.paint_hint(ui);
     }
 
-    /// What the mouse does right now, and why a tool did nothing.
+    /// Why the last tool did nothing: under the buttons of the tools, in the middle, where it is
+    /// seen. Drawn after everything else over the scene, so that nothing covers it.
+    pub fn paint_mesh_warning(&self, ui: &Ui) {
+        let Some(note) = self.modelling().and_then(|editing| editing.note) else {
+            return;
+        };
+        let rect = self.viewport.rect;
+        // Below the bar of a piloted camera, and clear of the axes.
+        let down = if self.piloted().is_some() { 46.0 } else { 10.0 };
+        let top = pos2(rect.center().x, rect.top() + down);
+        warning_at(ui, top, (rect.width() - 180.0).max(160.0), note);
+    }
+
+    /// What the mouse does right now.
     fn paint_hint(&self, ui: &Ui) {
         let Some(editing) = self.modelling() else {
             return;
         };
-        // Under the buttons of the tools, in the middle, where it is seen.
-        if let Some(note) = editing.note {
-            let top = self.viewport.rect.center_top();
-            warning_at(ui, pos2(top.x, top.y + 10.0), note);
+        // The warning says which parts are needed, which may not be of the chosen kind.
+        if editing.note.is_some() && editing.selection.kind != Kind::Faces {
+            return;
         }
         let step = editing.step.as_ref().filter(|_| self.is_following());
         let part = match editing.selection.kind {
