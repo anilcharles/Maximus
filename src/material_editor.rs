@@ -34,7 +34,8 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
-    /// Gives objects a material, or their own simple color. Lamps have none.
+    /// Gives objects a material, or their own simple color. Lamps and cameras have
+    /// none.
     Assign(Vec<usize>, Option<u32>),
     /// Makes an instance follow another material.
     SetParent(u32, u32),
@@ -858,6 +859,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Object;
 
     /// Does something as the window does, with a frame after it.
     fn run(editor: &mut Editor, command: Command) {
@@ -997,17 +999,23 @@ mod tests {
     }
 
     #[test]
-    fn lamps_keep_their_color() {
+    fn lamps_and_cameras_get_no_material() {
         let (mut editor, id) = editor();
+        editor.document.objects.push(Object::new(Shape::Camera));
         let objects = &editor.document.objects;
         let lamp = objects.iter().position(|o| o.shape == Shape::Lamp).unwrap();
-        assert!(editor.act_now(Act::Assign(vec![lamp], Some(id))).is_err());
+        let without = [lamp, objects.len() - 1];
+        for index in without {
+            assert!(editor.act_now(Act::Assign(vec![index], Some(id))).is_err());
+        }
         // With others, only those get it.
         editor
-            .act_now(Act::Assign(vec![0, lamp], Some(id)))
+            .act_now(Act::Assign(vec![0, without[0], without[1]], Some(id)))
             .unwrap();
         assert_eq!(editor.document.objects[0].material, Some(id));
-        assert_eq!(editor.document.objects[lamp].material, None);
+        for index in without {
+            assert_eq!(editor.document.objects[index].material, None);
+        }
     }
 
     #[test]

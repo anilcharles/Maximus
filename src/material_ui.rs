@@ -802,8 +802,8 @@ impl Editor {
             false => self.selected.clone(),
         };
         let objects = &self.document.objects;
-        let is_lamp = |index: &usize| objects.get(*index).is_none_or(|o| !o.shape.has_material());
-        let users: Vec<_> = users.into_iter().filter(|index| !is_lamp(index)).collect();
+        let can_have = |index: &usize| objects.get(*index).is_some_and(|o| o.shape.has_material());
+        let users: Vec<_> = users.into_iter().filter(can_have).collect();
         let new = Act::New(users.clone());
         act(self, ui, "New Material", "", editable, new);
         let id = known.unwrap_or(0);
