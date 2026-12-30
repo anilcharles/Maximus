@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models and materials made of nodes |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -70,7 +70,9 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
-| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials |
+| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
+| `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
+| `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
@@ -395,7 +397,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
-- The test scenes have no textures. Imported glTF models and materials made of nodes can have them, but
+- The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.

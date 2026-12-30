@@ -57,7 +57,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a glTF model or an image, or open a scene",
+                "Import a 3D model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],

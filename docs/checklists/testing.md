@@ -41,7 +41,7 @@ Do these by hand:
    be there after a restart.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
-7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
