@@ -9,7 +9,7 @@ use egui::{
 
 use crate::{
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value},
+    editor_ui::{COMMAND, EXPLAINED, NO_BOUNCES, SHIFT, capitalized, example_picture, path_value},
     icons, mcp,
     path_settings::{GROUPS, OPTIONS, PathSettings},
     pictures::home,
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Every key and mouse button. A name starting with ⌘ is shown as Ctrl where there is no such key.
-/// The README and the website list the main ones.
+/// The website's docs page is made from this list.
 const CONTROLS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing",
@@ -119,7 +119,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⇧ F5", "Play in the full window"),
             ("Esc", "Stop"),
             ("P in the full window", "Next quality"),
-            ("1 to 9 in the full window", "Switch a technique on or off"),
+            (
+                "1 to 9 and 0 in the full window",
+                "Switch a technique on or off",
+            ),
             (
                 "M in the full window",
                 "Next of Realtime, Path Traced and Static",
@@ -455,9 +458,13 @@ impl Editor {
                                 continue;
                             }
                             self.option(ui, index + 3, |editor, ui| {
-                                let mut on = editor.settings.has(technique.name);
+                                let mut on = editor.has(technique.name);
                                 let start = ui.cursor().left();
-                                if check(ui, &mut on, technique.title).changed() {
+                                let can = editor.can(technique.name);
+                                let shown = ui
+                                    .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
+                                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                                if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }
                                 ui.add_space(start + 176.0 - ui.cursor().left());

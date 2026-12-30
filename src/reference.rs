@@ -7,10 +7,7 @@
 use std::{
     error::Error,
     ops::Range,
-    sync::{
-        Arc,
-        mpsc::{self, TryRecvError},
-    },
+    sync::mpsc::{self, TryRecvError},
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -22,17 +19,12 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
-    mesh::Mesh,
     path_settings::{PathSettings, PathUniform},
+    rays::World,
     renderer::{Frame, FrameUniform, Renderer},
-    scene::Scene,
-    scene_data::{self, Edit},
+    scene_data::Edit,
     still_denoiser::{self, StillDenoiser},
 };
-
-/// What rays can hit. Must match the masks in path_trace.wgsl.
-const GLOWING: u8 = 2;
-const NOT_GLOWING: u8 = 1;
 
 /// The part of the picture to draw. Must match `Part` in path_trace.wgsl.
 #[repr(C)]
@@ -60,7 +52,6 @@ pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     /// The code of the materials that `pipeline` knows.
     graphs: String,
-    meshes: wgpu::Buffer,
     part: wgpu::Buffer,
     /// The light of every pixel, from all samples so far.
     total: wgpu::Buffer,
@@ -73,26 +64,17 @@ pub struct Reference {
     hdr: wgpu::TextureView,
     /// The same, for objects that start or stop to glow.
     glow: wgpu::TextureView,
-    blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
-    tlas: wgpu::Tlas,
+    world: World,
 }
 
 impl Reference {
     pub fn new(gpu: &Gpu, renderer: &Renderer) -> Result<Self, Box<dyn Error>> {
         let device = &gpu.device;
-        if !device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-        {
+        if !World::is_possible(device) {
             return Err("path tracing needs a graphics card with ray queries".into());
         }
-        let blases = create_blases(gpu, renderer, &[]);
-        // Without this wait, the first picture of a large scene came out empty on Metal.
-        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let tlas = create_tlas(device, &renderer.scene);
-
+        let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
         let pipeline = create_pipeline(device, &renderer.scene.graphs);
-        let meshes = create_starts(device, renderer);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(PathSettings::default());
@@ -105,8 +87,7 @@ impl Reference {
                 device,
                 renderer,
                 &pipeline,
-                &tlas,
-                &meshes,
+                &world,
                 &part,
                 &total,
                 &spread,
@@ -119,10 +100,8 @@ impl Reference {
             glow: renderer.glow().clone(),
             pipeline,
             graphs: renderer.scene.graphs.shader_code(),
-            meshes,
             part,
-            blases,
-            tlas,
+            world,
         })
     }
 
@@ -137,48 +116,12 @@ impl Reference {
             device,
             renderer,
             &self.pipeline,
-            &self.tlas,
-            &self.meshes,
+            &self.world,
             &self.part,
             &self.total,
             &self.spread,
             &self.for_denoiser,
         );
-    }
-
-    /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
-    fn place_objects(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &Scene,
-        time: f32,
-        only_moving: bool,
-    ) {
-        let materials = scene.materials_at(time);
-        for (index, object) in scene.objects.iter().enumerate() {
-            // A material that starts to glow changes the object, too.
-            if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
-                continue;
-            }
-            let material = &materials[object.material];
-            let glows = material.emission > 0.0;
-            // The mesh was prepared for its own material, but the object can have another.
-            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
-                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
-                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
-                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
-            };
-            let transform = scene_data::rows(object.transform_at(time));
-            self.tlas[index] = Some(wgpu::TlasInstance::new(
-                &self.blases[object.mesh].1,
-                bytemuck::cast(transform),
-                index as u32,
-                if glows { GLOWING } else { NOT_GLOWING },
-                0,
-                flags,
-            ));
-        }
-        encoder.build_acceleration_structures([], [&self.tlas]);
     }
 
     /// Changes how `draw` makes pictures.
@@ -199,7 +142,8 @@ impl Reference {
     ) -> Result<(), Box<dyn Error>> {
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.place_objects(&mut encoder, &renderer.scene, frame.time, false);
+        self.world
+            .place(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
 
         // One submission for each sample, so that no command runs long enough to be stopped.
@@ -231,16 +175,6 @@ fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipel
     gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
-/// Room for all objects of a scene, which still have to be placed.
-fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
-    device.create_tlas(&wgpu::CreateTlasDescriptor {
-        label: Some("world"),
-        max_instances: scene.objects.len().max(1) as u32,
-        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-    })
-}
-
 fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("total light"),
@@ -265,8 +199,7 @@ fn bind(
     device: &wgpu::Device,
     renderer: &Renderer,
     pipeline: &wgpu::ComputePipeline,
-    tlas: &wgpu::Tlas,
-    meshes: &wgpu::Buffer,
+    world: &World,
     part: &wgpu::Buffer,
     total: &wgpu::Buffer,
     spread: &wgpu::TextureView,
@@ -278,10 +211,10 @@ fn bind(
         &pipeline.get_bind_group_layout(0),
         &[
             (0, renderer.frame_buffer().as_entire_binding()),
-            (1, tlas.as_binding()),
+            (1, world.tlas.as_binding()),
             (2, data.objects.as_entire_binding()),
             (3, data.materials.as_entire_binding()),
-            (4, meshes.as_entire_binding()),
+            (4, world.meshes.as_entire_binding()),
             (5, data.vertices.as_entire_binding()),
             (6, data.indices.as_entire_binding()),
             (7, data.lights.as_entire_binding()),
@@ -293,14 +226,14 @@ fn bind(
             (8, total.as_entire_binding()),
             (9, view(renderer.hdr())),
             (10, part.as_entire_binding()),
-            (11, data.uvs.as_entire_binding()),
-            (12, view(&data.colors)),
-            (13, view(&data.values)),
-            (14, wgpu::BindingResource::Sampler(&data.image_sampler)),
-            (17, data.parameters.as_entire_binding()),
+            (23, data.uvs.as_entire_binding()),
+            (24, view(&data.colors)),
+            (25, view(&data.values)),
+            (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (27, data.parameters.as_entire_binding()),
             (15, view(matte)),
             (16, view(glossy)),
-            (18, view(spread)),
+            (22, view(spread)),
         ],
     )
 }
@@ -402,15 +335,9 @@ impl Live {
 
     /// Call when the renderer has an edited version of the scene.
     pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
-        if edit == Edit::ReplacedMeshes {
-            let known = std::mem::take(&mut self.reference.blases);
-            self.reference.blases = create_blases(gpu, renderer, &known);
-            // As in `Reference::new`. A lost device is noticed when the next frame is drawn.
-            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            self.reference.meshes = create_starts(&gpu.device, renderer);
-        }
+        let (scene, data) = (&renderer.scene, renderer.data());
+        (self.reference.world).edit(&gpu.device, &gpu.queue, scene, data, edit);
         if edit != Edit::Kept {
-            self.reference.tlas = create_tlas(&gpu.device, &renderer.scene);
             self.reference.bind(&gpu.device, renderer);
         }
         self.shown = None;
@@ -558,7 +485,8 @@ impl Live {
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference
-                        .place_objects(&mut encoder, scene, frame.time, only_moving);
+                        .world
+                        .place(&mut encoder, scene, frame.time, only_moving);
                     self.placed = Some(frame.time);
                 }
                 if self.denoiser.is_some() {
@@ -866,79 +794,6 @@ impl Timer {
         let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
         Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)
     }
-}
-
-/// Where the triangles and the vertices of each mesh start.
-fn create_starts(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
-    let meshes = renderer.data().meshes.iter();
-    let starts: Vec<[u32; 2]> = meshes
-        .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
-        .collect();
-    gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE)
-}
-
-/// Prepares every mesh for tracing rays, except for those that are `known` already.
-fn create_blases(
-    gpu: &Gpu,
-    renderer: &Renderer,
-    known: &[(Arc<Mesh>, wgpu::Blas)],
-) -> Vec<(Arc<Mesh>, wgpu::Blas)> {
-    let data = renderer.data();
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let blases = data
-        .meshes
-        .iter()
-        .zip(&renderer.scene.meshes)
-        .map(|(mesh, source)| {
-            if let Some(known) = known.iter().find(|(known, _)| Arc::ptr_eq(known, source)) {
-                return known.clone();
-            }
-            let indices = &mesh.lods[0].0;
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: mesh.vertices.len() as u32,
-                index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(indices.len() as u32),
-                // Rays only have to look at the images of what has holes.
-                flags: if mesh.cutout {
-                    wgpu::AccelerationStructureGeometryFlags::empty()
-                } else {
-                    wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                },
-            };
-            let blas = gpu.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("mesh"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            encoder.build_acceleration_structures(
-                [&wgpu::BlasBuildEntry {
-                    blas: &blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                        wgpu::BlasTriangleGeometry {
-                            size: &size,
-                            vertex_buffer: &data.vertices,
-                            first_vertex: mesh.vertices.start,
-                            vertex_stride: size_of::<crate::mesh::Vertex>() as u64,
-                            index_buffer: Some(&data.indices),
-                            first_index: Some(indices.start),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
-                        },
-                    ]),
-                }],
-                [],
-            );
-            (source.clone(), blas)
-        })
-        .collect();
-    gpu.queue.submit([encoder.finish()]);
-    blases
 }
 
 #[cfg(test)]

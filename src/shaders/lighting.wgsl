@@ -1,3 +1,4 @@
+//#use probes
 // Lights every pixel of the G-buffer.
 
 @group(0) @binding(1) var color_texture: texture_2d<f32>;
@@ -12,8 +13,10 @@
 @group(0) @binding(10) var shadow_sampler: sampler_comparison;
 @group(0) @binding(11) var<storage, read> clusters: array<u32>;
 @group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
+// 13 to 16 are the probes.
+@group(0) @binding(17) var lamp_shadow_map: texture_depth_2d_array;
 // Light that materials give off, or a single black pixel if none does.
-@group(0) @binding(13) var glow_texture: texture_2d<f32>;
+@group(0) @binding(18) var glow_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -66,6 +69,38 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
     return light + weight;
 }
 
+// How much of a lamp's light reaches a surface: the average of four places.
+fn lamp_visibility(slot: u32, light: Light, position: vec3f, normal: vec3f) -> f32 {
+    let from_light = position - light.position;
+    let size = abs(from_light);
+    let far = max(size.x, max(size.y, size.z));
+    // The side of the cube. Must match `DIRECTIONS` in lamp_shadows.rs.
+    var side = 0u;
+    if far == size.x {
+        side = select(1u, 0u, from_light.x > 0.0);
+    } else if far == size.y {
+        side = select(3u, 2u, from_light.y > 0.0);
+    } else {
+        side = select(5u, 4u, from_light.z > 0.0);
+    }
+    // Look a little above the surface, or it would cast a shadow on itself.
+    let texel = 2.0 * far / f32(textureDimensions(lamp_shadow_map).x);
+    let slope = 1.0 - saturate(dot(normal, -normalize(from_light)));
+    let start = position + normal * texel * (1.0 + 2.0 * slope);
+    let part = slot * 6u + side;
+    let clip = views[FIRST_LAMP_VIEW + part].view_projection * vec4f(start, 1.0);
+    let place = clip.xyz / clip.w;
+    let uv = place.xy * vec2f(0.5, -0.5) + 0.5;
+    let step = 0.75 / f32(textureDimensions(lamp_shadow_map).x);
+    var visible = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let offset = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
+        visible += textureSampleCompareLevel(
+            lamp_shadow_map, shadow_sampler, uv + offset * step, part, place.z);
+    }
+    return visible * 0.25;
+}
+
 fn lamp_light(surface: Surface, index: u32) -> vec3f {
     let light = lights[index];
     let to_light = light.position - surface.position;
@@ -73,7 +108,15 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
     if distance >= light.range {
         return vec3f(0.0);
     }
-    return brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+    var color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+    if uses(USE_LAMPSHADOWS) && any(color > vec3f(0.0)) {
+        for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
+            if frame.shadowed_lamps[slot] == index {
+                color *= lamp_visibility(slot, light, surface.position, surface.normal);
+            }
+        }
+    }
+    return color;
 }
 
 fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
@@ -174,14 +217,40 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.translucent = leaf.x;
         surface.dull = leaf.y;
         light = direct_light(surface, uv, depth);
-        if uses(USE_SKY) {
-            let front = sky_irradiance(surface.normal);
-            var diffuse = front;
-            if surface.translucent > 0.0 {
-                diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
+        let probes = uses(USE_GI) && frame.probe_levels[0].w > 0.0;
+        if uses(USE_SKY) || probes {
+            let blur = surface.roughness * surface.roughness;
+            let mirrored = reflect(-view, surface.normal);
+            var diffuse = vec3f(0.0);
+            var reflected = vec3f(0.0);
+            if uses(USE_SKY) {
+                let front = sky_irradiance(surface.normal);
+                diffuse = front;
+                if surface.translucent > 0.0 {
+                    diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
+                }
+                reflected = mix(sky_reflection(mirrored, surface.roughness), front / PI, blur);
             }
-            let mirrored = sky_reflection(reflect(-view, surface.normal), surface.roughness);
-            var reflected = mix(mirrored, front / PI, surface.roughness * surface.roughness);
+            var around = ProbeLight();
+            if probes {
+                around = probe_light_at(position, surface.normal, view, mirrored);
+            }
+            if around.ready {
+                diffuse = around.diffuse;
+                if surface.translucent > 0.0 {
+                    let back = probe_light_at(position, -surface.normal, view, mirrored);
+                    if back.ready {
+                        diffuse = mix(diffuse, back.diffuse, surface.translucent);
+                    }
+                }
+                // Probes know no details. So where the sky is open, show it instead.
+                let open = dot(around.mirrored, vec3f(1.0))
+                    / max(dot(sky_irradiance(mirrored), vec3f(1.0)), 1e-4);
+                let clear = select(0.0, saturate(2.0 * open - 1.0), uses(USE_SKY));
+                let sharp = mix(
+                    around.mirrored / PI, sky_reflection(mirrored, surface.roughness), clear);
+                reflected = mix(sharp, around.mirrored / PI, blur);
+            }
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);

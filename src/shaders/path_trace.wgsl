@@ -1,25 +1,12 @@
-enable wgpu_ray_query;
-//#body
+//#use rays
 // Follows light through the scene, for the reference pictures and for the editor's viewport while
 // it is path tracing. Takes no shortcuts, unless `Paths` asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
 // pictures comes from the engine's techniques.
 
-@group(0) @binding(1) var world: acceleration_structure;
-@group(0) @binding(2) var<storage, read> objects: array<Object>;
-@group(0) @binding(3) var<storage, read> materials: array<Material>;
-@group(0) @binding(4) var<storage, read> meshes: array<vec2u>;
-@group(0) @binding(5) var<storage, read> vertices: array<f32>;
-@group(0) @binding(6) var<storage, read> indices: array<u32>;
-@group(0) @binding(7) var<storage, read> lights: array<Light>;
 @group(0) @binding(8) var<storage, read_write> total: array<vec4f>;
 @group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> part: Part;
-@group(0) @binding(11) var<storage, read> uvs: array<vec2f>;
-@group(0) @binding(12) var colors: texture_2d_array<f32>;
-@group(0) @binding(13) var values: texture_2d_array<f32>;
-@group(0) @binding(14) var image_sampler: sampler;
-@group(0) @binding(17) var<storage, read> parameters: array<vec4f>;
 // For the denoiser: matte and glossy light without the color of the surface that is seen, one
 // pixel for each block. a: how far away the surface is, or 0 if it is the sky or glows. If nothing
 // needs them, they have a single pixel, and writing past the edge does nothing.
@@ -27,7 +14,7 @@ enable wgpu_ray_query;
 @group(0) @binding(16) var glossy_output: texture_storage_2d<rgba16float, write>;
 // How much the samples of each pixel differ: the sum of the squared differences of their
 // brightness from the average. Only kept while there is a noise threshold.
-@group(0) @binding(18) var spread: texture_storage_2d<r32float, read_write>;
+@group(0) @binding(22) var spread: texture_storage_2d<r32float, read_write>;
 
 // Must match `Part` in reference.rs.
 struct Part {
@@ -50,239 +37,6 @@ struct Paths {
     indirect_limit: f32,
     noise_threshold: f32,
     minimum_samples: u32,
-}
-
-// Must match the masks in reference.rs.
-const EVERYTHING = 0xffu;
-const NOT_GLOWING = 1u;
-
-struct Hit {
-    surface: Surface,
-    // The triangle's own direction, on the side the ray came from.
-    flat_normal: vec3f,
-    distance: f32,
-    emission: f32,
-    // Light that it gives off, in addition to what it reflects.
-    glow: vec3f,
-    // Without its reflections, which would be caustics.
-    only_matte: bool,
-}
-
-fn load_vertex(index: u32, offset: u32) -> vec3f {
-    let i = index * 6u + offset;
-    return vec3f(vertices[i], vertices[i + 1u], vertices[i + 2u]);
-}
-
-// The places of a triangle's corners in `vertices` and `uvs`.
-fn corners(mesh: vec2u, triangle: u32) -> vec3u {
-    let first = mesh.x + triangle * 3u;
-    return vec3u(indices[first], indices[first + 1u], indices[first + 2u]) + mesh.y;
-}
-
-// Many samples of the largest images look better than smaller ones, so nothing moves within a pixel.
-fn graph_place(uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
-    var place: GraphPlace;
-    place.uv = uv;
-    place.position = position;
-    place.normal = normal;
-    place.view = view;
-    place.time = frame.jitter.z;
-    return place;
-}
-
-// Rays go through the parts of a triangle that are cut out. Only things with such parts ask.
-fn is_solid(found: RayIntersection) -> bool {
-    let object = objects[found.instance_custom_data];
-    let material = materials[object.material];
-    let image = material.images.x & 0xffffu;
-    let corner = corners(meshes[object.mesh], found.primitive_index);
-    let w = vec3f(1.0 - found.barycentrics.x - found.barycentrics.y, found.barycentrics);
-    if material.graph != 0u {
-        let normal = load_vertex(corner.x, 3u) * w.x
-            + load_vertex(corner.y, 3u) * w.y + load_vertex(corner.z, 3u) * w.z;
-        let position = load_vertex(corner.x, 0u) * w.x
-            + load_vertex(corner.y, 0u) * w.y + load_vertex(corner.z, 0u) * w.z;
-        let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
-        let seen = image_place(object, uv, position, normal);
-        // As in shadow.wgsl.
-        let place = transform_point(object.model, position);
-        let to_camera = normalize(frame.camera_position.xyz - place);
-        let own = normalize(transform_normal(object.model, normal));
-        let side = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
-        return graph_is_solid(
-            material.graph, material.parameters, graph_place(seen, place, own * side, to_camera));
-    }
-    if image == 0u {
-        return true;
-    }
-    let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
-    return textureSampleLevel(colors, image_sampler, uv, image - 1u, 0.0).a >= cutoff(material);
-}
-
-fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
-    var query: ray_query;
-    rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
-    while rayQueryProceed(&query) {
-        if is_solid(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    let found = rayQueryGetCommittedIntersection(&query);
-    if found.kind == RAY_QUERY_INTERSECTION_NONE {
-        return false;
-    }
-    let object = objects[found.instance_custom_data];
-    let material = materials[object.material];
-    // x: the first index, y: the first vertex
-    let corner = corners(meshes[object.mesh], found.primitive_index);
-    let a = corner.x;
-    let b = corner.y;
-    let c = corner.z;
-    let pa = transform_point(object.model, load_vertex(a, 0u));
-    let pb = transform_point(object.model, load_vertex(b, 0u));
-    let pc = transform_point(object.model, load_vertex(c, 0u));
-    let w = found.barycentrics;
-    let normal = load_vertex(a, 3u) * (1.0 - w.x - w.y)
-        + load_vertex(b, 3u) * w.x + load_vertex(c, 3u) * w.y;
-    var flat_normal = normalize(cross(pb - pa, pc - pa));
-    let side = select(1.0, -1.0, dot(flat_normal, direction) > 0.0);
-
-    (*hit).flat_normal = flat_normal * side;
-    (*hit).distance = found.t;
-    (*hit).emission = material.emission;
-    (*hit).surface.position = pa * (1.0 - w.x - w.y) + pb * w.x + pc * w.y;
-    (*hit).surface.normal = normalize(transform_normal(object.model, normal)) * side;
-    (*hit).surface.view = -direction;
-    (*hit).surface.color = material.color;
-    (*hit).surface.roughness = material.roughness;
-    (*hit).surface.metallic = material.metallic;
-    (*hit).surface.translucent = translucency(material);
-    (*hit).surface.dull = material.dull;
-    (*hit).glow = vec3f(0.0);
-    if material.graph != 0u || any(material.images != vec2u(0u)) {
-        let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
-        let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
-        let uv_y = image_place(object, uvs[c], load_vertex(c, 0u), load_vertex(c, 3u)) - uv_a;
-        let place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
-        if material.graph != 0u {
-            let normal = (*hit).surface.normal;
-            let made = run_graph(
-                material.graph, material.parameters,
-                graph_place(place.uv, (*hit).surface.position, normal, -direction));
-            (*hit).surface.color = saturate(made.color);
-            (*hit).surface.roughness = clamp(made.roughness, 0.03, 1.0);
-            (*hit).surface.metallic = saturate(made.metallic);
-            (*hit).emission = select(0.0, 1.0, made.is_flat);
-            (*hit).glow = max(made.glow, vec3f(0.0));
-            let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
-            (*hit).surface.normal = bumpy_normal(normal, bump.xy * 0.5 + 0.5, place);
-            return true;
-        }
-        // Many samples of the largest images look better than smaller ones.
-        (*hit).surface = add_images(
-            (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);
-    }
-    return true;
-}
-
-fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
-    var query: ray_query;
-    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT;
-    rayQueryInitialize(&query, world, RayDesc(flags, NOT_GLOWING, 0.0, distance, origin, direction));
-    while rayQueryProceed(&query) {
-        if is_solid(rayQueryGetCandidateIntersection(&query)) {
-            rayQueryConfirmIntersection(&query);
-        }
-    }
-    return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
-}
-
-// If light can leave a surface in a direction. Only thin things let it through.
-fn can_leave(hit: Hit, direction: vec3f) -> bool {
-    return hit.surface.translucent > 0.0 || dot(hit.flat_normal, direction) > 0.0;
-}
-
-// Just off the surface, on the side of `direction`, so that a ray doesn't hit where it starts.
-fn leave(hit: Hit, direction: vec3f) -> vec3f {
-    let p = abs(hit.surface.position);
-    let side = select(-1.0, 1.0, dot(hit.flat_normal, direction) > 0.0);
-    return hit.surface.position + hit.flat_normal * side * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
-}
-
-// How much light from `light` goes on to where the ray came from, including the cosine.
-fn reflected(hit: Hit, light: vec3f) -> vec3f {
-    if !hit.only_matte {
-        return brdf(hit.surface, light);
-    }
-    let surface = hit.surface;
-    let n_l = dot(surface.normal, light);
-    if n_l <= 0.0 {
-        // Light that shines through is always matte.
-        return brdf(surface, light);
-    }
-    let f = fresnel(surface, saturate(dot(surface.view, normalize(light + surface.view))));
-    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
-        * (1.0 - surface.translucent) * n_l;
-}
-
-// How much of the light from `light` that a surface sends on is matte, not glossy.
-fn matte_share(hit: Hit, light: vec3f) -> vec3f {
-    var matte = hit;
-    matte.only_matte = true;
-    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
-}
-
-// Where the light came from that `sunlight` or `lamplight` found last.
-var<private> found_direction: vec3f;
-
-fn sunlight(hit: Hit) -> vec3f {
-    // Anywhere on the sun's disc.
-    let u = random2();
-    let radius = sqrt(u.x) * frame.sun_direction.w;
-    let around = vec2f(cos(u.y * 2.0 * PI), sin(u.y * 2.0 * PI)) * radius;
-    let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
-    found_direction = direction;
-    let light = reflected(hit, direction) * frame.sun_color.rgb;
-    if all(light == vec3f(0.0)) || !can_leave(hit, direction)
-        || blocked(leave(hit, direction), direction, 1.0e5) {
-        return vec3f(0.0);
-    }
-    return light;
-}
-
-// Picks one lamp, more often if it would add more light.
-fn lamplight(hit: Hit) -> vec3f {
-    var sum = 0.0;
-    var chosen = vec3f(0.0);
-    var chosen_weight = 0.0;
-    var chosen_position = vec3f(0.0);
-    for (var i = 0u; i < frame.light_count; i++) {
-        let to_light = lights[i].position - hit.surface.position;
-        let distance = length(to_light);
-        if distance >= lights[i].range {
-            continue;
-        }
-        let light = reflected(hit, to_light / distance)
-            * lights[i].color * falloff(distance, lights[i].range);
-        let weight = light.r + light.g + light.b;
-        sum += weight;
-        if weight > 0.0 && random() * sum < weight {
-            chosen = light;
-            chosen_weight = weight;
-            chosen_position = lights[i].position;
-        }
-    }
-    if chosen_weight == 0.0 {
-        return vec3f(0.0);
-    }
-    found_direction = normalize(chosen_position - hit.surface.position);
-    let origin = leave(hit, found_direction);
-    let to_light = chosen_position - origin;
-    let distance = length(to_light);
-    if !can_leave(hit, to_light) || blocked(origin, to_light / distance, distance) {
-        return vec3f(0.0);
-    }
-    return chosen * sum / chosen_weight;
 }
 
 struct Bounce {

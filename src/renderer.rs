@@ -13,9 +13,12 @@ use crate::{
     environment::Panorama,
     gfx::{self, view},
     gpu::Gpu,
+    lamp_shadows::{self, FACES, LampShadows},
     materials::Graphs,
     mesh::Vertex,
+    probes::{self, Probes},
     profiler::Profiler,
+    rays::World,
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
     settings::Settings,
@@ -56,10 +59,14 @@ pub struct FrameUniform {
     sky_irradiance: [Vec4; 9],
     map: Vec4,
     size: Vec4,
+    probe_levels: [Vec4; probes::LEVELS],
+    probe_turn: [u32; 4],
     light_count: u32,
     settings: u32,
     number: u32,
     pub sample: u32,
+    shadowed_lamps: [u32; lamp_shadows::LAMPS],
+    padding: [u32; 2],
 }
 
 /// What to draw.
@@ -85,6 +92,10 @@ struct Targets {
     size: UVec2,
     /// The settings that these were made for.
     settings: Settings,
+    /// Whether `lighting` reads the probes, or what stands in for them.
+    has_probes: bool,
+    /// The same for the shadows of lamps.
+    has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
     upscaler: Option<(Upscaler, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
@@ -117,6 +128,8 @@ struct Shared {
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
+    /// Takes next to no memory until it is first needed.
+    lamp_shadows: LampShadows,
     clusters: wgpu::Buffer,
     cluster_pipeline: wgpu::ComputePipeline,
     cluster_bindings: wgpu::BindGroup,
@@ -127,6 +140,9 @@ struct Shared {
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
+    /// Made when they are first needed.
+    probes: Option<Probes>,
+    no_probes: probes::Textures,
 }
 
 pub struct Renderer {
@@ -195,6 +211,9 @@ impl Renderer {
             &scene.graphs,
             shadow_size,
         );
+        let caster = &shadows.caster;
+        let lamp_shadows =
+            LampShadows::new(device, caster, &frame_buffer, &data, &visibility, false);
         let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs);
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
@@ -227,11 +246,14 @@ impl Renderer {
             ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
+            probes: None,
+            no_probes: probes::Textures::empty(device),
             data,
             panorama,
             frame_buffer,
             visibility,
             shadows,
+            lamp_shadows,
         };
         let glow = scene.graphs.glow;
         Self {
@@ -270,10 +292,27 @@ impl Renderer {
         if old.glow != graphs.glow {
             self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
         }
+        if let Some(probes) = &mut shared.probes {
+            let inputs = probes::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                sampler: &shared.linear_sampler,
+                panorama: &shared.panorama,
+            };
+            probes.scene_changed(device, &self.queue, &self.scene, inputs, edit);
+        }
         if edit != Edit::Kept {
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
             (shared.shadows).objects_replaced(device, frame_buffer, data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).objects_replaced(
+                device,
+                caster,
+                frame_buffer,
+                data,
+                &shared.visibility,
+            );
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -325,10 +364,33 @@ impl Renderer {
         self.previous = None;
     }
 
-    /// Makes new textures if the picture should be drawn at a different size.
+    /// Makes new textures if the picture should be drawn at a different size, and probes if they
+    /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         let known = self.targets.settings;
-        if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
+        if settings.has("gi") && self.shared.probes.is_none() && self.can_bounce_light() {
+            let shared = &self.shared;
+            let inputs = probes::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                sampler: &shared.linear_sampler,
+                panorama: &shared.panorama,
+            };
+            let probes = Probes::new(&self.device, &self.queue, &self.scene, inputs);
+            self.shared.probes = Some(probes);
+        }
+        if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
+            let shared = &mut self.shared;
+            let (caster, data) = (&shared.shadows.caster, &shared.data);
+            let (frame_buffer, visibility) = (&shared.frame_buffer, &shared.visibility);
+            shared.lamp_shadows =
+                LampShadows::new(&self.device, caster, frame_buffer, data, visibility, true);
+        }
+        if self.targets.has_probes != self.shared.probes.is_some()
+            || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
+            || known.scale != settings.scale
+            || known.has("upscaling") != settings.has("upscaling")
+        {
             let glow = self.scene.graphs.glow;
             let size = self.output_size;
             self.targets = Targets::new(
@@ -341,6 +403,18 @@ impl Renderer {
             );
             self.previous = None;
         }
+    }
+
+    /// Lights the probes anew before the next picture, for a camera that is somewhere else.
+    pub fn restart_light(&mut self) {
+        if let Some(probes) = &mut self.shared.probes {
+            probes.restart();
+        }
+    }
+
+    /// False if this computer can't trace rays.
+    pub fn can_bounce_light(&self) -> bool {
+        World::is_possible(&self.device)
     }
 
     pub fn can_upscale(&self) -> bool {
@@ -401,6 +475,10 @@ impl Renderer {
         let environment = self.scene.environment.as_ref();
         self.shared.panorama.show(&self.queue, environment);
         let sky = (self.scene.sky)(frame.time);
+        let lamps: Vec<_> = (self.scene.lights.iter())
+            .map(|light| light.at(frame.time))
+            .collect();
+        let shadowed_lamps = lamp_shadows::choose(&lamps, &frame.camera);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -422,10 +500,17 @@ impl Renderer {
                 Vec4::new(1.0, map.turn, map.strength, f32::from(map.background))
             }),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
+            probe_levels: match self.shared.probes {
+                Some(_) => probes::levels(frame.camera.position),
+                None => Default::default(),
+            },
+            probe_turn: [0; 4],
             light_count: self.scene.lights.len() as u32,
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            shadowed_lamps,
+            padding: [0; 2],
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -436,6 +521,15 @@ impl Renderer {
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
+        }
+        let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
+        for (sides, lamp) in sides.zip(shadowed_lamps) {
+            if let Some(lamp) = lamps.get(lamp as usize) {
+                for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
+                    // As detailed as the camera sees it, so that shadows fit what casts them.
+                    *view = (from_lamp, [half_pixel, 0.0]);
+                }
+            }
         }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
@@ -496,7 +590,15 @@ impl Renderer {
     ) {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
-        self.prepare(frame);
+        let still = (self.previous)
+            .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
+        let uniform = self.prepare(frame);
+        let bounce = frame.settings.has("gi");
+        if bounce {
+            self.start_probes(uniform, frame, still);
+        } else if let Some(probes) = &mut self.shared.probes {
+            probes.pause();
+        }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
@@ -508,6 +610,15 @@ impl Renderer {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if frame.settings.has("lampshadows") && frame.settings.has("lights") {
+            let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
+        }
+        if bounce && let Some(probes) = &shared.probes {
+            probes.update(encoder, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler, false);
         if frame.settings.has("clusters") {
@@ -564,6 +675,34 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+    }
+
+    /// Chooses the probes to light in this frame. The first time, lights all of them.
+    fn start_probes(&mut self, mut uniform: FrameUniform, frame: &Frame, still: bool) {
+        let Some(probes) = &mut self.shared.probes else {
+            return;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        probes.follow(frame.settings, frame.time);
+        probes.place(&mut encoder, &self.scene, frame.time);
+        self.queue.submit([encoder.finish()]);
+        let write = |uniform: &FrameUniform| {
+            let bytes = bytemuck::bytes_of(uniform);
+            self.queue.write_buffer(&self.shared.frame_buffer, 0, bytes);
+        };
+        let number = uniform.number;
+        for turn in 0..probes.first_turns() {
+            uniform.probe_turn = probes.next_turn(true);
+            // Different rays every time, also from those of the next frames.
+            uniform.number = !turn;
+            write(&uniform);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            probes.update(&mut encoder, &mut None);
+            self.queue.submit([encoder.finish()]);
+        }
+        uniform.number = number;
+        uniform.probe_turn = probes.next_turn(still);
+        write(&uniform);
     }
 
     fn draw_gbuffer(
@@ -746,6 +885,8 @@ impl Targets {
         Self {
             size,
             settings,
+            has_probes: shared.probes.is_some(),
+            has_lamp_shadows: shared.lamp_shadows.is_on(),
             upscaler,
             gbuffer,
             glow,
@@ -803,6 +944,10 @@ fn bind_lighting(
     occlusion: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
+    let probes = match &shared.probes {
+        Some(probes) => &probes.textures,
+        None => &shared.no_probes,
+    };
     let sampler = wgpu::BindingResource::Sampler;
     gfx::bind(
         device,
@@ -823,7 +968,12 @@ fn bind_lighting(
             (10, sampler(&shared.shadows.sampler)),
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
-            (13, view(glow)),
+            (13, view(&probes.light)),
+            (14, view(&probes.distance)),
+            (15, probes.states.as_entire_binding()),
+            (16, sampler(&shared.linear_sampler)),
+            (17, view(&shared.lamp_shadows.map)),
+            (18, view(glow)),
         ],
     )
 }
@@ -1052,8 +1202,78 @@ mod tests {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        renderer.draw(&canvas.view, &frame(renderer, time), None);
+        let mut frame = frame(renderer, time);
+        // Bounced light also shows what was there before. It has a test of its own.
+        frame.settings.switch("gi", false);
+        // So does upscaling, and MetalFX leaves its very first picture black.
+        frame.settings.switch("upscaling", false);
+        renderer.draw(&canvas.view, &frame, None);
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_cast_shadows() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [without, with] = [false, true].map(|on| {
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("lampshadows", on);
+            frame.settings.switch("upscaling", false);
+            renderer.number = 0;
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        });
+        assert!(with.sum() < without.sum());
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn bounced_light_follows_edits() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        let new = |document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        // Enough frames to forget what was there before.
+        let lit = |renderer: &mut Renderer| {
+            let canvas = Canvas::new(&gpu, SIZE);
+            for _ in 0..200 {
+                renderer.draw(&canvas.view, &frame(renderer, 0.0), None);
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let mut documents = edits();
+        // A material made of nodes needs other shaders for following rays.
+        let mut graph = Graph {
+            masked: true,
+            ..Graph::default()
+        };
+        let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
+        let color = Value::Color([0.8, 0.3, 0.1]);
+        graph.set(node, "value", color).unwrap();
+        graph.connect(node, "out", 1, "base_color").unwrap();
+        documents.push(with_graph(graph));
+        let mut edited = new(&documents[0]);
+        lit(&mut edited);
+        for (index, document) in documents.iter().enumerate().skip(1) {
+            let Ok(_) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
+                panic!("edit {index} needed a new renderer");
+            };
+            let picture = lit(&mut edited);
+            let difference = picture.difference(&lit(&mut new(document)));
+            println!("edit {index}: {difference}");
+            assert!(difference < 2.0, "edit {index}: {difference}");
+        }
     }
 
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
@@ -1184,8 +1404,9 @@ mod tests {
             renderer.number = 0;
             let canvas = Canvas::new(&gpu, SIZE);
             let mut frame = frame(renderer, 0.0);
-            // Upscaling starts with a black frame on a Mac.
-            frame.settings = Settings::parse("high-upscaling").unwrap();
+            // Upscaling starts with a black frame on a Mac. Probes remember the light from before
+            // an edit for a while, which `bounced_light_follows_edits` is about.
+            frame.settings = Settings::parse("high-upscaling-gi").unwrap();
             renderer.draw(&canvas.view, &frame, None);
             canvas.read(&gpu).unwrap()
         };
