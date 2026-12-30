@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, haze around the sun, fog, and leaf translucency |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
 
@@ -284,7 +284,7 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
-- Leaves and grass let no light through, in the reference too.
+- Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
 - The test scenes have no textures. Imported glTF models do, but none was measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.

@@ -469,6 +469,21 @@ pub mod tests {
     }
 
     #[test]
+    fn light_shines_through_leaves() {
+        let path = write_square("leaf", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(
+            r#""alphaMode": "MASK""#,
+            r#""alphaMode": "MASK", "extensions": {"KHR_materials_diffuse_transmission":
+                {"diffuseTransmissionFactor": 0.4}}"#,
+        );
+        fs::write(&path, text).unwrap();
+        let model = Model::open(&path).unwrap();
+        assert_eq!(model.pieces[0].parts[0].1.translucent, 0.4);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn broken_files_are_refused() {
         let path = write_square("broken", [0, 1, 2, 0, 2, 9]);
         assert!(Model::open(&path).is_err_and(|error| error.contains("doesn't have")));
