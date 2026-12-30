@@ -1,7 +1,7 @@
 ---
 import { Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
-import editor from '../../../assets/screenshot.png';
+import editor from '../assets/editor-forest.jpg';
 import materials from '../../../assets/material-editor.png';
 import forest from '../../../docs/images/forest.jpg';
 import { url } from '../engine';
@@ -21,7 +21,7 @@ const gallery = [
   </section>
 
   <div class="wrap" id="editor">
-    <Image class="shot" src={editor} widths={[640, 960, 1440]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below" />
+    <Image class="shot" src={editor} widths={[640, 960, 1440, 2400]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor with a misty forest in the viewport, its objects listed on the left and the assets below" />
   </div>
 
   <section class="wrap feature">
