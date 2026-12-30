@@ -72,7 +72,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
-| `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel in FBX files |
+| `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |

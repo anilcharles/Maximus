@@ -195,7 +195,7 @@ fn source(texture: &ufbx::Texture) -> String {
 struct Known<'a> {
     folder: &'a Path,
     images: Vec<Arc<Image>>,
-    /// By the textures that an image is made of, and what it is made for.
+    /// By the files that an image is made of, and what it is made for.
     places: HashMap<ImageKey, Option<usize>>,
     materials: HashMap<u32, Surface>,
     /// The images that textures name and that couldn't be read.
@@ -450,7 +450,13 @@ impl Known<'_> {
         let image = if texture.content.is_empty() {
             // Paths often are those of the computer that the file was made on.
             let relative = texture.relative_filename.replace('\\', "/");
-            let name = relative.rsplit('/').next().unwrap_or_default();
+            let absolute = texture.absolute_filename.replace('\\', "/");
+            let named = if relative.is_empty() {
+                &absolute
+            } else {
+                &relative
+            };
+            let name = named.rsplit('/').next().unwrap_or_default();
             let places = [
                 self.folder.join(&relative),
                 self.folder.join(name),
