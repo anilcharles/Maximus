@@ -45,9 +45,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, runner: macos-15 }
-          - { name: windows-x64, runner: windows-latest }
-          - { name: linux-x64, runner: ubuntu-22.04 }
+          # GitHub often has no free Apple silicon Macs, so an Intel Mac builds for them.
+          - { name: macos-arm64, runner: macos-15-intel, target: aarch64-apple-darwin }
+          - { name: windows-x64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { name: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: write
@@ -56,22 +57,31 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.release-please.outputs.tag }}
       NAME: maximus-${{ matrix.name }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: "${{ needs.release-please.outputs.tag }}" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with: { toolchain: stable }
-      - run: cargo build --locked --release
+        with: { toolchain: stable, targets: "${{ matrix.target }}" }
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: The Mac program is for Apple silicon and signed
+        if: runner.os == 'macOS'
+        run: |
+          program="target/$TARGET/release/maximus"
+          archs=$(lipo -archs "$program")
+          [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
+          # Apple silicon Macs refuse to start a program without a signature.
+          codesign --verify --verbose "$program"
       - name: Pack and attach to the release
         run: |
           mkdir "$NAME"
           cp README.md "$NAME/"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/maximus.exe "$NAME/"
+            cp "target/$TARGET/release/maximus.exe" "$NAME/"
             7z a "$NAME.zip" "$NAME"
             gh release upload "$TAG" "$NAME.zip" --clobber
           else
-            cp target/release/maximus "$NAME/"
+            cp "target/$TARGET/release/maximus" "$NAME/"
             tar czf "$NAME.tar.gz" "$NAME"
             gh release upload "$TAG" "$NAME.tar.gz" --clobber
           fi
