@@ -1390,6 +1390,23 @@ mod tests {
     }
 
     #[test]
+    fn delete_takes_away_what_was_selected_last() {
+        use crate::mesh_edit::MeshCommand;
+        let mut editor = recorded();
+        editor.selected = Some(1);
+        run(&mut editor, Command::Mesh(MeshCommand::Toggle));
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Delete);
+        assert!(times(&editor).is_empty() && editor.mesh().unwrap().faces.len() == 6);
+        run(&mut editor, Command::Undo);
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        run(&mut editor, Command::Delete);
+        assert!(!times(&editor).is_empty() && editor.mesh().unwrap().faces.is_empty());
+    }
+
+    #[test]
     fn a_key_can_be_added_and_removed_for_one_property() {
         let mut editor = Editor::new(None, None);
         let toggle = Command::Animate(Action::ToggleKey(Property::Color));

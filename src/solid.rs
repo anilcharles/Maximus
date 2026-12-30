@@ -257,8 +257,8 @@ impl Solid {
         Ok(self)
     }
 
-    /// Drops the faces that have no size any more, and the points that no face uses. Returns
-    /// where each point went.
+    /// Drops the faces that have no size any more, and the points that no face uses. A face that
+    /// touches itself becomes several. Returns where each point went.
     fn tidy(&mut self) -> Vec<Option<u32>> {
         let faces = std::mem::take(&mut self.faces);
         for face in faces {
@@ -470,9 +470,16 @@ impl Solid {
             links.edges.get(edge).is_some_and(|faces| faces.len() == 2)
                 && !edge.iter().any(|point| unclear.contains(point))
         };
+        let selected = edges;
+        let is_between = |edge: &Edge| links.edges.get(edge).is_some_and(|f| f.len() > 1);
         let edges: BTreeSet<Edge> = edges.iter().copied().filter(is_sound).collect();
         if edges.is_empty() {
-            return Err("Select one or more edges between two faces to bevel.");
+            return Err(match selected.iter().any(is_between) {
+                true => {
+                    "Edges can't be beveled where more than two faces meet, or some are flipped."
+                }
+                false => "Select one or more edges between two faces to bevel.",
+            });
         }
         let mut bevel = Bevel {
             solid: self,
@@ -778,7 +785,11 @@ impl Solid {
             joined[second] = first as u32;
         }
         if solid.faces == self.faces {
-            return Err("Select one or more edges between two faces to dissolve.");
+            let is_between = |edge: &Edge| links.edges.get(edge).is_some_and(|f| f.len() > 1);
+            return Err(match edges.iter().any(is_between) {
+                true => "These edges can't be dissolved without leaving a hole.",
+                false => "Select one or more edges between two faces to dissolve.",
+            });
         }
         // Points in the middle of a line that was left over.
         for &point in edges.iter().flatten().collect::<BTreeSet<_>>() {

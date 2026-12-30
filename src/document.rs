@@ -183,15 +183,15 @@ impl Object {
     }
 
     /// What it is, for people.
-    pub fn can_be_modelled(&self) -> bool {
-        self.mesh.is_some() || self.shape.can_be_modelled()
-    }
-
     pub fn kind(&self) -> &'static str {
         match self.mesh {
             Some(_) => "Mesh",
             None => self.shape.name(),
         }
+    }
+
+    pub fn can_be_modelled(&self) -> bool {
+        self.mesh.is_some() || self.shape.can_be_modelled()
     }
 
     pub fn turn(&self) -> Quat {

@@ -284,11 +284,10 @@ impl Editor {
         object.mesh.clone().or_else(|| editing.converted.clone())
     }
 
-    /// True if Delete takes away a part of the mesh, and not an object or keys.
+    /// True if Delete takes away a part of the mesh, and not an object or keys. Keys can only be
+    /// selected if that was done after the last change to the mesh or its selection.
     pub fn deletes_from_mesh(&self) -> bool {
-        self.editing.as_ref().is_some_and(|editing| {
-            !editing.selection.is_empty() || !self.timeline.has_selected_keys()
-        })
+        self.editing.is_some() && !self.timeline.has_selected_keys()
     }
 
     /// The object that is being modelled.
@@ -445,6 +444,7 @@ impl Editor {
         if command == MeshCommand::Toggle {
             return self.toggle_modelling();
         }
+        self.timeline.select_nothing();
         let Some(mesh) = self.mesh() else { return };
         let Some(editing) = &mut self.editing else {
             return;
@@ -784,6 +784,7 @@ impl Editor {
             };
         }
         self.put(start.clone());
+        self.timeline.select_nothing();
         let editing = self.editing.as_mut()?;
         editing.step = None;
         editing.note = None;
@@ -942,6 +943,7 @@ impl Editor {
 
     /// Selects what was clicked. With `more`, in addition to what already was, or not any more.
     pub fn click_mesh(&mut self, point: Pos2, more: bool) {
+        self.timeline.select_nothing();
         let element = self.element_at(point);
         let Some(editing) = &mut self.editing else {
             return;
@@ -960,6 +962,7 @@ impl Editor {
 
     /// Selects everything that can be seen in a part of the window.
     pub fn select_in(&mut self, area: Rect, more: bool) {
+        self.timeline.select_nothing();
         let (Some(mesh), Some(seen)) = (self.mesh(), self.seen()) else {
             return;
         };

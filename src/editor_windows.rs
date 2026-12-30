@@ -55,7 +55,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Double click an edge", "Select the whole line of edges"),
             ("⌘ A", "Select everything"),
             ("Drag with Q", "Select with a box"),
-            ("⌥ and drag with Q", "Turn around the scene"),
+            ("Alt and drag with Q", "Turn around the scene"),
             ("⇧ and drag an arrow", "Pull new faces out"),
             (
                 "⇧ E / I / B",

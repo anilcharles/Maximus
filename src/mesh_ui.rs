@@ -33,8 +33,8 @@ fn keys_of(shaper: Shaper, key: &str) -> String {
 }
 
 impl Editor {
-    /// Tab starts and stops modelling while the mouse is over the scene. Everywhere else it goes
-    /// to the next button, as in every program.
+    /// Tab starts and stops modelling, or says why it can't, while the mouse is over the scene.
+    /// Everywhere else it goes to the next button, as in every program.
     pub fn take_tab(&mut self, context: &egui::Context, input: &mut RawInput) {
         let is_over = context
             .pointer_latest_pos()
@@ -47,7 +47,8 @@ impl Editor {
             || self.drag.is_some()
             || self.is_asking()
             || Popup::is_any_open(context)
-            || !(self.can_model() || self.modelling().is_some())
+            || !self.can_edit()
+            || self.selected.is_none()
         {
             return;
         }
