@@ -878,6 +878,14 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(320, 180);
 
+    /// Without the denoiser for static pictures, as the editor does it outside of Static.
+    fn usual() -> PathSettings {
+        PathSettings {
+            denoise_static: false,
+            ..PathSettings::default()
+        }
+    }
+
     /// As if the graphics card were as slow as it takes for blocks of this size.
     fn set_block(gpu: &Gpu, live: &mut Live, block: u32, budget: f32) {
         live.timer.read(gpu);
@@ -891,10 +899,7 @@ mod tests {
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
         let mut live = Live::new(gpu, &renderer).unwrap();
         let canvas = Canvas::new(gpu, SIZE);
-        let paths = PathSettings {
-            denoise,
-            ..PathSettings::default()
-        };
+        let paths = PathSettings { denoise, ..usual() };
         for number in frames {
             let frame = frame(&renderer, number);
             let budget = if denoise { MOVING_BUDGET } else { BUDGET };
@@ -976,10 +981,7 @@ mod tests {
                 let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
                 let mut live = Live::new(&gpu, &renderer).unwrap();
                 let canvas = Canvas::new(&gpu, size);
-                let mut paths = PathSettings {
-                    samples,
-                    ..PathSettings::default()
-                };
+                let mut paths = PathSettings { samples, ..usual() };
                 let frame = frame(&renderer, 0);
                 for _ in 0..10_000 {
                     // Sometimes it is turned off half way, as when changing to Static.
@@ -1017,7 +1019,7 @@ mod tests {
             let paths = PathSettings {
                 samples: 64,
                 denoise,
-                ..PathSettings::default()
+                ..usual()
             };
             for _ in 0..10_000 {
                 live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
@@ -1066,13 +1068,7 @@ mod tests {
             for number in 45..125 {
                 set_block(&gpu, &mut live, block, MOVING_BUDGET);
                 let frame = frame(&renderer, number.min(59));
-                live.draw(
-                    &gpu,
-                    &mut renderer,
-                    &canvas.view,
-                    &frame,
-                    PathSettings::default(),
-                );
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, usual());
                 (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
                 if number >= 59 {
                     let picture = canvas.read(&gpu).unwrap();
@@ -1107,7 +1103,7 @@ mod tests {
             let paths = PathSettings {
                 samples,
                 denoise,
-                ..PathSettings::default()
+                ..usual()
             };
             for _ in 0..10_000 {
                 live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
@@ -1145,7 +1141,7 @@ mod tests {
                     samples,
                     denoise: false,
                     denoise_static,
-                    ..PathSettings::default()
+                    ..usual()
                 };
                 for _ in 0..10_000 {
                     live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
