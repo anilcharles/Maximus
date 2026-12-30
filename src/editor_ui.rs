@@ -1261,6 +1261,10 @@ impl Editor {
                 0.0..=360.0,
                 false,
             );
+            // What the sky decides is not shown, as it would do nothing.
+            if world.physical_sky {
+                return;
+            }
             let strength = &mut world.sun_strength;
             number(
                 ui,
@@ -1273,8 +1277,21 @@ impl Editor {
             color(ui, "Color", &mut world.sun_color, usual.sun_color);
         });
         section(ui, "Sky", |ui| {
-            color(ui, "Above", &mut world.zenith, usual.zenith);
-            color(ui, "Horizon", &mut world.horizon, usual.horizon);
+            let physical = &mut world.physical_sky;
+            let changed = *physical != usual.physical_sky;
+            let undo = property(ui, "Physical", changed, |ui| {
+                check(ui, physical, "").on_hover_text(
+                    "The light of a clear day. It only depends on how high the sun is.",
+                );
+            });
+            if undo {
+                *physical = usual.physical_sky;
+            }
+            if !world.physical_sky {
+                color(ui, "Above", &mut world.zenith, usual.zenith);
+                color(ui, "Horizon", &mut world.horizon, usual.horizon);
+                number(ui, "Sun haze", &mut world.haze, usual.haze, 0.0..=1.0, true);
+            }
             number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
         });
         section(ui, "Camera", |ui| {

@@ -6,7 +6,7 @@
 
 **A small 3D game engine in Rust that measures its own picture.**
 
-![A forest clearing with tall grass, drawn by Maximus, with the shadows of the trees across it](docs/images/hero.jpg)
+![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
 [![Website](https://img.shields.io/badge/Website-FF7A00?style=for-the-badge)](https://anilcharles.github.io/Maximus/)
 [![Docs](https://img.shields.io/badge/Docs-D95300?style=for-the-badge)](https://anilcharles.github.io/Maximus/docs/)
@@ -46,9 +46,7 @@ On Linux, opening and saving scenes, and choosing a folder for pictures, also ne
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
-![Fir trees around a clearing with tall grass and rocks, path traced by Maximus](docs/images/forest.jpg)
-
-This forest is path traced by Maximus. Its plants, rocks and ground are free models from
+The forest at the top is path traced by Maximus. Its plants, rocks and ground are free models from
 [Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
 which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/forest.json`.
 
@@ -64,13 +62,24 @@ remembers where the file is, so keep the two together. It also remembers where y
   `~/Library/Caches/Maximus` on macOS, `%LOCALAPPDATA%\Maximus\cache` on Windows and `~/.cache/maximus`
   on Linux (or in `$XDG_CACHE_HOME`).
   That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
-- Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
-  Glass is drawn solid, or cut out where its color image is mostly clear.
+- Leaf translucency: light shines through materials that have the glTF extension
+  `KHR_materials_diffuse_transmission`. Its strength is used, but not its image or its own color. A
+  file that lists the extension under `extensionsRequired` can't be opened.
+- Dull surfaces: `KHR_materials_specular` makes a material mirror less, as needles and dry leaves do.
+  Its images aren't used, and of its color only the brightness.
+- Left out for now: the file's own animations, glow, and see-through glass. Glass is drawn solid, or
+  cut out where its color image is mostly clear.
 - In the distance, plants whose leaves are cut out by alpha are drawn with fewer and larger leaves, which saves most of a forest's
   triangles. Models with holes that are in one piece, such as a wire fence, are always drawn in full.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
-`docs/forest.py` shows how to add it.
+They also don't say that light shines through the leaves. `docs/forest.py` shows how to add both.
+
+## Sun and sky
+
+**World > Sky > Physical** gives a scene the light of a clear day. Only the height of the sun decides how
+bright and how warm it is, from noon to dusk. Turn it off to choose the sun and the colors of the sky
+yourself.
 
 ## Controls
 
@@ -335,7 +344,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/picture.rs` | Saving and comparing pictures |
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
-| `docs/forest.py` | Building the forest in the picture above |
+| `docs/forest.py` | Building the forest in the picture at the top |
 | `site` | The website |
 
 ## Contributing

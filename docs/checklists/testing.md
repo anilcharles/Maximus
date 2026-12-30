@@ -42,6 +42,8 @@ Do these by hand:
 7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
+   In the World tab, turn on Physical and move the sun from 90 to -10 degrees: the light should change
+   smoothly, to orange and then dark. Turn it off: the colors from before should be back.
 8. Choose Material > New Material on a cube. Drop an image file on the window, connect it to Base Color and
    apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
@@ -68,7 +70,6 @@ Do these by hand:
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
-   - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,

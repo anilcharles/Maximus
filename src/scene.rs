@@ -46,6 +46,11 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    /// How much of the light that isn't mirrored shines through to the other side, as in a leaf.
+    /// From 0 to 1.
+    pub translucent: f32,
+    /// How much weaker it mirrors than most things, if it isn't metal. From 0 to 1.
+    pub dull: f32,
     pub images: Images,
     /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
     /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
@@ -61,6 +66,8 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            translucent: 0.0,
+            dull: 0.0,
             images: Images::NONE,
             graph: 0,
             parameters: 0,
@@ -285,6 +292,8 @@ pub struct Sky {
     pub sun_color: Vec3,
     pub zenith: Vec3,
     pub horizon: Vec3,
+    /// How much of the sun's light the air spreads around it, which also brightens the fog there.
+    pub haze: f32,
     /// How quickly distant things fade into the sky. 0 is never.
     pub fog: f32,
     /// Everything is multiplied by this before it is shown.
@@ -292,12 +301,13 @@ pub struct Sky {
 }
 
 impl Sky {
-    /// The sky's brightness in a direction. Must match `sky` in common.wgsl.
+    /// The sky's brightness in a direction. Must match `sky` in common.wgsl, which
+    /// also adds the haze around the sun.
     fn color(&self, up: f32) -> Vec3 {
         self.horizon.lerp(self.zenith, up.max(0.0).sqrt())
     }
 
-    /// The light from the whole sky on surfaces facing down, sideways and up.
+    /// The light from the whole sky, without the haze, on surfaces facing down, sideways and up.
     ///
     /// The sky only changes with height, so a curve through these three gives the rest.
     pub fn irradiance(&self) -> [Vec3; 3] {
@@ -440,6 +450,7 @@ mod tests {
             zenith: Vec3::ONE,
             horizon: Vec3::ONE,
             fog: 0.0,
+            haze: 0.0,
             exposure: 1.0,
         };
         for light in sky.irradiance() {

@@ -12,6 +12,9 @@
 // needs them, they have a single pixel, and writing past the edge does nothing.
 @group(0) @binding(15) var matte_output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(16) var glossy_output: texture_storage_2d<rgba16float, write>;
+// How much the samples of each pixel differ: the sum of the squared differences of their
+// brightness from the average. Only kept while there is a noise threshold.
+@group(0) @binding(22) var spread: texture_storage_2d<r32float, read_write>;
 
 // Must match `Part` in reference.rs.
 struct Part {
@@ -32,6 +35,8 @@ struct Paths {
     filter_glossy: f32,
     direct_limit: f32,
     indirect_limit: f32,
+    noise_threshold: f32,
+    minimum_samples: u32,
 }
 
 struct Bounce {
@@ -48,28 +53,38 @@ fn bounce(hit: Hit) -> Bounce {
     let alpha = ggx_alpha(surface.roughness);
     let view = surface.view * frame_of_surface;
     let n_v = max(view.z, 1e-4);
-    let f = fresnel(reflectance(surface), n_v);
+    let f = fresnel(surface, n_v);
     let glossy = max(f.r, max(f.g, f.b));
     let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
-    let chance = select(clamp(glossy / (glossy + matte), 0.1, 1.0), 0.0, hit.only_matte);
+    let chance = select(clamp(glossy / max(glossy + matte, 1e-6), 0.1, 1.0), 0.0, hit.only_matte);
 
     var out: Bounce;
     out.glossy = random() < chance;
     if out.glossy {
         let h = frame_of_surface * visible_normal(vec3f(view.xy, n_v), alpha, random2());
         out.direction = reflect(-surface.view, h);
+        if dot(surface.normal, out.direction) <= 0.0 {
+            return out;
+        }
     } else {
-        out.direction = cosine_direction(surface.normal, random2());
+        let is_through = surface.translucent > 0.0 && random() < surface.translucent;
+        let side = select(surface.normal, -surface.normal, is_through);
+        out.direction = cosine_direction(side, random2());
     }
     let n_l = dot(surface.normal, out.direction);
     if n_l <= 0.0 {
+        let density = (1.0 - chance) * surface.translucent * -n_l / PI;
+        if density > 0.0 {
+            out.density = density;
+            out.weight = brdf(surface, out.direction) / density;
+        }
         return out;
     }
     let h = normalize(out.direction + surface.view);
     let a2 = alpha * alpha;
     let g1 = 2.0 / (n_v + sqrt(a2 + (1.0 - a2) * n_v * n_v));
     let glossy_density = g1 * ggx(saturate(dot(surface.normal, h)), alpha) / 4.0;
-    out.density = chance * glossy_density + (1.0 - chance) * n_l / PI;
+    out.density = chance * glossy_density + (1.0 - chance) * (1.0 - surface.translucent) * n_l / PI;
     out.weight = reflected(hit, out.direction) / out.density;
     return out;
 }
@@ -138,9 +153,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             let least = sqrt(1.0 - lowest_density / blur) * 0.5;
             hit.surface.roughness = max(hit.surface.roughness, sqrt(least));
         }
-        origin = leave(hit);
         if uses(USE_SUN) {
-            let found = limited(carried * sunlight(hit, origin), i);
+            let found = limited(carried * sunlight(hit), i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
                 share = matte_share(hit, found_direction);
@@ -148,7 +162,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             matte += found * share;
         }
         if uses(USE_LIGHTS) {
-            let found = limited(carried * lamplight(hit, origin), i);
+            let found = limited(carried * lamplight(hit), i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
                 share = matte_share(hit, found_direction);
@@ -157,10 +171,11 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
         let next = bounce(hit);
         carried *= next.weight;
-        if all(carried == vec3f(0.0)) || dot(next.direction, hit.flat_normal) <= 0.0 {
+        if all(carried == vec3f(0.0)) || !can_leave(hit, next.direction) {
             break;
         }
         direction = next.direction;
+        origin = leave(hit, direction);
         if i == 0u {
             share = matte_share(hit, direction);
         }
@@ -189,6 +204,22 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     return fog(light, start_direction, first.distance);
 }
 
+// How bright the light is on the screen, before tone mapping.
+fn exposed(light: vec3f) -> f32 {
+    return dot(light, vec3f(0.2126, 0.7152, 0.0722)) * frame.zenith.w;
+}
+
+// True if the average of a pixel's samples would hardly change with more of them.
+fn is_clean(sum: vec4f, pixel: vec2u) -> bool {
+    let threshold = part.paths.noise_threshold;
+    if threshold == 0.0 || sum.w < f32(part.paths.minimum_samples) {
+        return false;
+    }
+    let of_average = textureLoad(spread, pixel).r / (sum.w * (sum.w - 1.0));
+    // The same difference shows more in the dark than in the light.
+    return sqrt(of_average / (exposed(sum.rgb / sum.w) + 0.01)) <= threshold;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let size = vec2u(frame.size.xy);
@@ -196,10 +227,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(pixel >= size) {
         return;
     }
+    let index = pixel.y * size.x + pixel.x;
+    // Previews have numbers of their own, far above those of real samples.
+    if part.block == 1u && frame.sample > 0u && frame.sample < (1u << 31u)
+        && is_clean(total[index], pixel) {
+        // Nothing new, which the denoiser is told by a distance of 0.
+        textureStore(matte_output, pixel, vec4f(0.0));
+        textureStore(output, pixel, vec4f(total[index].rgb / total[index].w, 1.0));
+        return;
+    }
     seed_random(pixel, frame.sample ^ (part.paths.seed * 0x9e3779b9u));
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
     let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
-    let index = pixel.y * size.x + pixel.x;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;
@@ -213,8 +252,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         return;
     }
+    var old = vec4f(0.0);
     if frame.sample > 0u {
-        sum += total[index];
+        old = total[index];
+    }
+    let found = sum.rgb;
+    sum += old;
+    if part.paths.noise_threshold > 0.0 {
+        var differences = 0.0;
+        if old.w > 0.0 {
+            // As described by Welford, which stays exact with many samples.
+            let x = exposed(found);
+            differences = textureLoad(spread, pixel).r
+                + (x - exposed(old.rgb / old.w)) * (x - exposed(sum.rgb / sum.w));
+        }
+        textureStore(spread, pixel, vec4f(differences));
     }
     total[index] = sum;
     textureStore(output, pixel, vec4f(sum.rgb / sum.w, 1.0));
