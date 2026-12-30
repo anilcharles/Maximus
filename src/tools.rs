@@ -249,12 +249,12 @@ const TOOLS: &[Tool] = &[
          time or playing. take_picture can show a clip without this."
     ),
     tool!(
-        "select_object",
-        "Select an object",
+        "select_objects",
+        "Select objects",
         Changes,
-        SelectObject,
-        select_object,
-        "Selects an object in the editor, so that the person sees it, or selects nothing."
+        SelectObjects,
+        select_objects,
+        "Selects objects in the editor, so that the person sees them, or selects nothing."
     ),
     tool!(
         "move_camera",
@@ -962,9 +962,10 @@ struct ShowAnimation {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SelectObject {
-    /// Its name. Selects nothing if left out.
-    object: Option<String>,
+struct SelectObjects {
+    /// Their names. The Inspector shows the last one. Selects nothing if left out.
+    #[serde(default)]
+    objects: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1124,14 +1125,11 @@ fn needs_list(editor: &Editor) -> Result<(), String> {
 }
 
 /// Adds objects and returns their names. The person's selection stays as it is.
-fn add(editor: &mut Editor, objects: impl IntoIterator<Item = Object>) -> Vec<String> {
-    let mut names = Vec::new();
-    for mut object in objects {
-        object.name = editor.document.free_name(&object.name);
-        names.push(object.name.clone());
-        editor.document.objects.push(object);
-    }
-    names
+fn add(editor: &mut Editor, objects: Vec<Object>) -> Vec<String> {
+    let first = editor.document.objects.len();
+    editor.document.add(objects);
+    let added = editor.document.objects[first..].iter();
+    added.map(|object| object.name.clone()).collect()
 }
 
 fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
@@ -1272,7 +1270,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             })
         });
         answer["clips"] = clips.collect();
-        answer["selected"] = json!(editor.selected_object().map(|object| &object.name));
+        let selected = editor.selected_objects().take(PAGE);
+        answer["selected"] = selected.map(|object| object.name.clone()).collect();
+        answer["selected_count"] = editor.selected.len().into();
         answer["object_count"] = found.len().into();
         answer["objects"] = listed.into();
         if end < found.len() {
@@ -1413,16 +1413,21 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
         objects.push(object.map_err(|error| format!("Object {}: {error}", number + 1))?);
     }
     let mut names = Vec::new();
+    // Added together, because each call looks at the names of all objects.
+    let mut ready = Vec::new();
     for (mut object, properties) in objects.into_iter().zip(&given.objects) {
         if !properties.contains_key("position") {
+            // The place depends on what is there.
+            names.extend(add(editor, std::mem::take(&mut ready)));
             object.position = editor.free_place(&object, None);
             if object.shape != Shape::Lamp {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
         }
-        names.extend(add(editor, [object]));
+        ready.push(object);
     }
+    names.extend(add(editor, ready));
     Ok(Outcome::Done(
         format!("Added {}", named(&names)),
         json!({ "added": names }),
@@ -1531,22 +1536,23 @@ fn duplicate_objects(editor: &mut Editor, given: DuplicateObjects) -> Result<Out
 
 fn delete_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    let mut places = find_all(editor, &given.objects)?;
-    let selected = editor.selected_object().map(|object| object.name.clone());
+    let places = find_all(editor, &given.objects)?;
     let names: Vec<_> = places
         .iter()
         .map(|&place| editor.document.objects[place].name.clone())
         .collect();
-    places.sort_unstable();
-    for place in places.into_iter().rev() {
-        editor.selected = Some(place);
-        // Else it would delete the keys that the person selected.
-        editor.timeline.select_nothing();
-        editor.run_for_tool(Command::Delete);
-    }
-    // What the person selected may have another place now.
-    let mut objects = editor.document.objects.iter();
-    editor.selected = selected.and_then(|name| objects.position(|object| object.name == name));
+    // What the person selected may have another place then.
+    let selected = editor
+        .selected
+        .iter()
+        .filter(|place| !places.contains(place));
+    let selected = selected.map(|place| place - places.iter().filter(|gone| *gone < place).count());
+    let selected = selected.collect();
+    editor.selected = places;
+    // Else it would delete the keys that the person selected.
+    editor.timeline.select_nothing();
+    editor.run_for_tool(Command::Delete);
+    editor.selected = selected;
     Ok(Outcome::Done(
         format!("Deleted {}", named(&names)),
         Value::Null,
@@ -1788,10 +1794,14 @@ fn show_animation(editor: &mut Editor, given: ShowAnimation) -> Result<Outcome, 
     ))
 }
 
-fn select_object(editor: &mut Editor, given: SelectObject) -> Result<Outcome, String> {
+fn select_objects(editor: &mut Editor, given: SelectObjects) -> Result<Outcome, String> {
     needs_scene(editor)?;
-    let place = given.object.map(|name| find(editor, &name)).transpose()?;
-    editor.run_for_tool(Command::Select(place));
+    let places = match given.objects.is_empty() {
+        true => Vec::new(),
+        false => find_all(editor, &given.objects)?,
+    };
+    editor.run_for_tool(Command::Select(None));
+    editor.run_for_tool(Command::AddSelected(places));
     Ok(Outcome::Tell("Done".into()))
 }
 
@@ -1808,6 +1818,7 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
         })),
         (None, None, object) => {
             let place = object.map(|name| find(editor, &name)).transpose()?;
+            let place = place.into_iter().collect();
             let selected = std::mem::replace(&mut editor.selected, place);
             editor.run_for_tool(Command::Focus);
             editor.selected = selected;
@@ -2076,7 +2087,9 @@ mod tests {
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
-        Command::Select(_) => "select_object",
+        Command::HideSelected => "change_objects",
+        Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
+        Command::AddSelected(_) | Command::SelectAll => "select_objects",
         Command::Focus | Command::Look(_) => "move_camera",
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
@@ -2381,7 +2394,7 @@ mod tests {
     #[test]
     fn deleting_keeps_what_is_selected() {
         let mut editor = editor();
-        editor.selected = Some(2);
+        editor.selected = vec![2];
         call(
             &mut editor,
             "delete_objects",
@@ -2395,13 +2408,13 @@ mod tests {
             json!({ "objects": ["Lamp"] }),
         )
         .unwrap();
-        assert!(editor.selected.is_none() && editor.document.objects.is_empty());
+        assert!(editor.selected.is_empty() && editor.document.objects.is_empty());
     }
 
     #[test]
     fn deleting_an_object_leaves_selected_keys() {
         let mut editor = editor();
-        editor.selected = Some(1);
+        editor.selected = vec![1];
         editor.run_for_tool(Command::Animate(Action::AddKeys));
         editor.timeline.select_key(1, Property::Location, 0.0);
         assert!(editor.timeline.has_selected_keys());
@@ -2416,9 +2429,29 @@ mod tests {
     }
 
     #[test]
+    fn several_objects_can_be_selected() {
+        let mut editor = editor();
+        let given = json!({ "objects": ["Ground", "Lamp"] });
+        call(&mut editor, "select_objects", given).unwrap();
+        call(
+            &mut editor,
+            "delete_objects",
+            json!({ "objects": ["Cube"] }),
+        )
+        .unwrap();
+        assert_eq!(editor.selected, [0, 1]);
+        let scene = call(&mut editor, "get_scene", json!({})).unwrap();
+        assert_eq!(scene["selected"], json!(["Ground", "Lamp"]));
+        call(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(editor.document.objects.len(), 3);
+        call(&mut editor, "select_objects", json!({})).unwrap();
+        assert!(editor.selected.is_empty());
+    }
+
+    #[test]
     fn adding_leaves_the_selection() {
         let mut editor = editor();
-        editor.selected = Some(2);
+        editor.selected = vec![2];
         call(
             &mut editor,
             "add_objects",
@@ -2431,7 +2464,7 @@ mod tests {
             json!({ "objects": ["Cube"] }),
         )
         .unwrap();
-        assert_eq!(editor.selected, Some(2));
+        assert_eq!(editor.selected, [2]);
     }
 
     #[test]
@@ -2442,7 +2475,7 @@ mod tests {
         call(&mut editor, "open_scene", given).unwrap();
         for (tool, given) in [
             ("get_objects", json!({ "objects": ["Cube"] })),
-            ("select_object", json!({ "object": "Cube" })),
+            ("select_objects", json!({ "objects": ["Cube"] })),
             ("move_camera", json!({ "object": "Cube" })),
             ("take_picture", json!({ "clip": "Old" })),
         ] {
@@ -2457,11 +2490,11 @@ mod tests {
         let path = crate::model::tests::write_square("tool", [0, 1, 2, 0, 2, 3]);
         let mut editor = editor();
         let before = editor.document.clone();
-        editor.selected = Some(2);
+        editor.selected = vec![2];
         let given = json!({ "file": path, "position": [4, 0, 1] });
         let added = call(&mut editor, "import_model", given).unwrap();
         let name = added["added"][0].as_str().unwrap().to_string();
-        assert_eq!(editor.selected, Some(2));
+        assert_eq!(editor.selected, [2]);
         let known = call(&mut editor, "get_objects", json!({ "objects": [name] })).unwrap();
         assert_eq!(known[0]["shape"], "model");
         assert_eq!(known[0]["position"], json!([4.0, 0.0, 1.0]));
