@@ -215,7 +215,11 @@ impl Editor {
                     self.item(ui, "Rename", "F2", selected, Command::Rename);
                     self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
                     self.item(ui, "Delete", "Delete", selected, Command::Delete);
-                    let any = self.selected.is_some();
+                    let some = editable && !self.document.objects.is_empty();
+                    self.item(ui, "Hide or Show", "H", selected, Command::HideSelected);
+                    menu_line(ui);
+                    self.item(ui, "Select All", &key("A"), some, Command::SelectAll);
+                    let any = !self.selected.is_empty();
                     self.item(ui, "Select Nothing", "Esc", any, Command::Select(None));
                 });
                 ui.menu_button("View", |ui| {
@@ -474,7 +478,7 @@ impl Editor {
             .max_height(ui.available_height() - 22.0)
             .show_rows(ui, 22.0, found.len(), |ui, rows| {
                 for &index in &found[rows] {
-                    ui.push_id(index, |ui| self.object_row(ui, index, editable));
+                    ui.push_id(index, |ui| self.object_row(ui, index, editable, &found));
                 }
             });
         line(ui);
@@ -483,10 +487,11 @@ impl Editor {
         });
     }
 
-    fn object_row(&mut self, ui: &mut Ui, index: usize, editable: bool) {
+    /// `found` are the objects in the list, for selecting all from one to another.
+    fn object_row(&mut self, ui: &mut Ui, index: usize, editable: bool, found: &[usize]) {
         let object = &self.document.objects[index];
         let hidden = object.hidden;
-        let selected = self.selected == Some(index);
+        let selected = self.selected.contains(&index);
         let row = Row {
             icon: Some(shape_icon(object.shape)),
             text: &object.name,
@@ -495,8 +500,27 @@ impl Editor {
             dim: hidden,
         };
         let response = row.show(ui, 22.0, 34.0);
-        if response.clicked() || response.secondary_clicked() {
-            self.commands.push(Command::Select(Some(index)));
+        if response.clicked() {
+            let modifiers = ui.input(|input| input.modifiers);
+            let place = |index: usize| found.iter().position(|known| *known == index);
+            let main = self.selected.last().and_then(|&main| place(main));
+            self.commands.push(match (main, place(index)) {
+                _ if modifiers.command => Command::ToggleSelected(index),
+                (Some(from), Some(to)) if modifiers.shift => {
+                    let mut all = found[from.min(to)..=from.max(to)].to_vec();
+                    // The one that was clicked becomes the main one.
+                    all.retain(|known| *known != index);
+                    all.push(index);
+                    Command::AddSelected(all)
+                }
+                _ => Command::Select(Some(index)),
+            });
+        } else if response.secondary_clicked() {
+            // The menu is for everything that is selected, and its Rename for this one.
+            self.commands.push(match selected {
+                true => Command::AddSelected(vec![index]),
+                false => Command::Select(Some(index)),
+            });
         }
         if response.double_clicked() {
             self.commands.push(Command::Rename);
@@ -527,7 +551,7 @@ impl Editor {
             self.item(ui, "Rename", "F2", editable, Command::Rename);
             let keys = format!("{COMMAND}D");
             self.item(ui, "Duplicate", &keys, editable, Command::Duplicate);
-            self.item(ui, show, "H", editable, Command::ToggleHidden(index));
+            self.item(ui, "Hide or Show", "H", editable, Command::HideSelected);
             menu_line(ui);
             self.item(ui, "Delete", "Delete", editable, Command::Delete);
         });
@@ -638,7 +662,10 @@ impl Editor {
         {
             self.flying = true;
         }
-        if response.dragged_by(PointerButton::Primary) && self.drag.is_none() {
+        if response.dragged_by(PointerButton::Primary)
+            && self.drag.is_none()
+            && self.select_box.is_none()
+        {
             self.orbit(moved);
         }
         if !response.contains_pointer() {
@@ -672,10 +699,31 @@ impl Editor {
         if response.clicked()
             && let Some(point) = pointer.interact_pos()
         {
-            self.commands.push(Command::Select(self.pick(point)));
+            let adds = modifiers.shift || modifiers.command;
+            match self.pick(point) {
+                Some(index) if adds => self.commands.push(Command::ToggleSelected(index)),
+                // Missing an object doesn't lose the others.
+                None if adds => {}
+                index => self.commands.push(Command::Select(index)),
+            }
+        }
+        if response.drag_started_by(PointerButton::Primary) && modifiers.shift {
+            self.select_box = pointer.press_origin();
+        }
+        if let (Some(from), Some(to)) = (self.select_box, pointer.latest_pos()) {
+            let area = Rect::from_two_pos(from, to).intersect(response.rect);
+            let (fill, edge) = (FOCUS.gamma_multiply(0.15), Stroke::new(1.0, FOCUS));
+            let inside = egui::StrokeKind::Inside;
+            ui.painter().rect(area, 0.0, fill, edge, inside);
+            if !pointer.primary_down() {
+                self.select_box = None;
+                let found = self.objects_in(area);
+                self.commands.push(Command::AddSelected(found));
+            }
         }
         if response.drag_started_by(PointerButton::Primary)
             && !modifiers.alt
+            && self.select_box.is_none()
             && let Some(point) = pointer.press_origin()
             && let Some(handle) = self.handle_at(point)
         {
@@ -717,13 +765,21 @@ impl Editor {
             }
         }
         let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
-        if let Some(outline) = self.outline() {
-            for (width, color) in edges {
-                let stroke = Stroke::new(width, color);
-                painter.add(egui::Shape::closed_line(outline.clone(), stroke));
+        // More lines than this can't be told apart, and would take long to draw.
+        const MOST: usize = 100;
+        let seen = self.selected.iter().rev();
+        let seen = seen.filter_map(|&index| self.document.objects.get(index));
+        let seen = seen.filter(|object| !object.hidden);
+        for object in seen.take(MOST) {
+            if let Some(outline) = self.outline(object) {
+                for (width, color) in edges {
+                    let stroke = Stroke::new(width, color);
+                    painter.add(egui::Shape::closed_line(outline.clone(), stroke));
+                }
+                continue;
             }
-        } else if let Some(corners) = self.selected_box() {
             // Too close to see all of it, so only the edges of its box are cut off correctly.
+            let corners = self.box_around(object);
             for corner in 0..8 {
                 for other in [1, 2, 4].map(|side| corner | side) {
                     if other != corner
@@ -836,7 +892,8 @@ impl Editor {
 
     fn inspector(&mut self, ui: &mut Ui) {
         let rename = std::mem::take(&mut self.rename);
-        let (Some(index), Some(object)) = (self.selected, self.selected_object()) else {
+        let count = self.selected.len();
+        let (Some(&index), Some(object)) = (self.selected.last(), self.selected_object()) else {
             return empty(
                 ui,
                 "Nothing is selected. Click an object to see and change it here.",
@@ -872,6 +929,17 @@ impl Editor {
                 }
             });
         });
+        if count > 1 {
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 4))
+                .show(ui, |ui| {
+                    let text = format!(
+                        "One of {} selected objects. Changes here, except the name, are made to all.",
+                        grouped(count)
+                    );
+                    ui.label(soft(text));
+                });
+        }
         let meters = Range {
             limits: -1e5..=1e5,
             speed: 0.02,
@@ -978,6 +1046,18 @@ impl Editor {
             }
         });
         if *object != shown {
+            for &other in &self.selected.clone() {
+                let Some(known) = self.document.objects.get(other).filter(|_| other != index)
+                else {
+                    continue;
+                };
+                let before = self.shown(known);
+                let mut after = before.clone();
+                after.take_changes(&shown, object);
+                if after != before {
+                    self.change(other, after);
+                }
+            }
             let object = std::mem::take(object);
             self.change(index, object);
         }
@@ -1301,6 +1381,9 @@ impl Editor {
             }
             Play::Stopped => {
                 let selected = match self.selected_object() {
+                    Some(_) if self.selected.len() > 1 => {
+                        count(self.selected.len(), "object") + " selected"
+                    }
                     Some(object) => format!("{} selected", object.name),
                     None if self.example.is_some() => "Example, edit a copy to change it".into(),
                     None => "Nothing selected".into(),
