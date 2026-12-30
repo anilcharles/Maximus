@@ -56,21 +56,21 @@ impl Selection {
         }
     }
 
-    fn of_points(points: BTreeSet<u32>) -> Self {
+    pub fn of_points(points: BTreeSet<u32>) -> Self {
         Self {
             points,
             ..Self::nothing(Kind::Points)
         }
     }
 
-    fn of_edges(edges: BTreeSet<Edge>) -> Self {
+    pub fn of_edges(edges: BTreeSet<Edge>) -> Self {
         Self {
             edges,
             ..Self::nothing(Kind::Edges)
         }
     }
 
-    fn of_faces(faces: BTreeSet<u32>) -> Self {
+    pub fn of_faces(faces: BTreeSet<u32>) -> Self {
         Self {
             faces,
             ..Self::nothing(Kind::Faces)
@@ -101,7 +101,7 @@ impl Selection {
     }
 
     /// The parts of another kind that are selected completely.
-    fn to(&self, kind: Kind, mesh: &SharedSolid) -> Self {
+    pub fn to(&self, kind: Kind, mesh: &SharedSolid) -> Self {
         if kind == self.kind {
             return self.clone();
         }
@@ -206,12 +206,7 @@ pub struct Step {
 impl Step {
     /// The amounts that make sense.
     pub fn limits(&self) -> std::ops::RangeInclusive<f32> {
-        match (self.shaper, &self.change) {
-            (Shaper::Extrude, _) => -1000.0..=1000.0,
-            (Shaper::Cut, _) => 0.01..=0.99,
-            (_, Some(change)) => 0.0..=change.limit.min(1000.0),
-            (_, None) => 0.0..=1000.0,
-        }
+        limits(self.shaper, self.change.as_ref())
     }
 }
 
@@ -257,6 +252,13 @@ pub struct MeshEdit {
     seen: RefCell<Option<(SeenFrom, Rc<Seen>)>>,
 }
 
+impl MeshEdit {
+    /// Follows its object when others before it in the list are deleted.
+    pub fn move_up(&mut self, places: usize) {
+        self.index -= places;
+    }
+}
+
 /// How many triangles may be tested to find out what can be seen. Beyond that, only parts that
 /// face away are hidden.
 const SEEN_TESTS: usize = 1_000_000;
@@ -264,6 +266,103 @@ const SEEN_TESTS: usize = 1_000_000;
 const REACH: f32 = 10.0;
 /// For a cut there is nothing else to click, so it takes the nearest edge from further away.
 const CUT_REACH: f32 = 60.0;
+
+/// The amounts that make sense for a tool.
+pub fn limits(shaper: Shaper, change: Option<&Change>) -> std::ops::RangeInclusive<f32> {
+    match (shaper, change) {
+        (Shaper::Extrude, _) => -1000.0..=1000.0,
+        (Shaper::Cut, _) => 0.01..=0.99,
+        (_, Some(change)) => 0.0..=change.limit.min(1000.0),
+        (_, None) => 0.0..=1000.0,
+    }
+}
+
+/// What is selected after a tool, if this kind was before.
+pub fn changed_parts(shaper: Shaper, kind: Kind, change: &Change) -> Selection {
+    match (shaper, kind) {
+        (Shaper::Extrude, Kind::Edges) | (Shaper::Bevel, Kind::Points | Kind::Edges) => {
+            Selection::of_edges(change.edges.clone())
+        }
+        _ => Selection::of_faces(change.faces.clone()),
+    }
+}
+
+/// What a tool without numbers makes of a mesh, and what is selected then.
+pub fn change(
+    command: &MeshCommand,
+    mesh: &SharedSolid,
+    selection: &Selection,
+) -> Result<(Solid, Selection), &'static str> {
+    let kind = selection.kind;
+    let faces = || selection.to(Kind::Faces, mesh).faces;
+    match command {
+        MeshCommand::Subdivide => match faces() {
+            faces if faces.is_empty() => Err("Select one or more faces to subdivide."),
+            faces => {
+                let (solid, new) = mesh.subdivide(&faces);
+                Ok((solid, Selection::of_faces(new)))
+            }
+        },
+        MeshCommand::Connect => {
+            let edges = mesh.connect(&selection.all_points(mesh));
+            edges.map(|(solid, new)| (solid, Selection::of_edges(new)))
+        }
+        MeshCommand::Merge => {
+            let point = mesh.merge(&selection.all_points(mesh));
+            point.map(|(solid, new)| (solid, Selection::of_points(new.into_iter().collect())))
+        }
+        MeshCommand::Fill => {
+            let new = mesh.fill(&selection.all_points(mesh));
+            new.map(|(solid, new)| (solid, Selection::of_faces(new)))
+        }
+        MeshCommand::Dissolve => {
+            let solid = match kind {
+                Kind::Edges => mesh.dissolve(&selection.edges),
+                _ => Err("Choose Edges, and select the edges to take away."),
+            };
+            solid.map(|solid| (solid, Selection::nothing(kind)))
+        }
+        MeshCommand::Flip => match faces() {
+            faces if faces.is_empty() => Err("Select one or more faces to turn around."),
+            faces => Ok((mesh.flip(&faces), selection.clone())),
+        },
+        MeshCommand::Delete => {
+            let links = mesh.links();
+            let faces: BTreeSet<u32> = match kind {
+                Kind::Points => (selection.points.iter())
+                    .flat_map(|&point| links.around[point as usize].iter().copied())
+                    .collect(),
+                Kind::Edges => (selection.edges.iter())
+                    .flat_map(|edge| links.edges[edge].iter().copied())
+                    .collect(),
+                Kind::Faces => selection.faces.clone(),
+            };
+            match faces.is_empty() {
+                true => Err("Nothing of the mesh is selected."),
+                false => Ok((mesh.without(&faces), Selection::nothing(kind))),
+            }
+        }
+        _ => Err("This only works in the viewport."),
+    }
+}
+
+/// What a tool does to the mesh, in meters.
+pub fn use_tool(
+    shaper: Shaper,
+    mesh: &SharedSolid,
+    selection: &Selection,
+    segments: u32,
+    scale: Vec3,
+) -> Result<Change, &'static str> {
+    let solid = Solid::clone(mesh).scaled(scale);
+    match shaper {
+        Shaper::Extrude if selection.kind == Kind::Edges => solid.extrude_edges(&selection.edges),
+        Shaper::Extrude => solid.extrude(&selection.to(Kind::Faces, mesh).faces),
+        Shaper::Inset => solid.inset(&selection.to(Kind::Faces, mesh).faces),
+        Shaper::Bevel => solid.bevel(&selection.to(Kind::Edges, mesh).edges, segments),
+        Shaper::Cut => Err(""),
+    }
+}
 
 impl Editor {
     /// What is being modelled, if it can be changed right now.
@@ -353,8 +452,8 @@ impl Editor {
                     (Some(mesh.clone()), mesh)
                 }
                 None => {
-                    let text = "Trees, grass, lamps and imported models can't be edited. Choose another \
-                                shape.";
+                    let text = "Trees, grass, lamps, cameras and imported models can't be edited. \
+                                Choose another object or shape.";
                     self.say(Level::Warning, text);
                     self.alert = Some(text.into());
                     return;
@@ -453,7 +552,6 @@ impl Editor {
         editing.note = None;
         let kind = editing.selection.kind;
         let selection = editing.selection.clone();
-        let faces = || selection.to(Kind::Faces, &mesh).faces;
         let result = match command {
             MeshCommand::Toggle => return,
             MeshCommand::Choose(kind) => {
@@ -486,77 +584,11 @@ impl Editor {
                 self.adjust_step(place, 1);
                 return;
             }
-            MeshCommand::Subdivide => match faces() {
-                faces if faces.is_empty() => Err("Select one or more faces to subdivide."),
-                faces => {
-                    let (solid, new) = mesh.subdivide(&faces);
-                    Ok((solid, Selection::of_faces(new)))
-                }
-            },
-            MeshCommand::Connect => {
-                let edges = mesh.connect(&selection.all_points(&mesh));
-                edges.map(|(solid, new)| (solid, Selection::of_edges(new)))
-            }
-            MeshCommand::Merge => {
-                let point = mesh.merge(&selection.all_points(&mesh));
-                point.map(|(solid, new)| (solid, Selection::of_points(new.into_iter().collect())))
-            }
-            MeshCommand::Fill => {
-                let new = mesh.fill(&selection.all_points(&mesh));
-                new.map(|(solid, new)| (solid, Selection::of_faces(new)))
-            }
-            MeshCommand::Dissolve => {
-                let solid = match kind {
-                    Kind::Edges => mesh.dissolve(&selection.edges),
-                    _ => Err("Choose Edges, and select the edges to take away."),
-                };
-                solid.map(|solid| (solid, Selection::nothing(kind)))
-            }
-            MeshCommand::Flip => match faces() {
-                faces if faces.is_empty() => Err("Select one or more faces to turn around."),
-                faces => Ok((mesh.flip(&faces), selection.clone())),
-            },
-            MeshCommand::Delete => {
-                let links = mesh.links();
-                let faces: BTreeSet<u32> = match kind {
-                    Kind::Points => (selection.points.iter())
-                        .flat_map(|&point| links.around[point as usize].iter().copied())
-                        .collect(),
-                    Kind::Edges => (selection.edges.iter())
-                        .flat_map(|edge| links.edges[edge].iter().copied())
-                        .collect(),
-                    Kind::Faces => selection.faces.clone(),
-                };
-                match faces.is_empty() {
-                    true => Err("Nothing of the mesh is selected."),
-                    false => Ok((mesh.without(&faces), Selection::nothing(kind))),
-                }
-            }
+            _ => change(&command, &mesh, &selection),
         };
         match result {
             Ok((solid, selection)) => self.change_mesh(solid, selection),
             Err(note) => editing.note = Some(note),
-        }
-    }
-
-    /// What a tool does to the mesh, in meters.
-    fn use_tool(
-        &self,
-        shaper: Shaper,
-        mesh: &SharedSolid,
-        selection: &Selection,
-        segments: u32,
-        scale: Vec3,
-    ) -> Result<Change, &'static str> {
-        let solid = Solid::clone(mesh).scaled(scale);
-        match shaper {
-            Shaper::Extrude if selection.kind == Kind::Edges => {
-                solid.extrude_edges(&selection.edges)
-            }
-            Shaper::Extrude => solid.extrude(&selection.to(Kind::Faces, mesh).faces),
-            Shaper::Inset => solid.inset(&selection.to(Kind::Faces, mesh).faces),
-            Shaper::Bevel => solid.bevel(&selection.to(Kind::Edges, mesh).edges, segments),
-            Shaper::Cut => Err(""),
         }
     }
 
@@ -568,7 +600,7 @@ impl Editor {
         let scale = self.modelled().map_or(Vec3::ONE, |object| object.scale);
         let change = match shaper {
             Shaper::Cut => None,
-            _ => match self.use_tool(shaper, &mesh, &selection, 1, scale) {
+            _ => match use_tool(shaper, &mesh, &selection, 1, scale) {
                 Ok(change) => Some(change),
                 Err(note) => {
                     if let Some(editing) = &mut self.editing {
@@ -646,7 +678,7 @@ impl Editor {
         }
         if step.shaper == Shaper::Bevel && segments != step.segments {
             let (before, selected) = (&step.before, &step.selected_before);
-            let change = self.use_tool(step.shaper, before, selected, segments, step.scale);
+            let change = use_tool(step.shaper, before, selected, segments, step.scale);
             step.change = change.ok().or(step.change);
         }
         step.segments = segments;
@@ -655,13 +687,7 @@ impl Editor {
         let kind = step.selected_before.kind;
         let (solid, selection) = match &step.change {
             Some(change) => {
-                let selection = match (step.shaper, kind) {
-                    (Shaper::Extrude, Kind::Edges) => Selection::of_edges(change.edges.clone()),
-                    (Shaper::Bevel, Kind::Points | Kind::Edges) => {
-                        Selection::of_edges(change.edges.clone())
-                    }
-                    _ => Selection::of_faces(change.faces.clone()),
-                };
+                let selection = changed_parts(step.shaper, kind, change);
                 (change.at(step.amount).scaled(1.0 / step.scale), selection)
             }
             None => {
@@ -775,7 +801,7 @@ impl Editor {
         let mut start = before.clone();
         let scale = self.modelled()?.scale;
         if extrude
-            && let Ok(change) = self.use_tool(Shaper::Extrude, &before, &selected_before, 1, scale)
+            && let Ok(change) = use_tool(Shaper::Extrude, &before, &selected_before, 1, scale)
         {
             start = SharedSolid::new(change.at(0.0).scaled(1.0 / scale));
             let editing = self.editing.as_mut()?;

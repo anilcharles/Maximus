@@ -70,7 +70,9 @@ impl Physics {
     /// Nothing if no object moves, because then nothing can happen.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
-            object.body == Body::Moving && !object.hidden && object.shape != Shape::Grass
+            object.body == Body::Moving
+                && !object.hidden
+                && !matches!(object.shape, Shape::Grass | Shape::Camera)
         };
         if !document.objects.iter().any(falls) {
             return None;
@@ -273,7 +275,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
             let points = || vec![ring(0.0, 0.2).chain(ring(4.6, 0.07)).collect()];
             ColliderBuilder::new(hulls.get(object, points)?.pop()?)
         }
-        Shape::Grass => return None,
+        Shape::Grass | Shape::Camera => return None,
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);

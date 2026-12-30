@@ -39,16 +39,21 @@ Do these by hand:
    Save the scene and open it again.
 9. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that falls, import a model, choose
-   Static, set fewer bounces, take a path-traced picture and save. Undo what it did, then turn it off: the tool should lose its connection.
-11. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
-    scale them down:
-    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
-    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
-      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
-    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
-    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
-      side, each 800 pixels wide
-    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
-      1600 pixels wide
-    - the website: [site/pictures.mjs](../../site/pictures.mjs)
+10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+   falls, model it, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
+   save. Undo what it did, then turn it off: the tool should lose its connection.
+11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+   Pin its preview and select something else. Press F9, also in the full window. Then render two
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
+   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+   scale them down:
+   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
+   - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+   - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
+   - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
+     side, each 800 pixels wide
+   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+     1600 pixels wide
+   - the website: [site/pictures.mjs](../../site/pictures.mjs)
