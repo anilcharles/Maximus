@@ -29,6 +29,8 @@ pub enum Command {
     Open,
     OpenFile(PathBuf),
     OpenExample(&'static str),
+    /// Turns the example into a scene that can be edited.
+    EditCopy,
     ShowStart,
     Save,
     SaveAs,
@@ -234,7 +236,7 @@ pub struct Editor {
     /// The document as it is in its file.
     saved: Document,
     path: Option<PathBuf>,
-    /// The name of an example. These are written in code, so they can only be looked at.
+    /// The name of an example. These are written in code, so only a copy can be edited.
     pub example: Option<&'static str>,
     /// The document at the last step that can be undone.
     last: Document,
@@ -494,7 +496,15 @@ impl Editor {
             let before = std::mem::replace(&mut self.last, self.document.clone());
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
-            if self.undo.len() > 200 {
+            while self.undo.len() > 200
+                || self.undo.len() > 10
+                    && self
+                        .undo
+                        .iter()
+                        .map(|step| step.objects.len())
+                        .sum::<usize>()
+                        > 1_000_000
+            {
                 self.undo.remove(0);
             }
             self.redo.clear();
@@ -561,6 +571,7 @@ impl Editor {
                 self.reset_view();
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
             }
+            Command::EditCopy => self.edit_copy(),
             Command::ShowStart => {
                 self.show_document(Document::default(), None);
                 self.show_start = true;
@@ -603,8 +614,8 @@ impl Editor {
                 self.tab = Tab::Inspector;
             }
             _ if self.example.is_some() => {
-                let text = "Examples are written in code and can't be edited. Use File > New \
-                            Scene to make a scene of your own.";
+                let text = "Examples can't be edited. Use File > Edit a Copy to change a copy of \
+                            this one.";
                 self.say(Level::Warning, text);
             }
             _ if self.play != Play::Stopped => {
@@ -758,7 +769,13 @@ impl Editor {
         let taken = |place: Vec3| {
             let mut others = self.document.objects.iter();
             others.any(|other| {
-                other.shape != Shape::Plane && (other.position - place).with_y(0.0).length() < 0.9
+                let room = match other.shape {
+                    Shape::Plane => return false,
+                    // Things can stand in grass, which can be everywhere.
+                    Shape::Grass => 0.1,
+                    _ => 0.9,
+                };
+                (other.position - place).with_y(0.0).length() < room
             })
         };
         while shape != Shape::Plane && taken(place) {
@@ -798,6 +815,32 @@ impl Editor {
         self.go_to(document);
         self.selected = None;
         self.reset_view();
+    }
+
+    /// Shows a copy of the example as a new scene, seen from the same place.
+    fn edit_copy(&mut self) {
+        let Some((name, scene)) = self
+            .example
+            .and_then(|name| Some((name, scenes::by_name(name)?)))
+        else {
+            return;
+        };
+        self.stop();
+        let view = (self.camera, self.distance, self.view);
+        let document = Document::from_example(&scene, scenes::shapes(name));
+        self.show_document(document, None);
+        (self.camera, self.distance, self.view) = view;
+        // It is in no file yet, so closing it has to ask.
+        self.saved = Document::default();
+        let title = scenes::title(name);
+        let mut text = format!(
+            "Opened a copy of the example {title}. Save it to keep it. It is made of the shapes in \
+             Assets, so some objects can look a little different."
+        );
+        if (scene.sky)(0.0) != (scene.sky)(5.0) {
+            text += " The sun stands still in the copy.";
+        }
+        self.say(Level::Info, text);
     }
 
     /// Starts to look at a scene that was just opened.
@@ -1442,6 +1485,44 @@ mod tests {
         let point = editor.viewport.project(cube).unwrap();
         assert_eq!(editor.pick(point), Some(1));
         assert_eq!(editor.pick(pos2(110.0, 60.0)), None);
+    }
+
+    #[test]
+    fn a_copy_of_an_example_can_be_edited() {
+        let mut editor = editor();
+        run(&mut editor, Command::OpenExample("demo"));
+        run(&mut editor, Command::Delete);
+        assert!(!editor.can_edit() && !editor.is_unsaved());
+        let camera = editor.camera;
+        run(&mut editor, Command::EditCopy);
+        assert!(editor.can_edit() && editor.is_unsaved() && !editor.can_undo());
+        assert!(editor.camera == camera && editor.name() == "Untitled");
+        let copy = editor.document.clone();
+        editor.selected = Some(0);
+        run(&mut editor, Command::Delete);
+        run(&mut editor, Command::Undo);
+        assert_eq!(editor.document, copy);
+        run(&mut editor, Command::New);
+        assert_eq!(editor.waiting, Some(Command::New));
+    }
+
+    #[test]
+    fn a_new_object_can_stand_in_grass() {
+        let mut editor = editor();
+        run(&mut editor, Command::OpenExample("outdoor"));
+        run(&mut editor, Command::EditCopy);
+        let center = editor.camera.position + editor.camera.forward() * editor.distance;
+        run(&mut editor, Command::Add(Shape::Cube, None));
+        let cube = editor.document.objects.last().unwrap();
+        assert!((cube.position - center).with_y(0.0).length() < 5.0);
+        // But two tufts are never in the same place.
+        for _ in 0..2 {
+            run(&mut editor, Command::Add(Shape::Grass, None));
+        }
+        let [.., first, second] = &editor.document.objects[..] else {
+            panic!("two were added")
+        };
+        assert!(first.position.distance(second.position) > 1.0);
     }
 
     #[test]

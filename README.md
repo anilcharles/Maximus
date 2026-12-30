@@ -30,8 +30,8 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens a start screen with your recent scenes and the examples. The examples are written in code,
-so they can be looked at but not edited.
+This opens a start screen with your recent scenes and the examples. The examples are written in code
+and stay as they are. To change one, open it and choose **File > Edit a Copy**.
 
 On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`. Most desktops come
 with one of them.

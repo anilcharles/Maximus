@@ -600,7 +600,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 ui.label(soft(
-                    "An example is written in code, so it has no keys to edit.",
+                    "Examples can't be edited. Use File > Edit a Copy to animate a copy of this one.",
                 ));
             });
             return;
@@ -1545,6 +1545,7 @@ mod tests {
         key(2, Property::Power, 0.0, Vec3::ZERO);
         key(2, Property::Power, 1.0, Vec3::splat(10.0));
         document.objects[1].turning = 30.0;
+        (document.objects[2].circle, document.objects[2].circling) = ([1.0, 2.0], 90.0);
         let mut editor = Editor::new(None, None);
         editor.document = document;
         for (moves, time) in [(Moves::Game, 1.25), (Moves::Clip(clip), 0.25)] {
@@ -1559,7 +1560,13 @@ mod tests {
             assert!(moving.transform_at(time).abs_diff_eq(expected, 1e-5));
             assert!((shown.rotation.y - 22.5).abs() < 1e-4);
             assert!((scene.materials_at(time)[moving.material].emission - 1.0).abs() < 1e-5);
-            let light = scene.lights[0].at(time).color;
+            let lamp = editor
+                .document
+                .posed(&editor.document.objects[2], moves, time);
+            let place = lamp.transform_at(turned).w_axis.truncate();
+            let light = scene.lights[0].at(time);
+            assert!(light.position.abs_diff_eq(place, 1e-4));
+            let light = light.color;
             let whole = scene.lights[0].at(1.0).color;
             assert!((light * 4.0).abs_diff_eq(whole, 1e-4));
             assert!(!scene.is_same_at(0.0, 0.5));

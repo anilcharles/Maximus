@@ -52,9 +52,19 @@ pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
     Spin { vertical: f32, horizontal: f32 },
-    /// Turns around an upright line through the object, in radians per second. Unlike `Spin`, this
-    /// keeps the shape of an object that is longer in one direction.
-    Turn { speed: f32 },
+    /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
+    /// It turns around an upright line, tumbles around its own x axis, and goes around a level
+    /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
+    /// is longer in one direction.
+    Edited {
+        turning: f32,
+        tumbling: f32,
+        /// The size of the object, which tumbling must not bend.
+        scale: Vec3,
+        radii: [f32; 2],
+        speed: f32,
+        phase: f32,
+    },
     /// Goes around a level ellipse.
     Circle {
         radii: [f32; 2],
@@ -72,7 +82,13 @@ impl Motion {
                 vertical,
                 horizontal,
             } => Mat4::from_rotation_y(time * vertical) * Mat4::from_rotation_x(time * horizontal),
-            Self::Turn { speed } => Mat4::from_rotation_y(time * speed),
+            // Only the way it goes: turning needs the object's own place.
+            Self::Edited {
+                radii,
+                speed,
+                phase,
+                ..
+            } => Mat4::from_translation(around_ellipse(radii, speed, phase, time)),
             Self::Circle {
                 radii: [x, z],
                 speed,
@@ -84,6 +100,12 @@ impl Motion {
             Self::Keys(ref place) => place(time),
         }
     }
+}
+
+/// How far something that goes around an ellipse is from where it started.
+pub fn around_ellipse([x, z]: [f32; 2], speed: f32, phase: f32, time: f32) -> Vec3 {
+    let at = |angle: f32| Vec3::new(angle.cos() * x, 0.0, angle.sin() * z);
+    at(time * speed + phase) - at(phase)
 }
 
 #[derive(Clone)]
@@ -100,9 +122,21 @@ impl Object {
             None => self.transform,
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
-            Some(motion @ Motion::Turn { .. }) => {
+            Some(
+                motion @ Motion::Edited {
+                    turning,
+                    tumbling,
+                    scale,
+                    ..
+                },
+            ) => {
+                let (turning, tumbling, scale) = (*turning, *tumbling, *scale);
                 let place = Mat4::from_translation(self.transform.w_axis.truncate());
-                place * motion.at(time) * place.inverse() * self.transform
+                let turn = place * Mat4::from_rotation_y(time * turning) * place.inverse();
+                let tumble = Mat4::from_scale(scale.recip())
+                    * Mat4::from_rotation_x(time * tumbling)
+                    * Mat4::from_scale(scale);
+                motion.at(time) * turn * self.transform * tumble
             }
             Some(motion @ Motion::Circle { .. }) => motion.at(time) * self.transform,
             Some(motion @ Motion::Keys(_)) => motion.at(time),
