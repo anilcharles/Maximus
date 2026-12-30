@@ -4,10 +4,12 @@
 
 You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
+On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`.
 
 ```sh
 cargo run --release                          # start the engine
 cargo test                                   # run the tests
+cargo test -- --ignored                      # the test that needs a graphics card
 cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```

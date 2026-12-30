@@ -1,6 +1,7 @@
 //! A scene as it is edited and saved.
 
 use std::{
+    collections::{HashMap, HashSet},
     f32::consts::PI,
     path::{Path, PathBuf, absolute},
     sync::Arc,
@@ -15,7 +16,7 @@ use crate::{
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     random::Random,
-    scene::{Images, Light, Material, Motion, Scene, Sky},
+    scene::{Images, Light, Material, Motion, Scene, Sky, around_ellipse},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
@@ -101,6 +102,13 @@ pub struct Object {
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays.
     pub turning: f32,
+    /// Degrees per second around its own x axis, while the scene plays.
+    pub tumbling: f32,
+    /// Half the width and depth of a level ellipse that it goes around while the scene plays.
+    pub circle: [f32; 2],
+    /// How fast it goes around that, in degrees per second, and where on it `position` is.
+    pub circling: f32,
+    pub circle_start: f32,
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
@@ -126,6 +134,10 @@ impl Default for Object {
             metallic: false,
             glow: 0.0,
             turning: 0.0,
+            tumbling: 0.0,
+            circle: [0.0; 2],
+            circling: 0.0,
+            circle_start: 0.0,
             power: 8.0,
             reach: 15.0,
         }
@@ -168,10 +180,51 @@ impl Object {
         self.transform_at(0.0)
     }
 
-    /// Where it is while the scene plays. Must match `Motion::Turn`.
+    /// Where it is while the scene plays. Must match `Motion::Edited`.
     pub fn transform_at(&self, time: f32) -> Mat4 {
-        let turn = Quat::from_rotation_y(self.turning.to_radians() * time) * self.turn();
-        Mat4::from_scale_rotation_translation(self.scale, turn, self.position)
+        let turn = Quat::from_rotation_y(self.turning.to_radians() * time)
+            * self.turn()
+            * Quat::from_rotation_x(self.tumbling.to_radians() * time);
+        let (speed, phase) = (self.circling.to_radians(), self.circle_start.to_radians());
+        let place = self.position + around_ellipse(self.circle, speed, phase, time);
+        Mat4::from_scale_rotation_translation(self.scale, turn, place)
+    }
+
+    fn motion(&self) -> Option<Motion> {
+        let circles = self.circling != 0.0 && self.circle != [0.0; 2];
+        (self.turning != 0.0 || self.tumbling != 0.0 || circles).then(|| Motion::Edited {
+            turning: self.turning.to_radians(),
+            tumbling: self.tumbling.to_radians(),
+            scale: self.scale,
+            radii: self.circle,
+            speed: self.circling.to_radians(),
+            phase: self.circle_start.to_radians(),
+        })
+    }
+
+    /// Takes over how an object of an example moves.
+    fn set_motion(&mut self, motion: Motion) {
+        match motion {
+            Motion::Spin {
+                vertical,
+                horizontal,
+            } => {
+                self.turning = vertical.to_degrees();
+                self.tumbling = horizontal.to_degrees();
+            }
+            Motion::Circle {
+                radii,
+                speed,
+                phase,
+            } => {
+                self.circle = radii;
+                self.circling = speed.to_degrees();
+                self.circle_start = phase.to_degrees();
+                self.position += vec3(phase.cos() * radii[0], 0.0, phase.sin() * radii[1]);
+            }
+            // Only made from a document.
+            Motion::Edited { .. } => {}
+        }
     }
 }
 
@@ -207,6 +260,22 @@ impl Default for World {
 }
 
 impl World {
+    /// The other way around from `sky`.
+    fn from_sky(sky: &Sky) -> Self {
+        let sun = sky.sun_direction;
+        let strength = sky.sun_color.max_element();
+        Self {
+            sun_height: sun.y.asin().to_degrees(),
+            sun_direction: sun.x.atan2(sun.z).to_degrees().rem_euclid(360.0),
+            sun_strength: strength / PI,
+            sun_color: (sky.sun_color / strength.max(f32::MIN_POSITIVE)).to_array(),
+            zenith: sky.zenith.to_array(),
+            horizon: sky.horizon.to_array(),
+            fog: sky.fog,
+            exposure: sky.exposure,
+        }
+    }
+
     fn sky(&self) -> Sky {
         let (up, level) = self.sun_height.to_radians().sin_cos();
         let (x, z) = self.sun_direction.to_radians().sin_cos();
@@ -269,6 +338,55 @@ impl Default for Document {
 }
 
 impl Document {
+    /// An example as a scene that can be edited. `shapes` says what each of its meshes is, or
+    /// nothing for a mesh that comes with another one. The sky is the one at the start.
+    pub fn from_example(scene: &Scene, shapes: &[Option<Shape>]) -> Self {
+        let mut numbers: HashMap<&str, u32> = HashMap::new();
+        let mut objects = Vec::new();
+        for original in &scene.objects {
+            let Some(shape) = shapes[original.mesh] else {
+                continue;
+            };
+            let material = &scene.materials[original.material];
+            let (scale, turn, position) = original.transform.to_scale_rotation_translation();
+            let light = (scene.lights.iter())
+                .find(|light| material.emission > 0.0 && light.position == position);
+            let shape = light.map_or(shape, |_| Shape::Lamp);
+            let mut object = Object {
+                position,
+                scale,
+                color: material.color.to_array(),
+                roughness: material.roughness,
+                metallic: material.metallic > 0.5,
+                ..Object::new(shape)
+            };
+            object.set_turn(turn);
+            match light {
+                Some(light) => {
+                    object.power = light.color.max_element() / material.color.max_element();
+                    object.reach = light.range;
+                }
+                None => object.glow = material.emission,
+            }
+            if let Some(motion) = original.motion {
+                object.set_motion(motion);
+            }
+            // Numbered like `free_name` does, which would be slow for this many.
+            let number = numbers.entry(shape.name()).or_default();
+            if *number > 0 {
+                object.name = format!("{}.{number:03}", shape.name());
+            }
+            *number += 1;
+            objects.push(object);
+        }
+        Self {
+            version: VERSION,
+            view: None,
+            world: World::from_sky(&(scene.sky)(0.0)),
+            objects,
+        }
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         let name = path.display();
         let text = std::fs::read_to_string(path)
@@ -335,7 +453,8 @@ impl Document {
 
     /// A name that no object has yet, such as `Cube.001`.
     pub fn free_name(&self, name: &str) -> String {
-        let taken = |name: &str| self.objects.iter().any(|object| object.name == name);
+        let names: HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
+        let taken = |name: &str| names.contains(name);
         if !taken(name) {
             return name.into();
         }
@@ -402,8 +521,6 @@ pub struct Library {
     shapes: Vec<Look>,
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
-    /// Goes up when models are forgotten or read again: see `Scene::version`.
-    version: u32,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
     /// Stands for a model whose file can't be read: an empty box.
@@ -442,7 +559,6 @@ impl Library {
             models: Vec::new(),
             own_meshes: meshes.len(),
             images: Vec::new(),
-            version: 1,
             // What every graphics card has.
             largest_buffer: 128 << 20,
             missing: Look {
@@ -492,7 +608,6 @@ impl Library {
         self.images.extend(model.images);
         if let Some(known) = known {
             self.models.remove(known);
-            self.version += 1;
         }
         self.models.push(Loaded {
             path: path.into(),
@@ -508,7 +623,6 @@ impl Library {
             self.models.clear();
             self.images.clear();
             self.meshes.truncate(self.own_meshes);
-            self.version += 1;
         }
         let mut paths: Vec<_> = document
             .objects
@@ -597,7 +711,6 @@ impl Library {
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
-        scene.version = self.version;
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         for object in document.objects.iter().filter(|object| !object.hidden) {
             let color = Vec3::from_array(object.color);
@@ -609,9 +722,7 @@ impl Library {
                 emission: if is_lamp { 9.0 } else { object.glow },
                 images: Images::NONE,
             });
-            let motion = (object.turning != 0.0).then(|| Motion::Turn {
-                speed: object.turning.to_radians(),
-            });
+            let motion = object.motion();
             for (index, (mesh, own)) in self.look(object).meshes.iter().enumerate() {
                 let material = match own {
                     Some(own) => scene.material(*own),
@@ -625,7 +736,7 @@ impl Library {
                     position: object.position,
                     color: color * object.power,
                     range: object.reach,
-                    motion: None,
+                    motion,
                 });
             }
         }
@@ -657,6 +768,7 @@ fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenes;
 
     #[test]
     fn a_saved_scene_opens_the_same() {
@@ -698,7 +810,6 @@ mod tests {
         assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
 
         // Exported again, it is read again. In a scene without it, it is forgotten.
-        let version = scene.version;
         let text = std::fs::read_to_string(&model).unwrap();
         std::fs::write(&model, text.replace("[0, 3, 0]", "[0, 7, 0]")).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(9);
@@ -706,7 +817,10 @@ mod tests {
         file.set_modified(later).unwrap();
         let (objects, _) = library.import(&model).unwrap();
         assert_eq!(objects[0].position.y, 7.0);
-        assert_ne!(library.scene(&document).version, version);
+        assert_eq!(
+            library.scene(&document).meshes.len(),
+            scene.meshes.len() + 1
+        );
         library.load_all(&Document::default());
         let scene = library.scene(&Document::default());
         assert_eq!((scene.images.len(), scene.meshes.len()), (0, 9));
@@ -754,6 +868,8 @@ mod tests {
         let mut document = Document::default();
         let object = &mut document.objects[1];
         (object.turning, object.scale) = (70.0, vec3(3.0, 0.5, 1.0));
+        (object.tumbling, object.circle) = (-50.0, [2.0, 0.7]);
+        (object.circling, object.circle_start) = (40.0, 25.0);
         object.rotation = vec3(20.0, 30.0, 40.0);
         let expected = object.transform_at(1.7);
         let scene = Library::new().scene(&document);
@@ -764,6 +880,44 @@ mod tests {
                 .transform_at(1.7)
                 .abs_diff_eq(expected, 1e-4)
         );
+    }
+
+    #[test]
+    fn a_copy_of_an_example_is_like_the_original() {
+        let library = Library::new();
+        for (name, ..) in scenes::SCENES {
+            let original = scenes::by_name(name).unwrap();
+            let shapes = scenes::shapes(name);
+            assert_eq!(shapes.len(), original.meshes.len(), "{name}");
+            let document = Document::from_example(&original, shapes);
+            let names: HashSet<_> = document.objects.iter().map(|object| &object.name).collect();
+            assert_eq!(names.len(), document.objects.len());
+            let copy = library.scene(&document);
+            assert_eq!(copy.objects.len(), original.objects.len());
+            // At the start and later, every object and lamp is where it is in the example.
+            for time in [0.0, 1.7] {
+                let kept = original.objects.iter().filter(|o| shapes[o.mesh].is_some());
+                for (object, expected) in document.objects.iter().zip(kept) {
+                    let (is, should) = (object.transform_at(time), expected.transform_at(time));
+                    // The largest scale is 400, which leaves fewer digits.
+                    assert!(is.abs_diff_eq(should, 2e-3), "{name} {}", object.name);
+                }
+                let mut lamps: Vec<_> = original.lights.iter().collect();
+                for light in &copy.lights {
+                    let place = light.position_at(time);
+                    let same = |other: &&Light| other.position_at(time).distance(place) < 1e-3;
+                    let index = lamps.iter().position(same).expect(name);
+                    let known = lamps.swap_remove(index);
+                    assert!(
+                        known.color.abs_diff_eq(light.color, 1e-3) && known.range == light.range
+                    );
+                }
+                assert!(lamps.is_empty());
+            }
+            let (sky, known) = ((copy.sky)(0.0), (original.sky)(0.0));
+            assert!(sky.sun_direction.abs_diff_eq(known.sun_direction, 1e-3));
+            assert!(sky.sun_color.abs_diff_eq(known.sun_color, 1e-3));
+        }
     }
 
     #[test]

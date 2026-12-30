@@ -15,7 +15,7 @@ use crate::{
     mesh::Vertex,
     profiler::Profiler,
     scene::{Scene, Sky},
-    scene_data::SceneData,
+    scene_data::{Edit, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
     upscaler::{self, Upscaler},
@@ -86,6 +86,7 @@ struct Targets {
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
+    occlusion: wgpu::TextureView,
     gtao: wgpu::BindGroup,
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
@@ -154,43 +155,13 @@ impl Renderer {
             (None, "fs_cutout"),
         ]
         .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
-        let gbuffer_bindings = gbuffer_pipelines.each_ref().map(|pipeline| {
-            gfx::bind(
-                device,
-                &pipeline.get_bind_group_layout(0),
-                &[
-                    (0, frame_buffer.as_entire_binding()),
-                    (1, data.objects.as_entire_binding()),
-                    (2, data.materials.as_entire_binding()),
-                    (3, visibility.visible.as_entire_binding()),
-                    (4, data.uvs.as_entire_binding()),
-                    (5, view(&data.colors)),
-                    (6, view(&data.values)),
-                    (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                ],
-            )
-        });
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
         };
-        let clusters = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("clusters"),
-            // One bit for each lamp, in groups of 32.
-            size: u64::from(CLUSTERS * data.light_count.div_ceil(32).max(1)) * 4,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
         let cluster_pipeline = compute("clusters", include_str!("shaders/clusters.wgsl"));
-        let cluster_bindings = gfx::bind(
-            device,
-            &cluster_pipeline.get_bind_group_layout(0),
-            &[
-                (0, frame_buffer.as_entire_binding()),
-                (1, data.lights.as_entire_binding()),
-                (2, clusters.as_entire_binding()),
-            ],
-        );
+        let (clusters, cluster_bindings) =
+            create_clusters(device, &cluster_pipeline, &frame_buffer, &data);
         let shared = Shared {
             clusters,
             cluster_pipeline,
@@ -225,8 +196,8 @@ impl Renderer {
             queue: gpu.queue.clone(),
             scene,
             sky_irradiance: None,
+            gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             gbuffer_pipelines,
-            gbuffer_bindings,
             targets: Targets::new(device, size, Settings::NONE, &shared),
             output_size: size,
             shared,
@@ -235,14 +206,27 @@ impl Renderer {
         }
     }
 
-    /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer:
-    /// see `SceneData::edit`.
-    pub fn edit(&mut self, scene: Scene, time: f32) -> Option<Scene> {
-        if !self.shared.data.edit(&self.queue, &scene, time) {
-            return Some(scene);
+    /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
+    /// because it is made of other meshes.
+    pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
+        let (device, shared) = (&self.device, &mut self.shared);
+        if !shared.data.has_meshes_of(&scene) {
+            return Err(Box::new(scene));
         }
+        let edit = shared.data.edit(device, &self.queue, &scene, time);
         self.scene = scene;
-        None
+        if edit == Edit::Replaced {
+            let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
+            (shared.visibility).objects_replaced(device, frame_buffer, data);
+            (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            (shared.clusters, shared.cluster_bindings) =
+                create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
+            self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+            self.targets.lighting = self.targets.bind_lighting(device, shared);
+            // Earlier frames don't show what was added, and still show what was removed.
+            self.previous = None;
+        }
+        Ok(edit)
     }
 
     pub fn resize(&mut self, size: UVec2) {
@@ -560,7 +544,6 @@ impl Targets {
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
             .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
         let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
-        let shadow_sampler = wgpu::BindingResource::Sampler(&shared.shadows.sampler);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -582,25 +565,7 @@ impl Targets {
                 (3, view(&occlusion)),
             ],
         );
-        let lighting = gfx::bind(
-            device,
-            &shared.lighting_pipeline.get_bind_group_layout(0),
-            &[
-                (0, frame_buffer.as_entire_binding()),
-                (1, view(&gbuffer[0])),
-                (2, view(&gbuffer[1])),
-                (3, view(&depth)),
-                (4, shared.data.lights.as_entire_binding()),
-                (5, view(&shared.reflection_table)),
-                (6, sampler.clone()),
-                (7, view(&hdr)),
-                (8, shared.visibility.views()),
-                (9, view(&shared.shadows.map)),
-                (10, shadow_sampler),
-                (11, shared.clusters.as_entire_binding()),
-                (12, view(&occlusion)),
-            ],
-        );
+        let lighting = bind_lighting(device, shared, &gbuffer, &depth, &occlusion, &hdr);
         let tonemap = gfx::bind(
             device,
             &shared.tonemap_pipeline.get_bind_group_layout(0),
@@ -625,6 +590,7 @@ impl Targets {
             gbuffer,
             depth,
             hdr,
+            occlusion,
             gtao,
             blur,
             lighting,
@@ -632,6 +598,100 @@ impl Targets {
             grid,
         }
     }
+
+    /// Again, for when `shared` has new buffers.
+    fn bind_lighting(&self, device: &wgpu::Device, shared: &Shared) -> wgpu::BindGroup {
+        bind_lighting(
+            device,
+            shared,
+            &self.gbuffer,
+            &self.depth,
+            &self.occlusion,
+            &self.hdr,
+        )
+    }
+}
+
+fn bind_lighting(
+    device: &wgpu::Device,
+    shared: &Shared,
+    gbuffer: &[wgpu::TextureView; 3],
+    depth: &wgpu::TextureView,
+    occlusion: &wgpu::TextureView,
+    hdr: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    let sampler = wgpu::BindingResource::Sampler;
+    gfx::bind(
+        device,
+        &shared.lighting_pipeline.get_bind_group_layout(0),
+        &[
+            (0, shared.frame_buffer.as_entire_binding()),
+            (1, view(&gbuffer[0])),
+            (2, view(&gbuffer[1])),
+            (3, view(depth)),
+            (4, shared.data.lights.as_entire_binding()),
+            (5, view(&shared.reflection_table)),
+            (6, sampler(&shared.linear_sampler)),
+            (7, view(hdr)),
+            (8, shared.visibility.views()),
+            (9, view(&shared.shadows.map)),
+            (10, sampler(&shared.shadows.sampler)),
+            (11, shared.clusters.as_entire_binding()),
+            (12, view(occlusion)),
+        ],
+    )
+}
+
+fn bind_gbuffer(
+    device: &wgpu::Device,
+    pipelines: &[wgpu::RenderPipeline; 3],
+    shared: &Shared,
+) -> [wgpu::BindGroup; 3] {
+    pipelines.each_ref().map(|pipeline| {
+        gfx::bind(
+            device,
+            &pipeline.get_bind_group_layout(0),
+            &[
+                (0, shared.frame_buffer.as_entire_binding()),
+                (1, shared.data.objects.as_entire_binding()),
+                (2, shared.data.materials.as_entire_binding()),
+                (3, shared.visibility.visible()),
+                (4, shared.data.uvs.as_entire_binding()),
+                (5, view(&shared.data.colors)),
+                (6, view(&shared.data.values)),
+                (
+                    7,
+                    wgpu::BindingResource::Sampler(&shared.data.image_sampler),
+                ),
+            ],
+        )
+    })
+}
+
+/// The lamps that reach each block of the view.
+fn create_clusters(
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    frame_buffer: &wgpu::Buffer,
+    data: &SceneData,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let clusters = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("clusters"),
+        // One bit for each lamp, in groups of 32.
+        size: u64::from(CLUSTERS * data.light_count.div_ceil(32).max(1)) * 4,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let bindings = gfx::bind(
+        device,
+        &pipeline.get_bind_group_layout(0),
+        &[
+            (0, frame_buffer.as_entire_binding()),
+            (1, data.lights.as_entire_binding()),
+            (2, clusters.as_entire_binding()),
+        ],
+    );
+    (clusters, bindings)
 }
 
 fn create_gbuffer_pipeline(
@@ -731,4 +791,127 @@ fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::Text
     );
     gpu.queue.submit([encoder.finish()]);
     table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::{Document, Library, Object, SHAPES, Shape},
+        picture::{self, Canvas, Picture},
+        reference::Live,
+    };
+
+    const SIZE: UVec2 = UVec2::new(160, 90);
+
+    fn draw(gpu: &Gpu, renderer: &mut Renderer) -> Picture {
+        // The random numbers of a frame depend on its number.
+        renderer.number = 0;
+        let canvas = Canvas::new(gpu, SIZE);
+        renderer.draw(&canvas.view, &frame(renderer), None);
+        canvas.read(gpu).unwrap()
+    }
+
+    fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live) -> Picture {
+        renderer.number = 0;
+        let canvas = Canvas::new(gpu, SIZE);
+        let frame = frame(renderer);
+        for _ in 0..10_000 {
+            live.draw(gpu, renderer, &canvas.view, &frame);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            if live.samples().0 == 2 {
+                return canvas.read(gpu).unwrap();
+            }
+        }
+        panic!("the picture was never finished");
+    }
+
+    fn frame(renderer: &Renderer) -> Frame {
+        Frame {
+            camera: (renderer.scene.path)(0.0),
+            time: 0.0,
+            settings: Settings::parse("high").unwrap(),
+            grid: false,
+        }
+    }
+
+    /// Different numbers of objects, lamps, materials and meshes in use, one after the other.
+    fn edits() -> Vec<Document> {
+        let mut documents = vec![Document::default()];
+        let mut edit = |change: &dyn Fn(&mut Document)| {
+            let mut document = documents.last().unwrap().clone();
+            change(&mut document);
+            documents.push(document);
+        };
+        edit(&|document| {
+            for (index, (_, shape)) in SHAPES.into_iter().enumerate() {
+                let mut object = Object::new(shape);
+                object.position = Vec3::new(index as f32 * 0.5 - 2.0, 0.5, -1.0);
+                document.objects.push(object);
+            }
+        });
+        // More than fit in the first 32 bits of a cluster.
+        edit(&|document| {
+            for index in 0..40 {
+                let mut lamp = Object::new(Shape::Lamp);
+                lamp.position = Vec3::new(index as f32 * 0.1 - 2.0, 1.0, 1.0);
+                lamp.power = 0.2;
+                document.objects.push(lamp);
+            }
+        });
+        edit(&|document| drop(document.objects.remove(1)));
+        // As many objects as before, but one has another mesh.
+        edit(&|document| document.objects[1].shape = Shape::Torus);
+        edit(&|document| document.objects.truncate(1));
+        edit(&|document| document.objects.clear());
+        edit(&|document| document.objects.push(Object::new(Shape::Cube)));
+        documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn an_edited_scene_looks_like_a_new_one() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("edits", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let new = |document| Renderer::new(&gpu, library.scene(document), picture::FORMAT, SIZE);
+        let mut documents = edits();
+        // A model with an image and holes, then without the cube next to it.
+        let mut with_model = Document::default();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            with_model.objects.push(model);
+        }
+        documents.push(with_model.clone());
+        with_model.objects.remove(1);
+        documents.push(with_model);
+        let mut edited = new(&documents[0]);
+        let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
+        let mut last = draw(&gpu, &mut edited);
+        for (index, document) in documents.iter().enumerate().skip(1) {
+            let Ok(edit) = edited.edit(library.scene(document), 0.0) else {
+                panic!("edit {index} needed a new renderer");
+            };
+            assert_eq!(edit, Edit::Replaced);
+            let mut fresh = new(document);
+            if let Some(live) = &mut live {
+                live.scene_changed(&gpu, &edited, edit);
+                let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
+                let expected = trace(&gpu, &mut fresh, &mut fresh_live);
+                assert!(
+                    trace(&gpu, &mut edited, live) == expected,
+                    "path traced edit {index}"
+                );
+            }
+            let picture = draw(&gpu, &mut edited);
+            assert!(picture == draw(&gpu, &mut fresh), "edit {index}");
+            assert!(picture != last, "edit {index} changed nothing");
+            last = picture;
+        }
+        // Another library has meshes of its own.
+        let other = Library::new().scene(&documents[0]);
+        assert!(edited.edit(other, 0.0).is_err());
+    }
 }

@@ -106,33 +106,9 @@ impl Shadows {
                     ..Default::default()
                 })
             }),
-            bindings: std::array::from_fn(|index| {
-                gfx::bind(
-                    device,
-                    &pipeline.get_bind_group_layout(0),
-                    &[
-                        (1, data.objects.as_entire_binding()),
-                        (2, visibility.visible.as_entire_binding()),
-                        (3, visibility.view(index + 1)),
-                    ],
-                )
-            }),
+            bindings: bind(device, &pipeline, data, visibility, false),
             pipeline,
-            cutout_bindings: std::array::from_fn(|index| {
-                gfx::bind(
-                    device,
-                    &cutout_pipeline.get_bind_group_layout(0),
-                    &[
-                        (1, data.objects.as_entire_binding()),
-                        (2, visibility.visible.as_entire_binding()),
-                        (3, visibility.view(index + 1)),
-                        (4, data.materials.as_entire_binding()),
-                        (5, data.uvs.as_entire_binding()),
-                        (6, gfx::view(&data.colors)),
-                        (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                    ],
-                )
-            }),
+            cutout_bindings: bind(device, &cutout_pipeline, data, visibility, true),
             cutout_pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
@@ -142,6 +118,17 @@ impl Shadows {
                 ..Default::default()
             }),
         }
+    }
+
+    /// Call when `data` and `visibility` have new buffers.
+    pub fn objects_replaced(
+        &mut self,
+        device: &wgpu::Device,
+        data: &SceneData,
+        visibility: &Visibility,
+    ) {
+        self.bindings = bind(device, &self.pipeline, data, visibility, false);
+        self.cutout_bindings = bind(device, &self.cutout_pipeline, data, visibility, true);
     }
 
     pub fn draw(
@@ -173,6 +160,31 @@ impl Shadows {
             visibility.draw(&mut pass, data, index + 1, |batch| batch.cutout);
         }
     }
+}
+
+fn bind(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    data: &SceneData,
+    visibility: &Visibility,
+    cutout: bool,
+) -> [wgpu::BindGroup; CASCADES] {
+    std::array::from_fn(|index| {
+        let mut resources = vec![
+            (1, data.objects.as_entire_binding()),
+            (2, visibility.visible()),
+            (3, visibility.view(index + 1)),
+        ];
+        if cutout {
+            resources.extend([
+                (4, data.materials.as_entire_binding()),
+                (5, data.uvs.as_entire_binding()),
+                (6, gfx::view(&data.colors)),
+                (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            ]);
+        }
+        gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
+    })
 }
 
 fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {

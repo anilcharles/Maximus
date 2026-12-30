@@ -90,12 +90,17 @@ impl WindowTarget {
 
     /// Changes to another scene, or an edited version of this one.
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
-        if let Some(scene) = self.renderer.edit(scene, time) {
-            let size = self.viewport_size();
-            self.renderer = Renderer::new(&self.gpu, scene, self.config.format, size);
-            self.path_tracer = None;
-        } else if let Some(path_tracer) = &mut self.path_tracer {
-            path_tracer.scene_changed();
+        match self.renderer.edit(scene, time) {
+            Ok(edit) => {
+                if let Some(path_tracer) = &mut self.path_tracer {
+                    path_tracer.scene_changed(&self.gpu, &self.renderer, edit);
+                }
+            }
+            Err(scene) => {
+                let size = self.viewport_size();
+                self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
+                self.path_tracer = None;
+            }
         }
     }
 
