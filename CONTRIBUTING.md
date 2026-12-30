@@ -9,7 +9,7 @@ On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`.
 ```sh
 cargo run --release                          # start the engine
 cargo test                                   # run the tests
-cargo test -- --ignored                      # the test that needs a graphics card
+cargo test -- --ignored                      # the tests that need a graphics card
 cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```
