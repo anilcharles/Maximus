@@ -16,6 +16,7 @@ use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     document::{self, Document, Library, Object, Shape},
+    mcp::AiTools,
     path_settings::PathSettings,
     physics::Physics,
     preferences::Preferences,
@@ -108,6 +109,7 @@ pub enum Page {
     Render,
     PathTracing,
     Controls,
+    AiTools,
 }
 
 /// How the scene is drawn.
@@ -353,6 +355,8 @@ pub struct Editor {
     preferences_file: Option<PathBuf>,
     /// Settings from the command line are only for this time.
     remember_settings: bool,
+    /// Whether AI tools can connect, and how.
+    pub ai_tools: AiTools,
 }
 
 impl Editor {
@@ -423,6 +427,7 @@ impl Editor {
             commands: Vec::new(),
             changed: false,
             triangles: 0,
+            ai_tools: AiTools::new(&preferences),
             preferences,
             preferences_file,
         };
@@ -456,6 +461,8 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.ai_tools = self.ai_tools.on;
+        known.ai_port = self.ai_tools.unusual_port();
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
@@ -613,6 +620,12 @@ impl Editor {
             return None;
         }
         self.run_now(command)
+    }
+
+    /// Does something for an AI tool, without asking the person about unsaved changes. The tool
+    /// has to look out for those itself.
+    pub fn run_for_tool(&mut self, command: Command) {
+        self.run_now(command);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.
@@ -905,7 +918,7 @@ impl Editor {
 
     /// Where a new object goes: standing on what is at a point in the window, or on the floor in
     /// the middle of the view, next to what is there.
-    fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
+    pub fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
         let shape = object.shape;
         let [low, _] = self.library.corners(object);
         // Lamps hang above.
@@ -946,29 +959,41 @@ impl Editor {
         place
     }
 
-    /// Adds the pieces of a model, as far from each other as in the file.
     fn import(&mut self, path: &Path) {
-        let (objects, notes) = match self.library.import(path) {
-            Ok(found) => found,
-            Err(error) => return self.fail(error),
-        };
-        let Some(first) = objects.first() else { return };
-        let place = self.free_place(first, None);
-        let moved = (place - first.position).with_y(0.0);
-        let lowest = |object: &Object| object.position.y + self.library.corners(object)[0].y;
-        let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
-        // Nothing starts below the floor.
-        let moved = moved + Vec3::Y * (-lowest).max(0.0);
-        let text = format!("Imported {}", path.display());
-        self.say(Level::Info, text);
-        for note in notes {
-            self.say(Level::Warning, note);
+        match self.read_model(path, None) {
+            Ok((objects, _)) => self.add(objects),
+            Err(error) => self.fail(error),
         }
-        let mut objects = objects;
+    }
+
+    /// The pieces of a model, as far from each other as in the file, and what the file has that is
+    /// not shown. The first goes to `place`, or next to what is in the middle of the view.
+    pub fn read_model(
+        &mut self,
+        path: &Path,
+        place: Option<Vec3>,
+    ) -> Result<(Vec<Object>, Vec<&'static str>), String> {
+        let (mut objects, notes) = self.library.import(path)?;
+        let first = objects.first().ok_or("There is nothing in this file.")?;
+        let moved = match place {
+            Some(place) => place - first.position,
+            None => {
+                let moved = (self.free_place(first, None) - first.position).with_y(0.0);
+                let lowest =
+                    |object: &Object| object.position.y + self.library.corners(object)[0].y;
+                let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
+                // Nothing starts below the floor.
+                moved + Vec3::Y * (-lowest).max(0.0)
+            }
+        };
         for object in &mut objects {
             object.position += moved;
         }
-        self.add(objects);
+        self.say(Level::Info, format!("Imported {}", path.display()));
+        for note in &notes {
+            self.say(Level::Warning, *note);
+        }
+        Ok((objects, notes))
     }
 
     /// Adds objects to the scene and selects them.
@@ -1046,22 +1071,30 @@ impl Editor {
     }
 
     fn open(&mut self, path: &Path) {
-        match Document::open(path) {
-            Ok(mut document) => {
-                let view = document.view.take();
-                let errors = self.show_document(document, Some(path.into()));
-                if let Some(view) = view {
-                    self.camera = view.camera();
-                    self.distance = view.from.distance(view.to);
-                }
-                self.used(path);
-                self.say(Level::Info, format!("Opened {}", path.display()));
-                if !errors.is_empty() {
-                    self.fail(errors.join("\n"));
-                }
-            }
+        match self.open_file(path) {
+            Ok(missing) if missing.is_empty() => {}
+            Ok(missing) => self.fail(missing.join("\n")),
             Err(error) => self.fail(error),
         }
+    }
+
+    /// Returns which of its models could not be read.
+    pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let mut document = Document::open(path)?;
+        let view = document.view.take();
+        let missing = self.show_document(document, Some(path.into()));
+        if let Some(view) = view {
+            self.camera = view.camera();
+            self.distance = view.from.distance(view.to);
+        }
+        self.used(path);
+        self.say(Level::Info, format!("Opened {}", path.display()));
+        Ok(missing)
+    }
+
+    /// The file that the scene is saved in, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Returns false if nothing was saved.
@@ -1074,24 +1107,23 @@ impl Editor {
             _ => self.ask_where_to_save(),
         };
         let Some(path) = path else { return false };
+        self.save_file(path)
+            .inspect_err(|error| self.fail(error.clone()))
+            .is_ok()
+    }
+
+    pub fn save_file(&mut self, path: PathBuf) -> Result<(), String> {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
-            to: self.camera.position + self.camera.forward() * self.distance,
+            to: self.looks_at(),
         });
-        match file.save(&path) {
-            Ok(()) => {
-                self.saved = self.document.clone();
-                self.used(&path);
-                self.say(Level::Info, format!("Saved {}", path.display()));
-                self.path = Some(path);
-                true
-            }
-            Err(error) => {
-                self.fail(error);
-                false
-            }
-        }
+        file.save(&path)?;
+        self.saved = self.document.clone();
+        self.used(&path);
+        self.say(Level::Info, format!("Saved {}", path.display()));
+        self.path = Some(path);
+        Ok(())
     }
 
     /// Shows the system's window to choose a file.
@@ -1143,6 +1175,18 @@ impl Editor {
     fn look_at(&mut self, center: Vec3, size: f32) {
         self.distance = size * 2.6;
         self.camera.position = center - self.camera.forward() * self.distance;
+    }
+
+    /// Looks from one place at another.
+    pub fn look_from(&mut self, position: Vec3, target: Vec3) {
+        self.camera = Camera::new(position, target);
+        self.distance = position.distance(target).max(0.2);
+        self.view = View::Perspective;
+    }
+
+    /// The point that the camera turns around.
+    pub fn looks_at(&self) -> Vec3 {
+        self.camera.position + self.camera.forward() * self.distance
     }
 
     pub fn set_viewport(&mut self, rect: Rect) {
@@ -1426,7 +1470,7 @@ const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
-fn with_ending(path: &Path) -> PathBuf {
+pub fn with_ending(path: &Path) -> PathBuf {
     let has_ending = path
         .extension()
         .is_some_and(|ending| ending.eq_ignore_ascii_case("json"));

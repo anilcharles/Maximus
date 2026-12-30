@@ -16,6 +16,7 @@ use crate::{
         axes_in_view,
     },
     icons::{self, Icon},
+    mcp::State,
     path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
@@ -204,6 +205,8 @@ impl Editor {
                     self.recent_items(ui);
                     let command = Command::ShowSettings(Page::Render);
                     self.item(ui, "Settings…", &key(","), true, command);
+                    let command = Command::ShowSettings(Page::AiTools);
+                    self.item(ui, "Connect AI Tools…", "", true, command);
                     self.item(ui, "Quit", &key("Q"), true, Command::Quit);
                 });
                 ui.menu_button("Edit", |ui| {
@@ -1457,6 +1460,9 @@ impl Editor {
             };
             format!("{} quality, drawn at {scale}%", preset_name(self.settings))
         };
+        if matches!(self.ai_tools.state, State::On { .. }) {
+            right.insert_str(0, "AI tools can connect, ");
+        }
         bar(ui, 22.0, STRIP, 10.0, |ui| {
             ui.label(soft(left).size(SMALL));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
