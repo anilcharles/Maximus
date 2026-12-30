@@ -134,7 +134,9 @@ Which rendering techniques are being tested, and the results so far:
 
 | File | Purpose |
 |---|---|
-| `src/main.rs` | Window, input and main loop |
+| `src/main.rs` | Starts the program |
+| `src/lib.rs` | The engine as a library, which the program and games use |
+| `src/app.rs` | Window, input, main loop and command line |
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/editor_windows.rs` | The start screen, settings and questions |

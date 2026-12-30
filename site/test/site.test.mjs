@@ -51,7 +51,7 @@ test('the docs list every control of the README, and only options the engine has
   const keys = [...controls.matchAll(/^\| ([^|]+?) \| /gm)].map((m) => m[1]).filter((key) => key !== 'Input');
   assert.ok(keys.length > 5);
   for (const key of keys) assert.ok(docs.includes(key), key);
-  const main = read('src/main.rs');
+  const main = read('src/app.rs');
   for (const [option] of docs.matchAll(/(?<= )--[a-z][a-z-]+/g)) {
     if (!['--release', '--features'].includes(option)) assert.ok(main.includes(`"${option}"`), option);
   }

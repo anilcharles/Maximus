@@ -1,0 +1,515 @@
+//! The program: its window, input and main loop, and its command line.
+
+use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
+
+use glam::{UVec2, Vec3};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition},
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
+    event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{CursorGrabMode, Fullscreen, Window, WindowId},
+};
+
+use crate::{
+    bench,
+    editor::{Command, Editor, Level, Play, Request},
+    gpu::Gpu,
+    preferences::Preferences,
+    renderer::Frame,
+    scenes,
+    settings::{self, Settings},
+    ui_painter::Picture,
+    widgets,
+    window_target::WindowTarget,
+};
+
+struct App {
+    window: Option<Arc<Window>>,
+    target: Option<WindowTarget>,
+    /// The interface, and what turns the window's events into input for it.
+    interface: egui::Context,
+    input: Option<egui_winit::State>,
+    editor: Editor,
+    /// The keys that are held while flying.
+    keys: HashSet<KeyCode>,
+    mouse_captured: bool,
+    /// Where the hidden mouse pointer goes back to, on systems that can't hold it in place.
+    pointer_home: Option<PhysicalPosition<f32>>,
+    title: String,
+    last_frame: Instant,
+}
+
+impl App {
+    fn new(editor: Editor) -> Self {
+        let interface = egui::Context::default();
+        widgets::apply_style(&interface);
+        // A second pass for one frame would do everything twice.
+        interface.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        Self {
+            window: None,
+            target: None,
+            interface,
+            input: None,
+            editor,
+            keys: HashSet::new(),
+            mouse_captured: false,
+            pointer_home: None,
+            title: String::new(),
+            last_frame: Instant::now(),
+        }
+    }
+
+    fn set_mouse_captured(&mut self, capture: bool) {
+        let Some(window) = &self.window else { return };
+        if capture == self.mouse_captured {
+            return;
+        }
+        self.mouse_captured = if capture {
+            // Not every platform supports both modes, so fall back to the other.
+            let pointer = self.interface.pointer_latest_pos();
+            let scale = self.interface.pixels_per_point();
+            window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| {
+                    let confined = window.set_cursor_grab(CursorGrabMode::Confined);
+                    // It can still move around in the window, unseen.
+                    confined.inspect(|()| {
+                        self.pointer_home =
+                            pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
+                    })
+                })
+                .inspect_err(|e| log::warn!("could not capture the mouse: {e}"))
+                .is_ok()
+        } else {
+            if let Some(home) = self.pointer_home.take() {
+                let _ = window.set_cursor_position(home);
+            }
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            false
+        };
+        window.set_cursor_visible(!self.mouse_captured);
+    }
+
+    /// Returns 1, 0 or -1 depending on which of two opposing keys is held.
+    fn axis(&self, positive: KeyCode, negative: KeyCode) -> f32 {
+        f32::from(self.keys.contains(&positive)) - f32::from(self.keys.contains(&negative))
+    }
+
+    fn stop_flying(&mut self) {
+        self.editor.stop_flying();
+        self.keys.clear();
+        self.set_mouse_captured(false);
+    }
+
+    fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        // Cap the step so a long pause does not fling the camera away.
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        self.editor.advance(dt);
+        if self.editor.flying {
+            let input = Vec3::new(
+                self.axis(KeyCode::KeyD, KeyCode::KeyA),
+                self.axis(KeyCode::KeyE, KeyCode::KeyQ),
+                self.axis(KeyCode::KeyW, KeyCode::KeyS),
+            );
+            let fast = [KeyCode::ShiftLeft, KeyCode::ShiftRight]
+                .iter()
+                .any(|key| self.keys.contains(key));
+            self.editor.camera.fly(input, fast, dt);
+        }
+
+        let Some(picture) = self.draw_interface(event_loop) else {
+            return;
+        };
+        let title = self.editor.title();
+        if let Some(window) = &self.window
+            && title != self.title
+        {
+            window.set_title(&title);
+            self.title = title;
+        }
+        let Some(target) = &mut self.target else {
+            return;
+        };
+        if let Some(scene) = self.editor.take_changed_scene() {
+            self.editor.triangles = scene.triangles();
+            target.set_scene(scene, self.editor.shown_time());
+        }
+        let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
+        let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
+        let frame = Frame {
+            camera: self.editor.camera,
+            time: self.editor.shown_time(),
+            settings: self.editor.settings,
+            grid: self.editor.show_grid && self.editor.play == Play::Stopped,
+        };
+        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
+        let path_trace = path_trace.then_some(self.editor.path_settings);
+        let shown = target.show(&frame, picture, size, path_trace);
+        self.editor.path_samples = target.path_samples();
+        if !shown {
+            // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Lets the editor react to what happened, and returns how it looks.
+    fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<Picture> {
+        let (window, input) = (self.window.clone()?, self.input.as_mut()?);
+        let editor = &mut self.editor;
+        let context = self.interface.clone();
+        let mut request = None;
+        let output = context.run_ui(input.take_egui_input(&window), |ui| {
+            // A menu closes with Esc, which should do nothing else then.
+            let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            if !busy && !editor.is_asking() && !editor.flying {
+                ui.input(|input| editor.shortcuts(input));
+            }
+            request = editor.show(ui);
+        });
+        input.handle_platform_output(&window, output.platform_output);
+        let busy = context.input(|input| input.pointer.any_down()) || context.text_edit_focused();
+
+        for request in editor.run_commands().into_iter().chain(request) {
+            match request {
+                Request::Quit => event_loop.exit(),
+                Request::ToggleFullscreen => {
+                    let fullscreen = window.fullscreen().is_none();
+                    window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+                }
+            }
+        }
+        editor.finish_frame(busy);
+        if !busy {
+            editor.remember();
+        }
+        let flying = editor.flying;
+        self.set_mouse_captured(flying);
+        let pixels_per_point = output.pixels_per_point;
+        Some(Picture {
+            primitives: context.tessellate(output.shapes, pixels_per_point),
+            textures: output.textures_delta,
+            pixels_per_point,
+        })
+    }
+
+    /// A key while flying. All other keys belong to the editor.
+    fn flying_key(&mut self, key: KeyCode, pressed: bool) {
+        let settings = &mut self.editor.settings;
+        if !pressed {
+            self.keys.remove(&key);
+        } else if key == KeyCode::Escape {
+            self.stop_flying();
+        } else if !self.editor.full_window {
+            self.keys.insert(key);
+        } else if key == KeyCode::KeyP {
+            settings.next_preset();
+        } else if key == KeyCode::KeyM {
+            self.editor.next_mode();
+        } else if let Some(index) = technique_key(key) {
+            settings.toggle(index);
+        } else {
+            self.keys.insert(key);
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attributes = Window::default_attributes()
+            .with_title("Maximus")
+            .with_inner_size(LogicalSize::new(1440, 860))
+            .with_min_inner_size(LogicalSize::new(1040, 560));
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .expect("could not open a window"),
+        );
+        let scene = self.editor.scene();
+        self.editor.triangles = scene.triangles();
+        let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
+        self.input = Some(egui_winit::State::new(
+            self.interface.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(target.largest_texture() as usize),
+        ));
+        self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.set_largest_buffer(target.largest_buffer());
+        self.editor.can_path_trace = target.can_path_trace();
+        if !self.editor.can_path_trace {
+            let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
+            self.editor.say(Level::Warning, text);
+        }
+        self.target = Some(target);
+        self.window = Some(window);
+        self.last_frame = Instant::now();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let always = matches!(
+            event,
+            WindowEvent::ModifiersChanged(_)
+                | WindowEvent::Focused(_)
+                | WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    ..
+                }
+        );
+        if let (Some(input), Some(window)) = (&mut self.input, &self.window)
+            && (always || !self.editor.flying)
+        {
+            let _ = input.on_window_event(window, &event);
+        }
+        match event {
+            WindowEvent::CloseRequested => self.editor.commands.push(Command::Quit),
+            WindowEvent::Resized(size) => {
+                if let Some(target) = &mut self.target {
+                    target.resize(size);
+                }
+            }
+            WindowEvent::DroppedFile(path) => {
+                let is_scene = path.extension().is_some_and(|ending| ending == "json");
+                self.editor.commands.push(if is_scene {
+                    Command::OpenFile(path)
+                } else {
+                    Command::ImportFile(path)
+                });
+            }
+            // Key releases are not delivered while unfocused.
+            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } if self.editor.flying && !self.editor.full_window => self.stop_flying(),
+            WindowEvent::KeyboardInput { event, .. } if self.editor.flying => {
+                if let PhysicalKey::Code(key) = event.physical_key
+                    && !event.repeat
+                {
+                    self.flying_key(key, event.state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::RedrawRequested => self.frame(event_loop),
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && self.mouse_captured
+        {
+            self.editor.look(x as f32, y as f32);
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
+
+/// On a Mac, the usual menu would quit without asking about unsaved changes.
+fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
+    builder.build()
+}
+
+/// The place in the list of techniques that a number key switches.
+fn technique_key(key: KeyCode) -> Option<usize> {
+    const KEYS: [KeyCode; 9] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    KEYS.iter().position(|known| *known == key)
+}
+
+const USAGE: &str = "\
+Usage: maximus [COMMAND] [OPTION]...
+
+Commands:
+  (none)               open the start screen of the editor
+  --gpu-info           describe the graphics card and what it supports
+  --bench              measure speed, and compare with the reference pictures
+  --reference          make the reference pictures, in target/reference
+  --help               show this text
+
+Options:
+  --open FILE          a saved scene to edit, or to make a picture of with
+                       --reference
+  --scene NAMES        an example to look at, or scenes to measure, separated by
+                       commas
+  --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
+                       such as high-sky or none+sun.
+                       --bench measures several, separated by commas
+  --out DIR            where --bench saves its results (default: target/bench)
+  --pictures-only      let --bench skip the timing
+  --quick              let --bench use short runs and one picture for each scene
+  --samples NUMBER     the paths of light for each pixel of a reference
+                       (default: 1024)";
+
+/// What was asked for on the command line.
+struct Arguments {
+    command: Option<String>,
+    file: Option<String>,
+    scenes: Vec<String>,
+    settings: Vec<String>,
+    out: String,
+    pictures_only: bool,
+    quick: bool,
+    samples: u32,
+}
+
+impl Arguments {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut parsed = Self {
+            command: None,
+            file: None,
+            scenes: Vec::new(),
+            settings: Vec::new(),
+            out: "target/bench".into(),
+            pictures_only: false,
+            quick: false,
+            samples: 1024,
+        };
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+            let list = |text: String| text.split(',').map(String::from).collect();
+            match arg.as_str() {
+                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--open" => parsed.file = Some(value()?),
+                "--scene" => parsed.scenes = list(value()?),
+                "--with" => parsed.settings = list(value()?),
+                "--out" => parsed.out = value()?,
+                "--pictures-only" => parsed.pictures_only = true,
+                "--quick" => parsed.quick = true,
+                "--samples" => {
+                    let text = value()?;
+                    parsed.samples = text
+                        .parse()
+                        .ok()
+                        .filter(|samples| *samples > 0)
+                        .ok_or(format!("not a number of samples: {text:?}"))?;
+                }
+                _ => return Err(format!("unknown option: {arg}")),
+            }
+        }
+        if let Some(name) = parsed.scenes.iter().find(|name| !scenes::exists(name)) {
+            let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
+            return Err(format!("unknown scene: {name:?} (known: {known})"));
+        }
+        Ok(parsed)
+    }
+
+    fn settings(&self) -> Result<Settings, String> {
+        self.settings
+            .first()
+            .map_or(Ok(Settings::default()), |text| Settings::parse(text))
+    }
+
+    /// The scenes that were named, or all test scenes.
+    fn scenes(&self) -> Vec<String> {
+        if self.scenes.is_empty() {
+            scenes::TEST_SCENES.map(String::from).to_vec()
+        } else {
+            self.scenes.clone()
+        }
+    }
+
+    fn run(&self) -> Result<(), Box<dyn Error>> {
+        match self.command.as_deref() {
+            Some("--help") => {
+                println!("{USAGE}\n\nScenes:");
+                for (name, about, _) in scenes::SCENES {
+                    println!("  {name:<8} {about}");
+                }
+                println!(
+                    "\nPresets, changed in the Render menu, or with the key P in the full window:"
+                );
+                for (name, techniques) in settings::PRESETS {
+                    println!("  {name:<8} {techniques}");
+                }
+                println!(
+                    "\nTechniques, switched in the settings, or with 1 to 9 in the full window:"
+                );
+                for (name, purpose) in settings::TECHNIQUES {
+                    println!("  {name:<20} {purpose}");
+                }
+                println!(
+                    "  {:<20} draw at 67% of the final size, or any from 33 to 100",
+                    "scale67"
+                );
+            }
+            Some("--gpu-info") => {
+                let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+                print!("{}", gpu.report());
+            }
+            Some("--bench") => bench::run(&bench::Options {
+                dir: self.out.clone().into(),
+                scenes: self.scenes(),
+                settings: if self.settings.is_empty() {
+                    vec!["default".into()]
+                } else {
+                    self.settings.clone()
+                },
+                pictures_only: self.pictures_only,
+                quick: self.quick,
+            })?,
+            Some("--reference") => {
+                if let Some(file) = &self.file {
+                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                }
+                bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
+            }
+            _ => {
+                // Without a choice on the command line, it is the one from last time.
+                let settings = self.settings.first().map(|_| self.settings());
+                let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.show_start = self.file.is_none() && self.scenes.is_empty();
+                if let Some(file) = &self.file {
+                    editor.commands.push(Command::OpenFile(file.into()));
+                } else if let Some(name) = self.scenes.first() {
+                    let mut known = scenes::SCENES.iter().map(|(name, ..)| *name);
+                    let name = known.find(|known| known == name).ok_or("unknown scene")?;
+                    editor.commands.push(Command::OpenExample(name));
+                }
+                event_loop()?.run_app(&mut App::new(editor))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Runs Maximus with the options on the command line.
+pub fn run() {
+    env_logger::init();
+    let arguments = match Arguments::parse(std::env::args().skip(1)) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("{error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = arguments.run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}

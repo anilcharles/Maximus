@@ -1,0 +1,35 @@
+//! Maximus: a small 3D game engine.
+
+mod animation;
+mod app;
+mod bench;
+mod camera;
+mod document;
+mod editor;
+mod editor_ui;
+mod editor_windows;
+mod gfx;
+mod gpu;
+mod icons;
+mod mesh;
+mod model;
+mod path_settings;
+mod picture;
+mod preferences;
+mod profiler;
+mod random;
+mod reference;
+mod renderer;
+mod scene;
+mod scene_data;
+mod scenes;
+mod settings;
+mod shadows;
+mod timeline;
+mod ui_painter;
+mod upscaler;
+mod visibility;
+mod widgets;
+mod window_target;
+
+pub use app::run;
