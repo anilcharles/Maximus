@@ -10,21 +10,28 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
     camera::{Camera, NEAR},
+    environment::Panorama,
     gfx::{self, view},
     gpu::Gpu,
+    lamp_shadows::{self, FACES, LampShadows},
+    materials::Graphs,
     mesh::Vertex,
+    probes::{self, Probes},
     profiler::Profiler,
+    rays::World,
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
     upscaler::{self, Upscaler},
+    virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
 };
 
 const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
-/// Color, normal and motion. Must match `FragmentOutput` in gbuffer.wgsl.
+/// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
+/// `FragmentOutput` in gbuffer.wgsl.
 const GBUFFER_FORMATS: [Format; 3] = [
     Format::Rgba8UnormSrgb,
     Format::Rgba16Float,
@@ -50,12 +57,17 @@ pub struct FrameUniform {
     sun_color: Vec4,
     zenith: Vec4,
     horizon: Vec4,
-    sky_irradiance: [Vec4; 3],
+    sky_irradiance: [Vec4; 9],
+    map: Vec4,
     size: Vec4,
+    probe_levels: [Vec4; probes::LEVELS],
+    probe_turn: [u32; 4],
     light_count: u32,
     settings: u32,
     number: u32,
     pub sample: u32,
+    shadowed_lamps: [u32; lamp_shadows::LAMPS],
+    padding: [u32; 2],
 }
 
 /// What to draw.
@@ -81,10 +93,16 @@ struct Targets {
     size: UVec2,
     /// The settings that these were made for.
     settings: Settings,
+    /// Whether `lighting` reads the probes, or what stands in for them.
+    has_probes: bool,
+    /// The same for the shadows of lamps.
+    has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
     upscaler: Option<(Upscaler, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
+    /// The light that materials give off. Only a single pixel if none does.
+    glow: wgpu::TextureView,
     hdr: wgpu::TextureView,
     occlusion: wgpu::TextureView,
     gtao: wgpu::BindGroup,
@@ -94,12 +112,25 @@ struct Targets {
     grid: wgpu::BindGroup,
 }
 
+/// Everything for another picture of the same scene, drawn next to the main one. Changing places
+/// with it takes no time.
+pub struct Side {
+    targets: Targets,
+    output_size: UVec2,
+    previous: Option<Previous>,
+    /// Each picture needs its own, because the places of its samples depend on it.
+    number: u32,
+}
+
 /// What stays the same when the size of the picture changes.
 struct Shared {
     data: SceneData,
+    panorama: Panorama,
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
+    /// Takes next to no memory until it is first needed.
+    lamp_shadows: LampShadows,
     clusters: wgpu::Buffer,
     cluster_pipeline: wgpu::ComputePipeline,
     cluster_bindings: wgpu::BindGroup,
@@ -110,6 +141,11 @@ struct Shared {
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
+    /// Made when they are first needed.
+    probes: Option<Probes>,
+    no_probes: probes::Textures,
+    /// Made when it is first switched on.
+    virtualized: Option<VirtualizedGeometry>,
 }
 
 pub struct Renderer {
@@ -127,13 +163,43 @@ pub struct Renderer {
     output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
+    /// Nothing is drawn where the sky would be.
+    hides_sky: bool,
+    /// Whether this frame draws clusters instead of whole meshes.
+    clustered: bool,
+    /// The half a pixel of the last frame, as a length for each meter from the camera.
+    detail: f32,
+    /// Clusters are made in the background, and whole meshes are drawn until they are there.
+    /// Otherwise a frame waits for them.
+    pub builds_in_background: bool,
 }
 
 impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self::with_shadows(gpu, scene, format, size, shadows::SIZE)
+    }
+
+    /// For small pictures of single things: takes little memory, has no shadows, and leaves the
+    /// picture transparent where nothing is.
+    pub fn for_previews(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self {
+            hides_sky: true,
+            ..Self::with_shadows(gpu, scene, format, size, 1)
+        }
+    }
+
+    fn with_shadows(
+        gpu: &Gpu,
+        scene: Scene,
+        format: Format,
+        size: UVec2,
+        shadow_size: u32,
+    ) -> Self {
         let device = &gpu.device;
         let data = SceneData::new(device, &gpu.queue, &scene);
+        let mut panorama = Panorama::new(device);
+        panorama.show(&gpu.queue, scene.environment.as_ref());
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -147,14 +213,18 @@ impl Renderer {
             ..Default::default()
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
-        let shadows = Shadows::new(device, &data, &visibility);
-        let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
-        let gbuffer_pipelines = [
-            (Some(wgpu::Face::Back), "fs_main"),
-            (None, "fs_main"),
-            (None, "fs_cutout"),
-        ]
-        .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
+        let shadows = Shadows::new(
+            device,
+            &frame_buffer,
+            &data,
+            &visibility,
+            &scene.graphs,
+            shadow_size,
+        );
+        let caster = &shadows.caster;
+        let lamp_shadows =
+            LampShadows::new(device, caster, &frame_buffer, &data, &visibility, false);
+        let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs);
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
@@ -186,11 +256,17 @@ impl Renderer {
             ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
+            probes: None,
+            virtualized: None,
+            no_probes: probes::Textures::empty(device),
             data,
+            panorama,
             frame_buffer,
             visibility,
             shadows,
+            lamp_shadows,
         };
+        let glow = scene.graphs.glow;
         Self {
             device: device.clone(),
             queue: gpu.queue.clone(),
@@ -198,27 +274,73 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             gbuffer_pipelines,
-            targets: Targets::new(device, size, Settings::NONE, &shared),
+            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
             output_size: size,
             shared,
             previous: None,
             number: 0,
+            hides_sky: false,
+            clustered: false,
+            detail: 0.0,
+            builds_in_background: false,
         }
     }
 
+    /// False if `edit` would have to compile shaders for this scene, which takes a while.
+    pub fn has_shaders_for(&self, scene: &Scene) -> bool {
+        let (known, wanted) = (&self.scene.graphs, &scene.graphs);
+        self.shared.data.shares_meshes_with(scene)
+            && known.glow == wanted.glow
+            && known.shader_code() == wanted.shader_code()
+    }
+
     /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
-    /// because it is made of other meshes.
+    /// because it has nothing in common with the last one.
     pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
         let (device, shared) = (&self.device, &mut self.shared);
-        if !shared.data.has_meshes_of(&scene) {
+        if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
-        let edit = shared.data.edit(device, &self.queue, &scene, time);
-        self.scene = scene;
-        if edit == Edit::Replaced {
+        let mut edit = shared.data.edit(device, &self.queue, &scene, time);
+        let old = std::mem::replace(&mut self.scene, scene).graphs;
+        let graphs = &self.scene.graphs;
+        if old.glow != graphs.glow || old.shader_code() != graphs.shader_code() {
+            self.gbuffer_pipelines = create_gbuffer_pipelines(device, graphs);
+            shared.shadows.graphs_replaced(device, graphs);
+            if let Some(virtualized) = &mut shared.virtualized {
+                virtualized.replace_pipelines(create_cluster_pipelines(device, graphs));
+            }
+            if edit == Edit::Kept {
+                edit = Edit::Replaced;
+            }
+        }
+        if old.glow != graphs.glow {
+            self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
+        }
+        if let Some(probes) = &mut shared.probes {
+            let inputs = probes::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                sampler: &shared.linear_sampler,
+                panorama: &shared.panorama,
+            };
+            probes.scene_changed(device, &self.queue, &self.scene, inputs, edit);
+        }
+        if edit != Edit::Kept {
+            if let Some(virtualized) = &mut shared.virtualized {
+                virtualized.objects_replaced();
+            }
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
-            (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            (shared.shadows).objects_replaced(device, frame_buffer, data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).objects_replaced(
+                device,
+                caster,
+                frame_buffer,
+                data,
+                &shared.visibility,
+            );
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -229,20 +351,98 @@ impl Renderer {
         Ok(edit)
     }
 
+    /// Prepares for another picture. It has to be thrown away after `edit` returned
+    /// anything else than `Edit::Kept`.
+    pub fn side(&self, size: UVec2, settings: Settings) -> Side {
+        Side {
+            targets: Targets::new(
+                &self.device,
+                &self.queue,
+                size,
+                settings,
+                &self.shared,
+                self.scene.graphs.glow,
+            ),
+            output_size: size,
+            previous: None,
+            number: 0,
+        }
+    }
+
+    /// Draws the other picture from now on. The same call goes back to this one.
+    pub fn swap(&mut self, side: &mut Side) {
+        std::mem::swap(&mut self.targets, &mut side.targets);
+        std::mem::swap(&mut self.output_size, &mut side.output_size);
+        std::mem::swap(&mut self.previous, &mut side.previous);
+        std::mem::swap(&mut self.number, &mut side.number);
+    }
+
     pub fn resize(&mut self, size: UVec2) {
         let settings = self.targets.settings;
         self.output_size = size;
-        self.targets = Targets::new(&self.device, size, settings, &self.shared);
+        let glow = self.scene.graphs.glow;
+        self.targets = Targets::new(
+            &self.device,
+            &self.queue,
+            size,
+            settings,
+            &self.shared,
+            glow,
+        );
         self.previous = None;
     }
 
-    /// Makes new textures if the picture should be drawn at a different size.
+    /// Makes new textures if the picture should be drawn at a different size, and probes if they
+    /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         let known = self.targets.settings;
-        if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
-            self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
+        if settings.has("gi") && self.shared.probes.is_none() && self.can_bounce_light() {
+            let shared = &self.shared;
+            let inputs = probes::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                sampler: &shared.linear_sampler,
+                panorama: &shared.panorama,
+            };
+            let probes = Probes::new(&self.device, &self.queue, &self.scene, inputs);
+            self.shared.probes = Some(probes);
+        }
+        if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
+            let shared = &mut self.shared;
+            let (caster, data) = (&shared.shadows.caster, &shared.data);
+            let (frame_buffer, visibility) = (&shared.frame_buffer, &shared.visibility);
+            shared.lamp_shadows =
+                LampShadows::new(&self.device, caster, frame_buffer, data, visibility, true);
+        }
+        if self.targets.has_probes != self.shared.probes.is_some()
+            || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
+            || known.scale != settings.scale
+            || known.has("upscaling") != settings.has("upscaling")
+        {
+            let glow = self.scene.graphs.glow;
+            let size = self.output_size;
+            self.targets = Targets::new(
+                &self.device,
+                &self.queue,
+                size,
+                settings,
+                &self.shared,
+                glow,
+            );
             self.previous = None;
         }
+    }
+
+    /// Lights the probes anew before the next picture, for a camera that is somewhere else.
+    pub fn restart_light(&mut self) {
+        if let Some(probes) = &mut self.shared.probes {
+            probes.restart();
+        }
+    }
+
+    /// False if this computer can't trace rays.
+    pub fn can_bounce_light(&self) -> bool {
+        World::is_possible(&self.device)
     }
 
     pub fn can_upscale(&self) -> bool {
@@ -263,11 +463,20 @@ impl Renderer {
         (self.targets.gbuffer.each_ref(), &self.targets.depth)
     }
 
+    /// The light that surfaces give off. A single pixel if none does.
+    pub fn glow(&self) -> &wgpu::TextureView {
+        &self.targets.glow
+    }
+
     /// Only finds out what each pixel shows, also of surfaces seen from behind, because rays hit
     /// those too. Call `prepare` first.
     pub fn draw_surfaces(&self, encoder: &mut wgpu::CommandEncoder) {
         self.shared.visibility.cull(encoder, &mut None);
         self.draw_gbuffer(encoder, &mut None, true);
+    }
+
+    pub fn panorama(&self) -> &Panorama {
+        &self.shared.panorama
     }
 
     pub fn data(&self) -> &SceneData {
@@ -291,7 +500,13 @@ impl Renderer {
         self.shared
             .data
             .update(&self.queue, &self.scene, frame.time, previous.time);
+        let environment = self.scene.environment.as_ref();
+        self.shared.panorama.show(&self.queue, environment);
         let sky = (self.scene.sky)(frame.time);
+        let lamps: Vec<_> = (self.scene.lights.iter())
+            .map(|light| light.at(frame.time))
+            .collect();
+        let shadowed_lamps = lamp_shadows::choose(&lamps, &frame.camera);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -302,29 +517,50 @@ impl Renderer {
                 .slopes(size.x / size.y)
                 .extend(NEAR)
                 .extend(0.0),
-            jitter: jitter.extend(0.0).extend(0.0),
+            jitter: (jitter.extend(frame.time)).extend(f32::from(self.hides_sky)),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
-            sun_color: sky.sun_color.extend(0.0),
+            sun_color: sky.sun_color.extend(sky.haze),
             zenith: sky.zenith.extend(sky.exposure),
             horizon: sky.horizon.extend(sky.fog),
-            sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),
+            sky_irradiance: self.irradiance(&sky),
+            map: sky.map.map_or(Vec4::ZERO, |map| {
+                Vec4::new(1.0, map.turn, map.strength, f32::from(map.background))
+            }),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
+            probe_levels: match self.shared.probes {
+                Some(_) => probes::levels(frame.camera.position),
+                None => Default::default(),
+            },
+            probe_turn: [0; 4],
             light_count: self.scene.lights.len() as u32,
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            shadowed_lamps,
+            padding: [0; 2],
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
-        // shadow, can't be seen.
-        let half_pixel = frame.camera.slopes(size.x / size.y).y / self.output_size.y as f32;
+        // shadow, can't be seen. When more pixels are drawn than that, those count.
+        let pixels = size.y.max(self.output_size.y as f32);
+        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
         }
+        let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
+        for (sides, lamp) in sides.zip(shadowed_lamps) {
+            if let Some(lamp) = lamps.get(lamp as usize) {
+                for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
+                    // As detailed as the camera sees it, so that shadows fit what casts them.
+                    *view = (from_lamp, [half_pixel, 0.0]);
+                }
+            }
+        }
         self.shared.visibility.update(&self.queue, views);
+        self.detail = half_pixel;
         self.previous = Some(Previous {
             view_projection: clean,
             time: frame.time,
@@ -344,6 +580,22 @@ impl Renderer {
     pub fn write_frame(&self, uniform: &FrameUniform) {
         self.queue
             .write_buffer(&self.shared.frame_buffer, 0, bytemuck::bytes_of(uniform));
+    }
+
+    /// See `Frame::sky_irradiance` in common.wgsl.
+    fn irradiance(&mut self, sky: &Sky) -> [Vec4; 9] {
+        let mut light = [Vec4::ZERO; 9];
+        match &self.scene.environment {
+            Some(environment) if sky.map.is_some() => {
+                light = environment.irradiance.map(|light| light.extend(0.0));
+            }
+            _ => {
+                for (slot, color) in light.iter_mut().zip(self.sky_irradiance(sky)) {
+                    *slot = color.extend(0.0);
+                }
+            }
+        }
+        light
     }
 
     fn sky_irradiance(&mut self, sky: &Sky) -> [Vec3; 3] {
@@ -367,18 +619,47 @@ impl Renderer {
     ) {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
-        self.prepare(frame);
+        let still = (self.previous)
+            .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
+        let uniform = self.prepare(frame);
+        let bounce = frame.settings.has("gi");
+        if bounce {
+            self.start_probes(uniform, frame, still);
+        } else if let Some(probes) = &mut self.shared.probes {
+            probes.pause();
+        }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
+        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         let shared = &self.shared;
         shared.visibility.cull(encoder, &mut profiler);
+        if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
+            let lod = frame.settings.has("lod");
+            let choice = virtualized_geometry::Choice {
+                object_count: shared.data.object_count,
+                view_projection: uniform.view_projection,
+                culling: frame.settings.has("culling"),
+                error_per_meter: if lod { self.detail } else { 0.0 },
+                show_clusters: frame.settings.has("showclusters"),
+            };
+            virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
+        }
         if frame.settings.has("shadows") {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if frame.settings.has("lampshadows") && frame.settings.has("lights") {
+            let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
+        }
+        if bounce && let Some(probes) = &shared.probes {
+            probes.update(encoder, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler, false);
         if frame.settings.has("clusters") {
@@ -437,13 +718,59 @@ impl Renderer {
         self.queue.submit(commands);
     }
 
+    /// True if virtualized geometry can draw this frame.
+    fn prepare_clusters(&mut self) -> bool {
+        let (device, graphs) = (&self.device, &self.scene.graphs);
+        let shared = &mut self.shared;
+        let virtualized = shared.virtualized.get_or_insert_with(|| {
+            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs))
+        });
+        virtualized.is_ready(
+            device,
+            &self.scene,
+            &shared.data,
+            &shared.frame_buffer,
+            !self.builds_in_background,
+        )
+    }
+
+    /// Chooses the probes to light in this frame. The first time, lights all of them.
+    fn start_probes(&mut self, mut uniform: FrameUniform, frame: &Frame, still: bool) {
+        let Some(probes) = &mut self.shared.probes else {
+            return;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        probes.follow(frame.settings, frame.time);
+        probes.place(&mut encoder, &self.scene, frame.time);
+        self.queue.submit([encoder.finish()]);
+        let write = |uniform: &FrameUniform| {
+            let bytes = bytemuck::bytes_of(uniform);
+            self.queue.write_buffer(&self.shared.frame_buffer, 0, bytes);
+        };
+        let number = uniform.number;
+        for turn in 0..probes.first_turns() {
+            uniform.probe_turn = probes.next_turn(true);
+            // Different rays every time, also from those of the next frames.
+            uniform.number = !turn;
+            write(&uniform);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            probes.update(&mut encoder, &mut None);
+            self.queue.submit([encoder.finish()]);
+        }
+        uniform.number = number;
+        uniform.probe_turn = probes.next_turn(still);
+        write(&uniform);
+    }
+
     fn draw_gbuffer(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         profiler: &mut Option<&mut Profiler>,
         from_behind: bool,
     ) {
-        let color_attachments = self.targets.gbuffer.each_ref().map(|view| {
+        let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
+        let views = self.targets.gbuffer.iter().chain(glow);
+        let color_attachments = views.map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
@@ -454,6 +781,7 @@ impl Renderer {
                 },
             })
         });
+        let color_attachments: Vec<_> = color_attachments.collect();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gbuffer"),
             color_attachments: &color_attachments,
@@ -469,6 +797,11 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
+        let virtualized = self.shared.virtualized.as_ref();
+        if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
+            virtualized.draw(&mut pass);
+            return;
+        }
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -494,6 +827,21 @@ impl Renderer {
         output: &wgpu::TextureView,
         profiler: &mut Option<&mut Profiler>,
     ) {
+        self.tonemap_from(&self.targets.tonemap, encoder, output, profiler);
+    }
+
+    /// Prepares `tonemap_from` for another picture than its own.
+    pub fn bind_tonemap(&self, device: &wgpu::Device, hdr: &wgpu::TextureView) -> wgpu::BindGroup {
+        bind_tonemap(device, &self.shared, hdr)
+    }
+
+    pub fn tonemap_from(
+        &self,
+        picture: &wgpu::BindGroup,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -509,7 +857,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_pipeline(&self.shared.tonemap_pipeline);
-        pass.set_bind_group(0, &self.targets.tonemap, &[]);
+        pass.set_bind_group(0, picture, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -534,7 +882,14 @@ impl Renderer {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, output: UVec2, settings: Settings, shared: &Shared) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output: UVec2,
+        settings: Settings,
+        shared: &Shared,
+        has_glow: bool,
+    ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
         let upscaler = settings
             .has("upscaling")
@@ -543,6 +898,7 @@ impl Targets {
             .map(|upscaler| {
                 let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
                 let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+                clear_through_wgpu(device, queue, &texture);
                 (upscaler, texture)
             });
         // Without an upscaler, a small picture would only be blurry.
@@ -558,7 +914,6 @@ impl Targets {
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
             .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
-        let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -580,19 +935,10 @@ impl Targets {
                 (3, view(&occlusion)),
             ],
         );
-        let lighting = bind_lighting(device, shared, &gbuffer, &depth, &occlusion, &hdr);
-        let tonemap = gfx::bind(
-            device,
-            &shared.tonemap_pipeline.get_bind_group_layout(0),
-            &[
-                (0, frame_buffer.as_entire_binding()),
-                (
-                    1,
-                    view(upscaler.as_ref().map_or(&hdr, |(_, output)| output)),
-                ),
-                (2, sampler),
-            ],
-        );
+        let glow = create_glow(device, size, has_glow);
+        let lighting = bind_lighting(device, shared, &gbuffer, &glow, &depth, &occlusion, &hdr);
+        let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
+        let tonemap = bind_tonemap(device, shared, shown);
         let grid = gfx::bind(
             device,
             &shared.grid_pipeline.get_bind_group_layout(0),
@@ -601,8 +947,11 @@ impl Targets {
         Self {
             size,
             settings,
+            has_probes: shared.probes.is_some(),
+            has_lamp_shadows: shared.lamp_shadows.is_on(),
             upscaler,
             gbuffer,
+            glow,
             depth,
             hdr,
             occlusion,
@@ -620,6 +969,7 @@ impl Targets {
             device,
             shared,
             &self.gbuffer,
+            &self.glow,
             &self.depth,
             &self.occlusion,
             &self.hdr,
@@ -627,14 +977,39 @@ impl Targets {
     }
 }
 
+/// For a texture that something else than `wgpu` writes to, like MetalFX. `wgpu` can't see
+/// those writes, so it would take the texture for empty, and clear it before it is first read.
+fn clear_through_wgpu(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::TextureView) {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: texture,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    queue.submit([encoder.finish()]);
+}
+
 fn bind_lighting(
     device: &wgpu::Device,
     shared: &Shared,
     gbuffer: &[wgpu::TextureView; 3],
+    glow: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     occlusion: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
+    let probes = match &shared.probes {
+        Some(probes) => &probes.textures,
+        None => &shared.no_probes,
+    };
     let sampler = wgpu::BindingResource::Sampler;
     gfx::bind(
         device,
@@ -645,6 +1020,8 @@ fn bind_lighting(
             (2, view(&gbuffer[1])),
             (3, view(depth)),
             (4, shared.data.lights.as_entire_binding()),
+            (20, view(&shared.panorama.view)),
+            (21, sampler(&shared.panorama.sampler)),
             (5, view(&shared.reflection_table)),
             (6, sampler(&shared.linear_sampler)),
             (7, view(hdr)),
@@ -653,6 +1030,12 @@ fn bind_lighting(
             (10, sampler(&shared.shadows.sampler)),
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
+            (13, view(&probes.light)),
+            (14, view(&probes.distance)),
+            (15, probes.states.as_entire_binding()),
+            (16, sampler(&shared.linear_sampler)),
+            (17, view(&shared.lamp_shadows.map)),
+            (18, view(glow)),
         ],
     )
 }
@@ -678,8 +1061,65 @@ fn bind_gbuffer(
                     7,
                     wgpu::BindingResource::Sampler(&shared.data.image_sampler),
                 ),
+                (8, shared.data.parameters.as_entire_binding()),
             ],
         )
+    })
+}
+
+fn create_glow(device: &wgpu::Device, size: UVec2, has_glow: bool) -> wgpu::TextureView {
+    let size = if has_glow { size } else { UVec2::ONE };
+    let usage = Usage::RENDER_ATTACHMENT;
+    gfx::texture(device, "glow", size.into(), HDR_FORMAT, usage)
+}
+
+/// See `Renderer::gbuffer_pipelines`.
+fn create_gbuffer_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+    let source = gbuffer_source(graphs);
+    let module = gfx::shader_with(device, "gbuffer", &graphs.shader_code(), &source);
+    let buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+    })];
+    gbuffer_pipelines_of(device, graphs, &module, "vs_main", &buffers)
+}
+
+/// The same for the clusters of virtualized geometry, which read their own vertices.
+fn create_cluster_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+    let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
+    let module = gfx::shader_with(device, "clusters", &graphs.shader_code(), &source);
+    gbuffer_pipelines_of(device, graphs, &module, "vs_cluster", &[])
+}
+
+fn gbuffer_source(graphs: &Graphs) -> String {
+    let source = include_str!("shaders/gbuffer.wgsl");
+    if graphs.glow {
+        source.replace("//#glow ", "")
+    } else {
+        source.into()
+    }
+}
+
+fn gbuffer_pipelines_of(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    module: &wgpu::ShaderModule,
+    vertex: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+) -> [wgpu::RenderPipeline; 3] {
+    let mut formats = GBUFFER_FORMATS.to_vec();
+    if graphs.glow {
+        formats.push(HDR_FORMAT);
+    }
+    [
+        (Some(wgpu::Face::Back), "fs_main"),
+        (None, "fs_main"),
+        (None, "fs_cutout"),
+    ]
+    .map(|(cull_mode, fragment)| {
+        let entries = (vertex, fragment);
+        create_gbuffer_pipeline(device, module, cull_mode, entries, buffers, &formats)
     })
 }
 
@@ -713,20 +1153,22 @@ fn create_gbuffer_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
-    entry_point: &str,
+    (vertex, fragment): (&str, &str),
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+    formats: &[Format],
 ) -> wgpu::RenderPipeline {
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|format| Some((*format).into()))
+        .collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("gbuffer"),
         layout: None,
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
+            buffers,
         },
         primitive: wgpu::PrimitiveState {
             cull_mode,
@@ -742,9 +1184,9 @@ fn create_gbuffer_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(entry_point),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
-            targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -782,6 +1224,22 @@ fn create_picture_pipeline(
     })
 }
 
+fn bind_tonemap(
+    device: &wgpu::Device,
+    shared: &Shared,
+    hdr: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    gfx::bind(
+        device,
+        &shared.tonemap_pipeline.get_bind_group_layout(0),
+        &[
+            (0, shared.frame_buffer.as_entire_binding()),
+            (1, view(hdr)),
+            (2, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+        ],
+    )
+}
+
 /// Calculates once how glossy surfaces reflect their surroundings.
 fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::TextureView {
     let size = (64, 64);
@@ -810,13 +1268,20 @@ fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::Text
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
+        camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
+        material_graph::{Graph, Kind, Value, tests::everything},
+        materials::{ImageAsset, MaterialAsset, Source},
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
+        sky::{SkySettings, SkySource},
+        solid::SharedSolid,
     };
 
     const SIZE: UVec2 = UVec2::new(160, 90);
@@ -825,8 +1290,78 @@ mod tests {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        renderer.draw(&canvas.view, &frame(renderer, time), None);
+        let mut frame = frame(renderer, time);
+        // Bounced light also shows what was there before. It has a test of its own.
+        frame.settings.switch("gi", false);
+        // So does upscaling, and MetalFX leaves its very first picture black.
+        frame.settings.switch("upscaling", false);
+        renderer.draw(&canvas.view, &frame, None);
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_cast_shadows() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [without, with] = [false, true].map(|on| {
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("lampshadows", on);
+            frame.settings.switch("upscaling", false);
+            renderer.number = 0;
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        });
+        assert!(with.sum() < without.sum());
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn bounced_light_follows_edits() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        let new = |document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        // Enough frames to forget what was there before.
+        let lit = |renderer: &mut Renderer| {
+            let canvas = Canvas::new(&gpu, SIZE);
+            for _ in 0..200 {
+                renderer.draw(&canvas.view, &frame(renderer, 0.0), None);
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let mut documents = edits();
+        // A material made of nodes needs other shaders for following rays.
+        let mut graph = Graph {
+            masked: true,
+            ..Graph::default()
+        };
+        let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
+        let color = Value::Color([0.8, 0.3, 0.1]);
+        graph.set(node, "value", color).unwrap();
+        graph.connect(node, "out", 1, "base_color").unwrap();
+        documents.push(with_graph(graph));
+        let mut edited = new(&documents[0]);
+        lit(&mut edited);
+        for (index, document) in documents.iter().enumerate().skip(1) {
+            let Ok(_) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
+                panic!("edit {index} needed a new renderer");
+            };
+            let picture = lit(&mut edited);
+            let difference = picture.difference(&lit(&mut new(document)));
+            println!("edit {index}: {difference}");
+            assert!(difference < 2.0, "edit {index}: {difference}");
+        }
     }
 
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
@@ -868,6 +1403,22 @@ mod tests {
         }
     }
 
+    /// A scene whose cube has the material.
+    fn with_graph(graph: Graph) -> Document {
+        let mut document = Document::default();
+        let source = Source::Nodes { graph, draft: None };
+        let name = String::new();
+        let material = MaterialAsset {
+            id: 1,
+            name,
+            source,
+            folder: None,
+        };
+        document.materials.push(Arc::new(material));
+        document.objects[1].material = Some(1);
+        document
+    }
+
     /// Different numbers of objects, lamps, materials and meshes in use, one after the other.
     fn edits() -> Vec<Document> {
         let mut documents = vec![Document::default()];
@@ -895,10 +1446,140 @@ mod tests {
         edit(&|document| drop(document.objects.remove(1)));
         // As many objects as before, but one has another mesh.
         edit(&|document| document.objects[1].shape = Shape::Torus);
+        // A mesh of its own, which changes and goes away again.
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        for amount in [0.5, 1.0] {
+            let longer = SharedSolid::new(solid.extrude(&[2].into()).unwrap().at(amount));
+            edit(&|document| document.objects[1].mesh = Some(longer.clone()));
+        }
+        edit(&|document| document.objects[1].mesh = None);
         edit(&|document| document.objects.truncate(1));
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
         documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn an_hdri_lights_the_scene() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        // Red above and blue below.
+        let file = std::env::temp_dir().join(format!("maximus-hdri-{}.hdr", std::process::id()));
+        let image = image::Rgb32FImage::from_fn(64, 32, |_, y| {
+            image::Rgb(if y < 16 {
+                [0.8, 0.0, 0.0]
+            } else {
+                [0.0, 0.0, 0.8]
+            })
+        });
+        image.save(&file).unwrap();
+        library.load_environment(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let with_sky = |change: &dyn Fn(&mut SkySettings)| {
+            let mut document = Document::default();
+            let sky = document.objects.iter_mut().find_map(|o| o.sky.as_mut());
+            change(sky.unwrap());
+            document
+        };
+        let hdri = with_sky(&|sky| {
+            (sky.source, sky.file) = (SkySource::Hdri, Some(file.clone()));
+        });
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        let picture = |renderer: &mut Renderer| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut frame = frame(renderer, 0.0);
+            // Upscaling starts with a black frame on a Mac. Probes remember the light from before
+            // an edit for a while, which `bounced_light_follows_edits` is about.
+            frame.settings = Settings::parse("high-upscaling-gi").unwrap();
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let gray = picture(&mut new(&Document::default()));
+        let expected = picture(&mut new(&hdri));
+        assert!(expected.difference(&gray) > 10.0);
+        let mut edited = new(&Document::default());
+        picture(&mut edited);
+        assert!(edited.edit(library.scene(&hdri, Moves::Game), 0.0).is_ok());
+        assert!(picture(&mut edited).difference(&expected) < 0.1);
+        // Without the background, only the light stays.
+        let mut unseen = hdri.clone();
+        let sky = unseen.objects.iter_mut().find_map(|o| o.sky.as_mut());
+        sky.unwrap().background = false;
+        let unseen = picture(&mut new(&unseen));
+        assert!(unseen.difference(&expected) > 5.0 && unseen.difference(&gray) > 5.0);
+        // And path traced.
+        if Live::is_possible(&gpu) {
+            let traced = |document: &Document| {
+                let mut renderer = new(document);
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                trace(&gpu, &mut renderer, &mut live, 0.0)
+            };
+            assert!(traced(&hdri).difference(&traced(&Document::default())) > 10.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_stay_where_they_are_when_a_cube_is_modelled() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        // The color shows the place on the image.
+        let mut graph = Graph::default();
+        let place = graph.add(Kind::TextureCoordinate, [0.0; 2]).unwrap();
+        let blue = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        let color = graph.add(Kind::Append, [0.0; 2]).unwrap();
+        graph.connect(place, "out", color, "a").unwrap();
+        graph.connect(blue, "out", color, "b").unwrap();
+        graph.connect(color, "out", 1, "base_color").unwrap();
+        let mut plain = with_graph(graph);
+        plain.objects[1].scale = Vec3::new(1.5, 1.0, 0.7);
+        let mut modelled = plain.clone();
+        let cube = library.solid(Shape::Cube).unwrap();
+        modelled.objects[1].mesh = Some(SharedSolid::new(cube));
+        let [expected, found] = [plain, modelled].map(|document| {
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            draw(&gpu, &mut renderer, 0.0)
+        });
+        assert!(found.largest_difference(&expected) <= 2);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn simpler_meshes_cast_no_shadows_on_themselves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let mut document = Document::default();
+        // Far enough apart that none is in the shadow of another.
+        document.objects = (0..8)
+            .map(|index| {
+                let mut ball = Object::new(Shape::Sphere);
+                let far = index as f32 * 5.0;
+                ball.position = Vec3::new(far * 0.7 - 4.0, 0.0, -far);
+                ball
+            })
+            .collect();
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut draw = |settings: &str| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 2.0, 9.0), Vec3::new(4.0, 0.0, -10.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let lit = draw("none+sun+lod");
+        let shadowed = draw("none+sun+lod+shadows");
+        assert_eq!(shadowed.darker_parts(&lit, 25), 0);
     }
 
     #[test]
@@ -908,7 +1589,10 @@ mod tests {
         let mut library = Library::new();
         let file = crate::model::tests::write_square("edits", [0, 1, 2, 0, 2, 3]);
         let (models, _) = library.import(&file).unwrap();
+        let image = file.with_file_name("a.png");
+        library.load_image(&image).unwrap();
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let library = library;
         let new = |document| {
             Renderer::new(
                 &gpu,
@@ -926,7 +1610,28 @@ mod tests {
         }
         documents.push(with_model.clone());
         with_model.objects.remove(1);
-        documents.push(with_model);
+        documents.push(with_model.clone());
+        // Materials with nodes: without an image, then with one, holes and light of its own.
+        documents.push(with_graph(Graph::default()));
+        let mut with_nodes = with_graph(everything(1));
+        let name = String::new();
+        let image = ImageAsset {
+            id: 1,
+            name,
+            file: image,
+            folder: None,
+        };
+        with_nodes.images.push(Arc::new(image));
+        // The same mesh with holes, without them, and with the holes of the model filled.
+        with_nodes.objects.push(Object::new(Shape::Cube));
+        documents.push(with_nodes.clone());
+        let mut solid = with_graph(Graph::default());
+        let mut model = with_model.objects.pop().unwrap();
+        documents.push(solid.clone());
+        model.material = Some(1);
+        solid.objects.push(model);
+        documents.push(solid);
+        documents.push(with_nodes);
         let mut edited = new(&documents[0]);
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
         let mut last = draw(&gpu, &mut edited, 0.0);
@@ -934,7 +1639,7 @@ mod tests {
             let Ok(edit) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
                 panic!("edit {index} needed a new renderer");
             };
-            assert_eq!(edit, Edit::Replaced);
+            assert!(edit != Edit::Kept);
             let mut fresh = new(document);
             if let Some(live) = &mut live {
                 live.scene_changed(&gpu, &edited, edit);
@@ -953,6 +1658,53 @@ mod tests {
         // Another library has meshes of its own.
         let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    /// Nodes that only say what a plain object can say, too.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn nodes_look_like_the_same_plain_material() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let color = [0.8, 0.3, 0.1];
+        let mut graph = Graph::default();
+        let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
+        graph.set(node, "value", Value::Color(color)).unwrap();
+        graph.connect(node, "out", 1, "base_color").unwrap();
+        graph.set(1, "roughness", Value::Number(0.3)).unwrap();
+        graph.set(1, "metallic", Value::Number(1.0)).unwrap();
+        let mut plain = Document::default();
+        plain.objects[1] = Object {
+            color,
+            roughness: 0.3,
+            metallic: true,
+            ..plain.objects[1].clone()
+        };
+        // It cuts nothing out, but is drawn as if it could.
+        let masked = Graph {
+            masked: true,
+            ..graph.clone()
+        };
+        let [mut plain, mut nodes, mut masked] = [plain, with_graph(graph), with_graph(masked)]
+            .map(|document| {
+                let scene = library.scene(&document, Moves::Game);
+                Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+            });
+        let expected = draw(&gpu, &mut plain, 0.0);
+        for renderer in [&mut nodes, &mut masked] {
+            let found = draw(&gpu, renderer, 0.0);
+            assert!(found.largest_difference(&expected) <= 2);
+        }
+        if Live::is_possible(&gpu) {
+            let traced = |renderer: &mut Renderer| {
+                let mut live = Live::new(&gpu, renderer).unwrap();
+                trace(&gpu, renderer, &mut live, 0.0)
+            };
+            let expected = traced(&mut plain);
+            for renderer in [&mut nodes, &mut masked] {
+                assert!(traced(renderer).largest_difference(&expected) <= 2);
+            }
+        }
     }
 
     #[test]
@@ -1010,6 +1762,101 @@ mod tests {
         assert!(trace(usual) == expected);
     }
 
+    /// As in the editor, where models are imported into a scene that is already being drawn.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_model_imported_later_has_its_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let new = |scene| Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut document = Document::default();
+        let mut edited = new(library.scene(&document, Moves::Game));
+        let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
+        draw(&gpu, &mut edited, 0.0);
+        let file = crate::model::tests::write_square("later", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let Ok(edit) = edited.edit(library.scene(&document, Moves::Game), 0.0) else {
+            panic!("the import needed a new renderer");
+        };
+        let mut fresh = new(library.scene(&document, Moves::Game));
+        let expected = draw(&gpu, &mut fresh, 0.0);
+        assert!(draw(&gpu, &mut edited, 0.0).difference(&expected) < 0.1);
+        if let Some(live) = &mut live {
+            live.scene_changed(&gpu, &edited, edit);
+            let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
+            let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
+            assert!(trace(&gpu, &mut edited, live, 0.0).difference(&expected) < 0.1);
+        }
+    }
+
+    /// MetalFX writes where `wgpu` can't see it, which used to leave the first frame black.
+    /// Only a Mac upscales, so elsewhere this draws without it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_first_frame_with_upscaling_is_not_black() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let scene = Library::new().scene(&Document::default(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let first = |renderer: &mut Renderer| {
+            let canvas = Canvas::new(&gpu, SIZE);
+            let frame = Frame {
+                settings: Settings::parse("none+sun+sky+upscaling+scale50").unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap().sum()
+        };
+        assert!(first(&mut renderer) > 0, "at start");
+        renderer.resize(SIZE);
+        assert!(first(&mut renderer) > 0, "after a resize");
+    }
+
+    /// Turns block compression off, for graphics cards that can't read compressed images.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_look_the_same_without_block_compression() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let features = gpu.device.features();
+        let compression = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        assert!(features.contains(compression));
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("plain", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let mut document = Document::default();
+        let without = document.clone();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let picture = |gpu: &Gpu, document| {
+            let scene = library.scene(document, Moves::Game);
+            draw(
+                gpu,
+                &mut Renderer::new(gpu, scene, picture::FORMAT, SIZE),
+                0.0,
+            )
+        };
+        let expected = picture(&gpu, &document);
+        assert!(picture(&gpu, &without).difference(&expected) > 1.0);
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: features - compression,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(gpu.adapter.request_device(&descriptor)).unwrap();
+        let plain = Gpu {
+            device,
+            queue,
+            ..gpu
+        };
+        assert!(picture(&plain, &document).difference(&expected) < 0.1);
+    }
+
     /// A scene that moved for a while, next to one that was made the way it is then.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
@@ -1062,6 +1909,32 @@ mod tests {
             let expected = trace(&gpu, &mut still, &mut still_live, 1.0);
             assert!(start != expected);
             assert!(trace(&gpu, &mut moving, &mut live, 1.0) == expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn virtualized_geometry_draws_the_same_with_fewer_triangles() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        for name in ["demo", "outdoor", "stress"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let canvas = Canvas::new(&gpu, SIZE);
+            let [whole, clustered] = [false, true].map(|on| {
+                let mut frame = frame(&renderer, 0.0);
+                frame.settings.switch("virtualizedgeometry", on);
+                frame.settings.switch("gi", false);
+                frame.settings.switch("upscaling", false);
+                renderer.number = 0;
+                renderer.previous = None;
+                renderer.draw(&canvas.view, &frame, None);
+                canvas.read(&gpu).unwrap()
+            });
+            let (clusters, triangles) = renderer.shared.virtualized.as_ref().unwrap().counts(&gpu);
+            assert!(clusters > 0 && triangles > 0, "{name}");
+            let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
+            println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
+            assert!(difference < 0.02, "{name}: {difference}");
         }
     }
 }

@@ -1,27 +1,43 @@
 //! What the editor does: commands, undo, selecting, moving things in the viewport, and playing.
 //!
-//! editor_ui.rs and editor_windows.rs draw it.
+//! editor_ui.rs, editor_windows.rs, camera_ui.rs and picture_ui.rs draw it.
 
 use std::{
     collections::HashSet,
     f32::consts::TAU,
+    ffi::OsString,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Instant,
 };
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
+use winit::window::Window;
 
 use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
+    cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
+    file_window::{FileWindow, Purpose},
+    folder_ui::Renaming,
+    folders::{FolderAct, Kind as FolderKind},
+    install::Plan,
+    material_editor::{Act, Asset, MaterialTabs},
+    mcp::AiTools,
+    mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
+    physics::Physics,
+    pictures::Pictures,
     preferences::Preferences,
     scene::Scene,
     scenes,
     settings::Settings,
+    solid::MOST_POINTS,
+    texture_cache::TextureCache,
     timeline::{Action, Timeline},
+    update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -42,6 +58,11 @@ pub enum Command {
     /// Asks for a file with a 3D model, and adds what is in it.
     Import,
     ImportFile(PathBuf),
+    /// Asks for an HDRI for the sky.
+    ChooseHdri,
+    SetHdri(PathBuf),
+    /// Turns the sun to the brightest place of the sky's HDRI.
+    MatchSun,
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
     Duplicate,
@@ -61,6 +82,29 @@ pub enum Command {
     /// Looks at what is selected, or at everything.
     Focus,
     Look(View),
+    /// Lets the viewport look through a camera, or no longer.
+    Pilot(Option<usize>),
+    /// Pilots the selected camera, or stops.
+    TogglePilot,
+    /// Shows exactly the picture of the piloted camera, or everything around it, too.
+    ExactView,
+    Thirds,
+    /// Moves the view to the main selected object, looking the same way.
+    CameraToObject,
+    /// Moves the main selected object to where the view is from.
+    ObjectToCamera,
+    /// Shows what a selected camera sees in the corner of the viewport, or no longer.
+    PreviewCameras,
+    /// Keeps showing what a camera sees, or no longer.
+    Pin(usize),
+    /// Saves a picture of the viewport, this many times as large.
+    Screenshot(u32),
+    ShowScreenshot,
+    /// Opens the render queue with all cameras, or with only one of them ticked.
+    ShowQueue(Option<usize>),
+    /// Saves a picture from each of these cameras, as the render queue is set up.
+    Render(Vec<usize>),
+    StopRendering,
     Play,
     PlayFullWindow,
     Pause,
@@ -68,14 +112,26 @@ pub enum Command {
     Stop,
     ShowSettings(Page),
     ToggleFullscreen,
+    /// Closes the window, puts the new version in place and starts it.
+    InstallUpdate,
+    /// The same with the version before this one.
+    GoBack,
+    /// Something for the mesh of the selected object.
+    Mesh(MeshCommand),
     Animate(Action),
+    Material(Act),
+    Folder(FolderAct),
+    /// Puts the selected nodes into the clipboard.
+    CopyNodes,
 }
 
 /// What only the window can do.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Request {
     Quit,
     ToggleFullscreen,
+    /// Puts text into the clipboard.
+    Copy(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +163,8 @@ pub enum Page {
     Render,
     PathTracing,
     Controls,
+    AiTools,
+    Updates,
 }
 
 /// How the scene is drawn.
@@ -211,6 +269,8 @@ pub struct Drag {
     start: Pos2,
     /// How far the mouse moves in the window for each radian around the axis.
     along_ring: Vec2,
+    /// The points that move instead of the object.
+    pub held: Option<Held>,
 }
 
 /// The steps of snapping: meters, degrees, and parts of the size.
@@ -260,7 +320,7 @@ impl Viewport {
     }
 
     /// The direction from the camera to a point in the window.
-    fn ray(&self, point: Pos2) -> Vec3 {
+    pub fn ray(&self, point: Pos2) -> Vec3 {
         let slopes = self.camera.slopes(self.aspect());
         let [right, up] = self.camera.sides();
         let place = (point - self.rect.center()) / (self.rect.size() / 2.0);
@@ -268,7 +328,7 @@ impl Viewport {
     }
 
     /// How large one point of the window is, at the depth of `place`.
-    fn point_size(&self, place: Vec3) -> f32 {
+    pub fn point_size(&self, place: Vec3) -> f32 {
         let depth = (place - self.camera.position).dot(self.camera.forward());
         2.0 * self.camera.slopes(1.0).y * depth.max(NEAR) / self.rect.height()
     }
@@ -292,30 +352,46 @@ pub struct Editor {
     pub selected: Vec<usize>,
     pub library: Library,
     pub settings: Settings,
-    /// Follows light through the scene instead of using the techniques. Slow, but it shows light
-    /// that bounces.
+    /// Follows light through the scene instead of using the techniques. Slow, but exact.
     pub path_tracing: bool,
     /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
     pub can_upscale: bool,
+    pub can_bounce_light: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
+    /// The static picture has all of its samples, but is still being denoised.
+    pub is_cleaning: bool,
     pub camera: Camera,
     pub view: View,
     /// From the camera to the point it turns around.
-    distance: f32,
+    pub distance: f32,
+    pub pilot: Pilot,
+    pub preview_cameras: bool,
+    /// The cameras whose pictures stay in the corner of the viewport.
+    pub pinned: Vec<usize>,
+    /// Where the pictures of cameras are in the window now.
+    pub previews: Vec<(usize, Rect)>,
+    /// The screenshots and the render queue.
+    pub pictures: Pictures,
     pub viewport: Viewport,
     pub tool: Tool,
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
+    /// The mesh of the selected object, while it is modelled.
+    pub editing: Option<MeshEdit>,
     /// Where a box to select with was started.
     pub select_box: Option<Pos2>,
     pub play: Play,
+    /// What falls and collides while the scene plays.
+    pub physics: Option<Physics>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
+    /// If the view moved since then. Without that, it was only a click.
+    pub flew: bool,
     /// Playing without the editor around it.
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
@@ -325,6 +401,9 @@ pub struct Editor {
     pub show_start: bool,
     pub below: Below,
     pub timeline: Timeline,
+    pub materials: MaterialTabs,
+    /// Where the nodes of a material are in the window.
+    pub graph_rect: Rect,
     pub settings_page: Option<Page>,
     pub show_about: bool,
     /// The name in the inspector should get the keyboard.
@@ -333,23 +412,36 @@ pub struct Editor {
     pub searches: [String; 3],
     /// Which folder of the assets is open.
     pub folder: usize,
+    /// The folders of the hierarchy that are shut.
+    pub closed_folders: HashSet<String>,
+    pub renaming: Option<Renaming>,
+    /// A folder was made, and its name is to be typed.
+    pub name_new_folder: Option<FolderKind>,
     /// Which levels the console shows.
     pub levels: [bool; 3],
     /// The setting that is explained in the settings window.
     pub explained: usize,
     /// What to do after asking about unsaved changes.
     pub waiting: Option<Command>,
+    /// While the person chooses a file.
+    pub file_window: Option<FileWindow>,
+    /// The window of the editor. That one stays in front of it if the system can do that.
+    pub window: Option<Arc<Window>>,
     pub alert: Option<String>,
     pub messages: Vec<Message>,
     started: Instant,
     pub commands: Vec<Command>,
     /// The scene has to be sent to the graphics card again.
-    changed: bool,
+    pub changed: bool,
     pub triangles: usize,
     pub preferences: Preferences,
     preferences_file: Option<PathBuf>,
     /// Settings from the command line are only for this time.
     remember_settings: bool,
+    /// Whether AI tools can connect, and how.
+    pub ai_tools: AiTools,
+    /// New versions of Maximus.
+    pub updates: Updates,
 }
 
 impl Editor {
@@ -360,7 +452,7 @@ impl Editor {
         let known = preferences
             .rendering
             .as_deref()
-            .and_then(|text| Settings::parse(text).ok());
+            .and_then(Settings::remembered);
         let document = Document::default();
         let library = Library::new();
         let camera = (library.scene(&document, Moves::Game).path)(0.0);
@@ -383,10 +475,17 @@ impl Editor {
             settings: settings.or(known).unwrap_or_default(),
             can_path_trace: false,
             can_upscale: false,
+            can_bounce_light: false,
             path_samples: None,
+            is_cleaning: false,
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
+            pilot: Pilot::default(),
+            preview_cameras: true,
+            pinned: Vec::new(),
+            previews: Vec::new(),
+            pictures: Pictures::new(preferences.output.clone()),
             viewport: Viewport {
                 rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0)),
                 camera,
@@ -395,9 +494,12 @@ impl Editor {
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
+            editing: None,
             select_box: None,
             play: Play::Stopped,
+            physics: None,
             flying: false,
+            flew: false,
             full_window: false,
             camera_before_play: None,
             time: 0.0,
@@ -405,20 +507,29 @@ impl Editor {
             show_start: false,
             below: Below::Assets,
             timeline: Timeline::default(),
+            materials: MaterialTabs::default(),
+            graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
             rename: false,
             searches: Default::default(),
             folder: 1,
+            closed_folders: HashSet::new(),
+            renaming: None,
+            name_new_folder: None,
             levels: [true; 3],
             explained: 1,
             waiting: None,
+            file_window: None,
+            window: None,
             alert: None,
             messages: Vec::new(),
             started: Instant::now(),
             commands: Vec::new(),
             changed: false,
             triangles: 0,
+            ai_tools: AiTools::new(&preferences),
+            updates: Updates::new(&preferences, preferences_file.as_deref()),
             preferences,
             preferences_file,
         };
@@ -440,9 +551,24 @@ impl Editor {
     }
 
     /// Says that something did not work, also to those who don't look at the console.
-    fn fail(&mut self, text: String) {
+    pub fn fail(&mut self, text: String) {
         self.say(Level::Error, text.clone());
         self.alert = Some(text);
+    }
+
+    /// Since Maximus was started.
+    pub fn seconds(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
+    /// True if the nodes of a material are where the viewport is.
+    pub fn is_material_open(&self) -> bool {
+        self.materials.shown.is_some() && !self.full_window
+    }
+
+    /// False if something else is in its place.
+    pub fn is_scene_seen(&self) -> bool {
+        !self.show_start && !self.is_material_open()
     }
 
     /// Writes down what should be the same next time, if it changed.
@@ -452,6 +578,12 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.ai_tools = self.ai_tools.on;
+        known.ai_port = self.ai_tools.unusual_port();
+        known.no_update_checks = !self.updates.automatic;
+        known.skipped_version = self.updates.skipped.clone();
+        known.last_update_check = self.updates.last_check;
+        known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
@@ -479,6 +611,11 @@ impl Editor {
         if let Err(error) = self.preferences.save(file) {
             log::warn!("could not remember the scene: {error}");
         }
+    }
+
+    /// Whether it is an example or was saved before.
+    pub fn has_name(&self) -> bool {
+        self.example.is_some() || self.path.is_some()
     }
 
     /// The name of the scene, without its folder and ending.
@@ -527,15 +664,21 @@ impl Editor {
         objects.filter_map(|&index| self.document.objects.get(index))
     }
 
+    /// Keeps compressed textures from one start to the next.
+    pub fn set_cache(&mut self, cache: Option<TextureCache>) {
+        self.library.cache = cache;
+    }
+
     /// Tells how much detail models can have.
     pub fn set_largest_buffer(&mut self, bytes: u64) {
         self.library.largest_buffer = bytes;
     }
 
     pub fn scene(&self) -> Scene {
-        self.example
-            .and_then(scenes::by_name)
-            .unwrap_or_else(|| self.library.scene(&self.document, self.moves()))
+        self.example.and_then(scenes::by_name).unwrap_or_else(|| {
+            let physics = self.physics.as_ref();
+            (self.library).scene_in_play(&self.document, self.moves(), physics)
+        })
     }
 
     /// The scene, if it is not the one that was asked for last.
@@ -553,11 +696,22 @@ impl Editor {
         if self.example.is_some() {
             return;
         }
-        self.changed |= self.document != self.sent || self.moves() != self.sent_moves;
+        self.check_editing();
+        self.follow_pilot();
+        let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
+        self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
         if self.document == self.last {
             return;
         }
-        if !busy && self.drag.is_none() && !self.timeline.is_dragging() {
+        let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
+        if !busy && !is_held {
+            self.keep_step();
+        }
+    }
+
+    /// Makes what changed since the last step a new one.
+    pub fn keep_step(&mut self) {
+        if self.document != self.last {
             let before = std::mem::replace(&mut self.last, self.document.clone());
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
@@ -569,6 +723,13 @@ impl Editor {
                         .map(|step| step.objects.len())
                         .sum::<usize>()
                         > 1_000_000
+                || self.undo.len() > 10
+                    && self
+                        .undo
+                        .windows(2)
+                        .map(|steps| steps[0].points_changed_in(&steps[1]))
+                        .sum::<usize>()
+                        > MOST_POINTS
             {
                 self.undo.remove(0);
             }
@@ -584,6 +745,9 @@ impl Editor {
     }
 
     fn run(&mut self, command: Command) -> Option<Request> {
+        if self.file_window.is_some() {
+            return None;
+        }
         let leaves_document = matches!(
             command,
             Command::New
@@ -592,12 +756,18 @@ impl Editor {
                 | Command::OpenExample(_)
                 | Command::ShowStart
                 | Command::Quit
+                | Command::InstallUpdate
+                | Command::GoBack
         );
         let works_anywhere = matches!(
             command,
             Command::ShowSettings(_) | Command::ToggleFullscreen
         );
-        if self.show_start && matches!(command, Command::ImportFile(_)) {
+        let imports = matches!(
+            command,
+            Command::ImportFile(_) | Command::Material(Act::ImportFile(_))
+        );
+        if self.show_start && imports {
             self.run_now(Command::New);
         }
         if self.show_start && !leaves_document && !works_anywhere {
@@ -607,32 +777,75 @@ impl Editor {
             self.waiting = Some(command);
             return None;
         }
-        self.run_now(command)
+        let request = self.run_now(command);
+        if !self.selected.is_empty() {
+            // The inspector shows the object instead.
+            self.materials.asset = None;
+        }
+        request
+    }
+
+    /// Does something for an AI tool, without asking the person about unsaved changes. The tool
+    /// has to look out for those itself.
+    pub fn run_for_tool(&mut self, command: Command) {
+        let is_for_objects = matches!(
+            command,
+            Command::Delete | Command::Focus | Command::Select(_) | Command::SelectAll
+        );
+        if !is_for_objects {
+            self.run_now(command);
+            return;
+        }
+        // Else it would be for the nodes or the asset that the person looks at.
+        let selects = matches!(command, Command::Select(_) | Command::SelectAll);
+        let shown = self.materials.shown.take();
+        let asset = self.materials.asset.take();
+        self.run_now(command);
+        self.materials.shown = shown;
+        self.materials.asset = asset.filter(|_| !selects);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.
     pub fn answer(&mut self, save: bool) -> Option<Request> {
         let command = self.waiting.take()?;
+        if save && self.path.is_none() {
+            self.ask_for_file(Purpose::Save(Some(Box::new(command))));
+            return None;
+        }
         if save && !self.save(false) {
             return None;
         }
         self.run_now(command)
     }
 
-    fn run_now(&mut self, command: Command) -> Option<Request> {
+    pub fn run_now(&mut self, command: Command) -> Option<Request> {
+        let request = self.keeping_folder(|editor| editor.run_checked(command));
+        self.check_editing();
+        request
+    }
+
+    fn run_checked(&mut self, command: Command) -> Option<Request> {
+        if self.is_following() && !matches!(command, Command::Look(_) | Command::Focus) {
+            // Undo takes back what is still going on. Everything else comes after it.
+            let undo = command == Command::Undo;
+            self.end_step(!undo);
+            if undo {
+                return None;
+            }
+        }
         match command {
             Command::New => {
                 self.show_document(Document::default(), None);
                 self.selected = vec![1];
             }
             Command::Open => {
-                if let Some(path) = self.ask_for_file(&SCENE_FILES, |dialog| dialog.pick_file()) {
-                    self.open(&path);
-                }
+                self.ask_for_file(Purpose::Open);
             }
             Command::OpenFile(path) => self.open(&path),
             Command::OpenExample(name) => {
                 self.stop();
+                self.materials = MaterialTabs::default();
+                self.leave_cameras();
                 self.example = Some(name);
                 self.selected.clear();
                 self.show_start = false;
@@ -645,16 +858,31 @@ impl Editor {
                 self.show_start = true;
             }
             Command::Save => {
+                self.apply_before_saving();
                 self.save(false);
             }
             Command::SaveAs => {
+                self.apply_before_saving();
                 self.save(true);
             }
-            Command::Quit => return Some(Request::Quit),
+            Command::Quit => {
+                return Some(Request::Quit);
+            }
+            Command::InstallUpdate => {
+                self.updates.prepare(Plan::Restart, self.arguments());
+                return Some(Request::Quit);
+            }
+            Command::GoBack => {
+                self.updates.prepare(Plan::GoBack, self.arguments());
+                return Some(Request::Quit);
+            }
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
+            Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
             Command::Focus => self.focus(),
+            Command::Look(View::Perspective) if self.piloted().is_some() => self.stop_piloting(),
             Command::Look(view) => {
+                self.stop_piloting();
                 let center = self.camera.position + self.camera.forward() * self.distance;
                 let side = view.side().normalize();
                 self.camera = Camera::new(center + side * self.distance, center);
@@ -679,8 +907,19 @@ impl Editor {
                 }
             }
             Command::Stop => self.stop(),
+            Command::Select(None) if self.materials.shown.is_some() => {
+                self.materials.nodes.clear();
+            }
+            Command::Pilot(None) => self.stop_piloting(),
+            Command::ExactView => self.pilot.is_wide = !self.pilot.is_wide,
+            Command::Thirds => self.pilot.thirds = !self.pilot.thirds,
+            Command::PreviewCameras => self.preview_cameras = !self.preview_cameras,
+            Command::Screenshot(times) => self.take_screenshot(times),
+            Command::ShowScreenshot => self.pictures.asks_size = !self.pictures.asks_size,
+            Command::StopRendering => self.stop_rendering(),
             Command::Select(index) => {
                 self.selected = index.into_iter().collect();
+                self.materials.asset = None;
                 self.timeline.select_nothing();
                 self.tab = Tab::Inspector;
             }
@@ -705,24 +944,65 @@ impl Editor {
             _ if self.play != Play::Stopped => {
                 self.say(Level::Warning, "Stop playing to edit the scene.");
             }
+            Command::Mesh(command) => self.run_mesh_command(command),
+            Command::Delete if self.deletes_from_mesh() => {
+                self.run_mesh_command(MeshCommand::Delete);
+            }
+            Command::Pilot(Some(index)) => {
+                self.start_piloting(index);
+                if self.piloted() == Some(index) {
+                    self.selected = vec![index];
+                    self.tab = Tab::Inspector;
+                }
+            }
+            Command::TogglePilot => {
+                let selected = self.selected_camera();
+                match selected.filter(|index| self.piloted() != Some(*index)) {
+                    Some(index) => self.start_piloting(index),
+                    None if self.piloted().is_some() => self.stop_piloting(),
+                    None => self.say(Level::Info, "Select a camera first, then pilot it."),
+                }
+            }
+            Command::CameraToObject => {
+                if let Some(object) = self.selected_object().map(|object| self.shown(object)) {
+                    self.stop_piloting();
+                    self.camera = Camera::turned(object.position, object.turn()).upright();
+                    self.view = View::Perspective;
+                }
+            }
+            Command::ObjectToCamera => self.object_to_camera(),
+            Command::Pin(index) => {
+                let count = self.pinned.len();
+                self.pinned.retain(|&known| known != index);
+                if self.pinned.len() == count && self.camera_at(index).is_some() {
+                    self.pinned.push(index);
+                }
+            }
+            Command::ShowQueue(only) => self.show_queue(only),
+            Command::Render(cameras) => self.render(&cameras),
             Command::Undo => {
+                self.keep_steering();
                 if let Some(document) = self.undo.pop() {
                     self.redo.push(self.document.clone());
                     self.go_to(document);
                 }
             }
             Command::Redo => {
+                self.keep_steering();
                 if let Some(document) = self.redo.pop() {
                     self.undo.push(self.document.clone());
                     self.go_to(document);
                 }
             }
             Command::Import => {
-                if let Some(path) = self.ask_for_file(&MODEL_FILES, |dialog| dialog.pick_file()) {
-                    self.import(&path);
-                }
+                self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::ChooseHdri => self.choose_hdri(),
+            Command::SetHdri(path) => self.set_hdri(&path),
+            Command::MatchSun => self.match_sun(),
+            Command::Add(shape, _) if shape.is_far() => self.add_far(shape),
+            Command::Add(Shape::Camera, point) => self.add_camera(point),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
                 object.position = self.free_place(&object, point);
@@ -735,17 +1015,54 @@ impl Editor {
             Command::Delete if self.timeline.has_selected_keys() => {
                 self.animate(Action::DeleteKeys);
             }
+            Command::Material(act) => self.run_act(act),
+            Command::Folder(act) => {
+                // A shut folder stays shut under its new name.
+                let shut = match &act {
+                    FolderAct::Rename(FolderKind::Objects, old, _) => {
+                        self.closed_folders.remove(old)
+                    }
+                    _ => false,
+                };
+                match self.document.change_folders(&act) {
+                    Ok(Some(name)) if shut => {
+                        self.closed_folders.insert(name);
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.fail(error),
+                }
+            }
+            Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
+            Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
+            Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),
+            Command::Rename if self.materials.shown.is_some() => self.materials.rename = true,
+            Command::SelectAll if self.materials.shown.is_some() => self.select_all_nodes(),
+            Command::Duplicate if self.materials.asset.is_some() => {
+                if let Some(Asset::Material(id)) = self.materials.asset {
+                    self.run_act(Act::Duplicate(id));
+                }
+            }
+            Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
+                Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
+                Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
+                _ => {}
+            },
             Command::Duplicate => {
                 let copies = self.selected_objects();
+                // There is only one sun and one sky.
+                let copies = copies.filter(|object| !object.shape.is_far());
                 let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
                 let copies = copies.collect();
                 self.add(copies);
+            }
+            Command::SelectAll if self.editing.is_some() => {
+                self.run_mesh_command(MeshCommand::SelectAll);
             }
             Command::SelectAll => {
                 self.selected = (0..self.document.objects.len()).collect();
             }
             Command::Rename => {
-                self.rename = !self.selected.is_empty();
+                self.rename = !self.selected.is_empty() || self.materials.asset.is_some();
                 self.tab = Tab::Inspector;
             }
             Command::ToggleHidden(index) => {
@@ -776,6 +1093,10 @@ impl Editor {
                     index += 1;
                     !gone.contains(&(index - 1))
                 });
+                self.follow_cameras(|index| {
+                    let before = gone.iter().filter(|&&other| other < index).count();
+                    (!gone.contains(&index)).then(|| index - before)
+                });
             }
         }
         None
@@ -783,20 +1104,38 @@ impl Editor {
 
     /// Looks at what is selected. If that is nothing, at all objects.
     fn focus(&mut self) {
+        if self.focus_on_selection() {
+            return;
+        }
+        // The view can't look at itself.
+        if self.piloted().is_some_and(|index| self.selected == [index]) {
+            return;
+        }
         if self.selected.is_empty() && self.example.is_some() {
             return self.reset_view();
         }
-        let objects: Vec<_> = if self.selected.is_empty() {
-            // Without the ground, which is usually much larger than what stands on it.
-            let objects = self.document.objects.iter();
-            let objects = objects.filter(|object| object.shape != Shape::Plane);
-            objects.map(|object| self.shown(object)).collect()
-        } else {
-            let objects = self.selected_objects();
-            objects.map(|object| self.shown(object)).collect()
+        // Without cameras, and the ground, which is usually much larger than what stands on it.
+        let all = || {
+            let objects = self.document.objects.iter().enumerate();
+            objects.filter(|(_, object)| {
+                !matches!(object.shape, Shape::Plane | Shape::Camera) && !object.shape.is_far()
+            })
         };
-        let center = middle(objects.iter().cloned()).unwrap_or(Vec3::ZERO);
-        let reach = |object: &Object| object.position.distance(center) + self.size_of(object);
+        let indices: Vec<usize> = match self.selected.is_empty() {
+            true => all().map(|(index, _)| index).collect(),
+            false => self.selected.clone(),
+        };
+        let objects = indices.iter().filter_map(|&index| {
+            let object = self.shown(self.document.objects.get(index)?);
+            // It may have fallen since the scene started to play.
+            let physics = self.physics.as_ref();
+            let fallen = physics.and_then(|physics| physics.position_at(index, self.time));
+            Some((fallen.unwrap_or(object.position), self.size_of(&object)))
+        });
+        let objects: Vec<_> = objects.collect();
+        let count = objects.len().max(1) as f32;
+        let center = objects.iter().map(|(place, _)| place).sum::<Vec3>() / count;
+        let reach = |(place, size): &(Vec3, f32)| place.distance(center) + size;
         let size = objects.iter().map(reach).fold(0.0, f32::max);
         // One object is seen closely, and an empty scene from some distance.
         let least = if self.selected.is_empty() { 1.0 } else { 0.1 };
@@ -807,11 +1146,17 @@ impl Editor {
         if self.play == Play::Stopped {
             self.end_drag(false);
             self.end_key_drag(false);
+            self.stop_piloting();
             self.timeline.playing = false;
             self.timeline.recording = false;
             self.timeline.select_nothing();
+            self.materials.shown = None;
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
+            if self.example.is_none() {
+                self.physics = Physics::new(&self.document, &self.library);
+                self.changed |= self.physics.is_some();
+            }
         }
         self.select_box = None;
         self.still = false;
@@ -864,6 +1209,7 @@ impl Editor {
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
+        self.changed |= self.physics.take().is_some();
         self.time = 0.0;
         if let Some((camera, view)) = self.camera_before_play.take() {
             (self.camera, self.view) = (camera, view);
@@ -881,12 +1227,13 @@ impl Editor {
     /// Turns the camera while flying.
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.camera.look(dx, dy);
+        self.flew = true;
         self.view = View::Perspective;
     }
 
     /// Where a new object goes: standing on what is at a point in the window, or on the floor in
     /// the middle of the view, next to what is there.
-    fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
+    pub fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
         let shape = object.shape;
         let [low, _] = self.library.corners(object);
         // Lamps hang above.
@@ -909,17 +1256,23 @@ impl Editor {
         }
         let center = self.camera.position + self.camera.forward() * self.distance;
         let mut place = Vec3::new(center.x.round(), above, center.z.round());
-        let taken = |place: Vec3| {
-            let mut others = self.document.objects.iter();
-            others.any(|other| {
+        // Where the others are seen now, which their keys can change.
+        let others = self.document.objects.iter();
+        let others: Vec<_> = others
+            .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane => return false,
+                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky => return None,
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
                 };
-                (other.position - place).with_y(0.0).length() < room
+                let place = self.shown(other).transform_at(self.time).w_axis.truncate();
+                Some((place, room))
             })
+            .collect();
+        let taken = |place: Vec3| {
+            let mut others = others.iter();
+            others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
         while shape != Shape::Plane && taken(place) {
             place.x += 1.5;
@@ -927,33 +1280,45 @@ impl Editor {
         place
     }
 
-    /// Adds the pieces of a model, as far from each other as in the file.
     fn import(&mut self, path: &Path) {
-        let (objects, notes) = match self.library.import(path) {
-            Ok(found) => found,
-            Err(error) => return self.fail(error),
-        };
-        let Some(first) = objects.first() else { return };
-        let place = self.free_place(first, None);
-        let moved = (place - first.position).with_y(0.0);
-        let lowest = |object: &Object| object.position.y + self.library.corners(object)[0].y;
-        let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
-        // Nothing starts below the floor.
-        let moved = moved + Vec3::Y * (-lowest).max(0.0);
-        let text = format!("Imported {}", path.display());
-        self.say(Level::Info, text);
-        for note in notes {
-            self.say(Level::Warning, note);
+        match self.read_model(path, None) {
+            Ok((objects, _)) => self.add(objects),
+            Err(error) => self.fail(error),
         }
-        let mut objects = objects;
+    }
+
+    /// The pieces of a model, as far from each other as in the file, and what the file has that is
+    /// not shown. The first goes to `place`, or next to what is in the middle of the view.
+    pub fn read_model(
+        &mut self,
+        path: &Path,
+        place: Option<Vec3>,
+    ) -> Result<(Vec<Object>, Vec<&'static str>), String> {
+        let (mut objects, notes) = self.library.import(path)?;
+        let first = objects.first().ok_or("There is nothing in this file.")?;
+        let moved = match place {
+            Some(place) => place - first.position,
+            None => {
+                let moved = (self.free_place(first, None) - first.position).with_y(0.0);
+                let lowest =
+                    |object: &Object| object.position.y + self.library.corners(object)[0].y;
+                let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
+                // Nothing starts below the floor.
+                moved + Vec3::Y * (-lowest).max(0.0)
+            }
+        };
         for object in &mut objects {
             object.position += moved;
         }
-        self.add(objects);
+        self.say(Level::Info, format!("Imported {}", path.display()));
+        for note in &notes {
+            self.say(Level::Warning, *note);
+        }
+        Ok((objects, notes))
     }
 
     /// Adds objects to the scene and selects them.
-    fn add(&mut self, objects: Vec<Object>) {
+    pub fn add(&mut self, objects: Vec<Object>) {
         if objects.is_empty() {
             return;
         }
@@ -965,17 +1330,38 @@ impl Editor {
     }
 
     fn go_to(&mut self, document: Document) {
-        self.document = document;
+        self.remember_selection();
+        // Another object can come to this place in the list. Then it isn't the one being modelled.
+        let name = |document: &Document| {
+            let object = document.objects.get(*self.selected.last()?)?;
+            Some(object.name.clone())
+        };
+        let (old, new) = (&self.document, &document);
+        if old.objects.len() != new.objects.len() && name(old) != name(new) {
+            self.editing = None;
+        }
+        let before = std::mem::replace(&mut self.document, document);
+        self.follow_cameras_from(&before);
         self.last = self.document.clone();
         self.drag = None;
         let count = self.document.objects.len();
         self.selected.retain(|index| *index < count);
+        self.recall_selection();
         self.check_selected_keys();
+        self.materials.held = None;
+        self.materials.check(&self.document);
         self.changed = true;
     }
 
     /// Returns which models could not be read.
     fn show_document(&mut self, document: Document, path: Option<PathBuf>) -> Vec<String> {
+        self.editing = None;
+        self.closed_folders.clear();
+        self.renaming = None;
+        self.name_new_folder = None;
+        if self.seen_asset_folder().is_some() {
+            self.folder = 0;
+        }
         let errors = self.library.load_all(&document);
         self.stop();
         self.show_start = false;
@@ -985,10 +1371,19 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.timeline = Timeline::default();
+        self.materials = MaterialTabs::default();
+        self.leave_cameras();
         self.go_to(document);
         self.selected.clear();
         self.reset_view();
         errors
+    }
+
+    /// Lets go of the cameras of a scene that is not shown any more.
+    fn leave_cameras(&mut self) {
+        self.stop_piloting();
+        self.pinned.clear();
+        self.pictures.forget_scene();
     }
 
     /// Shows a copy of the example as a new scene, seen from the same place.
@@ -1027,89 +1422,88 @@ impl Editor {
     }
 
     fn open(&mut self, path: &Path) {
-        match Document::open(path) {
-            Ok(mut document) => {
-                let view = document.view.take();
-                let errors = self.show_document(document, Some(path.into()));
-                if let Some(view) = view {
-                    self.camera = view.camera();
-                    self.distance = view.from.distance(view.to);
-                }
-                self.used(path);
-                self.say(Level::Info, format!("Opened {}", path.display()));
-                if !errors.is_empty() {
-                    self.fail(errors.join("\n"));
-                }
+        match self.open_file(path) {
+            Ok(missing) if missing.is_empty() => {}
+            Ok(missing) => self.fail(missing.join("\n")),
+            Err(error) if error.ends_with(document::NEWER) => {
+                self.say(Level::Error, error);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                self.updates.window = Some(UpdateWindow::NewerScene(name.into()));
             }
             Err(error) => self.fail(error),
         }
     }
 
-    /// Returns false if nothing was saved.
+    /// Opens what is open now, on the command line.
+    fn arguments(&self) -> Vec<OsString> {
+        match (self.example, &self.path) {
+            _ if self.show_start => Vec::new(),
+            (Some(name), _) => vec!["--scene".into(), name.into()],
+            (None, Some(path)) => vec!["--open".into(), path.into()],
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// Returns which of its models could not be read.
+    pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let mut document = Document::open(path)?;
+        let view = document.view.take();
+        let missing = self.show_document(document, Some(path.into()));
+        if let Some(view) = view {
+            self.camera = view.camera();
+            self.distance = view.from.distance(view.to);
+        }
+        self.used(path);
+        self.say(Level::Info, format!("Opened {}", path.display()));
+        Ok(missing)
+    }
+
+    /// The file that the scene is saved in, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Returns false if nothing was saved yet.
     fn save(&mut self, elsewhere: bool) -> bool {
         if self.example.is_some() {
             return false;
         }
-        let path = match &self.path {
-            Some(path) if !elsewhere => Some(path.clone()),
-            _ => self.ask_where_to_save(),
-        };
-        let Some(path) = path else { return false };
-        let mut file = self.document.clone();
-        file.view = Some(document::View {
-            from: self.camera.position,
-            to: self.camera.position + self.camera.forward() * self.distance,
-        });
-        match file.save(&path) {
-            Ok(()) => {
-                self.saved = self.document.clone();
-                self.used(&path);
-                self.say(Level::Info, format!("Saved {}", path.display()));
-                self.path = Some(path);
-                true
-            }
-            Err(error) => {
-                self.fail(error);
+        match &self.path {
+            Some(path) if !elsewhere => self.save_or_say(path.clone()),
+            _ => {
+                self.ask_for_file(Purpose::Save(None));
                 false
             }
         }
     }
 
-    /// Shows the system's window to choose a file.
-    fn ask_for_file(
-        &mut self,
-        (name, endings): &(&str, &[&str]),
-        ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
-    ) -> Option<PathBuf> {
-        let start = Instant::now();
-        let path = ask(rfd::FileDialog::new().add_filter(*name, endings));
-        // On Linux it comes from another program, and a missing one looks like a "no". Nobody
-        // says no this fast, and the first try takes the longest, about 300 ms.
-        let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
-        if cfg!(target_os = "linux") && missing {
-            let text = "The window to choose a file could not be opened. Install zenity, or \
-                        xdg-desktop-portal with the part for your desktop, and try again.";
-            self.fail(text.into());
-        }
-        path
+    /// Returns false if it can't be saved.
+    pub fn save_or_say(&mut self, path: PathBuf) -> bool {
+        self.save_file(path)
+            .map(|_| ())
+            .inspect_err(|error| self.fail(error.clone()))
+            .is_ok()
     }
 
-    fn ask_where_to_save(&mut self) -> Option<PathBuf> {
-        let chosen = self.ask_for_file(&SCENE_FILES, |dialog| {
-            dialog.set_file_name("scene.json").save_file()
-        })?;
-        let path = with_ending(&chosen);
-        // The system only asked about replacing the name that was typed.
-        if path != chosen && path.exists() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = format!(
-                "{name} already exists, so nothing was saved. To replace it, choose it with its \
-                 full name."
-            );
-            self.fail(text);
-            return None;
+    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
+        let mut file = self.document.clone();
+        file.view = Some(document::View {
+            from: self.camera.position,
+            to: self.looks_at(),
+        });
+        let kept = file.save(&path)?;
+        self.saved = self.document.clone();
+        self.used(&path);
+        self.say(Level::Info, format!("Saved {}", path.display()));
+        if let Some(copy) = kept.clone() {
+            let text = format!("Kept the file from before as {}", copy.display());
+            self.say(Level::Info, text);
+            let scene = path.file_stem().unwrap_or_default().to_string_lossy();
+            let scene = scene.into();
+            self.updates.message = Some(UpdateMessage::Kept { scene, copy });
         }
-        Some(path)
+        self.path = Some(path);
+        Ok(kept)
     }
 
     /// The radius of a ball around an object.
@@ -1121,9 +1515,21 @@ impl Editor {
             .fold(0.1, f32::max)
     }
 
-    fn look_at(&mut self, center: Vec3, size: f32) {
+    pub fn look_at(&mut self, center: Vec3, size: f32) {
         self.distance = size * 2.6;
         self.camera.position = center - self.camera.forward() * self.distance;
+    }
+
+    /// Looks from one place at another.
+    pub fn look_from(&mut self, position: Vec3, target: Vec3) {
+        self.camera = Camera::new(position, target);
+        self.distance = position.distance(target).max(0.2);
+        self.view = View::Perspective;
+    }
+
+    /// The point that the camera turns around.
+    pub fn looks_at(&self) -> Vec3 {
+        self.camera.position + self.camera.forward() * self.distance
     }
 
     pub fn set_viewport(&mut self, rect: Rect) {
@@ -1155,19 +1561,31 @@ impl Editor {
 
     /// The object at a point in the window that is closest to the camera.
     pub fn pick(&self, point: Pos2) -> Option<usize> {
+        // The sun's icon is drawn over everything.
+        if let Some(sun) = self.sun_at(point) {
+            return Some(sun);
+        }
         self.hit(point).map(|(index, _)| index)
     }
 
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
+        self.hit_along(self.viewport.ray(point), |_| true)
+    }
+
+    /// The first object from the camera along a line, and how many times its length away.
+    pub fn hit_along(
+        &self,
+        direction: Vec3,
+        counts: impl Fn(&Object) -> bool,
+    ) -> Option<(usize, f32)> {
         if self.example.is_some() {
             return None;
         }
-        let direction = self.viewport.ray(point);
         let objects = self.document.objects.iter().enumerate();
-        let hits = objects.filter(|(_, object)| !object.hidden);
+        let hits = objects.filter(|(index, object)| self.is_shown(*index) && counts(object));
         let hits = hits.filter_map(|(index, object)| {
-            let inverse = self.shown(object).transform_at(self.time).inverse();
+            let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
             hit_box(from, along, self.library.corners(object))?;
@@ -1179,14 +1597,11 @@ impl Editor {
     /// The objects whose middle is seen inside a part of the window.
     pub fn objects_in(&self, rect: Rect) -> Vec<usize> {
         let objects = self.document.objects.iter().enumerate();
-        let inside = objects.filter(|(_, object)| {
+        let inside = objects.filter(|(index, object)| {
             let [low, high] = self.library.corners(object);
-            let middle = self
-                .shown(object)
-                .transform_at(self.time)
-                .transform_point3((low + high) / 2.0);
-            let place = self.viewport.project(middle);
-            !object.hidden && place.is_some_and(|place| rect.contains(place))
+            let middle = self.shown_transform(object);
+            let place = (self.viewport).project(middle.transform_point3((low + high) / 2.0));
+            self.is_shown(*index) && place.is_some_and(|place| rect.contains(place))
         });
         inside.map(|(index, _)| index).collect()
     }
@@ -1194,7 +1609,7 @@ impl Editor {
     /// The line around an object, as seen in the window. `None` if a part of it is behind the
     /// camera.
     pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
-        let transform = self.shown(object).transform_at(self.time);
+        let transform = self.shown_transform(object);
         let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
@@ -1205,7 +1620,7 @@ impl Editor {
     /// The corners of the box around an object, each with the index of its corner.
     pub fn box_around(&self, object: &Object) -> [Vec3; 8] {
         let corners = self.library.corners(object);
-        let transform = self.shown(object).transform_at(self.time);
+        let transform = self.shown_transform(object);
         std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
             transform.transform_point3(Vec3::new(side(0), side(1), side(2)))
@@ -1222,12 +1637,29 @@ impl Editor {
         }
     }
 
-    /// The selected objects as they are seen, if the tool has handles for them.
+    /// The selected objects as they are seen, if the tool has handles for them. While one is
+    /// modelled, something that stands in for the selected points.
     fn handled(&self) -> impl Iterator<Item = Object> {
         let on = self.tool != Tool::Select && self.can_edit();
-        self.selected_objects()
-            .filter(move |object| on && !object.hidden)
-            .map(|object| self.shown(object))
+        let is_mesh = self.editing.is_some();
+        let points = self.stand_in().filter(|_| on);
+        let held = self
+            .selected
+            .iter()
+            .filter(|&&index| self.has_handles(index));
+        held.filter(move |_| on && !is_mesh)
+            .map(|&index| self.shown(&self.document.objects[index]))
+            .chain(points)
+    }
+
+    /// A camera has no size, and what is piloted moves with the view.
+    fn has_handles(&self, index: usize) -> bool {
+        self.document.objects.get(index).is_some_and(|object| {
+            !object.hidden
+                && self.piloted() != Some(index)
+                && object.shape != Shape::Sky
+                && (self.tool != Tool::Scale || !matches!(object.shape, Shape::Camera | Shape::Sun))
+        })
     }
 
     /// The middle and the end of each arrow of what is selected, always as long in the window.
@@ -1278,21 +1710,25 @@ impl Editor {
         (nearest.1 < 9.0).then_some(Handle::Axis(nearest.0))
     }
 
-    pub fn start_drag(&mut self, handle: Handle, start: Pos2) {
+    /// With `extrude`, selected faces stay where they are and new ones follow the mouse.
+    pub fn start_drag(&mut self, handle: Handle, start: Pos2, extrude: bool) {
         self.pause();
         let Some(center) = middle(self.handled()) else {
             return;
         };
         let objects = &self.document.objects;
-        let held = self.selected.iter().filter(|&&index| {
-            let object = objects.get(index);
-            object.is_some_and(|object| !object.hidden)
-        });
+        let held = self
+            .selected
+            .iter()
+            .filter(|&&index| self.has_handles(index));
         let held: Vec<usize> = held.copied().collect();
         let originals = held.iter().map(|&index| objects[index].clone()).collect();
-        let before = held
-            .iter()
-            .map(|&index| (index, self.shown(&objects[index])));
+        // Of a mesh, its selected points are moved instead.
+        let points = self.stand_in();
+        let before = held.iter().map(|&index| {
+            let shown = || self.shown(&objects[index]);
+            (index, points.clone().unwrap_or_else(shown))
+        });
         let before = before.collect();
         let along_ring = match handle {
             Handle::Axis(axis) => self.ring(axis).map_or(Vec2::ZERO, |ring| {
@@ -1308,6 +1744,7 @@ impl Editor {
             }),
             Handle::Middle => Vec2::ZERO,
         };
+        let held = self.hold_points(extrude);
         self.drag = Some(Drag {
             handle,
             tool: self.tool,
@@ -1316,13 +1753,19 @@ impl Editor {
             center,
             start,
             along_ring,
+            held,
         });
     }
 
     /// Lets the held objects follow the mouse.
     pub fn drag_to(&mut self, pointer: Pos2, snap: bool) {
-        if let Some(drag) = &self.drag {
-            let moved = drag.apply(&self.viewport, pointer - drag.start, snap);
+        let Some(drag) = self.drag.take() else { return };
+        let moved = drag.apply(&self.viewport, pointer - drag.start, snap);
+        if let (Some(held), [(_, before)], [(_, after)]) =
+            (&drag.held, &drag.before[..], &moved[..])
+        {
+            self.move_points(held, before, after);
+        } else {
             let turns = drag.tool == Tool::Rotate && self.previewed_clip().is_some();
             for (index, mut object) in moved {
                 let known = &self.document.objects[index];
@@ -1333,13 +1776,15 @@ impl Editor {
                 self.change(index, object);
             }
         }
+        self.drag = Some(drag);
     }
 
     /// Lets go of the held objects, or puts them back.
     pub fn end_drag(&mut self, keep: bool) {
-        if let Some(drag) = self.drag.take()
-            && !keep
-        {
+        let Some(drag) = self.drag.take() else { return };
+        if let Some(held) = drag.held {
+            self.let_go_of_points(held, keep);
+        } else if !keep {
             for ((index, _), original) in drag.before.into_iter().zip(drag.originals) {
                 self.document.objects[index] = original;
             }
@@ -1349,6 +1794,10 @@ impl Editor {
     /// The keys that work whenever nobody is typing.
     pub fn shortcuts(&mut self, input: &egui::InputState) {
         for event in &input.events {
+            let in_graph = self.is_in_graph();
+            if in_graph && self.graph_shortcut(event) {
+                continue;
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -1359,6 +1808,9 @@ impl Editor {
             else {
                 continue;
             };
+            if self.mesh_key(*key, *modifiers, input.pointer.latest_pos()) {
+                continue;
+            }
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
@@ -1370,12 +1822,16 @@ impl Editor {
                     self.timeline.select_nothing();
                 } else if self.play != Play::Stopped {
                     self.commands.push(Command::Stop);
+                } else if self.pictures.is_drawing() {
+                    self.commands.push(Command::StopRendering);
+                } else if self.piloted().is_some() {
+                    self.commands.push(Command::Pilot(None));
                 } else {
                     self.commands.push(Command::Select(None));
                 }
             } else if let Some(command) = shortcut(*key, *modifiers) {
                 self.commands.push(command);
-            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() {
+            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
                 match key {
                     Key::Q => self.tool = Tool::Select,
                     Key::W => self.tool = Tool::Move,
@@ -1401,13 +1857,9 @@ impl Editor {
     }
 }
 
-/// What can be chosen in the system's window: the name, and the endings of the files.
-const SCENE_FILES: (&str, &[&str]) = ("Maximus scene", &["json"]);
-const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
-
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
-fn with_ending(path: &Path) -> PathBuf {
+pub fn with_ending(path: &Path) -> PathBuf {
     let has_ending = path
         .extension()
         .is_some_and(|ending| ending.eq_ignore_ascii_case("json"));
@@ -1435,7 +1887,10 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
         (true, false, Key::A) => Command::SelectAll,
+        (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
+        (true, true, Key::P) => Command::TogglePilot,
+        (false, false, Key::F9) => Command::Screenshot(1),
         (false, false, Key::F2) => Command::Rename,
         (false, false, Key::F) => Command::Focus,
         (false, false, Key::F5) => Command::Play,
@@ -1618,6 +2073,7 @@ pub fn axes_in_view(camera: &Camera) -> [Vec3; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Body;
 
     fn editor() -> Editor {
         let mut editor = Editor::new(None, None);
@@ -1683,7 +2139,7 @@ mod tests {
     fn an_object_can_be_deleted_while_it_is_held() {
         let mut editor = editor();
         editor.selected = vec![editor.document.objects.len() - 1];
-        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        editor.start_drag(Handle::Middle, Pos2::ZERO, false);
         run(&mut editor, Command::Delete);
         let left = editor.document.clone();
         editor.drag_to(pos2(50.0, 0.0), false);
@@ -1721,7 +2177,7 @@ mod tests {
             }
         };
         assert_eq!(editor.handle_at(from), Some(handle));
-        editor.start_drag(handle, from);
+        editor.start_drag(handle, from, false);
         editor.drag_to(from + by, snap);
         editor.finish_frame(true);
         editor.document.objects[1].clone()
@@ -1775,6 +2231,28 @@ mod tests {
         assert!(editor.play == Play::Paused && editor.time > 3.0);
         run(&mut editor, Command::Stop);
         assert!(editor.camera == camera && editor.document == document && editor.time == 0.0);
+    }
+
+    #[test]
+    fn what_fell_is_back_after_stopping() {
+        let mut editor = editor();
+        editor.document.objects[1].body = Body::Moving;
+        editor.document.objects[1].position.y = 5.0;
+        editor.finish_frame(false);
+        editor.take_changed_scene();
+        let height = |scene: Scene| {
+            let mut cubes = scene.objects.iter().filter(|object| object.mesh == 1);
+            cubes.next().unwrap().transform_at(1.0).w_axis.y
+        };
+        run(&mut editor, Command::Play);
+        let mut scene = editor.take_changed_scene().unwrap();
+        let physics = editor.physics.as_mut().unwrap();
+        physics.advance(1.0);
+        physics.place(&mut scene, 1.0);
+        assert!(height(scene) < 1.0);
+        run(&mut editor, Command::Stop);
+        assert!(editor.physics.is_none());
+        assert_eq!(height(editor.take_changed_scene().unwrap()), 5.0);
     }
 
     #[test]
@@ -1872,7 +2350,7 @@ mod tests {
                 None => editor.ring(1).unwrap()[3],
             };
             let handle = editor.handle_at(from).unwrap();
-            editor.start_drag(handle, from);
+            editor.start_drag(handle, from, false);
             editor.drag_to(from + egui::vec2(70.0, 20.0), true);
             editor.end_drag(true);
             editor.finish_frame(false);
@@ -1890,8 +2368,8 @@ mod tests {
             assert!(editor.document == start && !editor.can_undo());
         }
         run(&mut editor, Command::Duplicate);
-        assert_eq!(editor.selected, [3, 4]);
-        assert_eq!(editor.document.objects[4].name, "Lamp.001");
+        assert_eq!(editor.selected, [5, 6]);
+        assert_eq!(editor.document.objects[6].name, "Lamp.001");
         run(&mut editor, Command::Delete);
         assert!(editor.document == start && editor.selected.is_empty());
         run(&mut editor, Command::SelectAll);

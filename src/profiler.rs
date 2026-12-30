@@ -84,6 +84,25 @@ impl Profiler {
         }
     }
 
+    /// One of several passes that are timed together, from the start of the first to the end of
+    /// the last. No other pass may be timed in between.
+    pub fn render_part(
+        &mut self,
+        name: &'static str,
+        is_first: bool,
+        is_last: bool,
+    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let first = match is_first {
+            true => self.add(name),
+            false => (self.frames.last()?.len() as u32).checked_sub(1)? * 2,
+        };
+        (is_first || is_last).then(|| wgpu::RenderPassTimestampWrites {
+            query_set: &self.queries,
+            beginning_of_pass_write_index: is_first.then_some(first),
+            end_of_pass_write_index: is_last.then_some(first + 1),
+        })
+    }
+
     pub fn compute(&mut self, name: &'static str) -> wgpu::ComputePassTimestampWrites<'_> {
         let first = self.add(name);
         wgpu::ComputePassTimestampWrites {

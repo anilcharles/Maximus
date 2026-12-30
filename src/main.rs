@@ -3,21 +3,47 @@
 mod animation;
 mod bench;
 mod camera;
+mod camera_ui;
+mod cameras;
 mod denoiser;
 mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod environment;
+mod file_window;
+mod folder_ui;
+mod folders;
+mod foliage;
 mod gfx;
 mod gpu;
+mod graph_ui;
 mod icons;
+mod install;
+mod lamp_shadows;
+mod last_light;
+mod material_editor;
+mod material_graph;
+mod material_preview;
+mod material_tools;
+mod material_ui;
+mod materials;
+mod mcp;
 mod mesh;
+mod mesh_edit;
+mod mesh_tools;
+mod mesh_ui;
 mod model;
 mod path_settings;
+mod physics;
 mod picture;
+mod picture_ui;
+mod pictures;
 mod preferences;
+mod probes;
 mod profiler;
 mod random;
+mod rays;
 mod reference;
 mod renderer;
 mod scene;
@@ -25,10 +51,17 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod sky;
+mod sky_ui;
+mod solid;
+mod still_denoiser;
+mod texture_cache;
 mod timeline;
+mod tools;
 mod ui_painter;
+mod update;
+mod update_ui;
 mod upscaler;
-#[cfg(feature = "virtualized-geometry")]
 mod virtualized_geometry;
 mod visibility;
 mod widgets;
@@ -41,13 +74,14 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
 use editor::{Command, Editor, Level, Mode, Play, Request};
 use gpu::Gpu;
+use material_editor::{Act, is_image};
 use path_settings::PathSettings;
 use preferences::Preferences;
 use renderer::Frame;
@@ -69,10 +103,15 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Takes the calls of AI tools, while they may connect.
+    server: Option<mcp::Server>,
+    /// What the last server was started for, whether that worked or not.
+    server_for: Option<(u16, u32)>,
+    waker: EventLoopProxy<()>,
 }
 
 impl App {
-    fn new(editor: Editor) -> Self {
+    fn new(editor: Editor, waker: EventLoopProxy<()>) -> Self {
         let interface = egui::Context::default();
         widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
@@ -88,6 +127,74 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            server: None,
+            server_for: None,
+            waker,
+        }
+    }
+
+    /// Starts or stops the server for AI tools when the settings say so, and answers their calls.
+    fn serve_ai_tools(&mut self) {
+        let settings = &mut self.editor.ai_tools;
+        let wanted = settings.wanted();
+        if wanted != self.server_for {
+            self.server_for = wanted;
+            // The port has to be free before it is used again.
+            self.server = None;
+            settings.state = mcp::State::Off;
+            if let Some((port, _)) = wanted {
+                let new = std::mem::take(&mut settings.new_key);
+                let waker = self.waker.clone();
+                let wake = move || {
+                    let _ = waker.send_event(());
+                };
+                let file = Preferences::file().map(|file| file.with_file_name("ai-tools-key"));
+                let server = mcp::key(file.as_deref(), new)
+                    .and_then(|key| mcp::Server::start(port, key, wake));
+                settings.state = match server {
+                    Ok(server) => {
+                        let (address, key) = (server.address.clone(), server.key.clone());
+                        self.server = Some(server);
+                        mcp::State::On { address, key }
+                    }
+                    Err(error) => mcp::State::Failed(error),
+                };
+            }
+        }
+        let (Some(server), Some(target)) = (&self.server, &self.target) else {
+            return;
+        };
+        // Nobody else changes what the person holds or types in. Only the front window has a text
+        // field that is being typed in: see `Focused` below.
+        let context = &self.interface;
+        if self.editor.drag.is_some()
+            || self.editor.timeline.is_dragging()
+            || self.editor.is_following()
+            || context.input(|input| input.pointer.any_down())
+            || context.text_edit_focused()
+        {
+            return;
+        }
+        // One event can stand for several calls, so none may be left without a new one.
+        let start = Instant::now();
+        while let Some(call) = server.next_call() {
+            let editor = &mut self.editor;
+            call.run(|tool, given| {
+                tools::run(editor, tool, given, |order| {
+                    let picture =
+                        target.picture(order.scene, &order.frame, order.size, order.paths);
+                    let mut file = Vec::new();
+                    let written = picture.and_then(|picture| picture.write(&mut file));
+                    written
+                        .map(|()| file)
+                        .map_err(|error| format!("Could not draw the picture: {error}"))
+                })
+            });
+            // The window has to go on too.
+            if start.elapsed() > Duration::from_millis(30) {
+                let _ = self.waker.send_event(());
+                break;
+            }
         }
     }
 
@@ -149,6 +256,7 @@ impl App {
                 .iter()
                 .any(|key| self.keys.contains(key));
             self.editor.camera.fly(input, fast, dt);
+            self.editor.flew |= input != Vec3::ZERO;
         }
 
         let Some(picture) = self.draw_interface(event_loop) else {
@@ -164,26 +272,64 @@ impl App {
         let Some(target) = &mut self.target else {
             return;
         };
-        if let Some(scene) = self.editor.take_changed_scene() {
+        if target.is_making_still() && self.editor.pictures.current().is_none() {
+            target.stop_still();
+        }
+        if !target.is_tracing_still()
+            && let Some(scene) = self.editor.take_changed_scene()
+        {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
         }
+        target.draw_material_previews(self.editor.take_previews());
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            // Nothing may move in a picture while it gets clearer.
+            if !target.is_tracing_still() {
+                physics.place(&mut target.renderer.scene, self.editor.time);
+            }
+        }
+        if let Some(result) = target.continue_still() {
+            self.editor.finish_still(result);
+        }
+        if let Some(still) = self.editor.pictures.next()
+            && let Err(error) = target.start_still(still)
+        {
+            self.editor.finish_still(Err(error));
+        }
+        self.editor.pictures.progress = target.still_samples();
+        if !target.is_tracing_still() {
+            target.show_previews(&self.editor.preview_frames(picture.pixels_per_point));
+        }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
+        // The nodes of a material can be in the viewport's place.
+        let size = (!self.editor.is_material_open()).then_some(size);
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
-        let path_trace = path_trace.then(|| PathSettings {
-            // A static picture is exact.
-            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+        let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
+        // Each has a denoiser of its own.
+        let is_static = self.editor.mode() == Mode::Static;
+        let path_trace = path_trace.then_some(PathSettings {
+            denoise: self.editor.path_settings.denoise && !is_static,
+            denoise_static: self.editor.path_settings.denoise_static && is_static,
             ..self.editor.path_settings
         });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
+        // A window that can't be seen draws nothing, and nothing is wrong with that.
+        let works = shown || target.is_hidden;
+        if let Some(text) = self.editor.updates.go_on(works) {
+            self.editor.say(Level::Info, text);
+        }
+        self.editor.is_cleaning = target.is_cleaning();
+        if let Some(problem) = target.take_problem() {
+            self.editor.say(Level::Warning, problem);
+        }
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
@@ -196,7 +342,9 @@ impl App {
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;
-        let output = context.run_ui(input.take_egui_input(&window), |ui| {
+        let mut events = input.take_egui_input(&window);
+        editor.take_tab(&context, &mut events);
+        let output = context.run_ui(events, |ui| {
             // A menu closes with Esc, which should do nothing else then.
             let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
@@ -210,6 +358,7 @@ impl App {
         for request in editor.run_commands().into_iter().chain(request) {
             match request {
                 Request::Quit => event_loop.exit(),
+                Request::Copy(text) => context.copy_text(text),
                 Request::ToggleFullscreen => {
                     let fullscreen = window.fullscreen().is_none();
                     window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -237,6 +386,8 @@ impl App {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
             self.stop_flying();
+        } else if key == KeyCode::F9 {
+            self.editor.commands.push(Command::Screenshot(1));
         } else if !self.editor.full_window {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
@@ -252,6 +403,12 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Also when macOS ends Maximus itself, from the Dock or when logging out. `run_app` doesn't
+    /// return then.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.editor.updates.install_if_chosen();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -277,13 +434,16 @@ impl ApplicationHandler for App {
             Some(target.largest_texture() as usize),
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
+        self.editor.pictures.largest = target.largest_texture();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);
         }
         self.target = Some(target);
+        self.editor.window = Some(window.clone());
         self.window = Some(window);
         self.last_frame = Instant::now();
     }
@@ -314,12 +474,26 @@ impl ApplicationHandler for App {
                 let is_scene = path.extension().is_some_and(|ending| ending == "json");
                 self.editor.commands.push(if is_scene {
                     Command::OpenFile(path)
+                } else if is_hdri(&path) {
+                    Command::SetHdri(path)
+                } else if is_image(&path) {
+                    Command::Material(Act::ImportFile(path))
                 } else {
                     Command::ImportFile(path)
                 });
             }
             // Key releases are not delivered while unfocused.
-            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::Focused(false) => {
+                self.stop_flying();
+                // A forgotten text field would keep AI tools waiting.
+                if self.server.is_some() {
+                    self.interface.memory_mut(|memory| {
+                        if let Some(field) = memory.focused() {
+                            memory.surrender_focus(field);
+                        }
+                    });
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Right,
@@ -346,6 +520,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        // Not in `frame`, which doesn't run while the window is minimized.
+        self.serve_ai_tools();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -362,7 +538,7 @@ fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
 
 /// The place in the list of techniques that a number key switches.
 fn technique_key(key: KeyCode) -> Option<usize> {
-    const KEYS: [KeyCode; 9] = [
+    const KEYS: [KeyCode; 10] = [
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
@@ -372,6 +548,7 @@ fn technique_key(key: KeyCode) -> Option<usize> {
         KeyCode::Digit7,
         KeyCode::Digit8,
         KeyCode::Digit9,
+        KeyCode::Digit0,
     ];
     KEYS.iter().position(|known| *known == key)
 }
@@ -384,6 +561,9 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --version            show which version this is
+  --last-light         play Last Light: see docs/last_light_game.py. With
+                       --pictures-only, save pictures of it to --out instead
   --help               show this text
 
 Options:
@@ -394,8 +574,10 @@ Options:
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
-  --out DIR            where --bench saves its results (default: target/bench)
-  --pictures-only      let --bench skip the timing
+  --out DIR            where --bench saves its results, and --last-light its
+                       pictures (default: target/bench)
+  --pictures-only      let --bench skip the timing, or --last-light save
+                       pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
@@ -428,9 +610,10 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
-                #[cfg(feature = "virtualized-geometry")]
-                "--virtualized-geometry" => parsed.command = Some(arg),
+                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
+                | "--last-light" => {
+                    parsed.command = Some(arg);
+                }
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
@@ -473,14 +656,7 @@ impl Arguments {
     fn run(&self) -> Result<(), Box<dyn Error>> {
         match self.command.as_deref() {
             Some("--help") => {
-                println!("{USAGE}");
-                #[cfg(feature = "virtualized-geometry")]
-                println!(
-                    "\nIn this build only:\n  --virtualized-geometry  measure a prototype next to \
-                     today's drawing, with --open or\n                       --scene. Knows --out \
-                     (default: target/virtualized) and --quick"
-                );
-                println!("\nScenes:");
+                println!("{USAGE}\n\nScenes:");
                 for (name, about, _) in scenes::SCENES {
                     println!("  {name:<8} {about}");
                 }
@@ -491,7 +667,7 @@ impl Arguments {
                     println!("  {name:<8} {techniques}");
                 }
                 println!(
-                    "\nTechniques, switched in the settings, or with 1 to 9 in the full window:"
+                    "\nTechniques, switched in the settings, or with 1 to 9 and 0 in the full window:"
                 );
                 for (name, purpose) in settings::TECHNIQUES {
                     println!("  {name:<20} {purpose}");
@@ -501,10 +677,14 @@ impl Arguments {
                     "scale67"
                 );
             }
+            // Also how an update checks that a new version runs: see install.rs.
+            Some("--version") => println!("Maximus {}", update::VERSION),
             Some("--gpu-info") => {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());
             }
+            Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
+            Some("--last-light") => last_light::play()?,
             Some("--bench") => bench::run(&bench::Options {
                 dir: self.out.clone().into(),
                 scenes: self.scenes(),
@@ -516,19 +696,6 @@ impl Arguments {
                 pictures_only: self.pictures_only,
                 quick: self.quick,
             })?,
-            #[cfg(feature = "virtualized-geometry")]
-            Some("--virtualized-geometry") => {
-                virtualized_geometry::run(&virtualized_geometry::Options {
-                    file: self.file.clone().map(Into::into),
-                    scenes: self.scenes(),
-                    // Not over the report of --bench.
-                    dir: match self.out.as_str() {
-                        "target/bench" => "target/virtualized".into(),
-                        out => out.into(),
-                    },
-                    quick: self.quick,
-                })?;
-            }
             Some("--reference") => {
                 if let Some(file) = &self.file {
                     return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
@@ -536,9 +703,13 @@ impl Arguments {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
+                if update::recover() {
+                    return Ok(());
+                }
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
@@ -547,11 +718,26 @@ impl Arguments {
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
-                event_loop()?.run_app(&mut App::new(editor))?;
+                let event_loop = event_loop()?;
+                let waker = event_loop.create_proxy();
+                let mut app = App::new(editor, waker);
+                event_loop.run_app(&mut app)?;
+                let order = app.editor.updates.order.take();
+                // The window has to be gone before another version opens one.
+                drop(app);
+                if let Some(order) = order {
+                    order.carry_out();
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Whether a file is an HDRI for the sky.
+fn is_hdri(path: &std::path::Path) -> bool {
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| matches!(ending.to_lowercase().as_str(), "hdr" | "exr"))
 }
 
 fn main() {

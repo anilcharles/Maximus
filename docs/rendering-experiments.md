@@ -2,8 +2,8 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, and step 5 apart
-from many-light sampling. Next is global illumination (step 8).**
+**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
+many-light sampling, and DDGI from step 8. Next are screen-space reflections (step 9).**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -15,10 +15,10 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -58,7 +58,8 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
-| Mesh shaders | Reported | Of little use for virtualized geometry: the graphics card can't decide how many to run on an M1, see [virtualized geometry](virtualized-geometry.md). Not tried |
+| Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
+| Mesh shaders | Reported | Of little use for virtualized geometry: no indirect draws of them before M3. It uses ordinary draws, see [virtualized geometry](virtualized-geometry.md) |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
 | Variable rate shading | wgpu 31's Metal backend has no support | Needs Metal calls outside wgpu, or lower-resolution passes instead |
@@ -69,11 +70,15 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
-| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures |
+| `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials |
+| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
+| `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
+| `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
-| `png` 0.18 | MIT or Apache-2.0 | In use, for benchmark pictures and the pictures of the examples |
+| `png` 0.18 | MIT or Apache-2.0 | In use, for every picture that is saved or shown |
+| `rapier3d` 0.36 | Apache-2.0 | In use, for objects that fall and collide |
 | `objc2-metal` 0.3 and `objc2` 0.6 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory and for MetalFX |
 
 No Unreal Engine source code is used.
@@ -90,13 +95,14 @@ Foundations first, then techniques that others depend on, then the most complex.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
-8. **Baked probes**, then a **shared distance field**, then **DDGI**, **SDFGI** and **hybrid GI** on it.
+8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
+   SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
-12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** For virtualized geometry
-    there is a [prototype without 64-bit atomics](virtualized-geometry.md), apart from the engine.
+12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
+    a design without 64-bit atomics on the M1 Max.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -131,6 +137,21 @@ technique was added. These runs are from before the fix to the sun's shadow desc
 The LOD pictures are close to the ones without it, but not the same. After these runs, LOD was made
 stricter (half a pixel instead of one) and cracks in it were fixed. A quick run gave 22.53 → 5.42 ms.
 
+Imported plants with leaves cut out by alpha have simpler versions too, since 30 December 2026. Each loose piece, such as a twig,
+is simplified on its own. After that, every second small piece is left out and the other
+small ones grow, so that they
+cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720, lit by the
+sun and the sky only, without shadows and ambient occlusion:
+
+| | Before | After |
+|---|---|---|
+| Triangles that the camera sees | 87.8 million | 18.1 million |
+| FLIP from full detail | | 0.094 |
+| Memory for vertices and triangles | 108 MiB | 187 MiB |
+
+Opening the forest takes about 2 seconds longer on four cores in the cloud. **The speed was not
+measured:** this ran on a software graphics card. The path-traced view always uses full detail.
+
 CPU time per frame is 0.3 to 0.8 ms. The stress scene took 2.7 ms until all moving objects were
 sent to the graphics card in one write instead of 600.
 
@@ -155,68 +176,76 @@ Ghosting, flicker and light leaking have not been measured yet.
 
 ### Presets
 
-Everything that was kept, together. Full runs on 29 December 2026. "Before" has no shadows, culling,
-LOD, clusters, ambient occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames
-reach or exceed.
+Everything that was kept, together. Full runs on 30 December 2026, except "before", which is from 29
+December. They were made before simpler versions of imported plants and materials made of nodes were
+added, which the test scenes don't use. "Before" has no shadows, culling, LOD, clusters, ambient
+occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach or exceed.
 
-| Preset | Drawn at | GTAO | GPU memory in `outdoor` |
-|---|---|---|---|
-| Before | 100%, no antialiasing | no | 218 MiB |
-| Low | 50% | no | 302 MiB |
-| Medium | 50% | yes | 302 MiB |
-| High (default) | 67% | yes | 345 MiB |
-| Ultra | 100%, MetalFX as antialiasing | yes | 456 MiB |
+| Preset | Drawn at | GTAO | Bounced light | Lamp shadows |
+|---|---|---|---|---|
+| Before | 100%, no antialiasing | no | no | no |
+| Low | 50% | no | no | no |
+| Medium | 50% | yes | no | no |
+| High (default) | 67% | yes | yes | yes |
+| Ultra | 80% | yes | yes | yes |
 
 The rest is on in every preset. Change it with `--with ultra` or in the Render menu. Without
-MetalFX, as on Windows and Linux, every preset draws at 100%, so only GTAO differs.
+MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
+the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
 |---|---|---|---|---|---|
 | indoor | before | 0.878 | 0.72 | 1.20 | 0.14 |
-| indoor | low | 0.847 | 2.85 | 3.31 | 0.39 |
-| indoor | medium | 0.838 | 3.62 | 4.09 | 0.44 |
-| indoor | high | 0.838 | 4.80 | 6.05 | 0.45 |
-| indoor | ultra | 0.839 | 8.52 | 9.18 | 0.48 |
+| indoor | low | 0.847 | 2.88 | 3.03 | 0.39 |
+| indoor | medium | 0.838 | 3.65 | 3.82 | 0.41 |
+| indoor | high | 0.184 | 7.45 | 8.55 | 0.95 |
+| indoor | ultra | 0.179 | 9.23 | 10.29 | 0.96 |
 | outdoor | before | 0.646 | 3.16 | 3.57 | 0.19 |
-| outdoor | low | 0.550 | 7.26 | 8.92 | 0.47 |
-| outdoor | medium | 0.363 | 8.25 | 9.37 | 0.52 |
-| outdoor | high | 0.365 | 9.89 | 11.28 | 0.52 |
-| outdoor | ultra | 0.362 | 14.66 | 15.77 | 0.54 |
+| outdoor | low | 0.550 | 7.48 | 8.76 | 0.55 |
+| outdoor | medium | 0.363 | 8.39 | 9.44 | 0.60 |
+| outdoor | high | 0.201 | 13.26 | 14.69 | 0.80 |
+| outdoor | ultra | 0.197 | 15.39 | 16.99 | 0.82 |
 | night | before | 0.219 | 5.40 | 5.82 | 0.20 |
-| night | low | 0.220 | 3.15 | 3.60 | 0.39 |
-| night | medium | 0.220 | 3.87 | 4.31 | 0.44 |
-| night | high | 0.220 | 5.18 | 6.66 | 0.46 |
-| night | ultra | 0.220 | 9.56 | 10.31 | 0.48 |
+| night | low | 0.220 | 3.28 | 3.46 | 0.41 |
+| night | medium | 0.220 | 4.01 | 4.25 | 0.45 |
+| night | high | 0.101 | 8.88 | 10.09 | 1.28 |
+| night | ultra | 0.102 | 10.92 | 11.86 | 1.29 |
 | stress | before | 0.266 | 9.11 | 9.51 | 0.44 |
-| stress | low | 0.236 | 3.57 | 4.04 | 0.69 |
-| stress | medium | 0.212 | 4.27 | 5.48 | 0.72 |
-| stress | high | 0.211 | 5.28 | 6.62 | 0.73 |
-| stress | ultra | 0.211 | 8.31 | 9.14 | 0.76 |
+| stress | low | 0.236 | 3.65 | 3.91 | 0.68 |
+| stress | medium | 0.212 | 4.36 | 5.70 | 0.70 |
+| stress | high | 0.088 | 7.03 | 8.13 | 1.46 |
+| stress | ultra | 0.087 | 8.07 | 9.34 | 1.49 |
 
-Every preset stays within 16.6 ms in every scene. High leaves at least 5 ms, enough for the 4 ms
-planned for GI and reflections. Ultra leaves about 2 ms outdoors, so it can't take them as it is.
+Every preset takes less than 16.6 ms on average in every scene. In `outdoor`, the slowest 1% of
+frames of Ultra are just over it.
 
-The numbers for `night` and `stress` are from a second run. In the first, High was unsteady in
-`night`, and its GPU 99% was 17.1 ms in `stress`. Neither happened again, so another program was
-probably using the graphics card.
+### Bounced light and lamp shadows
 
-FLIP in `outdoor` was measured again after a fix to the sun's shadow, which put false shadows on
-some ground and trunks in the distance. The times were not. FLIP got up to 0.002 worse, because the
-false shadows hid some of the light that is too bright. In the places that changed, the shadows now
-match the reference.
+DDGI (Majercik et al., 2019): three grids of 16 × 8 × 16 probes around the camera, 0.6, 1.8 and 5.4 m
+apart. Each frame lights 512 of the 6,144 probes with 64 rays each. The two lamps that light most of
+what is around the camera cast shadows, from six maps of 1024×1024 each.
 
-FLIP can't tell Medium, High and Ultra apart, because the wrong lighting outweighs everything else.
-They differ in how sharp fine detail is.
+Each was switched off in High, to see what it adds:
 
-Each picture shows, from left to right: before, now, and the reference.
+| Technique | Scene | FLIP off → on | GPU ms off → on | Cost | Verdict |
+|---|---|---|---|---|---|
+| Bounced light | indoor | 0.838 → 0.185 | 6.01 → 7.45 | +1.44 ms | Keep |
+| | outdoor | 0.365 → 0.201 | 10.27 → 13.26 | +2.99 ms | |
+| | night | 0.214 → 0.101 | 7.58 → 8.88 | +1.30 ms | |
+| | stress | 0.212 → 0.088 | 5.46 → 7.03 | +1.57 ms | |
+| Lamp shadows | night | 0.117 → 0.101 | 6.81 → 8.88 | +2.07 ms | Keep |
+| | indoor, one lamp | 0.182 → 0.185 | 6.39 → 7.45 | +1.06 ms | Little use with one lamp |
+
+Bounced light stays within the 4 ms planned for GI and reflections. Without it, lamp shadows change
+little indoors, because the sky lights everything far too much.
+
+Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
+reference. They were not taken again since those were added.
 
 ![indoor](images/indoor.jpg)
 ![outdoor](images/outdoor.jpg)
 ![night](images/night.jpg)
 ![stress](images/stress.jpg)
-
-The indoor scene is still far too bright. The sky lights every surface as if there were no roof,
-and ambient occlusion only sees what is close by. That is what GI has to solve.
 
 ### Denoiser for path tracing
 
@@ -225,33 +254,105 @@ from earlier frames, follows it as surfaces move, and blurs what is still rough 
 edges, after [SVGF](https://cwyman.org/papers/hpg17_svgf.pdf). Matte and glossy light are kept apart, without
 the color of the surface.
 
+In a picture that starts from one path for a block of pixels, as while a large window plays, the blur only looks at every other pixel of every other
+row, and the picture is made whole again along the edges of the surfaces. Mirrors stay sharp.
+
 The difference from the path-traced reference, from 0 to 255, after playing 20 frames with a moving
 camera and moving lamps. At 320×180, against 64 samples, on a software graphics card:
 
 | Scene | Paths | Without | With |
 |---|---|---|---|
 | indoor | 1 for each pixel | 48.7 | 15.8 |
-| indoor | 1 for each 4×4 pixels | 52.0 | 17.7 |
+| indoor | 1 for each 4×4 pixels | 52.0 | 17.6 |
 | night | 1 for each pixel | 20.9 | 10.2 |
-| night | 1 for each 4×4 pixels | 25.0 | 11.5 |
+| night | 1 for each 4×4 pixels | 25.0 | 11.6 |
+
+How much the blotches in `indoor` change from one frame to the next, from 0 to 255: how much the
+difference from the reference, averaged over squares of 8×8 pixels, changes. Same setup:
+
+| Paths | Blur at full size | Blur at half size |
+|---|---|---|
+| 1 for each pixel | 1.67 | 1.67, as it stays at full size |
+| 1 for each 4×4 pixels | 2.71 | 2.37 |
+
+Giving the history what the first blur found, as SVGF does, was tried and left out. It calmed the
+blotches by about 4% more, and took the difference from the reference in `night` from 12.1 to 13.0 with 4×4 blocks in that trial.
+
+The blur at half size also costs some accuracy in busy scenes (about 4 to 5% in `outdoor` and `stress` in
+a trial with 4×4 blocks) and in a paused picture until the exact one takes over (`night` after 66 frames:
+8.3 instead of 7.7).
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
-The reference still has noise of its own, which is part of every number. **What it costs on the M1 Max
-is not measured yet.** This shows it, at 2560×1440:
+The reference still has noise of its own, which is part of every number. The values with 4×4 blocks were measured on the software card only. Before the blur was made half as large, the M1 Max gave the same numbers, to within 0.1.
+
+**On the M1 Max it takes 5.4 ms** of graphics card time for each frame at 2560×1440 that starts from blocks, the middle of five
+runs from 5.29 to 5.45 ms on 30 December 2026. With the blur at full size it took 11.9 ms (11.82 to
+12.10 ms). Firefox and a virtual machine were running. That is without following paths, which may take
+another 12 ms while something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+To measure it again:
 
 ```sh
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 ```
+
+### Denoiser for static pictures
+
+**Static** uses [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 (Apache 2.0), which has
+learned what pictures look like. It needs no earlier frames, but takes too long to use while playing.
+It runs at 4 samples, whenever they have doubled, and at the end.
+
+The difference from a path-traced picture with 256 samples, from 0 to 255, at 480×270 on a software
+graphics card:
+
+| Scene | Samples | Without | Denoiser of Path Traced | Open Image Denoise |
+|---|---|---|---|---|
+| indoor | 16 | 24.3 | 12.9 | 9.1 |
+| indoor | 64 | 15.3 | 11.8 | 8.1 |
+| night | 16 | 8.3 | 5.4 | 3.2 |
+| night | 64 | 5.1 | 5.2 | 2.7 |
+
+These were made from finished pictures, before the library was built in. The picture with 256 samples
+still has noise of its own, which is part of every number.
+
+- It only gets the light. With the color and normals of surfaces from the renderer too, a scene with
+  leaves and grass came out worse (5.3 instead of 4.5, and 5.8 without the denoiser), because their edges
+  are jagged.
+- Fine textures far away get blurry with few samples.
+- The library is about 50 MB. Only its parts for the processor and for Apple's graphics cards come along.
+- **What it costs on the M1 Max is not measured yet.**
+
+### Block compression of textures
+
+Textures of imported models are stored as BC7, which graphics cards read directly. Measured with five
+models from [Poly Haven](https://polyhaven.com), with 15 textures of 2048×2048, on a software graphics card:
+
+| | Before | With BC7 |
+|---|---|---|
+| Graphics memory of the textures | 320 MiB, by calculation | 80 MiB, by calculation |
+| Growth of the graphics memory when they were added | 314 MiB | 74 MiB |
+| Memory of the whole program | 843 MiB | 356 MiB |
+| Reading the five models, with 4 processor cores | 0.8 s | 3.9 s |
+
+The usual difference between the two pictures in Realtime was 0.6 of 255. The compressed
+textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
+compressor took 3 to 4 times as long and gained less than 1 dB.
+
+All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
+that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
+graphics memory are as before.
+
+Compressing takes about 0.2 s for each texture with 4 cores. The result is kept in a file, so that only
+happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested
 
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **GI, reflections, impostors, many-light sampling, virtual shadow maps,
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
   virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
-- **Virtualized geometry:** a [prototype](virtualized-geometry.md) works, but its speed is not measured yet.
 
 ## How it is measured
 
@@ -279,24 +380,29 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
-- With the denoiser, shadows and reflections that move leave a short trail, and edges are not smoothed
-  until the exact picture takes over.
-- Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
+- With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
+  until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
+- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing.
+- Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
+  It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
-- Leaves and grass let no light through, in the reference too.
-- The test scenes have no textures. Imported glTF models do, but none was measured.
+- Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
+- Outside of path tracing, thick things that let light through are too bright, because the sky lights
+  them from behind as if they were as thin as a leaf.
+- The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
+  real one, and so is fog.
+- The test scenes have no textures. Imported glTF models and materials made of nodes can have them, but
+  their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
-- The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.
+- Low and Medium differ only in GTAO off macOS, and High and Ultra not at all.
 
 ## Next steps
 
-1. GI: baked probes first, then a distance field with DDGI on it, measured in `indoor`. At most 4 ms
-   together with reflections. The sky light then has to come from the GI instead of everywhere.
-2. Shadows for lamps, through many-light sampling, measured in `night`.
-3. Screen-space reflections that fall back to the probes.
+1. Screen-space reflections that fall back to the probes.
+2. Shadows for more lamps, through many-light sampling, measured in `night`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

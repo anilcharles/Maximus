@@ -11,6 +11,8 @@
 @group(0) @binding(7) var<storage, read_write> visible: array<VisibleCluster>;
 // Apart from `arguments`, because a buffer can't be written by the dispatch that it starts.
 @group(0) @binding(8) var<storage, read_write> dispatch: vec3u;
+// The kind of each batch of objects.
+@group(0) @binding(9) var<storage, read> kinds: array<u32>;
 
 fn in_view(center: vec3f, radius: f32) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -41,7 +43,7 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     let first = atomicAdd(&arguments.chunk_count, count);
     for (var i = 0u; i < count; i++) {
         if first + i < arrayLength(&chunks) {
-            chunks[first + i] = Chunk(id.x, mesh.first_cluster + i * CHUNK);
+            chunks[first + i] = Chunk(id.x, mesh.first_cluster + i * CHUNK, kinds[object.batch]);
         } else {
             atomicAdd(&arguments.lost, CHUNK);
         }
@@ -52,7 +54,8 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(1)
 fn count_chunks() {
     let count = min(atomicLoad(&arguments.chunk_count), arrayLength(&chunks));
-    dispatch = vec3u(count, 1u, 1u);
+    // A dispatch has at most 65535 groups in each direction, so large counts take rows.
+    dispatch = vec3u(min(count, ROW), (count + ROW - 1u) / ROW, 1u);
 }
 
 // True if a surface that is this far from the real one looks different. All clusters of a group get
@@ -68,7 +71,11 @@ fn cull_clusters(
     @builtin(workgroup_id) group: vec3u,
     @builtin(local_invocation_index) index: u32,
 ) {
-    let chunk = chunks[group.x];
+    let at = group.y * ROW + group.x;
+    if at >= min(atomicLoad(&arguments.chunk_count), arrayLength(&chunks)) {
+        return;
+    }
+    let chunk = chunks[at];
     let object = objects[chunk.object];
     let mesh = meshes[object.mesh];
     let number = chunk.first_cluster + index;
@@ -85,14 +92,12 @@ fn cull_clusters(
     if !in_view(center, cluster.bounds.w * scale) {
         return;
     }
-    // Solid clusters are listed in the first half, and those seen from both sides in the second.
-    let half = arrayLength(&visible) / 2u;
-    let slot = atomicAdd(&arguments.draws[mesh.kind].instance_count, 1u);
-    if slot >= half {
-        atomicSub(&arguments.draws[mesh.kind].instance_count, 1u);
+    let slot = atomicAdd(&arguments.draws[chunk.kind].instance_count, 1u);
+    if slot >= params.first.w {
+        atomicSub(&arguments.draws[chunk.kind].instance_count, 1u);
         atomicAdd(&arguments.lost, 1u);
         return;
     }
-    visible[mesh.kind * half + slot] = VisibleCluster(chunk.object, number);
+    visible[params.first[chunk.kind] + slot] = VisibleCluster(chunk.object, number);
     atomicAdd(&arguments.triangles, cluster.counts >> 16u);
 }

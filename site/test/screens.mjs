@@ -1,4 +1,4 @@
-// Opens every built page on a phone and a desktop, light and dark, and fails on what a script can
+// Opens every built page on a phone and a desktop, with the system set to light and to dark, and fails on what a script can
 // see: sideways scrolling, script errors, missing files, blurry or unnamed pictures. It does not
 // replace looking at the pages (site/CHECKLIST.md). Run after a build: node test/screens.mjs
 // Uses Google Chrome, or the browser at CHROMIUM.

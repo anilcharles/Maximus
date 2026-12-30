@@ -1,10 +1,11 @@
 //! What a scene is made of. The same time always gives the same scene.
 
+use crate::environment::Environment;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh, model::Image};
+use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -46,7 +47,16 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    /// How much of the light that isn't mirrored shines through to the other side, as in a leaf.
+    /// From 0 to 1.
+    pub translucent: f32,
+    /// How much weaker it mirrors than most things, if it isn't metal. From 0 to 1.
+    pub dull: f32,
     pub images: Images,
+    /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
+    /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
+    pub graph: u32,
+    pub parameters: u32,
 }
 
 impl Material {
@@ -57,8 +67,17 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            translucent: 0.0,
+            dull: 0.0,
             images: Images::NONE,
+            graph: 0,
+            parameters: 0,
         }
+    }
+
+    /// Parts of it are not there.
+    pub fn is_cut_out(&self) -> bool {
+        self.images.cutoff > 0.0
     }
 
     pub const fn metal(color: [f32; 3], roughness: f32) -> Self {
@@ -70,23 +89,23 @@ impl Material {
 
     pub fn glowing(color: Vec3, emission: f32) -> Self {
         Self {
-            color,
-            roughness: 1.0,
-            metallic: 0.0,
             emission,
-            images: Images::NONE,
+            ..Self::plain(color.to_array(), 1.0)
         }
     }
 }
 
 /// What a material is like at a time.
-pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
+pub type MaterialKeys = Box<dyn Fn(f32) -> Material + Send + Sync>;
 
 /// How something moves around the place it was put.
 #[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
-    Spin { vertical: f32, horizontal: f32 },
+    Spin {
+        vertical: f32,
+        horizontal: f32,
+    },
     /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
     /// It turns around an upright line, tumbles around its own x axis, and goes around a level
     /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
@@ -107,7 +126,56 @@ pub enum Motion {
         phase: f32,
     },
     /// Is where the function says at each time, wherever it was put.
-    Keys(Arc<dyn Fn(f32) -> Mat4>),
+    Keys(Arc<dyn Fn(f32) -> Mat4 + Send + Sync>),
+    Placed(Box<Placed>),
+}
+
+/// Where something was in the last frames, which physics decides.
+#[derive(Clone, Copy)]
+pub struct Placed {
+    /// Its place in the document.
+    pub object: usize,
+    pub start: Vec3,
+    /// Times and places, the newest last. Path tracing can skip some frames, and then compares with
+    /// one from before them.
+    frames: [(f32, Mat4); 8],
+    /// Since when it is where it is now.
+    since: f32,
+}
+
+impl Placed {
+    pub fn new(object: usize, start: Vec3, place: Mat4) -> Self {
+        Self {
+            object,
+            start,
+            frames: [(0.0, place); 8],
+            since: 0.0,
+        }
+    }
+
+    pub fn add(&mut self, time: f32, place: Mat4) {
+        let last = self.frames[7];
+        if last == (time, place) {
+            return;
+        }
+        if last.1 != place {
+            self.since = time;
+        }
+        self.frames.rotate_left(1);
+        self.frames[7] = (time, place);
+    }
+
+    fn at(&self, time: f32) -> Mat4 {
+        let mut newest = self.frames.iter().rev();
+        newest
+            .find(|frame| frame.0 <= time)
+            .unwrap_or(&self.frames[0])
+            .1
+    }
+
+    fn knows(&self, time: f32) -> bool {
+        time >= self.since || self.frames.iter().any(|frame| frame.0 == time)
+    }
 }
 
 impl Motion {
@@ -124,6 +192,9 @@ impl Motion {
                 phase,
                 ..
             } => Mat4::from_translation(around_ellipse(radii, speed, phase, time)),
+            Self::Placed(ref placed) => {
+                Mat4::from_translation(placed.at(time).w_axis.truncate() - placed.start)
+            }
             Self::Circle {
                 radii: [x, z],
                 speed,
@@ -155,6 +226,7 @@ impl Object {
     pub fn transform_at(&self, time: f32) -> Mat4 {
         match &self.motion {
             None => self.transform,
+            Some(Motion::Placed(placed)) => placed.at(time),
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
             Some(
@@ -180,7 +252,7 @@ impl Object {
 }
 
 /// What a light is like at a time.
-pub type LightKeys = Arc<dyn Fn(f32) -> Light>;
+pub type LightKeys = Arc<dyn Fn(f32) -> Light + Send + Sync>;
 
 /// A lamp that shines in every direction.
 #[derive(Clone)]
@@ -221,19 +293,34 @@ pub struct Sky {
     pub sun_color: Vec3,
     pub zenith: Vec3,
     pub horizon: Vec3,
+    /// How much of the sun's light the air spreads around it, which also brightens the fog there.
+    pub haze: f32,
     /// How quickly distant things fade into the sky. 0 is never.
     pub fog: f32,
     /// Everything is multiplied by this before it is shown.
     pub exposure: f32,
+    /// Shows `Scene::environment` instead of `zenith` and `horizon`.
+    pub map: Option<SkyMap>,
+}
+
+/// How an HDRI is shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SkyMap {
+    /// Around the upright axis, in radians.
+    pub turn: f32,
+    pub strength: f32,
+    /// Whether it is seen behind the scene. Without that, `zenith` and `horizon` are.
+    pub background: bool,
 }
 
 impl Sky {
-    /// The sky's brightness in a direction. Must match `sky` in common.wgsl.
+    /// The sky's brightness in a direction. Must match `sky` in common.wgsl, which
+    /// also adds the haze around the sun.
     fn color(&self, up: f32) -> Vec3 {
         self.horizon.lerp(self.zenith, up.max(0.0).sqrt())
     }
 
-    /// The light from the whole sky on surfaces facing down, sideways and up.
+    /// The light from the whole sky, without the haze, on surfaces facing down, sideways and up.
     ///
     /// The sky only changes with height, so a curve through these three gives the rest.
     pub fn irradiance(&self) -> [Vec3; 3] {
@@ -257,17 +344,22 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    /// Edited versions of a scene share these, which is how to tell that they are the same.
+    /// Edited versions of a scene share those that didn't change, which is how to tell that they
+    /// are the same.
     pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
     /// These are shared too.
     pub images: Vec<Arc<Image>>,
+    pub graphs: Graphs,
     /// The materials that are different at other times, each only once.
     pub changing_materials: Vec<(usize, MaterialKeys)>,
-    /// In order of mesh, so that all objects with one mesh are drawn together.
+    /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
+    /// cut out come last.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
-    pub sky: Box<dyn Fn(f32) -> Sky>,
+    pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
+    /// The HDRI of `Sky::map`.
+    pub environment: Option<Arc<Environment>>,
     /// Where the camera is at each moment when measuring.
     pub path: fn(f32) -> Camera,
 }
@@ -275,16 +367,23 @@ pub struct Scene {
 impl Scene {
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        // Physics only knows the last frames, so before them, only what rests is known.
+        let known = |motion: &Option<Motion>| match motion {
+            Some(Motion::Placed(placed)) => placed.knows(a) && placed.knows(b),
+            _ => true,
+        };
         let same_object = |object: &Object| {
-            object.motion.is_none() || object.transform_at(a) == object.transform_at(b)
+            object.motion.is_none()
+                || known(&object.motion) && object.transform_at(a) == object.transform_at(b)
         };
         let same_light = |light: &Light| {
             let [a, b] = [a, b].map(|time| light.at(time));
-            (a.position, a.color, a.range) == (b.position, b.color, b.range)
+            known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
         };
         a == b
             || self.objects.iter().all(same_object)
                 && self.lights.iter().all(same_light)
+                && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
     }
@@ -300,7 +399,7 @@ impl Scene {
 
     pub fn new(
         name: &'static str,
-        sky: impl Fn(f32) -> Sky + 'static,
+        sky: impl Fn(f32) -> Sky + Send + Sync + 'static,
         path: fn(f32) -> Camera,
     ) -> Self {
         Self {
@@ -308,10 +407,12 @@ impl Scene {
             meshes: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
+            environment: None,
             path,
         }
     }
@@ -338,7 +439,9 @@ impl Scene {
 
     /// Call once everything has been added.
     pub fn finish(mut self) -> Self {
-        self.objects.sort_by_key(|object| object.mesh);
+        let materials = &self.materials;
+        self.objects
+            .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
         self
     }
 
@@ -363,7 +466,9 @@ mod tests {
             zenith: Vec3::ONE,
             horizon: Vec3::ONE,
             fog: 0.0,
+            haze: 0.0,
             exposure: 1.0,
+            map: None,
         };
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");

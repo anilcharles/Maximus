@@ -23,6 +23,7 @@ pub const REDO: Icon = Icon(
     "M10.5 3L13.5 6L10.5 9M13.2 6L6 6C4.07 6 2.5 7.57 2.5 9.5 \
      C2.5 11.43 4.07 13 6 13L10 13",
 );
+pub const GET: Icon = Icon("M8 2.5L8 10.5M4.6 7.2L8 10.6L11.4 7.2M3 13.5L13 13.5");
 pub const PLAY: Icon = Icon("M4.5 2.8L13 8L4.5 13.2Z");
 pub const PAUSE: Icon = Icon("M5.2 3L5.2 13M10.8 3L10.8 13");
 pub const STEP: Icon = Icon("M3 3.2L10 8L3 12.8ZM12.8 3L12.8 13");
@@ -62,6 +63,7 @@ pub const SHUT: Icon = Icon(
 pub const PLUS: Icon = Icon("M8 3L8 13M3 8L13 8");
 pub const FOLD: Icon = Icon("M5.5 3L10.5 8L5.5 13");
 pub const DOWN: Icon = Icon("M4 6L8 10L12 6");
+pub const CLOSED: Icon = Icon("M6 4L10 8L6 12");
 pub const BACK: Icon = Icon(
     "M3 5.5L9.5 5.5C11.43 5.5 13 7.07 13 9C13 10.93 11.43 12.5 9.5 12.5L5 12.5 \
      M5.5 3L3 5.5L5.5 8",
@@ -100,6 +102,30 @@ pub const LAMP: Icon = Icon(
      C11.8 8.6 10.1 10.3 8 10.3C5.9 10.3 4.2 8.6 4.2 6.5ZM6.5 10L6.5 12.5L9.5 12.5 \
      L9.5 10M7 14.2L9 14.2",
 );
+pub const SUN: Icon = Icon(
+    "M5 8C5 6.34 6.34 5 8 5C9.66 5 11 6.34 11 8C11 9.66 9.66 11 8 11C6.34 11 5 9.66 5 8Z \
+     M8 1.5L8 3M8 13L8 14.5M1.5 8L3 8M13 8L14.5 8M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6 \
+     M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6",
+);
+pub const SKY: Icon = Icon(
+    "M4.5 12.5C2.8 12.5 1.8 11.4 1.8 10C1.8 8.7 2.8 7.7 4.1 7.6C4.4 5.6 6 4.3 8 4.3 \
+     C9.8 4.3 11.3 5.5 11.8 7.1C13.2 7.2 14.2 8.4 14.2 9.8C14.2 11.3 13.1 12.5 11.6 12.5Z",
+);
+pub const CAMERA: Icon =
+    Icon("M1.8 5L10 5L10 12L1.8 12ZM10 8L14.2 5.6L14.2 11.4L10 9M3.6 2.9L6.4 2.9");
+/// Looking through a camera, and no longer.
+pub const PILOT: Icon = Icon("M8 2.2L13 13.4L8 10.6L3 13.4Z");
+pub const LEAVE: Icon =
+    Icon("M9 2.8L2.8 2.8L2.8 13.2L9 13.2M6.2 8L13.6 8M10.8 5.2L13.6 8L10.8 10.8");
+pub const FRAME: Icon = Icon(
+    "M2 5.5L2 3L4.5 3M11.5 3L14 3L14 5.5M14 10.5L14 13L11.5 13M4.5 13L2 13L2 10.5 \
+     M5.5 6L10.5 6L10.5 10L5.5 10Z",
+);
+pub const THIRDS: Icon =
+    Icon("M2 3L14 3L14 13L2 13ZM6 3L6 13M10 3L10 13M2 6.3L14 6.3M2 9.7L14 9.7");
+pub const PIN: Icon = Icon("M5 2.5L11 2.5M6 2.5L6 7L4 9.5L12 9.5L10 7L10 2.5M8 9.5L8 14");
+pub const PICTURE: Icon =
+    Icon("M2 3L14 3L14 13L2 13ZM2.2 11L5.8 7.2L8.4 10L10.3 8.2L13.8 11.4M10.6 5.6L10.6 5.7");
 pub const FOLDER: Icon = Icon("M1.8 4L1.8 12.5L14.2 12.5L14.2 5.2L7.8 5.2L6.5 3.5L1.8 3.5Z");
 pub const FILE: Icon = Icon("M3.5 1.8L9.5 1.8L12.5 4.8L12.5 14.2L3.5 14.2ZM9.5 2L9.5 5L12.5 5");
 pub const TICK: Icon = Icon("M3 8.5L6.2 11.5L13 4.5");
@@ -112,6 +138,23 @@ pub const WARN: Icon = Icon("M8 2.5L14 13L2 13ZM8 6.5L8 9.7M8 11.3L8 11.4");
 pub const ERROR: Icon = Icon(
     "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
      C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM6 6L10 10M10 6L6 10",
+);
+/// Nothing, but it takes the same room.
+pub const EMPTY: Icon = Icon("");
+pub const IMAGE: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 11L6 7L9 10L11 8L14 11M10.2 5.8L10.3 5.8");
+pub const MATERIAL: Icon = Icon(
+    "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
+     C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM5 7.2 \
+     C5.2 5.9 6.1 5 7.4 4.8",
+);
+/// To the middle, and everything.
+pub const TARGET: Icon = Icon(
+    "M8 2L8 5M8 11L8 14M2 8L5 8M11 8L14 8M5.5 8C5.5 6.6 6.6 5.5 8 5.5 \
+     C9.4 5.5 10.5 6.6 10.5 8C10.5 9.4 9.4 10.5 8 10.5C6.6 10.5 5.5 9.4 5.5 8Z",
+);
+pub const FIT: Icon = Icon(
+    "M2.5 6L2.5 2.5L6 2.5M10 2.5L13.5 2.5L13.5 6M13.5 10L13.5 13.5L10 13.5 \
+     M6 13.5L2.5 13.5L2.5 10M5.5 5.5L10.5 5.5L10.5 10.5L5.5 10.5Z",
 );
 pub const CLOSE: Icon = Icon("M4 4L12 12M12 4L4 12");
 pub const GEAR: Icon = Icon(

@@ -5,7 +5,7 @@
 pub const TECHNIQUES: &[(&str, &str)] = &[
     ("sun", "direct light from the sun"),
     ("lights", "direct light from lamps"),
-    ("sky", "light from the sky, without anything blocking it"),
+    ("sky", "light from the sky"),
     ("culling", "only draw what is in view"),
     ("shadows", "cascaded shadow maps for the sun"),
     ("lod", "draw simpler meshes where nobody can tell"),
@@ -15,11 +15,24 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     (
         "gtao",
-        "darken the sky's light where nearby things block it",
+        "darken the sky's and bounced light where nearby things block it",
     ),
     (
         "upscaling",
         "sharpen the picture with earlier frames (MetalFX)",
+    ),
+    (
+        "gi",
+        "let light bounce between surfaces, with probes lit by ray queries",
+    ),
+    ("lampshadows", "shadows for the two strongest lamps"),
+    (
+        "virtualizedgeometry",
+        "draw each part of a mesh only as detailed as can be seen",
+    ),
+    (
+        "showclusters",
+        "with virtualized geometry, give each cluster a color of its own",
     ),
 ];
 
@@ -35,11 +48,24 @@ pub const PRESETS: &[(&str, &str)] = &[
     ),
     (
         "high",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale67",
     ),
     (
         "ultra",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale100",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale80",
+    ),
+];
+
+/// What earlier versions saved for the presets that are different now. Presets are saved by name
+/// since then.
+const OLD_PRESETS: &[(&str, &str)] = &[
+    (
+        "high",
+        "none+sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale67",
+    ),
+    (
+        "ultra",
+        "none+sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale100",
     ),
 ];
 
@@ -119,6 +145,12 @@ impl Settings {
         Ok(settings)
     }
 
+    /// Reads what an earlier run saved.
+    pub fn remembered(text: &str) -> Option<Self> {
+        let old = OLD_PRESETS.iter().find(|(_, list)| *list == text);
+        Self::parse(old.map_or(text, |(name, _)| name)).ok()
+    }
+
     pub fn has(self, name: &str) -> bool {
         self.techniques & Self::bit(name).expect("a known technique") != 0
     }
@@ -178,12 +210,16 @@ impl Settings {
     }
 }
 
-/// Writes what `Settings::parse` reads.
+/// Writes what `Settings::remembered` reads. A preset is only named, so that it stays that preset
+/// when a later version changes it.
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if let Some(name) = self.preset() {
+            return write!(f, "{name}");
+        }
         write!(f, "none")?;
-        for (name, _) in TECHNIQUES.iter().filter(|(name, _)| self.has(name)) {
-            write!(f, "+{name}")?;
+        for (name, _) in TECHNIQUES {
+            write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
         }
         write!(f, "+scale{}", self.scale)
     }
@@ -198,6 +234,18 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_preset_stays_that_preset() {
+        for (name, old) in OLD_PRESETS {
+            assert_eq!(Settings::remembered(old), Settings::parse(name).ok());
+        }
+        for text in ["low", "high", "high-gi", "none+sun+scale40"] {
+            let settings = Settings::parse(text).unwrap();
+            let saved = settings.to_string();
+            assert_eq!(Settings::remembered(&saved), Some(settings), "{saved}");
+        }
+    }
 
     #[test]
     fn techniques_can_be_added_and_removed() {

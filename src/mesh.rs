@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3, vec3};
 
-use crate::random::Random;
+use crate::{foliage, random::Random};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -24,8 +24,14 @@ pub struct Mesh {
     pub two_sided: bool,
     /// The color of its material has holes, such as the space between needles.
     pub cutout: bool,
+    /// Images repeat on it every meter, whatever its size, instead of being stretched over it.
+    /// Then `uvs` are either empty or have the side of a box that each vertex belongs to, as
+    /// `image_place` in common.wgsl reads them.
+    pub tiled: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
+    /// How many vertices it had before it got simpler versions. Some of those add their own.
+    own_vertices: Option<usize>,
     /// Simpler versions, each simpler than the one before it.
     pub lods: Vec<Lod>,
 }
@@ -41,7 +47,7 @@ pub struct Lod {
 /// The simpler versions a mesh can have.
 pub const MAX_LODS: usize = 5;
 /// Simplifying even smaller meshes gains nothing.
-const FEWEST_TRIANGLES: usize = 24;
+pub const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
     /// From points and the directions they face.
@@ -101,6 +107,8 @@ impl Mesh {
                 let (sin, cos) = around(side, sides);
                 let out = u * cos + v * sin;
                 self.vertex(center + out * radius, out);
+                let end = if center == to { 0.0 } else { 1.0 };
+                self.uvs.push([side as f32 / sides as f32, end]);
             }
         }
         self.grid(first, 1, sides);
@@ -108,13 +116,30 @@ impl Mesh {
 
     /// Adds simpler versions for when the mesh is far away, each with half the triangles.
     pub fn with_lods(mut self) -> Self {
-        match self.piece {
-            Some(piece) => self.thin_out(piece),
-            // Its leaves are loose, and simplifying them would make most of them vanish.
-            None if self.cutout => {}
-            None => self.simplify(),
+        self.own_vertices = Some(self.vertices.len());
+        if let Some(piece) = self.piece {
+            self.thin_out(piece);
+        } else if self.cutout && foliage::add_lods(&mut self) {
+            // Simplifying it as one surface would make most leaves vanish.
+        } else if !self.cutout {
+            // Holes would move, so a surface with holes stays as it is.
+            self.simplify();
         }
         self
+    }
+
+    /// Takes the simpler versions away again, to use less memory.
+    pub fn without_lods(mut self) -> Self {
+        let count = self.own_vertices().len();
+        self.vertices.truncate(count);
+        self.uvs.truncate(count);
+        self.lods.clear();
+        self
+    }
+
+    /// Its vertices without those that only simpler versions use.
+    pub fn own_vertices(&self) -> &[Vertex] {
+        &self.vertices[..self.own_vertices.unwrap_or(self.vertices.len())]
     }
 
     fn simplify(&mut self) {
@@ -164,13 +189,13 @@ impl Mesh {
                     let position = Vec3::from(vertex.position);
                     let larger = center + (position - center) * growth;
                     self.vertex(larger, vertex.normal.into());
+                    self.uvs.extend(self.uvs.get(i).copied());
                 }
                 let range = kept * indices_each..(kept + 1) * indices_each;
                 let moved = |index: &u32| index - old as u32 + first;
                 indices.extend(self.indices[range].iter().map(moved));
             }
-            // Single pieces are hard to tell apart once they are only a few pixels large.
-            let error = size * growth * 0.3;
+            let error = size * growth * foliage::THINNING_ERROR;
             self.lods.push(Lod { indices, error });
         }
     }
@@ -188,6 +213,32 @@ impl Mesh {
         corners.iter().map(distance).fold(0.0, f32::max)
     }
 
+    /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
+    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
+    pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
+        self.hit_triangle(from, along).map(|(_, distance)| distance)
+    }
+
+    /// Also which triangle that is.
+    pub fn hit_triangle(&self, from: Vec3, along: Vec3) -> Option<(usize, f32)> {
+        let mut nearest: Option<(usize, f32)> = None;
+        for (index, triangle) in self.indices.as_chunks::<3>().0.iter().enumerate() {
+            let corner = |i: usize| Vec3::from(self.vertices[triangle[i] as usize].position);
+            let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
+            let across = along.cross(ac);
+            let scale = 1.0 / ab.dot(across);
+            let u = (from - a).dot(across) * scale;
+            let turned = (from - a).cross(ab);
+            let v = along.dot(turned) * scale;
+            let distance = ac.dot(turned) * scale;
+            let is_hit = u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0;
+            if is_hit && nearest.is_none_or(|(_, nearest)| distance < nearest) {
+                nearest = Some((index, distance));
+            }
+        }
+        nearest
+    }
+
     /// How many bytes its vertices, and all its indices, take on the graphics card.
     pub fn bytes(&self) -> [u64; 2] {
         let indices = self.lods.iter().map(|lod| lod.indices.len()).sum::<usize>();
@@ -200,13 +251,15 @@ impl Mesh {
     /// The lowest and highest corner of a box around the mesh.
     pub fn corners(&self) -> [Vec3; 2] {
         let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        self.vertices.iter().fold(start, |[low, high], vertex| {
-            let position = Vec3::from_array(vertex.position);
-            [low.min(position), high.max(position)]
-        })
+        self.own_vertices()
+            .iter()
+            .fold(start, |[low, high], vertex| {
+                let position = Vec3::from_array(vertex.position);
+                [low.min(position), high.max(position)]
+            })
     }
 
-    /// The center and radius of a ball around the mesh.
+    /// The center and radius of a ball around the mesh and its simpler versions.
     pub fn bounds(&self) -> (Vec3, f32) {
         let points = || self.vertices.iter().map(|v| Vec3::from(v.position));
         let low = points().fold(Vec3::INFINITY, Vec3::min);
@@ -225,7 +278,10 @@ fn around(step: u32, steps: u32) -> (f32, f32) {
 
 /// A cube with sides of length 1.
 pub fn cube() -> Mesh {
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh {
+        tiled: true,
+        ..Default::default()
+    };
     for normal in [
         Vec3::X,
         Vec3::NEG_X,
@@ -241,7 +297,10 @@ pub fn cube() -> Mesh {
 
 /// A flat square with sides of length 1, facing up.
 pub fn plane() -> Mesh {
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh {
+        tiled: true,
+        ..Default::default()
+    };
     mesh.quad(Vec3::ZERO, Vec3::Y, 0.5);
     mesh
 }
@@ -275,6 +334,9 @@ pub fn bumpy_sphere(rings: u32, radius: impl Fn(Vec3) -> f32) -> Mesh {
             let along = point(r, c + 0.01) - point(r, c - 0.01);
             let normal = down.cross(along).normalize_or(position.normalize());
             mesh.vertex(position, normal);
+            // Twice around, or images would be stretched to the sides.
+            mesh.uvs
+                .push([c * 2.0 / columns as f32, row as f32 / rings as f32]);
         }
     }
     mesh.grid(0, rings, columns);
@@ -292,6 +354,9 @@ pub fn torus(rings: u32, thickness: f32) -> Mesh {
             let (side_sin, side_cos) = around(side, sides);
             let normal = out * side_cos + Vec3::Y * side_sin;
             mesh.vertex(out + normal * thickness, normal);
+            // It is about four times as long as it is around.
+            mesh.uvs
+                .push([ring as f32 * 4.0 / rings as f32, side as f32 / sides as f32]);
         }
     }
     mesh.grid(0, rings, sides);
@@ -309,6 +374,38 @@ pub fn post(sides: u32) -> Mesh {
     let mut mesh = Mesh::default();
     mesh.tube(Vec3::ZERO, Vec3::Y, [1.0, 1.0], sides);
     mesh
+}
+
+/// A film camera about 1 long with two reels, which looks along -z from the front of its lens. The
+/// light parts, and the dark ones.
+pub fn camera() -> [Mesh; 2] {
+    let (mut light, mut dark) = (Mesh::default(), Mesh::default());
+    let (low, high) = (vec3(-0.17, -0.21, 0.32), vec3(0.17, 0.21, 0.92));
+    for normal in Vec3::AXES.into_iter().flat_map(|axis| [axis, -axis]) {
+        let u = normal.any_orthonormal_vector();
+        let v = normal.cross(u);
+        let [a, b, c, d] = [-u - v, u - v, u + v, -u + v].map(|corner| {
+            let place = (normal + corner + 1.0) / 2.0;
+            light.vertex(low + (high - low) * place, normal)
+        });
+        light.indices.extend([a, b, c, a, c, d]);
+    }
+    let cylinder = |mesh: &mut Mesh, from: Vec3, to: Vec3, radii: [f32; 2], sides| {
+        mesh.tube(from, to, radii, sides);
+        // Its ends, as very flat cones.
+        let out = (to - from).normalize() * 1e-3;
+        mesh.tube(to, to + out, [radii[1], 0.0], sides);
+        mesh.tube(from, from - out, [radii[0], 0.0], sides);
+    };
+    for (z, radius) in [(0.44, 0.2), (0.84, 0.24)] {
+        let place = |x: f32| vec3(x, 0.19 + radius, z);
+        cylinder(&mut light, place(-0.08), place(0.08), [radius; 2], 28);
+        cylinder(&mut dark, place(-0.09), place(0.09), [radius * 0.4; 2], 16);
+    }
+    let along = |z: f32| vec3(0.0, 0.0, z);
+    cylinder(&mut dark, along(0.32), along(0.15), [0.13; 2], 20);
+    cylinder(&mut dark, along(0.16), along(0.0), [0.14, 0.24], 4);
+    [light, dark]
 }
 
 /// The trunk and branches of a tree about 6 high, and a crown of loose leaves.
@@ -345,6 +442,8 @@ fn leaf(mesh: &mut Mesh, center: Vec3, random: &mut Random) {
     let across = normal.cross(along) * 0.55;
     let [a, b, c, d] =
         [-along, -across, along, across].map(|offset| mesh.vertex(center + offset, normal));
+    mesh.uvs
+        .extend([[0.5, 1.0], [0.0, 0.5], [0.5, 0.0], [1.0, 0.5]]);
     mesh.indices.extend([a, b, c, a, c, d]);
 }
 
@@ -364,6 +463,7 @@ pub fn grass(random: &mut Random, blades: u32) -> Mesh {
         let side = random.direction().cross(Vec3::Y).normalize_or(Vec3::X) * 0.014;
         let normal = side.cross(tip - root).normalize();
         let [a, b, c] = [root - side, root + side, tip].map(|p| mesh.vertex(p, normal));
+        mesh.uvs.extend([[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]]);
         mesh.indices.extend([a, b, c]);
     }
     mesh

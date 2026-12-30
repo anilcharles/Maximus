@@ -6,23 +6,41 @@ use crate::{profiler::Profiler, settings::Settings};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    shader_with(device, label, "", source)
+}
+
+/// The same, with `extra` code before `source`.
+pub fn shader_with(
+    device: &wgpu::Device,
+    label: &str,
+    extra: &str,
+    source: &str,
+) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+        source: wgpu::ShaderSource::Wgsl(full_source(extra, source).into()),
     })
 }
 
-pub fn full_source(source: &str) -> String {
-    // Extensions have to be named before anything else.
-    let (extensions, source) = match source.split_once("//#body\n") {
-        Some((extensions, body)) => (extensions, body),
-        None => ("", source),
-    };
-    let common = include_str!("shaders/common.wgsl");
-    format!(
-        "{extensions}{}{common}{source}",
-        Settings::shader_constants()
-    )
+/// A shader that starts with `//#use rays` or `//#use probes` gets that file too. `extra` is the
+/// code of the materials' graphs, which whatever follows rays needs.
+pub fn full_source(extra: &str, source: &str) -> String {
+    let uses = |name: &str| source.contains(&format!("//#use {name}\n"));
+    let mut full = String::new();
+    if uses("rays") {
+        // Extensions have to be named before anything else.
+        full += "enable wgpu_ray_query;\n";
+    }
+    full += &Settings::shader_constants();
+    full += include_str!("shaders/common.wgsl");
+    full += extra;
+    if uses("rays") {
+        full += include_str!("shaders/rays.wgsl");
+    }
+    if uses("probes") {
+        full += include_str!("shaders/probes.wgsl");
+    }
+    full + source
 }
 
 pub fn compute_pipeline(
@@ -130,6 +148,7 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::materials::Graphs;
 
     /// Also shows what is wrong and where, which `wgpu` leaves out.
     #[test]
@@ -137,10 +156,24 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
-            if path.ends_with("common.wgsl") {
+            // These are only read as a part of the others.
+            if ["common.wgsl", "graph.wgsl", "rays.wgsl", "probes.wgsl"]
+                .map(|part| path.ends_with(part))
+                .contains(&true)
+            {
                 continue;
             }
-            let source = full_source(&std::fs::read_to_string(&path).unwrap());
+            let source = std::fs::read_to_string(&path).unwrap();
+            let graphs = Graphs::default().shader_code();
+            let extra = if ["run_graph(", "graph_is_solid(", "//#use rays\n"]
+                .iter()
+                .any(|used| source.contains(used))
+            {
+                &graphs
+            } else {
+                ""
+            };
+            let source = full_source(extra, &source);
             if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
                 let name = path.display().to_string();
                 panic!("{}", error.emit_to_string_with_path(&source, &name));

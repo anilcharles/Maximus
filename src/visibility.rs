@@ -1,16 +1,19 @@
 //! Decides on the graphics card what each view has to draw.
 //!
-//! A view is anything the scene is drawn from: the camera, and each part of the sun's shadow.
+//! A view is anything the scene is drawn from: the camera, each part of the sun's shadow, and the
+//! sides of the lamps that cast shadows.
 //! A compute pass goes through all objects and makes a list of the visible ones for each view.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::BufferUsages as Usage;
 
-use crate::{gfx, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
+use crate::{gfx, lamp_shadows, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
 
-/// The camera, then the parts of the sun's shadow. Must match `VIEWS` in common.wgsl.
-pub const VIEWS: usize = 1 + CASCADES;
+/// The camera, then the parts of the sun's shadow, then the sides of lamps. Must match `VIEWS` in
+/// common.wgsl.
+pub const VIEWS: usize = FIRST_LAMP_VIEW + lamp_shadows::VIEWS;
+pub const FIRST_LAMP_VIEW: usize = 1 + CASCADES;
 pub const CAMERA: usize = 0;
 /// The numbers that describe one indirect draw.
 const DRAW_LENGTH: usize = 5;
@@ -34,11 +37,11 @@ struct ViewData {
 struct MeshInfo {
     center: [f32; 3],
     radius: f32,
-    /// Which indirect draw this mesh has, and where its list of objects starts. Its simpler
+    /// Which indirect draw this batch has, and where its list of objects starts. Its simpler
     /// versions have the draws and lists after that.
     draw: u32,
     first_slot: u32,
-    /// How many objects have this mesh, and so how long each list is.
+    /// How many objects are in the batch, and so how long each list is.
     object_count: u32,
     lod_count: u32,
     /// How far each version is from the full mesh.
@@ -87,7 +90,7 @@ impl Lists {
         frame_buffer: &wgpu::Buffer,
         data: &SceneData,
     ) -> Self {
-        let mut infos = vec![MeshInfo::zeroed(); data.meshes.len()];
+        let mut infos = Vec::with_capacity(data.batches.len());
         let mut batch_draws = Vec::new();
         // For one view: the mesh, the version and the first slot of each draw.
         let mut draws = Vec::new();
@@ -99,7 +102,7 @@ impl Lists {
             for (error, (_, known)) in errors.iter_mut().zip(&mesh.lods) {
                 *error = *known;
             }
-            infos[batch.mesh] = MeshInfo {
+            infos.push(MeshInfo {
                 center: mesh.center.to_array(),
                 radius: mesh.radius,
                 draw: draws.len() as u32,
@@ -107,7 +110,7 @@ impl Lists {
                 object_count,
                 lod_count: mesh.lods.len() as u32,
                 errors,
-            };
+            });
             batch_draws.push((draws.len(), mesh.lods.len()));
             for (indices, _) in &mesh.lods {
                 draws.push((indices.clone(), mesh.vertices.start, slots));
@@ -150,6 +153,7 @@ impl Lists {
                 (3, views.as_entire_binding()),
                 (4, draw_buffer.as_entire_binding()),
                 (5, visible.as_entire_binding()),
+                (6, data.materials.as_entire_binding()),
             ],
         );
         Self {

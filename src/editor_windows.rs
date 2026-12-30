@@ -9,16 +9,17 @@ use egui::{
 
 use crate::{
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value},
-    icons,
+    editor_ui::{COMMAND, EXPLAINED, NO_BOUNCES, SHIFT, capitalized, example_picture, path_value},
+    icons, mcp,
     path_settings::{GROUPS, OPTIONS, PathSettings},
+    pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
     widgets::*,
 };
 
 /// Every key and mouse button. A name starting with ⌘ is shown as Ctrl where there is no such key.
-/// The README and the website list the main ones.
+/// The website's docs page is made from this list.
 const CONTROLS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing",
@@ -43,17 +44,50 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, end a box, or select nothing",
+                "Put back what is dragged, end a box, stop piloting, or select nothing",
+            ),
+            (
+                "Click the right mouse button",
+                "Open the menu of what is under it",
             ),
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
+            ("Drag onto a folder", "Move into it"),
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a glTF model, or open a scene",
+                "Import a glTF model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
+        ],
+    ),
+    (
+        "Editing a mesh",
+        &[
+            ("Tab", "Start and stop"),
+            ("Double click an object", "Start"),
+            ("1 / 2 / 3", "Points / edges / faces"),
+            ("⇧ click", "Select more, or less"),
+            ("Double click an edge", "Select the whole line of edges"),
+            ("⌘ A", "Select everything"),
+            ("Drag with Q, or ⇧ and drag", "Select with a box"),
+            ("Alt and drag with Q", "Turn around the scene"),
+            ("⇧ and drag an arrow", "Pull new faces out"),
+            (
+                "⇧ E / I / B",
+                "Extrude / inset / bevel, then move and click",
+            ),
+            ("C", "Cut around the mesh, at the edge you click"),
+            ("Click, or Enter", "Keep what a tool is doing"),
+            ("Right click, or Esc", "Take it back"),
+            ("J / M", "Connect / merge points"),
+            (
+                "Delete",
+                "Delete the selected faces, or those at the selected points and edges",
+            ),
+            ("F", "Look at what is selected"),
+            ("Esc", "Select nothing, then stop"),
         ],
     ),
     (
@@ -72,13 +106,24 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Cameras and pictures",
+        &[
+            ("⇧ ⌘ P", "Pilot the selected camera, or stop"),
+            ("Esc", "Stop piloting"),
+            ("F9", "Take a screenshot of the viewport"),
+        ],
+    ),
+    (
         "Playing",
         &[
             ("F5", "Play"),
             ("⇧ F5", "Play in the full window"),
             ("Esc", "Stop"),
             ("P in the full window", "Next quality"),
-            ("1 to 9 in the full window", "Switch a technique on or off"),
+            (
+                "1 to 9 and 0 in the full window",
+                "Switch a technique on or off",
+            ),
             (
                 "M in the full window",
                 "Next of Realtime, Path Traced and Static",
@@ -97,6 +142,31 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⇧ click", "Select more keys"),
             ("⌘ D / Delete", "Duplicate / delete the selected keys"),
             ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
+        ],
+    ),
+    (
+        "Material Editor",
+        &[
+            ("Right click", "Search for a node to add, or change one"),
+            (
+                "Hold the key of a node and click",
+                "Add the node with that key",
+            ),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag a node, or a box", "Move / select nodes"),
+            ("Shift or ⌘ + click", "Select more nodes"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            (
+                "Drag with the right or middle mouse button",
+                "Move the view",
+            ),
+            ("Mouse wheel, or pinch", "Closer or further away"),
+            ("F", "Show what is selected, or everything"),
+            ("Enter", "Apply"),
+            ("⇧ ⌘ I", "Import an image"),
         ],
     ),
     (
@@ -145,11 +215,13 @@ impl Editor {
                         right: "",
                         selected: false,
                         dim: false,
+                        indent: 0.0,
                     };
                     if row.show(ui, 26.0, 0.0).clicked() {
                         self.commands.push(command);
                     }
                 }
+                self.update_row(ui);
             });
         });
         let pane = rect
@@ -300,6 +372,8 @@ impl Editor {
                         ("Render", Page::Render),
                         ("Path Tracing", Page::PathTracing),
                         ("Controls", Page::Controls),
+                        ("AI Tools", Page::AiTools),
+                        ("Updates", Page::Updates),
                     ] {
                         let row = Row {
                             icon: None,
@@ -307,6 +381,7 @@ impl Editor {
                             right: "",
                             selected: page == other,
                             dim: false,
+                            indent: 0.0,
                         };
                         if row.show(ui, 26.0, 4.0).clicked() {
                             self.settings_page = Some(other);
@@ -317,6 +392,8 @@ impl Editor {
                     Page::Render => self.render_page(ui, main),
                     Page::PathTracing => self.path_page(ui, main),
                     Page::Controls => controls_page(ui, main),
+                    Page::AiTools => self.ai_tools_page(ui, main),
+                    Page::Updates => self.updates_page(ui, main),
                 }
                 close
                     | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
@@ -338,7 +415,8 @@ impl Editor {
                         .inner
                     })
             });
-        if modal.inner || modal.should_close() && self.alert.is_none() {
+        let is_front = self.alert.is_none() && self.updates.window.is_none();
+        if modal.inner || modal.should_close() && is_front {
             self.settings_page = None;
         }
     }
@@ -383,9 +461,13 @@ impl Editor {
                                 continue;
                             }
                             self.option(ui, index + 3, |editor, ui| {
-                                let mut on = editor.settings.has(technique.name);
+                                let mut on = editor.has(technique.name);
                                 let start = ui.cursor().left();
-                                if check(ui, &mut on, technique.title).changed() {
+                                let can = editor.can(technique.name);
+                                let shown = ui
+                                    .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
+                                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                                if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }
                                 ui.add_space(start + 176.0 - ui.cursor().left());
@@ -450,6 +532,67 @@ impl Editor {
         explain(ui, about, option.name, option.about, option.more);
     }
 
+    fn ai_tools_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let settings = &mut self.ai_tools;
+        inside(ui, rect.shrink2(vec2(20.0, 12.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().button_padding = vec2(12.0, 5.0);
+            check(ui, &mut settings.on, "Let AI tools use the editor");
+            ui.label(soft(
+                "An AI tool such as Claude Code can then look at the open scene, change it, model \
+                 objects, make materials, play it, import models and images, take pictures, render from \
+                 cameras, change how the scene is drawn, and open and save scenes. You see what it \
+                 changes, and can undo its changes to the scene. Only programs on this computer that \
+                 have the key can connect.",
+            ));
+            ui.add_space(14.0);
+            let (address, key) = match &settings.state {
+                mcp::State::Off => return,
+                mcp::State::Failed(error) => {
+                    ui.label(egui::RichText::new(error).color(HALT));
+                    ui.add_space(6.0);
+                    port(ui, &mut settings.port);
+                    if ui.button("Try Again").clicked() {
+                        settings.attempt += 1;
+                    }
+                    return;
+                }
+                mcp::State::On { address, key } => (address, key),
+            };
+            heading(ui, "Claude Code");
+            ui.label(soft(
+                "Paste this command in a terminal once. It has the key in it.",
+            ));
+            if ui.button("Copy Command").clicked() {
+                ui.copy_text(mcp::claude_command(address, key));
+            }
+            ui.add_space(14.0);
+            heading(ui, "Other tools");
+            ui.label(soft(
+                "Any tool that speaks MCP over HTTP works. Most read these settings from a file.",
+            ));
+            if ui.button("Copy Settings").clicked() {
+                ui.copy_text(mcp::settings_text(address, key));
+            }
+            ui.add_space(14.0);
+            heading(ui, "Connection");
+            ui.horizontal(|ui| {
+                setting_name(ui, "Address");
+                ui.label(address);
+            });
+            ui.spacing_mut().button_padding.y = 2.0;
+            port(ui, &mut settings.port);
+            ui.horizontal(|ui| {
+                setting_name(ui, "Key");
+                if ui.button("Make a New Key").clicked() {
+                    settings.new_key = true;
+                    settings.attempt += 1;
+                }
+                ui.label(soft("Connected tools need the new one."));
+            });
+        });
+    }
+
     /// A row of the settings, which is explained below them while the mouse is on it.
     fn option(&mut self, ui: &mut Ui, index: usize, content: impl FnOnce(&mut Self, &mut Ui)) {
         let size = vec2(ui.available_width(), 26.0);
@@ -503,6 +646,24 @@ impl Editor {
             }
             return None;
         }
+        if let Some(window) = &self.file_window {
+            let what = window.title();
+            let modal = Modal::new(Id::unique("file"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    heading(ui, what);
+                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.add_space(10.0);
+                    ui.button("Cancel").clicked()
+                });
+            if modal.inner {
+                // The window may stay open, but what is chosen there does nothing any more.
+                self.file_window = None;
+            }
+            return self.check_file_window();
+        }
+        self.closing_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -539,13 +700,17 @@ impl Editor {
     /// True while keys belong to a window in front of the editor.
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
+            || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.updates.window.is_some()
+            || self.materials.closing.is_some()
+            || self.pictures.screen.is_some()
     }
 }
 
-fn dialog_frame() -> Frame {
+pub fn dialog_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -553,17 +718,29 @@ fn dialog_frame() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(bold(14.0)).color(BRIGHT));
     ui.add_space(4.0);
 }
 
-fn setting_name(ui: &mut Ui, text: &str) {
+pub fn setting_name(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
     text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
 }
 
-fn group_heading(ui: &mut Ui, title: &str) {
+fn port(ui: &mut Ui, port: &mut u16) {
+    ui.horizontal(|ui| {
+        setting_name(ui, "Port");
+        // Only typed, because every number on the way would start the server again.
+        let field = egui::DragValue::new(port)
+            .speed(0.0)
+            .range(1024..=65535)
+            .update_while_editing(false);
+        ui.add(field).on_hover_text("Click and type");
+    });
+}
+
+pub fn group_heading(ui: &mut Ui, title: &str) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let rect = rect.shrink2(vec2(8.0, 0.0));
@@ -574,7 +751,7 @@ fn group_heading(ui: &mut Ui, title: &str) {
 }
 
 /// The text below the settings.
-fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
+pub fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
     ui.painter()
         .rect_filled(rect, 0.0, Color32::from_rgb(31, 33, 35));
     let line = Stroke::new(1.0, LINE);
@@ -649,15 +826,14 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
 }
 
 /// A path that starts with ~ if it is in the home folder.
-fn short(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+pub fn short(path: &Path) -> String {
+    match home().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
 }
 
-fn ago(time: SystemTime) -> String {
+pub fn ago(time: SystemTime) -> String {
     let minutes = time.elapsed().map_or(0, |passed| passed.as_secs() / 60);
     let (number, name) = match minutes {
         0 => return "Just now".into(),

@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 pub struct PathSettings {
     /// How many paths of light are followed for each pixel.
     pub samples: u32,
+    /// A pixel that is less noisy than this gets no more samples. 0 gives every pixel all of them.
+    pub noise_threshold: f32,
     /// Hides noise until there are enough samples. The pictures to compare with never use it.
     pub denoise: bool,
+    /// Removes noise from a static picture with Open Image Denoise, also when it is done.
+    pub denoise_static: bool,
     /// Chooses another pattern of noise.
     pub seed: u32,
     /// How often light may bounce, in all and off each kind of surface.
@@ -33,7 +37,9 @@ impl Default for PathSettings {
     fn default() -> Self {
         Self {
             samples: 1024,
+            noise_threshold: 0.0,
             denoise: true,
+            denoise_static: true,
             seed: 0,
             bounces: 8,
             diffuse: 8,
@@ -65,8 +71,11 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
 
+pub const DENOISE: &str = "Denoise";
+pub const DENOISE_STATIC: &str = "Denoise Static";
+
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 10] = [
+pub const OPTIONS: [PathOption; 12] = [
     PathOption {
         group: GROUPS[0],
         name: "Samples",
@@ -76,11 +85,27 @@ pub const OPTIONS: [PathOption; 10] = [
     },
     PathOption {
         group: GROUPS[0],
-        name: "Denoise",
+        name: "Noise Threshold",
+        about: "Clean pixels get no more samples. 0 is off.",
+        more: "The time goes to the noisy ones. Lower is cleaner and slower, and 0.01 is a good \
+               start. Samples stays the most that a pixel gets.",
+        value: |paths| Value::Number(&mut paths.noise_threshold, 0.0..=1.0),
+    },
+    PathOption {
+        group: GROUPS[0],
+        name: DENOISE,
         about: "Hides noise in Path Traced, also while things move.",
         more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
-               come in, and Static never uses it.",
+               come in.",
         value: |paths| Value::Switch(&mut paths.denoise),
+    },
+    PathOption {
+        group: GROUPS[0],
+        name: DENOISE_STATIC,
+        about: "Removes noise from Static, with Open Image Denoise.",
+        more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
+               it off for the exact picture.",
+        value: |paths| Value::Switch(&mut paths.denoise_static),
     },
     PathOption {
         group: GROUPS[0],
@@ -172,15 +197,19 @@ pub struct PathUniform {
     filter: f32,
     direct_limit: f32,
     indirect_limit: f32,
+    noise_threshold: f32,
+    minimum_samples: u32,
+    padding: [u32; 2],
 }
 
 impl PathSettings {
-    /// The same picture, whatever the number of samples, and with or without the denoiser.
+    /// The same picture, whatever the number of samples, and with or without a denoiser.
     pub fn looks_like(self, other: Self) -> bool {
-        let (samples, denoise) = (self.samples, self.denoise);
+        let (samples, denoise, denoise_static) = (self.samples, self.denoise, self.denoise_static);
         self == Self {
             samples,
             denoise,
+            denoise_static,
             ..other
         }
     }
@@ -201,6 +230,12 @@ impl PathSettings {
         self
     }
 
+    /// How many samples every pixel gets before it may count as clean. With only a few, a pixel
+    /// that rarely finds a small light would look free of noise. As many as Cycles takes.
+    pub fn minimum_samples(self) -> u32 {
+        (16.0 / self.noise_threshold.powf(0.3)).ceil() as u32
+    }
+
     /// What the random numbers of a sample start from. Must match path_trace.wgsl.
     pub fn seed_of(self, sample: u32) -> u32 {
         sample ^ self.seed.wrapping_mul(0x9e37_79b9)
@@ -216,6 +251,9 @@ impl PathSettings {
             filter: self.filter,
             direct_limit: self.direct_limit,
             indirect_limit: self.indirect_limit,
+            noise_threshold: self.noise_threshold,
+            minimum_samples: self.minimum_samples(),
+            padding: [0; 2],
         }
     }
 }

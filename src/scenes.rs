@@ -102,7 +102,9 @@ fn demo() -> Scene {
         zenith: vec3(0.36, 0.42, 0.50),
         horizon: vec3(0.36, 0.42, 0.50),
         fog: 0.025,
+        haze: 0.0,
         exposure: 1.0,
+        map: None,
     };
     // One lap every 10 seconds.
     let path = |time: f32| {
@@ -135,7 +137,9 @@ fn indoor() -> Scene {
         zenith: vec3(0.5, 0.8, 1.4),
         horizon: vec3(1.4, 1.6, 1.8),
         fog: 0.0,
+        haze: 0.0,
         exposure: 1.5,
+        map: None,
     };
     let path = |time: f32| {
         let (sin, cos) = (time * TAU / 10.0).sin_cos();
@@ -231,7 +235,9 @@ fn outdoor() -> Scene {
             zenith: vec3(0.16, 0.32, 0.72),
             horizon: vec3(0.62, 0.74, 0.88).lerp(vec3(0.85, 0.68, 0.52), evening),
             fog: 0.006,
+            haze: 0.0,
             exposure: 1.0,
+            map: None,
         }
     };
     let path = |time: f32| {
@@ -315,7 +321,9 @@ fn night() -> Scene {
         zenith: vec3(0.004, 0.006, 0.014),
         horizon: vec3(0.014, 0.017, 0.03),
         fog: 0.004,
+        haze: 0.0,
         exposure: 2.2,
+        map: None,
     };
     let path = |time: f32| {
         let position = vec3(1.2 * (time * 0.5).sin(), 2.4, 26.0 - 2.2 * time);
@@ -415,7 +423,9 @@ fn stress() -> Scene {
         zenith: vec3(0.22, 0.38, 0.7),
         horizon: vec3(0.65, 0.74, 0.85),
         fog: 0.004,
+        haze: 0.0,
         exposure: 1.0,
+        map: None,
     };
     let path = |time: f32| {
         let position = vec3(-40.0 + 5.0 * time, 3.0 + 0.5 * (time * 0.7).sin(), 2.0);

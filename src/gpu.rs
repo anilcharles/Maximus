@@ -28,6 +28,11 @@ const FEATURES: &[(Features, &str, &str)] = &[
         "texture arrays (bindless)",
         "GPU-driven rendering, virtual texturing",
     ),
+    (
+        Features::TEXTURE_COMPRESSION_BC,
+        "block compression (BC7)",
+        "textures in a quarter of the memory",
+    ),
     (Features::SUBGROUP, "subgroups", "faster compute passes"),
     (Features::SHADER_F16, "16-bit floats", "faster denoising"),
     (
@@ -48,15 +53,16 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::EXPERIMENTAL_MESH_SHADER,
         "mesh shaders",
-        "virtualized geometry, on newer graphics cards",
+        "virtualized geometry",
     ),
     (
         Features::EXPERIMENTAL_RAY_QUERY,
         "ray queries (may run in software)",
-        "path tracing",
+        "bounced light, path tracing",
     ),
 ];
 
+#[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -67,8 +73,9 @@ pub struct Gpu {
 impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
     ///
-    /// `trace_rays` also turns on ray queries, if there are any. Only path tracing needs them, and
-    /// wgpu calls them experimental, so measurements of everything else leave them off.
+    /// `trace_rays` also turns on ray queries, if there are any. Only bounced light and path tracing
+    /// need them, and wgpu calls them experimental, so measurements of everything else leave them
+    /// off.
     pub async fn new(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -92,8 +99,18 @@ impl Gpu {
             "{} can't run Maximus: it has no indirect draws with a first instance",
             info.name
         );
+        // Screenshots can be much larger than a window.
+        let limits = wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
+            // The clusters of a large scene take more than usual.
+            max_buffer_size: adapter.limits().max_buffer_size,
+            max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+            ..wgpu::Limits::default()
+        };
         let plain = wgpu::DeviceDescriptor {
-            required_features: adapter.features() & (Features::TIMESTAMP_QUERY | needed),
+            required_features: adapter.features()
+                & (Features::TIMESTAMP_QUERY | Features::TEXTURE_COMPRESSION_BC | needed),
+            required_limits: limits.clone(),
             ..Default::default()
         };
         let mut opened = None;
@@ -105,15 +122,14 @@ impl Gpu {
             let tracing = wgpu::DeviceDescriptor {
                 required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
                 required_limits: wgpu::Limits {
-                    // The light of every pixel of a very large window needs more than usual.
-                    max_buffer_size: adapter.limits().max_buffer_size,
-                    max_storage_buffer_binding_size: adapter
-                        .limits()
-                        .max_storage_buffer_binding_size,
-                    ..wgpu::Limits::default().using_acceleration_structure_values(adapter.limits())
+                    // Following rays for bounced light reads this many.
+                    max_storage_buffers_per_shader_stage: 10,
+                    ..limits
+                        .clone()
+                        .using_acceleration_structure_values(adapter.limits())
                 },
                 // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
-                // Nothing uses them until path tracing is turned on.
+                // Without "gi" and path tracing, nothing uses them.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };

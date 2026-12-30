@@ -8,6 +8,8 @@
 @group(0) @binding(5) var<storage, read> uvs: array<vec2f>;
 @group(0) @binding(6) var colors: texture_2d_array<f32>;
 @group(0) @binding(7) var image_sampler: sampler;
+@group(0) @binding(8) var values: texture_2d_array<f32>;
+@group(0) @binding(9) var<storage, read> parameters: array<vec4f>;
 
 @vertex
 fn vs_main(
@@ -26,26 +28,49 @@ struct CutoutVertex {
     @builtin(position) clip_position: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) material: u32,
+    @location(2) position: vec3f,
+    @location(3) normal: vec3f,
 }
 
 @vertex
 fn vs_cutout(
     @location(0) position: vec3f,
+    @location(1) normal: vec3f,
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> CutoutVertex {
     var out: CutoutVertex;
     out.clip_position = from_sun(position, instance);
-    out.uv = uvs[vertex];
-    out.material = objects[visible[instance]].material;
+    let object = &objects[visible[instance]];
+    out.uv = image_place(*object, uvs[vertex], position, normal);
+    out.material = (*object).material;
+    out.position = transform_point((*object).model, position);
+    out.normal = transform_normal((*object).model, normal);
     return out;
 }
 
 @fragment
 fn fs_cutout(in: CutoutVertex) {
+    // Neighbouring pixels are compared, which only works where all of them do the same.
+    let uv_x = dpdx(in.uv);
+    let uv_y = dpdy(in.uv);
+    let x = dpdx(in.position);
+    let y = dpdy(in.position);
     let material = materials[in.material];
+    if material.graph != 0u {
+        let to_camera = normalize(frame.camera_position.xyz - in.position);
+        let own = normalize(in.normal);
+        // The side that the camera sees, as when its picture is drawn.
+        let normal = own * select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
+        let place = GraphPlace(
+            in.uv, uv_x, uv_y, x, y, in.position, normal, to_camera, frame.jitter.z);
+        if !graph_is_solid(material.graph, material.parameters, place) {
+            discard;
+        }
+        return;
+    }
     let image = max(material.images.x & 0xffffu, 1u) - 1u;
-    if textureSample(colors, image_sampler, in.uv, image).a < cutoff(material) {
+    if textureSampleGrad(colors, image_sampler, in.uv, image, uv_x, uv_y).a < cutoff(material) {
         discard;
     }
 }

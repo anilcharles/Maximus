@@ -5,7 +5,8 @@ use std::sync::Arc;
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Slider, Stroke, StrokeKind,
-    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText, pos2, vec2,
+    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
+    collapsing_header::CollapsingState, pos2, vec2,
 };
 use glam::Vec3;
 
@@ -42,8 +43,14 @@ pub const AXES: [Color32; 3] = [
     Color32::from_rgb(117, 169, 245),
 ];
 
+/// All of a picture, for showing it.
+pub const WHOLE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1.0, 1.0),
+};
+
 pub const SMALL: f32 = 12.0;
-const NORMAL: f32 = 13.0;
+pub const NORMAL: f32 = 13.0;
 
 fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -163,7 +170,7 @@ pub fn text_in(ui: &Ui, rect: Rect, align: Align, text: &str, font: FontId, colo
 }
 
 /// A line around what the keyboard would use.
-fn show_focus(ui: &Ui, response: &Response) {
+pub fn show_focus(ui: &Ui, response: &Response) {
     if response.has_focus() {
         let stroke = Stroke::new(1.0, FOCUS);
         ui.painter()
@@ -274,6 +281,15 @@ pub fn wide_button(ui: &mut Ui, icon: Icon, text: &str, main: bool, width: f32) 
 
 /// Buttons side by side, of which one is chosen. Returns the one that was clicked.
 pub fn choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usize> {
+    choices_with(ui, names, chosen, 20.0)
+}
+
+/// The same with less room around short names.
+pub fn tight_choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usize> {
+    choices_with(ui, names, chosen, 11.0)
+}
+
+fn choices_with(ui: &mut Ui, names: &[&str], chosen: Option<usize>, margin: f32) -> Option<usize> {
     let galleys: Vec<_> = names
         .iter()
         .map(|name| {
@@ -284,14 +300,14 @@ pub fn choices(ui: &mut Ui, names: &[&str], chosen: Option<usize>) -> Option<usi
         .collect();
     let width = galleys
         .iter()
-        .map(|galley| galley.size().x.ceil() + 20.0)
+        .map(|galley| galley.size().x.ceil() + margin)
         .sum();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     ui.painter().rect_filled(rect, 3.0, FIELD);
     let mut clicked = None;
     let mut left = rect.left();
     for (index, galley) in galleys.into_iter().enumerate() {
-        let size = vec2(galley.size().x.ceil() + 20.0, 24.0);
+        let size = vec2(galley.size().x.ceil() + margin, 24.0);
         let part = Rect::from_min_size(pos2(left, rect.top()), size);
         left = part.right();
         let id = ui
@@ -356,6 +372,8 @@ pub struct Row<'a> {
     pub right: &'a str,
     pub selected: bool,
     pub dim: bool,
+    /// How far to the right it starts, for what is inside something else.
+    pub indent: f32,
 }
 
 impl Row<'_> {
@@ -374,7 +392,7 @@ impl Row<'_> {
             color
         };
         ui.painter().rect_filled(rect, 0.0, fill);
-        let mut left = rect.left() + 10.0;
+        let mut left = rect.left() + 10.0 + self.indent;
         if let Some(icon) = self.icon {
             let middle = pos2(left + 8.0, rect.center().y);
             icon.paint(
@@ -401,7 +419,7 @@ impl Row<'_> {
 
 /// An entry of a menu. Returns true if it was chosen.
 pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: bool) -> bool {
-    ui.set_width(220.0);
+    ui.set_width(245.0);
     let sense = if enabled {
         Sense::click()
     } else {
@@ -433,6 +451,14 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
     response.clicked()
 }
 
+/// What the entries below it in a menu are about.
+pub fn menu_title(ui: &mut Ui, name: &str) {
+    ui.set_width(220.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let place = rect.with_min_x(rect.left() + 8.0);
+    text_in(ui, place, Align::Min, name, font(SMALL), DIM);
+}
+
 pub fn menu_line(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
     let line = Stroke::new(1.0, LINE);
@@ -440,8 +466,12 @@ pub fn menu_line(ui: &mut Ui) {
 }
 
 pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
+    search_for(ui, text, width, "Search");
+}
+
+pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
     let field = TextEdit::singleline(text)
-        .hint_text("Search")
+        .hint_text(hint)
         .margin(Margin {
             left: 26,
             right: 6,
@@ -453,12 +483,13 @@ pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
     let middle = response.rect.left_center() + vec2(14.0, 0.0);
     let square = Rect::from_center_size(middle, Vec2::splat(14.0));
     icons::FIND.paint(ui.painter(), square, SOFT);
+    response
 }
 
-/// A part of the inspector that can be folded.
+/// A part of the inspector that can be folded. It slides open and closed.
 pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     let id = ui.scope_id().with(("folded", name));
-    let mut folded = ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let size = vec2(ui.available_width(), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if response.hovered() {
@@ -468,16 +499,20 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     };
     ui.painter().rect_filled(rect, 0.0, fill);
     let square = Rect::from_center_size(rect.left_center() + vec2(14.0, 0.0), Vec2::splat(11.0));
-    let icon = if folded { icons::FOLD } else { icons::DOWN };
+    let icon = if state.is_open() {
+        icons::DOWN
+    } else {
+        icons::FOLD
+    };
     icon.paint(ui.painter(), square, BRIGHT);
     let place = rect.with_min_x(rect.left() + 25.0);
     text_in(ui, place, Align::Min, name, bold(NORMAL), BRIGHT);
     show_focus(ui, &response);
     if response.clicked() {
-        folded = !folded;
-        ui.data_mut(|data| data.insert_temp(id, folded));
+        state.toggle(ui);
     }
-    if !folded {
+    // What is under it moves along with it, instead of jumping.
+    state.show_body_unindented(ui, |ui| {
         Frame::new()
             .inner_margin(Margin {
                 left: 25,
@@ -489,16 +524,27 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 content(ui);
             });
-    }
+    });
     ui.add_space(1.0);
 }
 
 /// A value with its name in front, and an arrow behind it that puts back its usual value.
 /// Returns true if that was clicked.
 pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mut Ui)) -> bool {
+    wide_property(ui, name, 70.0, changed, content)
+}
+
+/// The same, with this much room for the name.
+pub fn wide_property(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    changed: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let label = rect.with_max_x(rect.left() + 70.0);
+    let label = rect.with_max_x(rect.left() + width);
     text_in(ui, label, Align::Min, name, font(NORMAL), TEXT);
     let place = Rect::from_x_y_ranges(label.right() + 2.0..=rect.right() - 20.0, rect.y_range());
     inside(ui, place, |ui| {
@@ -519,7 +565,7 @@ pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mu
 }
 
 /// A number that can be dragged or typed, with a colored edge and a letter if it is one of three.
-fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
+pub fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     ui.painter()
         .rect(rect, 3.0, FIELD, Stroke::new(1.0, LINE), StrokeKind::Inside);

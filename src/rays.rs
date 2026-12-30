@@ -1,0 +1,191 @@
+//! What rays can hit, for shaders that follow light through the scene.
+//!
+//! This uses ray queries. On a Mac without ray tracing hardware they run in software, which is
+//! slower but gives the same result.
+
+use std::sync::Arc;
+
+use crate::{
+    gfx,
+    mesh::{Mesh, Vertex},
+    scene::Scene,
+    scene_data::{self, Edit, SceneData},
+};
+
+/// What rays can hit. Must match the masks in rays.wgsl.
+const GLOWING: u8 = 2;
+const NOT_GLOWING: u8 = 1;
+
+pub struct World {
+    blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
+    pub tlas: wgpu::Tlas,
+    /// Where each mesh starts, and whether it is seen from both sides.
+    pub meshes: wgpu::Buffer,
+}
+
+impl World {
+    pub fn is_possible(device: &wgpu::Device) -> bool {
+        let needed = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        device.features().contains(needed)
+    }
+
+    /// Only call this if it is possible. The objects still have to be placed.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        data: &SceneData,
+    ) -> Self {
+        Self {
+            blases: create_blases(device, queue, scene, data, &[]),
+            tlas: create_tlas(device, scene),
+            meshes: create_meshes(device, scene, data),
+        }
+    }
+
+    /// Follows an edit of the scene. Unless everything was kept, whatever was bound to this
+    /// has to be bound again, and all objects placed again.
+    pub fn edit(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        data: &SceneData,
+        edit: Edit,
+    ) {
+        if edit == Edit::ReplacedMeshes {
+            let known = std::mem::take(&mut self.blases);
+            self.blases = create_blases(device, queue, scene, data, &known);
+            self.meshes = create_meshes(device, scene, data);
+        }
+        if edit != Edit::Kept {
+            self.tlas = create_tlas(device, scene);
+        }
+    }
+
+    /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
+    pub fn place(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        time: f32,
+        only_moving: bool,
+    ) {
+        let materials = scene.materials_at(time);
+        for (index, object) in scene.objects.iter().enumerate() {
+            // A material that starts to glow changes the object, too.
+            if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
+                continue;
+            }
+            let material = &materials[object.material];
+            let glows = material.emission > 0.0;
+            // The mesh was prepared for its own material, but the object can have another.
+            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
+                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
+                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
+            };
+            let transform = scene_data::rows(object.transform_at(time));
+            self.tlas[index] = Some(wgpu::TlasInstance::new(
+                &self.blases[object.mesh].1,
+                bytemuck::cast(transform),
+                index as u32,
+                if glows { GLOWING } else { NOT_GLOWING },
+                0,
+                flags,
+            ));
+        }
+        encoder.build_acceleration_structures([], [&self.tlas]);
+    }
+}
+
+/// Room for all objects of a scene.
+fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
+    device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("world"),
+        max_instances: scene.objects.len().max(1) as u32,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    })
+}
+
+fn create_meshes(device: &wgpu::Device, scene: &Scene, data: &SceneData) -> wgpu::Buffer {
+    let meshes: Vec<[u32; 4]> = data
+        .meshes
+        .iter()
+        .zip(&scene.meshes)
+        .map(|(range, mesh)| {
+            let two_sided = u32::from(mesh.two_sided);
+            [range.lods[0].0.start, range.vertices.start, two_sided, 0]
+        })
+        .collect();
+    gfx::buffer(device, "meshes", &meshes, wgpu::BufferUsages::STORAGE)
+}
+
+/// Prepares every mesh for tracing rays, except for those that are `known` already.
+fn create_blases(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &Scene,
+    data: &SceneData,
+    known: &[(Arc<Mesh>, wgpu::Blas)],
+) -> Vec<(Arc<Mesh>, wgpu::Blas)> {
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let blases = data
+        .meshes
+        .iter()
+        .zip(&scene.meshes)
+        .map(|(mesh, source)| {
+            if let Some(known) = known.iter().find(|(known, _)| Arc::ptr_eq(known, source)) {
+                return known.clone();
+            }
+            let indices = &mesh.lods[0].0;
+            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+                vertex_format: wgpu::VertexFormat::Float32x3,
+                vertex_count: mesh.vertices.len() as u32,
+                index_format: Some(wgpu::IndexFormat::Uint32),
+                index_count: Some(indices.len() as u32),
+                // Rays only have to look at the images of what has holes.
+                flags: if mesh.cutout {
+                    wgpu::AccelerationStructureGeometryFlags::empty()
+                } else {
+                    wgpu::AccelerationStructureGeometryFlags::OPAQUE
+                },
+            };
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("mesh"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            );
+            encoder.build_acceleration_structures(
+                [&wgpu::BlasBuildEntry {
+                    blas: &blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                        wgpu::BlasTriangleGeometry {
+                            size: &size,
+                            vertex_buffer: &data.vertices,
+                            first_vertex: mesh.vertices.start,
+                            vertex_stride: size_of::<Vertex>() as u64,
+                            index_buffer: Some(&data.indices),
+                            first_index: Some(indices.start),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        },
+                    ]),
+                }],
+                [],
+            );
+            (source.clone(), blas)
+        })
+        .collect();
+    queue.submit([encoder.finish()]);
+    // Without this wait, the first picture of a large scene came out empty on Metal. A lost
+    // device is noticed when the next frame is drawn.
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    blases
+}

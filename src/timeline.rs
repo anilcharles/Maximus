@@ -86,6 +86,15 @@ impl Timeline {
         self.drag = None;
         self.boxed = None;
     }
+
+    #[cfg(test)]
+    pub fn select_key(&mut self, object: usize, property: Property, time: f32) {
+        self.selected.push(KeyId {
+            object,
+            property,
+            time,
+        });
+    }
 }
 
 pub fn track_of(tracks: &[Track], clip: u32, property: Property) -> Option<&Track> {
@@ -1348,7 +1357,7 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         editor.set_viewport(rect);
         let steps = |editor: &mut Editor| {
-            editor.start_drag(Handle::Middle, pos2(400.0, 300.0));
+            editor.start_drag(Handle::Middle, pos2(400.0, 300.0), false);
             for x in [410.0, 430.0, 450.0] {
                 editor.drag_to(pos2(x, 300.0), false);
                 editor.finish_frame(true);
@@ -1367,6 +1376,22 @@ mod tests {
     }
 
     #[test]
+    fn a_new_object_stands_next_to_where_an_animated_one_is_seen() {
+        let mut editor = recorded();
+        // The cube is stored at x = 0 and seen at x = 2.
+        editor.go_to_time(1.0);
+        editor.document.objects.truncate(2);
+        let mut added_at = |x: f32| {
+            let target = Vec3::new(x, 0.0, editor.document.objects[1].position.z);
+            let moved = target - editor.looks_at();
+            editor.camera.position += moved;
+            editor.free_place(&Object::new(Shape::Cube), None).x
+        };
+        assert_eq!(added_at(2.0), 3.5);
+        assert_eq!(added_at(0.0), 0.0);
+    }
+
+    #[test]
     fn several_objects_are_recorded_together() {
         let mut editor = recorded();
         let start = editor.document.clone();
@@ -1378,7 +1403,7 @@ mod tests {
             [1, 2].map(|index| editor.shown(&editor.document.objects[index]).position)
         };
         let before = seen(&editor);
-        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        editor.start_drag(Handle::Middle, Pos2::ZERO, false);
         editor.drag_to(pos2(40.0, 0.0), false);
         let after = seen(&editor);
         let moved = [0, 1].map(|index| after[index] - before[index]);
@@ -1415,9 +1440,26 @@ mod tests {
         assert_eq!(editor.document, before);
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Delete);
-        assert!(times(&editor).is_empty() && editor.document.objects.len() == 3);
+        assert!(times(&editor).is_empty() && editor.document.objects.len() == 5);
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document, before);
+    }
+
+    #[test]
+    fn delete_takes_away_what_was_selected_last() {
+        use crate::mesh_edit::MeshCommand;
+        let mut editor = recorded();
+        editor.selected = vec![1];
+        run(&mut editor, Command::Mesh(MeshCommand::Toggle));
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Delete);
+        assert!(times(&editor).is_empty() && editor.mesh().unwrap().faces.len() == 6);
+        run(&mut editor, Command::Undo);
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
+        run(&mut editor, Command::Delete);
+        assert!(!times(&editor).is_empty() && editor.mesh().unwrap().faces.is_empty());
     }
 
     #[test]
@@ -1463,7 +1505,7 @@ mod tests {
         editor.go_to_time(0.2);
         run(&mut editor, Command::Animate(Action::Preview));
         editor.advance(0.111);
-        editor.start_drag(Handle::Middle, pos2(400.0, 300.0));
+        editor.start_drag(Handle::Middle, pos2(400.0, 300.0), false);
         editor.advance(0.1);
         editor.drag_to(pos2(440.0, 300.0), false);
         assert_eq!(times(&editor), [0.0, 1.0]);
@@ -1523,7 +1565,7 @@ mod tests {
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Add(Shape::Tree, None));
         run(&mut editor, Command::Delete);
-        assert!(editor.document.objects.len() == 3 && times(&editor).len() == 2);
+        assert!(editor.document.objects.len() == 5 && times(&editor).len() == 2);
         editor.timeline.selected = editor.all_keys();
         run(&mut editor, Command::Play);
         assert!(!editor.timeline.has_selected_keys());

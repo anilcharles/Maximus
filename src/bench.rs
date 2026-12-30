@@ -25,10 +25,11 @@ use crate::{
     renderer::{Frame, Renderer},
     scenes,
     settings::Settings,
+    texture_cache::TextureCache,
 };
 
 const SIZE: UVec2 = uvec2(2560, 1440);
-pub const RUNS: usize = 3;
+const RUNS: usize = 3;
 /// Other programs can only make a run slower. So runs are repeated, up to this many times,
 /// until `RUNS` of them agree.
 const MOST_RUNS: usize = 10;
@@ -48,14 +49,14 @@ const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
 #[derive(Debug, PartialEq)]
-pub struct Stats {
-    pub average: f64,
-    pub p99: f64,
+struct Stats {
+    average: f64,
+    p99: f64,
 }
 
 impl Stats {
     /// `None` if there is nothing to summarize.
-    pub fn new(mut times: Vec<f64>) -> Option<Self> {
+    fn new(mut times: Vec<f64>) -> Option<Self> {
         times.sort_by(f64::total_cmp);
         // Nearest rank: the smallest time that at least 99% of frames don't exceed.
         let rank = (times.len() * 99).div_ceil(100);
@@ -188,11 +189,11 @@ impl Bench<'_> {
 }
 
 /// From the start of the first pass to the end of the last.
-pub fn frame_time(passes: &[PassTime]) -> f64 {
+fn frame_time(passes: &[PassTime]) -> f64 {
     passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
 }
 
-pub fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
+fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
     let mut totals: Vec<(&'static str, f64)> = Vec::new();
     for pass in frames.iter().flatten() {
         let time = pass.end - pass.start;
@@ -217,17 +218,6 @@ fn compare(picture: &Picture, reference: &Path) -> Result<Option<(f32, Picture)>
 
 #[cfg(not(feature = "flip"))]
 fn compare(_: &Picture, _: &Path) -> Result<Option<(f32, Picture)>, Box<dyn Error>> {
-    Ok(None)
-}
-
-/// How different two pictures look, if this was built to tell.
-#[cfg(all(feature = "virtualized-geometry", feature = "flip"))]
-pub fn difference(picture: &Picture, reference: &Picture) -> Result<Option<f32>, Box<dyn Error>> {
-    picture.flip(reference).map(|(score, _)| Some(score))
-}
-
-#[cfg(all(feature = "virtualized-geometry", not(feature = "flip")))]
-pub fn difference(_: &Picture, _: &Picture) -> Result<Option<f32>, Box<dyn Error>> {
     Ok(None)
 }
 
@@ -278,7 +268,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         .map(|text| Ok((text.as_str(), Settings::parse(text)?)))
         .collect::<Result<Vec<_>, String>>()?;
     fs::create_dir_all(&options.dir)?;
-    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+    // wgpu calls ray queries experimental, so what doesn't need them is measured without.
+    let trace_rays = configurations
+        .iter()
+        .any(|(_, settings)| settings.has("gi"));
+    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, trace_rays));
     let length = if gpu.is_software() {
         SOFTWARE_LENGTH
     } else if options.quick {
@@ -377,6 +371,7 @@ pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), B
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
     let mut library = Library::new();
     library.largest_buffer = gpu.largest_buffer();
+    library.cache = TextureCache::of_this_computer();
     if let Some(error) = library.load_all(&document).into_iter().next() {
         return Err(error.into());
     }

@@ -1,48 +1,45 @@
 ---
+import { Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
-import Compare from '../components/Compare.astro';
-import Budget from '../components/Budget.astro';
-import { REPO, SCENES, result, url } from '../engine';
-const slowest = Math.max(...SCENES.map((s) => result(s.name, 'high').gpu));
-const kept = [
-  ['Cascaded shadows', 'Sun shadows that stay sharp up close and reach 120 m away.', 'Large gain in quality outdoors'],
-  ['Ambient occlusion', 'GTAO darkens corners and the ground under objects.', 'Largest gain in quality outdoors'],
-  ['Automatic detail', 'Distant objects are drawn with fewer triangles, chosen by the graphics card.', 'Saves 15.7 ms in the stress scene'],
-  ['Clustered lighting', 'Each pixel is lit only by the lamps that reach it.', 'Saves 3.6 ms at night, same picture'],
-  ['Culling on the graphics card', 'Objects out of view are never drawn.', 'Saves 2.9 ms outdoors, same picture'],
-  ['Temporal upscaling', 'MetalFX draws fewer pixels and smooths edges with earlier frames.', 'macOS only, for now'],
+import editor from '../../../assets/screenshot.png';
+import materials from '../../../assets/material-editor.png';
+import forest from '../../../docs/images/forest.jpg';
+import { url } from '../engine';
+const widths = [640, 960, 1280, 1600];
+const sizes = '(max-width: 860px) 100vw, 800px';
+const gallery = [
+  ['outdoor', 'A forest clearing with tall grass and shadows of the trees across it'],
+  ['night', 'A dark street between houses, lit by warm and colored lamps'],
+  ['stress', 'Hundreds of colorful spheres, rings and spiked shapes above a gray floor'],
 ];
 ---
-<Site title="Maximus: a 3D game engine in Rust" description="A small 3D game engine in Rust. Its rendering techniques are measured for speed and compared with path-traced pictures.">
+<Site title="Maximus: a 3D game engine in Rust" description="A 3D game engine and editor, built in Rust. Build a scene, light it, animate it and play it.">
   <section class="hero wrap">
-    <h1>A 3D engine that checks its own picture</h1>
-    <div>
-      <p>Maximus is a small game engine written in Rust. A rendering technique stays only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.</p>
-      <p class="actions"><a class="button" href={url('docs/')}>Run it</a><a class="button quiet" href={REPO}>View the code</a></p>
+    <h1>Build a world,<br>then press Play.</h1>
+    <p>Maximus is a 3D game engine written in Rust, with its own editor. It is at an early stage: there are no scripts yet, so you can't build a whole game.</p>
+    <p><a class="button" href={url('docs/') + '#build'}>Get Maximus</a></p>
+  </section>
+
+  <div class="wrap" id="editor">
+    <Image class="shot" src={editor} widths={[640, 960, 1440]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below" />
+  </div>
+
+  <section class="wrap feature">
+    <div><h2>Materials from nodes</h2><p>Connect images, noise and math, and watch the surface change.</p></div>
+    <Image src={materials} widths={widths} sizes={sizes} alt="The Material Editor: a ball with bricks and moss, and the nodes it is made of" />
+  </section>
+
+  <section class="wrap feature flip">
+    <div><h2>Light it your way</h2><p>A sun, a physical sky or an HDRI picture, with path tracing when you want it.</p></div>
+    <Image src={forest} widths={widths} sizes={sizes} alt="Morning light in a misty fir forest, path traced by Maximus" />
+  </section>
+
+  <section class="band">
+    <div class="wrap">
+      <h2 id="gallery">Made in Maximus</h2>
+      <div class="gallery">
+        {gallery.map(([scene, alt]) => <img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" />)}
+      </div>
     </div>
-  </section>
-  <div class="wrap"><Compare /></div>
-
-  <section class="wrap block">
-    <header><h2>Every preset fits in 16.6 ms</h2>
-      <p>That is the limit for 60 frames per second. The bars show how much of it the graphics card of an M1 Max uses on average at 2560×1440, in milliseconds. High is the default, and takes {slowest.toFixed(1)}&nbsp;ms in its slowest scene.</p></header>
-    <Budget />
-    <p><a href={url('rendering/')}>All results, and how they were measured</a></p>
-  </section>
-
-  <section class="wrap block">
-    <header><h2>What was kept, and why</h2></header>
-    <ul class="kept">{kept.map(([name, text, why]) => <li><h3>{name}</h3><p>{text}</p><p class="why">{why}</p></li>)}</ul>
-  </section>
-
-  <section class="wrap block split">
-    <div><h2>Early, and open about it</h2>
-      <p>You can build a scene in the editor, animate it with keyframes, save it and play it. There is no way to add rules or scripts yet, so you can't build a whole game.</p></div>
-    <ul class="missing">
-      <li>Light only bounces with path tracing, which is too slow for a game. Without it, rooms look too bright and flat.</li>
-      <li>Lamps also cast shadows only with path tracing.</li>
-      <li>Only imported models have textures. There are no physics or sound.</li>
-      <li>On Windows and Linux, edges aren't smoothed.</li>
-    </ul>
   </section>
 </Site>
