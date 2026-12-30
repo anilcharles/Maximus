@@ -8,6 +8,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
+    path_settings::PathSettings,
     reference::Live,
     renderer::{Frame, Renderer},
     scene::Scene,
@@ -120,13 +121,13 @@ impl WindowTarget {
     }
 
     /// Shows one frame, with a viewport of `size` pixels. Returns false if there was nothing to
-    /// draw to.
+    /// draw to. With `path_trace`, light is followed through the scene.
     pub fn show(
         &mut self,
         frame: &Frame,
         mut interface: Picture,
         size: UVec2,
-        path_trace: bool,
+        path_trace: Option<PathSettings>,
     ) -> bool {
         let device = &self.gpu.device;
         let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
@@ -134,7 +135,7 @@ impl WindowTarget {
             self.viewport = create_viewport(device, &mut self.painter, self.config.format, size);
             self.renderer.resize(size);
         }
-        if !path_trace || !self.can_path_trace() {
+        if path_trace.is_none() || !self.can_path_trace() {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
             self.path_tracer = Live::new(&self.gpu, &self.renderer)
@@ -145,12 +146,12 @@ impl WindowTarget {
         let textures = &mut interface.textures;
         self.painter
             .update_textures(device, &self.gpu.queue, textures);
-        let shown = self.show_picture(frame, &interface);
+        let shown = self.show_picture(frame, &interface, path_trace.unwrap_or_default());
         self.painter.free_textures(&mut interface.textures);
         shown
     }
 
-    fn show_picture(&mut self, frame: &Frame, interface: &Picture) -> bool {
+    fn show_picture(&mut self, frame: &Frame, interface: &Picture, paths: PathSettings) -> bool {
         let (output, reconfigure) = match self.surface.get_current_texture() {
             Current::Success(output) => (output, false),
             Current::Suboptimal(output) => (output, true),
@@ -173,7 +174,7 @@ impl WindowTarget {
         let view = output.texture.create_view(&Default::default());
         match &mut self.path_tracer {
             Some(path_tracer) => {
-                path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame);
+                path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
             None => self.renderer.draw(&self.viewport, frame, None),
         }

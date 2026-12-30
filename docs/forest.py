@@ -102,7 +102,7 @@ def way(z):
 def ground():
     folder = OUT / "ground"
     files = json.loads(get(f"https://api.polyhaven.com/files/{GROUND}"))
-    for kind in ["Diffuse", "nor_gl", "arm"]:
+    for kind in ["Diffuse", "nor_gl"]:
         download(files[kind][SIZE]["jpg"], folder / f"{kind}.jpg")
     half, steps, repeat = 90.0, 360, 2.5
     points, normals, uvs = [], [], []
@@ -136,10 +136,9 @@ def ground():
         "meshes": [{"primitives": [{"material": 0, "indices": 3,
                                     "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}}]}],
         "materials": [{"normalTexture": {"index": 1}, "pbrMetallicRoughness": {
-            "baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 2},
-            "metallicFactor": 0, "baseColorFactor": [0.42, 0.5, 0.3, 1]}}],
-        "textures": [{"source": i} for i in range(3)],
-        "images": [{"uri": f"{kind}.jpg"} for kind in ["Diffuse", "nor_gl", "arm"]],
+            "baseColorTexture": {"index": 0}, "metallicFactor": 0, "baseColorFactor": [0.3, 0.34, 0.2, 1]}}],
+        "textures": [{"source": i} for i in range(2)],
+        "images": [{"uri": f"{kind}.jpg"} for kind in ["Diffuse", "nor_gl"]],
         "buffers": [{"uri": "ground.bin", "byteLength": len(data)}],
         "bufferViews": views, "accessors": accessors,
     }
@@ -161,7 +160,7 @@ def main():
         })
 
     # The clearing: a fallen trunk and mossy rocks, with ferns around them.
-    put("dead_tree_trunk_02", 0, 1.5, -5.6, 1.15, -0.12, turn=24)
+    put("dead_tree_trunk_02", 0, 1.5, -5.6, 1.15, 0.06, turn=24)
     put("rock_moss_set_01", 3, -2.5, -6.2, 0.75, 0.2)
     put("rock_moss_set_02", 5, -3.6, -5.5, 0.6, 0.1)
     put("rock_moss_set_02", 2, 3.6, -4.3, 0.5, 0.05)
@@ -213,7 +212,7 @@ def main():
     grass = [("grass_medium_01", i) for i, name in enumerate(pieces["grass_medium_01"])
              if "tiny" not in name for _ in range(3 if "large" in name else 1)]
     grass += [("grass_medium_02", i) for i in range(len(pieces["grass_medium_02"]))] * 2
-    for _ in range(12000):
+    for _ in range(22000):
         z = 0.4 - 34 * chance.random() ** 1.8
         x = chance.uniform(-1, 1) * (2.3 - z * 1.0)
         # In patches.
@@ -225,9 +224,9 @@ def main():
         "version": 2,
         "view": {"from": [0.1, 1.2 + height(0, 1.5), 1.5], "to": [0.0, 2.2, -9.0]},
         "world": {
-            "sun_height": 24, "sun_direction": 192, "sun_strength": 5.0, "sun_color": [1.0, 0.80, 0.55],
-            "zenith": [0.30, 0.48, 0.80], "horizon": [0.62, 0.70, 0.74], "haze": 0.10, "fog": 0.014,
-            "exposure": 1.0,
+            "sun_height": 24, "sun_direction": 192, "sun_strength": 3.8, "sun_color": [1.0, 0.80, 0.55],
+            "zenith": [0.30, 0.48, 0.80], "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.012,
+            "exposure": 1.25,
         },
         "objects": objects,
     }

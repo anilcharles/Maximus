@@ -12,9 +12,11 @@ use crate::{
     animation::Property,
     document::{Object, SHAPES, Shape, World},
     editor::{
-        Below, Command, Editor, Handle, Level, Page, Play, Request, Tab, Tool, View, axes_in_view,
+        Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
+        axes_in_view,
     },
     icons::{self, Icon},
+    path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
     timeline::{Action, key_button},
@@ -70,12 +72,7 @@ impl Editor {
                 let rect = ui.max_rect();
                 self.set_viewport(rect);
                 paint_scene(ui, rect);
-                label_at(
-                    ui,
-                    rect.left_top() + vec2(12.0, 10.0),
-                    Align2::LEFT_TOP,
-                    "Esc to stop",
-                );
+                self.full_window_notes(ui, rect);
             });
         } else if self.show_start {
             // Nothing of the scene is seen, so it is drawn as small as possible.
@@ -86,6 +83,41 @@ impl Editor {
         }
         self.settings_window(ui.ctx());
         self.dialogs(ui.ctx())
+    }
+
+    /// What can't be clicked in the full window, because the mouse turns the camera there.
+    fn full_window_notes(&self, ui: &Ui, rect: Rect) {
+        let mode = self.mode();
+        let mut text = mode.name().to_string();
+        if self.can_path_trace {
+            text += &format!("     M for {}", mode.next().name());
+        }
+        text += "     Esc to stop";
+        let place = rect.left_top() + vec2(12.0, 10.0);
+        label_at(ui, place, Align2::LEFT_TOP, &text);
+        if let Some(progress) = self.path_progress() {
+            let place = rect.left_bottom() + vec2(12.0, -10.0);
+            label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
+        }
+    }
+
+    /// How far the path-traced picture is. `None` if there is none.
+    fn path_progress(&self) -> Option<String> {
+        let (samples, enough) = self.path_samples?;
+        Some(match samples >= enough {
+            true if self.still => "Static picture, done".into(),
+            true => format!("Path traced, {}", count(samples as usize, "sample")),
+            false => format!(
+                "{}: {} of {} samples",
+                if self.still {
+                    "Static picture"
+                } else {
+                    "Path tracing"
+                },
+                grouped(samples),
+                grouped(enough)
+            ),
+        })
     }
 
     fn workspace(&mut self, ui: &mut Ui) {
@@ -204,6 +236,8 @@ impl Editor {
                     menu_line(ui);
                     let command = Command::ShowSettings(Page::Render);
                     self.item(ui, "Render Settings…", "", true, command);
+                    let command = Command::ShowSettings(Page::PathTracing);
+                    self.item(ui, "Path Tracing Settings…", "", true, command);
                 });
                 ui.menu_button("Game", |ui| {
                     let pause = if self.play == Play::Paused {
@@ -278,31 +312,33 @@ impl Editor {
         }
     }
 
-    /// The choice between the fast picture and the path-traced one, in a menu.
+    /// The choice of how the scene is drawn, in a menu.
     fn modes(&mut self, ui: &mut Ui) {
-        for (name, on) in [("Realtime", false), ("Path Traced", true)] {
-            let enabled = !on || self.can_path_trace;
-            if menu_item(ui, name, "", self.is_path_tracing() == on, enabled) {
-                self.path_tracing = on;
+        for mode in Mode::ALL {
+            let enabled = mode == Mode::Realtime || self.can_path_trace;
+            if menu_item(ui, mode.name(), "", self.mode() == mode, enabled) {
+                self.set_mode(mode);
             }
         }
     }
 
-    /// The same choice as two buttons.
+    /// The same choice as buttons.
     pub fn mode_buttons(&mut self, ui: &mut Ui) {
-        let chosen = usize::from(self.is_path_tracing());
-        if let Some(clicked) = choices(ui, &["Realtime", "Path Traced"], Some(chosen)) {
-            if clicked == 1 && !self.can_path_trace {
-                let text = "Path tracing needs a graphics card with ray queries and timers.";
-                self.alert = Some(text.into());
-            } else {
-                self.path_tracing = clicked == 1;
-            }
+        let names = Mode::ALL.map(Mode::name);
+        if let Some(clicked) = choices(ui, &names, Some(self.mode() as usize)) {
+            self.set_mode(Mode::ALL[clicked]);
         }
     }
 
+    /// The same choice where there is less room.
+    fn mode_menu(&mut self, ui: &mut Ui) {
+        let name = self.mode().name();
+        Popup::menu(&drop_button(ui, name)).show(|ui| self.modes(ui));
+    }
+
+    /// Also for a static picture.
     pub fn is_path_tracing(&self) -> bool {
-        self.path_tracing && self.can_path_trace
+        self.mode() != Mode::Realtime
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -528,7 +564,20 @@ impl Editor {
                 self.snapping = !self.snapping;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.mode_buttons(ui);
+                let hint = "Settings for this picture";
+                let look = match self.tab {
+                    Tab::Render => Look::Selected,
+                    _ => Look::Plain,
+                };
+                if icon_button(ui, icons::GEAR, hint, look, true).clicked() {
+                    self.tab = Tab::Render;
+                }
+                // Next to the tools in a small window, there is only room for the chosen one.
+                if ui.available_width() < 350.0 {
+                    self.mode_menu(ui);
+                } else {
+                    self.mode_buttons(ui);
+                }
                 ui.add_space(6.0);
                 Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
             });
@@ -559,19 +608,12 @@ impl Editor {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, HALT);
         }
-        let note = match self.path_samples {
-            _ if self.flying => {
-                "W A S D to move, Q and E for down and up, Shift to go faster".into()
-            }
-            None => return,
-            Some((samples, enough)) if samples == enough => "Path traced".into(),
-            Some((samples, enough)) => {
-                format!(
-                    "Path tracing: {} of {} samples",
-                    grouped(samples),
-                    grouped(enough)
-                )
-            }
+        let note = if self.flying {
+            "W A S D to move, Q and E for down and up, Shift to go faster".into()
+        } else if let Some(progress) = self.path_progress() {
+            progress
+        } else {
+            return;
         };
         label_at(
             ui,
@@ -995,13 +1037,16 @@ impl Editor {
 
     fn render_tab(&mut self, ui: &mut Ui) {
         section(ui, "Picture", |ui| {
-            property(ui, "Mode", false, |ui| self.mode_buttons(ui));
+            property(ui, "Mode", false, |ui| self.mode_menu(ui));
             property(ui, "Quality", false, |ui| {
                 let name = preset_name(self.settings);
                 Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
             });
             property(ui, "Drawn at", false, |ui| self.scale(ui));
         });
+        if self.is_path_tracing() {
+            self.path_sections(ui);
+        }
         section(ui, "Techniques", |ui| {
             for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
                 let mut on = self.settings.has(name);
@@ -1015,7 +1060,7 @@ impl Editor {
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 if self.is_path_tracing() {
-                    let text = "The path-traced picture only follows Sun, Lamps and Sky.";
+                    let text = "A path-traced or static picture only follows Sun, Lamps and Sky.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
@@ -1023,6 +1068,26 @@ impl Editor {
                     self.commands.push(Command::ShowSettings(Page::Render));
                 }
             });
+    }
+
+    /// How the path-traced picture is made.
+    fn path_sections(&mut self, ui: &mut Ui) {
+        for group in GROUPS {
+            section(ui, group, |ui| {
+                for option in OPTIONS.iter().filter(|option| option.group == group) {
+                    let paths = &mut self.path_settings;
+                    let changed = option.is_changed(*paths);
+                    let row = ui.scope(|ui| {
+                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                    });
+                    if row.inner {
+                        option.put_back(paths);
+                    }
+                    let about = format!("{} {}", option.about, option.more);
+                    row.response.on_hover_text(about);
+                }
+            });
+        }
     }
 
     /// The size that the picture is drawn at.
@@ -1250,7 +1315,7 @@ impl Editor {
         };
         right += &format!("{} triangles, ", grouped(self.triangles));
         right += &if self.is_path_tracing() {
-            "path traced".into()
+            self.mode().name().to_lowercase()
         } else {
             let scale = match self.settings.has("upscaling") && !self.can_upscale {
                 true => 100,
@@ -1337,6 +1402,32 @@ pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
     let size = vec2(shown.min(1.0), (1.0 / shown).min(1.0));
     let part = Rect::from_center_size(pos2(0.5, 0.5), size);
     ui.painter().image(texture.id(), rect, part, Color32::WHITE);
+}
+
+/// The control for a value of the path tracer.
+pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
+    match (option.value)(paths) {
+        Value::Whole(value, limits) => {
+            let mut shown = *value as f32;
+            let fine = *limits.end() > 100;
+            let limits = *limits.start() as f32..=*limits.end() as f32;
+            let before = shown;
+            let response = slider(ui, &mut shown, limits, fine, "");
+            if response.changed() {
+                // An arrow key moves less than one, which must not be rounded away.
+                if !response.dragged() && shown.round() == before && shown != before {
+                    shown = before + (shown - before).signum();
+                }
+                *value = shown.round() as u32;
+            }
+        }
+        Value::Number(value, limits) => {
+            slider(ui, value, limits, true, "");
+        }
+        Value::Switch(on) => {
+            check(ui, on, "");
+        }
+    }
 }
 
 pub fn preset_name(settings: Settings) -> String {
@@ -1464,5 +1555,36 @@ mod tests {
         for (name, _) in TECHNIQUES {
             assert_eq!(technique(name).name, *name);
         }
+    }
+
+    #[test]
+    fn arrow_keys_change_whole_numbers_by_one() {
+        let context = egui::Context::default();
+        let option = OPTIONS.iter().find(|option| option.name == "Bounces");
+        let option = option.expect("the option is known");
+        let mut paths = PathSettings::default();
+        let mut press = |key: Option<egui::Key>| {
+            let event = |key| Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: key.map(event).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| path_value(ui, option, &mut paths));
+            output.textures_delta.clear();
+            paths.bounces
+        };
+        press(None);
+        // To the slider.
+        press(Some(egui::Key::Tab));
+        press(None);
+        assert_eq!(press(Some(egui::Key::ArrowRight)), 9);
+        assert_eq!(press(Some(egui::Key::ArrowRight)), 10);
+        assert_eq!(press(Some(egui::Key::ArrowLeft)), 9);
     }
 }
