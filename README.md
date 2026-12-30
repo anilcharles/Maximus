@@ -20,8 +20,8 @@
 
 Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
 animate it with keyframes, let objects fall and collide, take pictures of it with cameras, save it and
-play it. It imports 3D models with their textures, and draws shadows, ambient occlusion and many
-lights, with automatic detail and upscaling. A rendering technique stays only after it is measured:
+play it. It imports 3D models with their textures, and draws shadows, light that bounces, ambient
+occlusion and many lamps, with automatic detail and upscaling. A rendering technique stays only after it is measured:
 how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -89,7 +89,7 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | Drop a file on the window | Import a glTF model, or open a scene |
-| P, 1 to 9 | In the full window: next preset, switch a technique on or off |
+| P, 1 to 9, 0 | In the full window: next preset, switch a technique on or off |
 | M | In the full window: next of Realtime, Path Traced and Static |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
@@ -182,6 +182,11 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
+High and Ultra have bounced light and lamp shadows. Bounced light needs a graphics card with ray
+queries. Without them, the sky lights rooms as if they had no roof. It uses probes around the camera,
+up to about 40 m away, and follows a change within about a second. Shadows are cast by the two lamps
+that light most of what is around the camera.
+
 **Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
 nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
 game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
@@ -249,6 +254,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
+| `src/lamp_shadows.rs` | The shadows of the two strongest lamps |
+| `src/probes.rs` | Light that bounces, in real time |
+| `src/rays.rs` | What rays can hit, for bounced light and path tracing |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
@@ -267,7 +275,7 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Next steps
 
-- [ ] Light that bounces, and shadows for lamps, without path tracing
+- [ ] Shadows for all lamps, and reflections of the scene, without path tracing
 - [x] Loading 3D models with their textures
 - [ ] Textures on the built-in shapes
 - [ ] Sound

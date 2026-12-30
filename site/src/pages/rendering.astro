@@ -12,10 +12,10 @@ const versions = [['before', 'Before'], ...PRESETS.map((p) => [p.name, title(p.n
   <section class="wrap block"><header><h2 id="presets">Presets</h2>
     <p>Change the preset in the Render menu, or start with one: <code>--with ultra</code>.</p></header>
     <div class="scroll" tabindex="0" role="region" aria-label="Presets"><table>
-      <thead><tr><th>Preset</th><th>Drawn at</th><th>Ambient occlusion</th><th>Bounced light</th></tr></thead>
-      <tbody>{PRESETS.map((p) => <tr><th>{title(p.name)}{p.name === 'high' && ' (default)'}</th><td>{p.scale}% of the viewport's size</td><td>{p.techniques.includes('gtao') ? 'On' : 'Off'}</td><td>{p.techniques.includes('gi') ? 'On' : 'Off'}</td></tr>)}</tbody>
+      <thead><tr><th>Preset</th><th>Drawn at</th><th>Ambient occlusion</th><th>Bounced light</th><th>Lamp shadows</th></tr></thead>
+      <tbody>{PRESETS.map((p) => <tr><th>{title(p.name)}{p.name === 'high' && ' (default)'}</th><td>{p.scale}% of the viewport's size</td><td>{p.techniques.includes('gtao') ? 'On' : 'Off'}</td><td>{p.techniques.includes('gi') ? 'On' : 'Off'}</td><td>{p.techniques.includes('lampshadows') ? 'On' : 'Off'}</td></tr>)}</tbody>
     </table></div>
-    <p>Everything else is on in all of them. On Windows and Linux, where there is no upscaling yet, every preset draws at full size, so only ambient occlusion and bounced light differ. Bounced light needs a graphics card with ray queries.</p>
+    <p>Everything else is on in all of them. On Windows and Linux, where there is no upscaling yet, every preset draws at full size, so only ambient occlusion, bounced light and lamp shadows differ. Bounced light needs a graphics card with ray queries.</p>
   </section>
 
   <section class="wrap block"><header><h2 id="results">Speed and quality</h2>
@@ -26,7 +26,7 @@ const versions = [['before', 'Before'], ...PRESETS.map((p) => [p.name, title(p.n
           <thead><tr><th>Preset</th><th>FLIP</th><th>GPU ms</th><th>Slowest 1%</th><th>CPU ms</th></tr></thead>
           <tbody>{versions.map(([name, label]) => { const r = result(s.name, name); return <tr><th>{label}</th><td>{r.flip.toFixed(3)}</td><td>{r.gpu.toFixed(2)}</td><td>{r.gpu99.toFixed(2)}</td><td>{r.cpu.toFixed(2)}</td></tr>; })}</tbody>
         </table></div></div>))}</div>
-    <p>Low and Medium have no bounced light. There, light from the sky reaches a whole room as if it had no roof. In High and Ultra, the largest differences left are mirrors, which don't show the scene, and lamps, which cast no shadows.</p>
+    <p>Low and Medium have no bounced light or lamp shadows. There, light from the sky reaches a whole room as if it had no roof. In High and Ultra, the largest differences left are mirrors, which don't show the scene, and lamps beyond the two strongest, which cast no shadows.</p>
   </section>
 
   <section class="wrap block split"><div><h2>How it is measured</h2></div>
