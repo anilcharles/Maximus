@@ -4,6 +4,7 @@ mod animation;
 mod app;
 mod bench;
 mod camera;
+mod denoiser;
 mod document;
 mod editor;
 mod editor_ui;

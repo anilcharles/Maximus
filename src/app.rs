@@ -16,8 +16,9 @@ use winit::{
 
 use crate::{
     bench,
-    editor::{Command, Editor, Level, Play, Request},
+    editor::{Command, Editor, Level, Mode, Play, Request},
     gpu::Gpu,
+    path_settings::PathSettings,
     preferences::Preferences,
     renderer::Frame,
     scenes,
@@ -152,7 +153,11 @@ impl App {
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
-        let path_trace = path_trace.then_some(self.editor.path_settings);
+        let path_trace = path_trace.then(|| PathSettings {
+            // A static picture is exact.
+            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+            ..self.editor.path_settings
+        });
         let shown = target.show(now, &frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {

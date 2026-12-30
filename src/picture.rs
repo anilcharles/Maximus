@@ -21,6 +21,14 @@ impl Picture {
     pub fn sum(&self) -> u64 {
         self.rgb.iter().map(|part| u64::from(*part)).sum()
     }
+
+    /// The usual difference between the colors of two pictures, from 0 to 255.
+    pub fn difference(&self, other: &Self) -> f32 {
+        let squares = (self.rgb.iter().zip(&other.rgb))
+            .map(|(a, b)| u64::from(a.abs_diff(*b)).pow(2))
+            .sum::<u64>();
+        (squares as f64 / self.rgb.len() as f64).sqrt() as f32
+    }
 }
 
 /// A texture to draw to, that can be saved as a picture.

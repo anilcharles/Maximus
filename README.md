@@ -138,9 +138,11 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
-**Render > Path Traced** follows light as it bounces through the scene. The picture starts out rough
-and gets better while nothing moves, up to 1,024 samples for each pixel. **Static** draws one moment
-the same way: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
+**Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
+nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
+game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
+samples come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment
+without it: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
 and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
 the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
 in Blender. Both modes need a graphics card with ray queries and timers. The one in an M1 Max works
@@ -201,6 +203,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
+| `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
 | `src/game` | What games are written with: prefabs, events, states and files that reload |

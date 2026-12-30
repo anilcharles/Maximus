@@ -19,6 +19,11 @@ enable wgpu_ray_query;
 @group(0) @binding(12) var colors: texture_2d_array<f32>;
 @group(0) @binding(13) var values: texture_2d_array<f32>;
 @group(0) @binding(14) var image_sampler: sampler;
+// For the denoiser: matte and glossy light without the color of the surface that is seen, one
+// pixel for each block. a: how far away the surface is, or 0 if it is the sky or glows. If nothing
+// needs them, they have a single pixel, and writing past the edge does nothing.
+@group(0) @binding(15) var matte_output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(16) var glossy_output: texture_storage_2d<rgba16float, write>;
 
 // Must match `Part` in reference.rs.
 struct Part {
@@ -157,12 +162,23 @@ fn reflected(hit: Hit, light: vec3f) -> vec3f {
     return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI * n_l;
 }
 
+// How much of the light from `light` that a surface sends on is matte, not glossy.
+fn matte_share(hit: Hit, light: vec3f) -> vec3f {
+    var matte = hit;
+    matte.only_matte = true;
+    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
+}
+
+// Where the light came from that `sunlight` or `lamplight` found last.
+var<private> found_direction: vec3f;
+
 fn sunlight(hit: Hit, origin: vec3f) -> vec3f {
     // Anywhere on the sun's disc.
     let u = random2();
     let radius = sqrt(u.x) * frame.sun_direction.w;
     let around = vec2f(cos(u.y * 2.0 * PI), sin(u.y * 2.0 * PI)) * radius;
     let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
+    found_direction = direction;
     let light = reflected(hit, direction) * frame.sun_color.rgb;
     if all(light == vec3f(0.0)) || dot(hit.flat_normal, direction) <= 0.0
         || blocked(origin, direction, 1.0e5) {
@@ -196,6 +212,7 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
     if chosen_weight == 0.0 {
         return vec3f(0.0);
     }
+    found_direction = normalize(chosen_position - hit.surface.position);
     let to_light = chosen_position - origin;
     let distance = length(to_light);
     if dot(hit.flat_normal, to_light) <= 0.0 || blocked(origin, to_light / distance, distance) {
@@ -255,12 +272,23 @@ fn limited(light: vec3f, bounces: u32) -> vec3f {
     return light;
 }
 
+// The light of the last path, for the denoiser.
+struct Parts {
+    matte: vec3f,
+    glossy: vec3f,
+    distance: f32,
+}
+var<private> parts: Parts;
+
 fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var origin = start;
     var direction = start_direction;
     var carried = vec3f(1.0);
     var light = vec3f(0.0);
-    var first_distance = 0.0;
+    var first: Hit;
+    // The matte part of `light`, as the surface that is seen sends it on.
+    var matte = vec3f(0.0);
+    var share = vec3f(0.0);
     var diffuse = 0u;
     var glossy = 0u;
     // How little is known about where the path went, from its most blurred bounce.
@@ -275,7 +303,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 return sky(direction);
             }
             if uses(USE_SKY) {
-                light += limited(carried * sky(direction), i - 1u);
+                let found = limited(carried * sky(direction), i - 1u);
+                light += found;
+                matte += found * share;
             }
             break;
         }
@@ -283,10 +313,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             break;
         }
         if i == 0u {
-            first_distance = hit.distance;
+            first = hit;
             if hit.emission > 0.0 {
-                light = hit.surface.color * hit.emission;
-                break;
+                return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
             }
         }
         hit.only_matte = diffuse > 0u && part.paths.caustics == 0u;
@@ -297,10 +326,20 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
         origin = leave(hit);
         if uses(USE_SUN) {
-            light += limited(carried * sunlight(hit, origin), i);
+            let found = limited(carried * sunlight(hit, origin), i);
+            light += found;
+            if i == 0u && any(found > vec3f(0.0)) {
+                share = matte_share(hit, found_direction);
+            }
+            matte += found * share;
         }
         if uses(USE_LIGHTS) {
-            light += limited(carried * lamplight(hit, origin), i);
+            let found = limited(carried * lamplight(hit, origin), i);
+            light += found;
+            if i == 0u && any(found > vec3f(0.0)) {
+                share = matte_share(hit, found_direction);
+            }
+            matte += found * share;
         }
         let next = bounce(hit);
         carried *= next.weight;
@@ -308,6 +347,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             break;
         }
         direction = next.direction;
+        if i == 0u {
+            share = matte_share(hit, direction);
+        }
         lowest_density = min(lowest_density, next.density);
         only_sky = i >= part.paths.bounces;
         if next.glossy {
@@ -326,7 +368,10 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             carried /= keep;
         }
     }
-    return fog(light, start_direction, first_distance);
+    parts.matte = matte / matte_color(first.surface);
+    parts.glossy = max(light - matte, vec3f(0.0)) / glossy_color(first.surface);
+    parts.distance = -(frame.view * vec4f(first.surface.position, 1.0)).z;
+    return fog(light, start_direction, first.distance);
 }
 
 @compute @workgroup_size(8, 8)
@@ -341,6 +386,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
     let index = pixel.y * size.x + pixel.x;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
+    // More doesn't fit into 16 bits.
+    let place = pixel / part.block;
+    textureStore(matte_output, place, vec4f(min(parts.matte, vec3f(6e4)), parts.distance));
+    textureStore(glossy_output, place, vec4f(min(parts.glossy, vec3f(6e4)), 1.0));
     if part.block > 1u {
         // Only a preview, so it isn't counted in the total. Writing past the edge does nothing.
         for (var i = 0u; i < part.block * part.block; i++) {

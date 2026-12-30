@@ -288,6 +288,21 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
     return (diffuse + specular) * n_l;
 }
 
+// The color that a surface gives to matte light, and to glossy light from all around. Dividing by
+// them leaves light that changes slowly from pixel to pixel. Never zero.
+fn matte_color(surface: Surface) -> vec3f {
+    return max(surface.color * (1.0 - surface.metallic), vec3f(1e-3));
+}
+
+// Fitted by Karis in "Physically Based Shading on Mobile" (2014).
+fn glossy_color(surface: Surface) -> vec3f {
+    let n_v = saturate(dot(surface.normal, surface.view));
+    let r = surface.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
+    let table = vec2f(-1.04, 1.04) * a + r.zw;
+    return max(reflectance(surface) * table.x + table.y, vec3f(1e-3));
+}
+
 // Stores a direction in two numbers, from "A Survey of Efficient Representations for
 // Independent Unit Vectors" (Cigolle et al., 2014).
 fn encode_direction(direction: vec3f) -> vec2f {
