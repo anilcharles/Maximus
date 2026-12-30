@@ -182,6 +182,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/model.rs` | Reading glTF models and their textures |
+| `src/simulation.rs` | The ECS world, and the copy of it that is drawn |
+| `src/frame_timer.rs` | The time of every single frame |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
@@ -194,8 +196,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing the editor and the scene in the window |
-| `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
+| `src/window_target.rs` | Showing the editor or a game in the window |
+| `src/ui_painter.rs` | Drawing the editor's interface and the texts of games with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |

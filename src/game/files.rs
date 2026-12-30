@@ -191,7 +191,7 @@ fn place(world: &mut World, entity: Entity, object: &Object) {
     if !object.hidden {
         let look = match (&object.model, object.shape) {
             (Some(file), Shape::Model) => Look::File(file.clone(), Some(object.piece)),
-            (_, shape) => Look::Shape(shape),
+            (_, shape) => Look::EditorShape(shape),
         };
         let glow = if object.shape == Shape::Lamp {
             9.0

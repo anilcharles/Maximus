@@ -171,6 +171,9 @@ fn advance_game<S: States>(world: &mut World, delta: f32) {
     let now = state.machine.now.clone();
     if had_started {
         run_for(world, |state| &mut state.exit, &old);
+    }
+    // A start system can skip the first state, but may already have spawned things for it.
+    if had_started || old != now {
         let mut bound = world.query::<(Entity, &OnlyDuring<S>)>();
         let leaving = bound.iter(world).filter(|(_, only)| only.0 == old);
         let leaving: Vec<_> = leaving.map(|(entity, _)| entity).collect();
@@ -326,6 +329,21 @@ mod tests {
         let log = &game.world().resource::<Log>().0;
         let expected = "enter menu,menu,menu,exit menu,enter playing,playing";
         assert_eq!(log.join(","), expected);
+    }
+
+    #[test]
+    fn a_skipped_first_state_leaves_nothing_behind() {
+        let skip = |mut world: Commands, mut phase: State<Phase>| {
+            world.spawn((Text::new("Title"), OnlyDuring(Phase::Menu)));
+            world.spawn((Text::new("Score"), OnlyDuring(Phase::Playing)));
+            phase.go(Phase::Playing);
+        };
+        let mut game = Game::new("test").on_start(skip);
+        game.advance(0.1);
+        game.advance(0.1);
+        let texts = game.all::<Text>();
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].text, "Score");
     }
 
     #[test]

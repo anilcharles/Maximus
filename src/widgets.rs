@@ -1,4 +1,4 @@
-//! The colors, fonts and controls that the editor is made of.
+//! The colors, fonts and controls that the editor is made of. Games use the fonts too.
 
 use std::sync::Arc;
 

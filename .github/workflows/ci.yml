@@ -2,7 +2,7 @@ name: CI
 
 # Every pull request, and every push to main:
 #   Secret scan; Checks: rustfmt, clippy and tests; Dependency vulnerabilities:
-#   cargo audit; It runs: the engine starts on Linux and keeps drawing;
+#   cargo audit; It runs: the engine and a game start on Linux and keep drawing;
 #   Build: macOS and Windows.
 # The downloads of a release are built by release.yml.
 #
@@ -47,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, components: "rustfmt, clippy" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
@@ -75,14 +75,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo build --locked
-      - name: The start screen and a scene are still running after 10 seconds
+      - run: cargo build --locked --bins --examples
+      - name: The start screen, a scene and a game are still running after 10 seconds
         run: |
-          for start in "" "--scene demo"; do
+          for start in maximus "maximus --scene demo" examples/shooter; do
             code=0
-            xvfb-run -a timeout 10 target/debug/maximus $start || code=$?
+            xvfb-run -a timeout 10 target/debug/$start || code=$?
             # timeout exits with 124 when it had to stop the program itself.
-            [ "$code" = 124 ] || { echo "::error::the engine stopped on its own (exit code $code, options: $start)"; exit 1; }
+            [ "$code" = 124 ] || { echo "::error::the engine stopped on its own (exit code $code, started as: $start)"; exit 1; }
           done
         env:
           RUST_LOG: maximus=info,warn

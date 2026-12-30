@@ -2,7 +2,7 @@
 //!
 //! `bevy_ecs` runs the systems. Those that don't touch the same data run at the same time on
 //! different cores, and a system can spread its own work with `par_iter`. That is the engine's
-//! job system.
+//! job system. The systems of a game (`crate::game`) are run by the game itself, before this.
 //!
 //! The renderer never sees the world. At the end of every update, systems copy what is drawn
 //! into a `Snapshot`, and only that is given to the renderer.
@@ -81,7 +81,7 @@ pub struct Surroundings {
 pub enum Step {
     /// What the scene does by itself.
     Motion,
-    /// What the game does.
+    /// What the engine adds. The systems of games run before all of this, in `crate::game`.
     Game,
     /// Copying what is drawn for the renderer.
     Copy,
@@ -184,7 +184,7 @@ impl Simulation {
         Self { world, update }
     }
 
-    /// Moves everything to where it is at `time`, runs the game, and makes a new copy.
+    /// Moves everything to where it is at `time`, and makes a new copy.
     pub fn update(&mut self, time: f32) {
         self.world.insert_resource(Clock { time });
         self.update.run(&mut self.world);
@@ -209,7 +209,7 @@ impl Simulation {
         &mut self.world
     }
 
-    /// For adding systems. A game's belong in `Step::Game`.
+    /// For adding systems of the engine. Those of games are added to `crate::prelude::Game`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn schedule(&mut self) -> &mut Schedule {
         &mut self.update

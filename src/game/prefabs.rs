@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use bevy_ecs::prelude::*;
+use bevy_ecs::{lifecycle::HookContext, prelude::*, world::DeferredWorld};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, vec3};
 
 use super::{Time, events::EventWriter, input::Input};
@@ -76,6 +76,8 @@ pub struct Model(pub(super) Look);
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Look {
     Shape(Shape),
+    /// A shape as large as the editor shows it, where a sphere is 2 wide.
+    EditorShape(Shape),
     /// A glTF file, and which of its pieces. Without a number, all of them.
     File(PathBuf, Option<usize>),
 }
@@ -119,6 +121,7 @@ impl Model {
 
 /// The color and surface of a shape. Models from files bring their own. Colors go from 0 to 1.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
+#[component(on_remove = show_again)]
 pub struct Material {
     pub color: [f32; 3],
     /// From 0, like a mirror, to 1.
@@ -126,6 +129,13 @@ pub struct Material {
     pub metallic: bool,
     /// How brightly it glows. This lights nothing else: that takes a `PointLight`.
     pub glow: f32,
+}
+
+/// Without its material, something looks different.
+fn show_again(mut world: DeferredWorld, context: HookContext) {
+    if let Some(mut model) = world.get_mut::<Model>(context.entity) {
+        model.set_changed();
+    }
 }
 
 impl Default for Material {

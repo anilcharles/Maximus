@@ -1,4 +1,4 @@
-//! Shows the editor in a window, with the scene in its viewport.
+//! Shows the editor or a game in a window, with the scene in its viewport.
 
 use std::{path::Path, sync::Arc, time::Instant};
 

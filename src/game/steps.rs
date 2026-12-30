@@ -55,10 +55,27 @@ impl Default for Steps {
     }
 }
 
+/// `chain` alone orders the groups in a group, but not what is in them.
+fn in_order(systems: ScheduleConfigs<ScheduleSystem>) -> ScheduleConfigs<ScheduleSystem> {
+    match systems {
+        ScheduleConfigs::Configs {
+            configs,
+            collective_conditions,
+            metadata,
+        } => ScheduleConfigs::Configs {
+            configs: configs.into_iter().map(in_order).collect(),
+            collective_conditions,
+            metadata,
+        }
+        .chain(),
+        single => single,
+    }
+}
+
 impl Steps {
     pub fn add(&mut self, systems: ScheduleConfigs<ScheduleSystem>) {
         let step = Step(self.count);
-        self.schedule.add_systems(systems.chain().in_set(step));
+        self.schedule.add_systems(in_order(systems).in_set(step));
         if let Some(last) = self.count.checked_sub(1) {
             self.schedule.configure_sets(step.after(Step(last)));
         }
@@ -73,6 +90,27 @@ impl Steps {
 #[cfg(test)]
 mod tests {
     use crate::prelude::*;
+
+    #[test]
+    fn groups_in_groups_run_in_the_written_order() {
+        #[derive(Resource, Default)]
+        struct Log(Vec<u32>);
+        fn note(number: u32) -> impl Fn(ResMut<Log>) {
+            move |mut log| log.0.push(number)
+        }
+        fn add(mut world: Commands) {
+            world.spawn(Name::new("new"));
+        }
+        fn count(names: Query<&Name>, mut log: ResMut<Log>) {
+            log.0.push(names.iter().len() as u32);
+        }
+        let mut game = Game::new("test").insert(Log::default()).on_update((
+            (add, count, note(2), note(3)),
+            (note(4), (note(5), note(6)), note(7)).run_if(|| true),
+        ));
+        game.advance(0.1);
+        assert_eq!(game.world().resource::<Log>().0, [1, 2, 3, 4, 5, 6, 7]);
+    }
 
     #[test]
     fn one_system_can_use_all_cores() {

@@ -53,6 +53,6 @@ test('the docs list every control of the README, and only options the engine has
   for (const key of keys) assert.ok(docs.includes(key), key);
   const main = read('src/app.rs');
   for (const [option] of docs.matchAll(/(?<= )--[a-z][a-z-]+/g)) {
-    if (!['--release', '--features'].includes(option)) assert.ok(main.includes(`"${option}"`), option);
+    if (!['--release', '--features', '--example'].includes(option)) assert.ok(main.includes(`"${option}"`), option);
   }
 });

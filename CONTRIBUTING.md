@@ -11,8 +11,11 @@ cargo run --release                          # start the engine
 cargo test                                   # run the tests
 cargo test -- --ignored                      # the tests that need a graphics card
 cargo clippy --all-targets -- -D warnings    # find common mistakes
-cargo fmt                                    # format the code
+cargo fmt --all                              # format the code, also in macros
 ```
+
+The three games in `examples` start with `cargo run --example shooter` and the like. What games use from the
+engine is in `src/game`, and its derives are in `macros`.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 

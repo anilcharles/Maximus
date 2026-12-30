@@ -22,7 +22,8 @@ The folder has these files:
 |---|---|
 | `src/main.rs` | The game |
 | `assets/game.toml` | Its numbers. Change them while the game runs |
-| `AGENTS.md` | Rules for AI agents, such as Claude Code |
+| `AGENTS.md` | Rules for AI agents. `CLAUDE.md` tells Claude Code to read it |
+| `Cargo.toml` | The name of the game and what it is built with |
 
 The engine has three more games to read and change:
 

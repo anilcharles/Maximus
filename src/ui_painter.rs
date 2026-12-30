@@ -1,4 +1,4 @@
-//! Draws the editor's interface with `wgpu`.
+//! Draws the interface of the editor and the texts of games with `wgpu`.
 //!
 //! `egui` decides what the interface looks like and gives triangles. Its own `egui-wgpu` needs an older
 //! `wgpu` than the engine uses.

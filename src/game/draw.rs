@@ -1,7 +1,7 @@
 //! Tells the renderer what the things in a game look like. This is the only place where games and the
 //! renderer meet: it gives each entity with a `Model` the components that `simulation` copies.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use bevy_ecs::{prelude::*, schedule::IntoScheduleConfigs};
 use glam::{Mat4, Vec3, vec3};
@@ -17,6 +17,9 @@ use crate::{
     scene::{Images, Material, Scene},
     simulation::{self, Lamp, Materials, Place, Simulation},
 };
+
+/// The first limit for the materials in the list.
+const MATERIALS: usize = 4096;
 
 /// A part of something that is drawn.
 #[derive(Clone)]
@@ -46,6 +49,10 @@ pub struct Drawer {
     library: Library,
     looks: HashMap<Look, Vec<Part>>,
     materials: HashMap<[u32; 6], usize>,
+    /// How many materials there can be before all are made again.
+    limit: usize,
+    /// They were just cleared.
+    cleared: bool,
     /// True if there are meshes that the renderer doesn't know yet.
     pub new_meshes: bool,
 }
@@ -63,6 +70,8 @@ impl Drawer {
             library: Library::new(),
             looks: HashMap::new(),
             materials: HashMap::new(),
+            limit: MATERIALS,
+            cleared: false,
             new_meshes: true,
         }
     }
@@ -145,8 +154,9 @@ fn forget_materials(
     mut materials: ResMut<Materials>,
     mut models: Query<&mut Model>,
 ) {
-    if materials.0.len() > 4096.max(models.iter().len() * 4) {
+    if materials.0.len() > drawer.limit {
         materials.0.clear();
+        drawer.cleared = true;
         drawer.materials.clear();
         for part in drawer.looks.values_mut().flatten() {
             part.listed = None;
@@ -212,6 +222,8 @@ fn show_changed(
         }
         let mut parts = parts.into_iter();
         let Some((shape, first)) = parts.next() else {
+            let mut entity = world.entity(entity);
+            entity.remove::<(Parts, simulation::Shape, simulation::Slot, Place)>();
             continue;
         };
         let others = parts.map(|(shape, place)| {
@@ -222,6 +234,10 @@ fn show_changed(
         let others = others.collect();
         let parts = Parts { first, others };
         world.entity(entity).insert((shape, parts));
+    }
+    if std::mem::take(&mut drawer.cleared) {
+        // What is in use now has to fit, or they would be made again in every frame.
+        drawer.limit = MATERIALS.max(materials.0.len() * 2);
     }
 }
 
@@ -276,10 +292,11 @@ pub fn camera(world: &mut World) -> Camera {
 
 fn load(library: &mut Library, look: &Look) -> Vec<Part> {
     match look {
-        Look::Shape(shape) => {
+        Look::Shape(shape) | Look::EditorShape(shape) => {
             let bark = Material::plain([0.16, 0.10, 0.065], 0.9);
             // In the renderer these have a radius of 1.
             let size = match shape {
+                _ if matches!(look, Look::EditorShape(_)) => Vec3::ONE,
                 Shape::Sphere | Shape::Lamp | Shape::Rock => Vec3::splat(0.5),
                 Shape::Post => vec3(0.5, 1.0, 0.5),
                 _ => Vec3::ONE,
@@ -290,37 +307,46 @@ fn load(library: &mut Library, look: &Look) -> Vec<Part> {
                 .map(|(index, (mesh, _))| Part::new(*mesh, place, (index > 0).then_some(bark)))
                 .collect()
         }
-        Look::File(path, piece) => match library.import(&files::find(path)) {
-            Ok((objects, notes)) => {
-                for note in notes {
-                    log::warn!("{}: {note}", path.display());
-                }
-                let wanted = objects
-                    .iter()
-                    .filter(|object| piece.is_none_or(|piece| object.piece == piece));
-                let parts = wanted.flat_map(|object| {
-                    // A piece of its own is where its entity is.
-                    let place = match piece {
-                        Some(_) => Mat4::IDENTITY,
-                        None => object.transform(),
-                    };
-                    let parts = library.parts(object).iter();
-                    parts.map(move |(mesh, material)| Part::new(*mesh, place, *material))
-                });
-                parts.collect()
-            }
-            Err(error) => {
-                eprintln!(
-                    "error: could not show {}: {error}\n\
-                     help: a pink cube stands in for it. Paths start at the folder with Cargo.toml",
-                    path.display()
-                );
-                let pink = Material::plain([1.0, 0.0, 0.6], 0.6);
-                let cube = library.parts(&Object::new(Shape::Cube)).iter();
-                cube.map(|(mesh, _)| Part::new(*mesh, Mat4::IDENTITY, Some(pink)))
-                    .collect()
-            }
-        },
+        Look::File(path, piece) => load_file(library, path, *piece).unwrap_or_else(|error| {
+            eprintln!(
+                "error: could not show {}: {error}\n\
+                 help: a pink cube stands in for it. Paths start at the folder with Cargo.toml",
+                path.display()
+            );
+            let pink = Material::plain([1.0, 0.0, 0.6], 0.6);
+            let cube = library.parts(&Object::new(Shape::Cube)).iter();
+            cube.map(|(mesh, _)| Part::new(*mesh, Mat4::IDENTITY, Some(pink)))
+                .collect()
+        }),
+    }
+}
+
+fn load_file(
+    library: &mut Library,
+    path: &Path,
+    piece: Option<usize>,
+) -> Result<Vec<Part>, String> {
+    let (objects, notes) = library.import(&files::find(path))?;
+    for note in notes {
+        log::warn!("{}: {note}", path.display());
+    }
+    let mut found = Vec::new();
+    for object in &objects {
+        if piece.is_some_and(|piece| object.piece != piece) {
+            continue;
+        }
+        // A piece of its own is where its entity is.
+        let place = match piece {
+            Some(_) => Mat4::IDENTITY,
+            None => object.transform(),
+        };
+        let parts = library.parts(object).iter();
+        found.extend(parts.map(|(mesh, material)| Part::new(*mesh, place, *material)));
+    }
+    match (found.is_empty(), piece) {
+        (false, _) => Ok(found),
+        (true, None) => Err("there is nothing in it to draw".into()),
+        (true, Some(piece)) => Err(format!("it has no piece {piece} any more")),
     }
 }
 
@@ -372,6 +398,42 @@ mod tests {
         assert_eq!(drawn(&mut game).len(), 0);
         game.world().entity_mut(cube).insert(Model::cube());
         assert_eq!(drawn(&mut game).len(), 1);
+    }
+
+    #[test]
+    fn without_a_material_it_is_gray_again() {
+        let mut game = Game::new("test");
+        let cube = game.world().spawn((Model::cube(), red())).id();
+        assert_eq!(drawn(&mut game)[0].1.color, Vec3::X);
+        game.world().entity_mut(cube).remove::<prefabs::Material>();
+        assert_eq!(drawn(&mut game)[0].1.color, Vec3::splat(0.6));
+    }
+
+    #[test]
+    fn shapes_from_the_editor_keep_their_size() {
+        let mut library = Library::new();
+        let mut size = |look| load(&mut library, &look)[0].place.x_axis.x;
+        assert_eq!(size(Look::Shape(Shape::Sphere)), 0.5);
+        assert_eq!(size(Look::EditorShape(Shape::Sphere)), 1.0);
+    }
+
+    #[test]
+    fn many_materials_are_not_made_again_in_every_frame() {
+        let mut game = Game::new("test");
+        for index in 0..5_000 {
+            let color = prefabs::Material::color(index as f32 / 5_000.0, 0.0, 0.0);
+            game.world().spawn((Model::cube(), color));
+        }
+        // The one that is too much is only noticed in the frame after.
+        for _ in 0..3 {
+            drawn(&mut game);
+        }
+        let world = game.simulation.world();
+        assert!(world.resource::<Drawer>().limit >= 5_000);
+        let before = world.resource_ref::<Materials>().last_changed();
+        drawn(&mut game);
+        let world = game.simulation.world();
+        assert_eq!(world.resource_ref::<Materials>().last_changed(), before);
     }
 
     #[test]
