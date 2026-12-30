@@ -1,11 +1,12 @@
-//! Last Light, walked through: the camera follows the traveller through the maze that
-//! docs/last_light_game.py builds. The rules are those of the game, in last_light/rules.rs.
+//! Last Light, walked through: the camera follows the traveller through a maze that is new every
+//! time, built from the pieces of docs/last_light_game.py. The rules are in last_light/rules.rs.
 
+mod maze;
 mod rules;
 
 use std::{collections::HashSet, error::Error, path::Path, sync::Arc, time::Instant};
 
-use glam::{Mat4, UVec2, Vec3, uvec2, vec2, vec3};
+use glam::{Mat4, Quat, UVec2, Vec3, uvec2, vec2, vec3};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -18,9 +19,10 @@ use winit::{
 use crate::{
     animation::Moves,
     camera::Camera,
-    document::{Document, Library},
+    document::{Document, Library, Object, Shape},
     gpu::Gpu,
     picture::{self, Canvas},
+    random::Random,
     renderer::{Frame, Renderer},
     scene::{Light as Lamp, LightKeys, Motion, Placed, Scene},
     settings::Settings,
@@ -28,16 +30,16 @@ use crate::{
     ui_painter::Picture,
     window_target::{VIEWPORT, WindowTarget},
 };
+use maze::{COLUMNS, Maze, ROWS, SIZE};
 use rules::{Block, Embers, Light};
 
 const SCENE: &str = "target/last_light/game.json";
-const LEVEL: &str = include_str!("../assets/last_light/level.json");
 
 /// How far the middle of the traveller stays away from walls.
 const RADIUS: f32 = 0.35;
 const SPEED: f32 = 4.0;
 /// What burns away in a second, of 100.
-const BURN: f32 = 2.0;
+const BURN: f32 = 1.2;
 
 /// What moves together: the traveller, an ember, a shade or the gate.
 #[derive(Default)]
@@ -61,6 +63,10 @@ enum Phase {
 }
 
 struct Game {
+    maze: Maze,
+    seed: u64,
+    /// The pieces that mazes are built from, loaded once.
+    kit: Option<(Document, Library)>,
     walls: Vec<Block>,
     /// The gate blocks the way until every ember is found.
     gate_block: Block,
@@ -81,55 +87,34 @@ struct Game {
 }
 
 impl Game {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let level: serde_json::Value = serde_json::from_str(LEVEL)?;
-        let objects = level["objects"]
-            .as_array()
-            .ok_or("the level has no objects")?;
-        let vector = |value: &serde_json::Value| serde_json::from_value::<Vec3>(value.clone());
-        let of = |kind: &str| {
-            let is = |o: &&serde_json::Value| {
-                o["name"]
-                    .as_str()
-                    .is_some_and(|name| name.split(' ').next() == Some(kind))
-            };
-            objects.iter().filter(is).collect::<Vec<_>>()
+    fn new(seed: u64) -> Self {
+        let maze = Maze::new(seed);
+        let block = |at: Vec3, half_x: f32, half_z: f32| Block {
+            from: [at.x - half_x - RADIUS, at.z - half_z - RADIUS],
+            to: [at.x + half_x + RADIUS, at.z + half_z + RADIUS],
         };
-        let places = |kind: &str| -> Result<Vec<Vec3>, serde_json::Error> {
-            of(kind)
-                .iter()
-                .map(|o| Ok(vector(&o["position"])?.with_y(0.0)))
-                .collect()
-        };
-        let block = |o: &serde_json::Value| -> Result<Block, serde_json::Error> {
-            let (at, half) = (vector(&o["position"])?, vector(&o["scale"])? / 2.0);
-            Ok(Block {
-                from: [at.x - half.x - RADIUS, at.z - half.z - RADIUS],
-                to: [at.x + half.x + RADIUS, at.z + half.z + RADIUS],
-            })
-        };
-        let first = |kind: &str| -> Result<Vec3, Box<dyn Error>> {
-            Ok(*places(kind)?
-                .first()
-                .ok_or_else(|| format!("the level has no {kind}"))?)
-        };
-        let start = first("Start")?;
-        let embers = places("Ember")?;
-        Ok(Self {
-            walls: of("Wall")
-                .into_iter()
-                .map(block)
-                .collect::<Result<_, _>>()?,
-            gate_block: block(of("Gate").first().ok_or("the level has no gate")?)?,
-            gate: first("Gate")?,
-            exit: first("Exit")?,
-            at: start,
+        let mut walls = Vec::new();
+        for c in 0..COLUMNS {
+            for r in 0..ROWS {
+                if maze.is_wall(Some(c), Some(r)) {
+                    walls.push(block(maze::middle(c, r), SIZE / 2.0, SIZE / 2.0));
+                }
+            }
+        }
+        Self {
+            seed,
+            kit: None,
+            walls,
+            gate_block: block(maze.gate, 0.25, SIZE / 2.0),
+            gate: maze.gate,
+            exit: maze.exit,
+            at: maze.start,
             facing: 0.0,
             light: Light::FULL,
-            found: Embers::new(embers.len() as u32),
-            embers: embers.into_iter().map(|at| (at, false)).collect(),
-            shades: (places("Shade")?.into_iter())
-                .map(|at| Shade {
+            found: Embers::new(maze.embers.len() as u32),
+            embers: maze.embers.iter().map(|&at| (at, false)).collect(),
+            shades: (maze.shades.iter())
+                .map(|&at| Shade {
                     at,
                     facing: 0.0,
                     afraid: 0.0,
@@ -141,19 +126,35 @@ impl Game {
             walked: 0.0,
             phase: Phase::Playing,
             groups: Vec::new(),
-        })
+            maze,
+        }
     }
 
     /// The scene, with everything that moves ready to be moved.
     fn scene(&mut self, gpu_largest: u64) -> Result<Scene, Box<dyn Error>> {
-        let document = Document::open(Path::new(SCENE))
-            .map_err(|error| format!("{error}\nRun python3 docs/last_light_game.py first."))?;
-        let mut library = Library::new();
-        library.largest_buffer = gpu_largest;
-        library.cache = TextureCache::of_this_computer();
-        if let Some(error) = library.load_all(&document).into_iter().next() {
-            return Err(error.into());
+        if self.kit.is_none() {
+            let kit = Document::open(Path::new(SCENE))
+                .map_err(|error| format!("{error}\nRun python3 docs/last_light_game.py first."))?;
+            let mut library = Library::new();
+            library.largest_buffer = gpu_largest;
+            library.cache = TextureCache::of_this_computer();
+            if let Some(error) = library.load_all(&kit).into_iter().next() {
+                return Err(error.into());
+            }
+            if !kit
+                .objects
+                .iter()
+                .any(|object| object.name.starts_with("core|"))
+            {
+                return Err(
+                    format!("{SCENE} is old. Run python3 docs/last_light_game.py again.").into(),
+                );
+            }
+            self.kit = Some((kit, library));
         }
+        let (kit, library) = self.kit.as_ref().expect("loaded above");
+        let mut document = kit.clone();
+        document.objects = build(&self.maze, self.seed, &kit.objects);
         let mut scene = library.scene(&document, Moves::Nothing);
         self.groups.clear();
         let mut lamps = 0;
@@ -176,7 +177,7 @@ impl Game {
                         self.groups[index].objects.push(at);
                     }
                 }
-            } else if object.shape == crate::document::Shape::Lamp {
+            } else if object.shape == Shape::Lamp {
                 bulbs.push(object.position);
                 if !group.is_empty() {
                     let lamp = scene.lights[lamps].clone();
@@ -205,11 +206,11 @@ impl Game {
         Ok(scene)
     }
 
-    fn restart(&mut self) -> Result<(), Box<dyn Error>> {
-        let (groups, time) = (std::mem::take(&mut self.groups), self.time);
-        *self = Self::new()?;
-        (self.groups, self.time) = (groups, time);
-        Ok(())
+    /// Goes on to another maze. Its scene has to be made again.
+    fn restart(&mut self) {
+        let (kit, time) = (self.kit.take(), self.time);
+        *self = Self::new(self.seed.wrapping_add(1));
+        (self.kit, self.time) = (kit, time);
     }
 
     /// Plays a step: `way` is where the keys point, along x and z.
@@ -306,7 +307,11 @@ impl Game {
                         (Mat4::from_scale(Vec3::ZERO), 0.0, 1.0)
                     } else {
                         let bob = (self.time * 2.0 + n as f32).sin() * 0.08;
-                        (Mat4::from_translation(Vec3::Y * bob), 1.0, 1.0)
+                        (
+                            Mat4::from_translation(self.embers[n].0 + Vec3::Y * bob),
+                            1.0,
+                            1.0,
+                        )
                     }
                 }
                 (Some("shade"), Some(n)) if n < self.shades.len() => {
@@ -330,11 +335,10 @@ impl Game {
             for (at, first) in &group.lamps {
                 let mut lamp = first.clone();
                 // The traveller's light is above them: inside the lantern, its own frame would
-                // shade most of the floor. An ember's lamp stays where it is. The shades' go
-                // with their model.
+                // shade most of the floor. Those of embers and shades go with their model.
                 if group.name == "hero" {
                     lamp.position = self.at + vec3(0.3, 2.0, -0.6);
-                } else if !group.name.starts_with("ember") {
+                } else {
                     lamp.position = place.transform_point3(first.position);
                 }
                 lamp.color *= power;
@@ -353,14 +357,19 @@ impl Game {
 
     fn text(&self) -> (String, Option<&'static str>) {
         let line = format!(
-            "Light {:.0}    Embers {} of {}",
+            "Light {:.0}    Embers {} of {}    {}",
             self.light.left().ceil(),
             self.found.found(),
-            self.found.all()
+            self.found.all(),
+            if self.found.open_the_gate() {
+                "The gate is open: leave on the right"
+            } else {
+                "Find the embers to open the gate"
+            }
         );
         let end = match self.phase {
-            Phase::Won => Some("You got out. Enter plays again."),
-            Phase::Lost => Some("Your light went out. Enter tries again."),
+            Phase::Won => Some("You got out. Enter starts a new maze."),
+            Phase::Lost => Some("Your light went out. Enter starts a new maze."),
             Phase::Playing => None,
         };
         (line, end)
@@ -374,6 +383,99 @@ impl Game {
             grid: false,
         }
     }
+}
+
+/// The objects of a game: the pieces of the kit, copied to where the maze has its walls.
+fn build(maze: &Maze, seed: u64, kit: &[Object]) -> Vec<Object> {
+    let mut random = Random::new(seed ^ 0x5eed);
+    let group = |object: &Object| {
+        object
+            .name
+            .split('|')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let is_piece = |name: &str| {
+        let kind = name.split(' ').next().unwrap_or_default();
+        [
+            "face", "core", "link", "rubble", "barrel", "crate", "fire", "arch",
+        ]
+        .contains(&kind)
+    };
+    let mut objects: Vec<Object> = (kit.iter())
+        .filter(|object| !is_piece(&group(object)))
+        .cloned()
+        .collect();
+    let mut put = |piece: &str, at: Vec3, turn: f32, scale: f32| {
+        for object in kit.iter().filter(|object| group(object) == piece) {
+            let mut object = object.clone();
+            // Without a group: it stays where it is.
+            object.name = format!("|{piece}");
+            object.position = at + Quat::from_rotation_y(turn.to_radians()) * object.position;
+            object.rotation.y += turn;
+            object.scale *= scale;
+            objects.push(object);
+        }
+    };
+    // The sides of a square: where the next one is, and how a face is turned towards it.
+    let sides = [
+        (0, 1, 0.0),
+        (1, 0, 90.0),
+        (0, -1, 180.0),
+        (-1, 0, 270.0_f32),
+    ];
+    let mut faces = Vec::new();
+    for c in 0..COLUMNS {
+        for r in 0..ROWS {
+            if !maze.is_wall(Some(c), Some(r)) {
+                continue;
+            }
+            let at = maze::middle(c, r);
+            put("core", at, 0.0, 1.0);
+            for (x, y, turn) in sides {
+                let next = (c.checked_add_signed(x), r.checked_add_signed(y));
+                if maze.is_wall(next.0, next.1) {
+                    // Once for each pair of walls.
+                    if turn < 180.0 {
+                        let between = at + vec3(x as f32, 0.0, y as f32) * SIZE / 2.0;
+                        put("link", between, turn + 90.0, 1.0);
+                    }
+                    continue;
+                }
+                put(&format!("face {}", random.below(4)), at, turn, 1.0);
+                // Only faces inside of the maze have things in front of them.
+                if next.0.is_some_and(|c| c < COLUMNS) && next.1.is_some_and(|r| r < ROWS) {
+                    faces.push((at, turn));
+                }
+            }
+        }
+    }
+    let before = |random: &mut Random, off: f32| {
+        let (at, turn) = faces[random.below(faces.len())];
+        let along = vec3(random.between(-0.8, 0.8), 0.0, SIZE / 2.0 + off);
+        at + Quat::from_rotation_y(turn.to_radians()) * along
+    };
+    for _ in 0..160 {
+        let at = before(&mut random, 0.08);
+        let piece = format!("rubble {}", random.below(12));
+        put(
+            &piece,
+            at,
+            random.between(0.0, 360.0),
+            random.between(0.1, 0.3),
+        );
+    }
+    for piece in ["barrel", "crate", "barrel", "crate"] {
+        let at = before(&mut random, 0.3);
+        put(piece, at, random.between(0.0, 360.0), 1.0);
+    }
+    for _ in 0..5 {
+        let at = before(&mut random, 0.35);
+        put("fire", at, random.between(0.0, 360.0), 1.0);
+    }
+    put("arch", maze.gate, 0.0, 1.0);
+    objects
 }
 
 /// Keys say that a lamp changes, so that it is sent again in every frame.
@@ -390,7 +492,7 @@ fn settings() -> Result<Settings, String> {
 /// Walks a little without a window, saves what is seen, and says how long a frame takes.
 pub fn pictures(out: &Path) -> Result<(), Box<dyn Error>> {
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
-    let mut game = Game::new()?;
+    let mut game = Game::new(7);
     let scene = game.scene(gpu.largest_buffer())?;
     println!("{} triangles", scene.triangles());
     let size = uvec2(2560, 1440);
@@ -414,7 +516,7 @@ pub fn pictures(out: &Path) -> Result<(), Box<dyn Error>> {
         };
     shot(&mut game, Vec3::ZERO, 60, "game-start")?;
     shot(&mut game, Vec3::X, 100, "game-walking")?;
-    game.at = game.embers[1].0 + vec3(-2.0, 0.0, 0.0);
+    game.at = game.embers[1].0 + vec3(-0.9, 0.0, 0.0);
     shot(&mut game, Vec3::ZERO, 90, "game-ember")?;
     Ok(())
 }
@@ -486,11 +588,16 @@ impl App {
             held(KeyCode::KeyS, KeyCode::ArrowDown) - held(KeyCode::KeyW, KeyCode::ArrowUp),
         );
         let flare = self.pressed.contains(&KeyCode::Space);
-        if self.pressed.contains(&KeyCode::Enter)
-            && self.game.phase != Phase::Playing
-            && let Err(error) = self.game.restart()
-        {
-            log::warn!("{error}");
+        if self.pressed.contains(&KeyCode::Enter) && self.game.phase != Phase::Playing {
+            self.game.restart();
+            match self.game.scene(1 << 30) {
+                Ok(scene) => {
+                    if let Some((_, target)) = &mut self.shown {
+                        target.set_scene(scene, self.game.time);
+                    }
+                }
+                Err(error) => log::warn!("{error}"),
+            }
         }
         self.pressed.clear();
         self.game.advance(real.min(0.05), way, flare);
@@ -570,7 +677,11 @@ impl ApplicationHandler for App {
 /// Opens a window and plays until it is closed.
 pub fn play() -> Result<(), Box<dyn Error>> {
     let mut app = App {
-        game: Game::new()?,
+        game: Game::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos() as u64,
+        ),
         keys: HashSet::new(),
         pressed: HashSet::new(),
         shown: None,
@@ -587,14 +698,69 @@ pub fn play() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    /// Every place that one can walk to from where one stands, in steps of half a meter.
+    fn reachable(game: &Game, gate_is_shut: bool) -> HashSet<(i32, i32)> {
+        let mut blocks = game.walls.clone();
+        if gate_is_shut {
+            blocks.push(game.gate_block);
+        }
+        let mut seen = HashSet::from([half(game.at)]);
+        let mut next = vec![half(game.at)];
+        while let Some((x, z)) = next.pop() {
+            for (x, z) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                let at = [x as f32 / 2.0, z as f32 / 2.0];
+                let near = at[0].abs() <= 16.0 && at[1].abs() <= 12.0;
+                if near && rules::is_free(at, &blocks) && seen.insert((x, z)) {
+                    next.push((x, z));
+                }
+            }
+        }
+        seen
+    }
+
+    fn half(at: Vec3) -> (i32, i32) {
+        ((at.x * 2.0).round() as i32, (at.z * 2.0).round() as i32)
+    }
+
+    #[test]
+    fn every_maze_can_be_won() {
+        for seed in 0..2000 {
+            let game = Game::new(seed);
+            let shut = reachable(&game, true);
+            assert_eq!(game.embers.len(), 5);
+            for (ember, _) in &game.embers {
+                assert!(shut.contains(&half(*ember)), "ember, seed {seed}");
+            }
+            // In front of the gate, but not out before it opens.
+            assert!(shut.contains(&half(game.gate - Vec3::X)), "gate, {seed}");
+            assert!(!shut.contains(&half(game.exit)), "way around, {seed}");
+            assert!(reachable(&game, false).contains(&half(game.exit)), "{seed}");
+            assert_eq!(game.shades.len(), 3);
+            for shade in &game.shades {
+                assert!(shade.at.distance(game.at) >= 10.0, "shade, seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn mazes_differ() {
+        let walls = |seed| {
+            let maze = Maze::new(seed);
+            let all = (0..COLUMNS).flat_map(|c| (0..ROWS).map(move |r| (c, r)));
+            all.map(|(c, r)| maze.is_wall(Some(c), Some(r)))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(walls(1), walls(2));
+    }
+
     #[test]
     fn walls_stop_the_traveller_and_embers_are_found() {
-        let mut game = Game::new().unwrap();
+        let mut game = Game::new(1);
         for _ in 0..600 {
             game.advance(1.0 / 60.0, Vec3::NEG_Z, false);
         }
         assert!(rules::is_free([game.at.x, game.at.z], &game.walls));
-        game.restart().unwrap();
+        game.restart();
         game.at = game.embers[0].0;
         game.advance(1.0 / 60.0, Vec3::ZERO, false);
         assert_eq!(game.found.found(), 1);
