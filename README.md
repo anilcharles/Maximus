@@ -52,8 +52,10 @@ window. A file with several objects, such as a set of plants, becomes several ob
 remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
-- Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
-  Glass is drawn solid, or cut out where its color image is mostly clear.
+- Leaf translucency: light shines through materials that have the glTF extension
+  `KHR_materials_diffuse_transmission`. Its strength is used, but not its image or its own color.
+- Left out for now: the file's own animations, glow, and see-through glass. Glass is drawn solid, or
+  cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.

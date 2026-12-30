@@ -69,6 +69,10 @@ def model(name, alpha):
         color.save(folder / "cutout.png")
         image.update(uri="cutout.png", mimeType="image/png")
         material.update(alphaMode="MASK", alphaCutoff=0.4)
+        # The file doesn't say that light shines through needles and grass. How much is a guess.
+        extensions = material.setdefault("extensions", {})
+        extensions["KHR_materials_diffuse_transmission"] = {"diffuseTransmissionFactor": 0.4}
+        gltf["extensionsUsed"] = sorted({*gltf.get("extensionsUsed", []), *extensions})
     (folder / f"{name}.gltf").write_text(json.dumps(gltf))
     return [node["name"] for node in gltf["nodes"]]
 
@@ -178,8 +182,7 @@ def main():
         "version": 2,
         "view": {"from": [0.1, 1.25 + height(0, 1.5), 1.5], "to": [0.0, 1.75, -9.0]},
         "world": {
-            "sun_height": 24, "sun_direction": -62, "sun_strength": 2.1, "sun_color": [1.0, 0.8, 0.56],
-            "zenith": [0.20, 0.36, 0.70], "horizon": [0.80, 0.84, 0.86], "fog": 0.009, "exposure": 1.0,
+            "sun_height": 24, "sun_direction": -62, "physical_sky": True, "fog": 0.009, "exposure": 1.0,
         },
         "objects": objects,
     }

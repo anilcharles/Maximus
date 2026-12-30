@@ -15,7 +15,7 @@ egui-winit = { version = "0.38", default-features = false, features = ["clipboar
 env_logger = "0.11"
 getrandom = "0.4"
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
-gltf = { version = "1.4", default-features = false, features = ["import", "KHR_texture_transform", "names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["extensions", "import", "KHR_texture_transform", "names", "utils"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

@@ -43,7 +43,7 @@ fn vs_main(
 struct FragmentOutput {
     // rgb: color, a: metallic
     @location(0) color: vec4f,
-    // xy: normal, z: roughness, w: emission
+    // xy: normal, z: roughness, w: how brightly it glows, or if it doesn't, `pack_leaf`
     @location(1) normal: vec4f,
     // How far the surface moved since the previous frame, as a fraction of the picture.
     @location(2) motion: vec2f,
@@ -63,7 +63,8 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     }
     var out: FragmentOutput;
     out.color = vec4f(surface.color, surface.metallic);
-    out.normal = vec4f(encode_direction(surface.normal), surface.roughness, material.emission);
+    out.normal = vec4f(encode_direction(surface.normal), surface.roughness,
+        select(pack_leaf(translucency(material), material.dull), material.emission, material.emission > 0.0));
     let now = in.now.xy / in.now.z - frame.jitter.xy;
     out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
     return out;
