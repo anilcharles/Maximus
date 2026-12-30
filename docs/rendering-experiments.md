@@ -240,8 +240,13 @@ camera and moving lamps. At 320×180, against 64 samples, on a software graphics
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
-The reference still has noise of its own, which is part of every number. **What it costs on the M1 Max
-is not measured yet.** This shows it, at 2560×1440:
+The reference still has noise of its own, which is part of every number. The M1 Max gives the same
+numbers, to within 0.1.
+
+**On the M1 Max it takes 11.7 ms** of graphics card time for each frame at 2560×1440, in five runs from
+11.72 to 11.77 ms on 30 December 2026. That is without following paths, which may take another 12 ms while
+something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+To measure it again:
 
 ```sh
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
@@ -257,14 +262,18 @@ models from [Poly Haven](https://polyhaven.com), with 15 textures of 2048×2048,
 | Graphics memory of the textures | 320 MiB, by calculation | 80 MiB, by calculation |
 | Growth of the graphics memory when they were added | 314 MiB | 74 MiB |
 | Memory of the whole program | 843 MiB | 356 MiB |
-| Reading the five models, with 4 processor cores | 3.3 s | 4.0 s |
+| Reading the five models, with 4 processor cores | 0.8 s | 3.9 s |
 
 The usual difference between the two pictures in Realtime was 0.6 of 255. The compressed
 textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
 compressor took 3 to 4 times as long and gained less than 1 dB.
 
 All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
-that starts at more than 192. **The speed on the M1 Max is not measured yet.**
+that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
+graphics memory are as before.
+
+Compressing takes about 0.2 s for each texture with 4 cores, every time a scene with models is opened.
+Keeping the result in a file would avoid that. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested
 

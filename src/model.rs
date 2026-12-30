@@ -12,7 +12,7 @@ use crate::{
     scene::{Images, Material},
 };
 
-/// Larger images are made smaller, or a few of them would fill the graphics card.
+/// Larger images are made smaller, or a scene with many of them would fill the graphics card.
 const LARGEST_IMAGE: u32 = 2048;
 
 /// What a file has at the top level, such as each of several plants that stand side by side.

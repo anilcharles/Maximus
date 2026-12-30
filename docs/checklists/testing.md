@@ -9,8 +9,8 @@ screen too.
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
-different settings. One draws textures with and without block compression. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+different settings. One draws textures with and without block compression. Others check the denoiser:
+that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -35,7 +35,9 @@ Do these by hand:
    seen from the same place.
 7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-8. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+8. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, import a model, choose
+   Static, set fewer bounces, take a path-traced picture and save. Undo what it did, then turn it off: the tool should lose its connection.
+9. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no

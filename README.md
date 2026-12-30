@@ -11,6 +11,7 @@
 [![Website](https://img.shields.io/badge/Website-FF7A00?style=for-the-badge)](https://anilcharles.github.io/Maximus/)
 [![Docs](https://img.shields.io/badge/Docs-D95300?style=for-the-badge)](https://anilcharles.github.io/Maximus/docs/)
 [![Results](https://img.shields.io/badge/Results-FFA033?style=for-the-badge)](https://anilcharles.github.io/Maximus/rendering/)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3tzEaXnjR2)
 [![CI](https://img.shields.io/github/actions/workflow/status/anilcharles/Maximus/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/anilcharles/Maximus/actions/workflows/ci.yml?query=branch%3Amain)
 [![Rust](https://img.shields.io/badge/Rust-2024-15161A?style=for-the-badge&logo=rust)](https://rustup.rs)
 [![macOS, Windows, Linux](https://img.shields.io/badge/macOS_%7C_Windows_%7C_Linux-555555?style=for-the-badge)](CONTRIBUTING.md)
@@ -51,8 +52,9 @@ window. A file with several objects, such as a set of plants, becomes several ob
 remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
-- Textures are compressed when a model is read (BC7), so they take a quarter of the graphics memory and
-  look about the same. Those larger than 2048 pixels are made smaller first.
+- Textures are compressed when a model is read (BC7). That takes a moment for each, but then they take
+  a quarter of the graphics memory and look about the same. Graphics cards that can't read BC7 get them
+  as they were. Those larger than 2048 pixels are made smaller first.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
@@ -94,6 +96,20 @@ right-click them to choose how a value goes on to the next key. An imported mode
 change its size, but keeps its colors.
 
 A scene can have several clips. Those with **In game** checked start when you play.
+
+## AI tools
+
+An AI tool such as Claude Code can use the editor through the
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, the
+sky and animations, import 3D models, play, take pictures, change how the scene is drawn, and open and
+save scenes. You see what it changes, and can undo changes to the scene. How the scene is drawn is
+remembered like your own choice, and undo doesn't change it back.
+
+Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
+the copied command in a terminal. It is off until you do. Only programs on this computer that have the
+key can connect. They can open and save scenes in the folder of the open or last used scene, or in
+`Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and `.glb` files from
+anywhere.
 
 ## Presets
 
@@ -149,6 +165,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/animation.rs` | Clips, keys, and the values between them |
+| `src/mcp.rs` | The server that AI tools connect to |
+| `src/tools.rs` | What AI tools can do in the editor |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
@@ -165,7 +183,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing the editor and the scene in the window |
+| `src/window_target.rs` | Showing the editor and the scene in the window, and pictures for AI tools |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
