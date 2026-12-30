@@ -2,7 +2,7 @@ name: CI
 
 # Every pull request, and every push to main:
 #   Secret scan; Checks: rustfmt, clippy and tests; Dependency vulnerabilities:
-#   cargo audit; It runs: the engine and a game start on Linux and keep drawing;
+#   cargo audit; It runs: the engine and two games start on Linux and keep drawing;
 #   Build: macOS and Windows; Proofs: the rules of a game, for every value.
 # The downloads of a release are built by release.yml.
 #

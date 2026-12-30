@@ -377,7 +377,7 @@ fn check_rules(
     let (at, carries) = *player;
     debug_assert!(carries.0.is_valid(), "{:?}", carries.0);
     debug_assert!(found.0.is_valid(), "{:?}", found.0);
-    // Only while developing, because it goes through all walls again.
+    // Only in tests, because it goes through all walls again.
     if cfg!(test) {
         let at = [at.position.x, at.position.z];
         assert!(rules::is_free(at, &blocks(&objects)), "in a wall: {at:?}");
