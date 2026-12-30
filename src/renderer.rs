@@ -13,7 +13,9 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     mesh::Vertex,
+    probes::{self, Probes},
     profiler::Profiler,
+    rays::World,
     scene::{Scene, Sky},
     scene_data::SceneData,
     settings::Settings,
@@ -52,6 +54,8 @@ pub struct FrameUniform {
     horizon: Vec4,
     sky_irradiance: [Vec4; 3],
     size: Vec4,
+    probe_levels: [Vec4; probes::LEVELS],
+    probe_turn: [u32; 4],
     light_count: u32,
     settings: u32,
     number: u32,
@@ -109,6 +113,9 @@ struct Shared {
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
+    /// Made when they are first needed.
+    probes: Option<Probes>,
+    no_probes: probes::Textures,
 }
 
 pub struct Renderer {
@@ -206,6 +213,8 @@ impl Renderer {
             ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
+            probes: None,
+            no_probes: probes::Textures::empty(device),
             data,
             frame_buffer,
             visibility,
@@ -233,6 +242,9 @@ impl Renderer {
             return Some(scene);
         }
         self.scene = scene;
+        if let Some(probes) = &mut self.shared.probes {
+            probes.scene_changed();
+        }
         None
     }
 
@@ -243,13 +255,36 @@ impl Renderer {
         self.previous = None;
     }
 
-    /// Makes new textures if the picture should be drawn at a different size.
+    /// Makes new textures if the picture should be drawn at a different size, and probes if they
+    /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         let known = self.targets.settings;
-        if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
+        let light_probes =
+            settings.has("gi") && self.shared.probes.is_none() && self.can_bounce_light();
+        if light_probes {
+            let shared = &self.shared;
+            let probes = Probes::new(
+                &self.device,
+                &self.queue,
+                &self.scene,
+                &shared.data,
+                &shared.frame_buffer,
+                &shared.linear_sampler,
+            );
+            self.shared.probes = Some(probes);
+        }
+        if light_probes
+            || known.scale != settings.scale
+            || known.has("upscaling") != settings.has("upscaling")
+        {
             self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
             self.previous = None;
         }
+    }
+
+    /// False if this computer can't trace rays.
+    pub fn can_bounce_light(&self) -> bool {
+        World::is_possible(&self.device)
     }
 
     pub fn can_upscale(&self) -> bool {
@@ -305,6 +340,11 @@ impl Renderer {
             horizon: sky.horizon.extend(sky.fog),
             sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
+            probe_levels: match self.shared.probes {
+                Some(_) => probes::levels(frame.camera.position),
+                None => Default::default(),
+            },
+            probe_turn: [0; 4],
             light_count: self.scene.lights.len() as u32,
             settings: frame.settings.bits(),
             number: self.number,
@@ -362,7 +402,15 @@ impl Renderer {
     ) {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
-        self.prepare(frame);
+        let still = (self.previous)
+            .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
+        let uniform = self.prepare(frame);
+        let bounce = frame.settings.has("gi");
+        if bounce {
+            self.start_probes(uniform, frame, still);
+        } else if let Some(probes) = &mut self.shared.probes {
+            probes.pause();
+        }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
@@ -374,6 +422,9 @@ impl Renderer {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if bounce && let Some(probes) = &shared.probes {
+            probes.update(encoder, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler);
         if frame.settings.has("clusters") {
@@ -430,6 +481,34 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+    }
+
+    /// Chooses the probes to light in this frame. The first time, lights all of them.
+    fn start_probes(&mut self, mut uniform: FrameUniform, frame: &Frame, still: bool) {
+        let Some(probes) = &mut self.shared.probes else {
+            return;
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        probes.follow(frame.settings, frame.time);
+        probes.place(&mut encoder, &self.scene, frame.time);
+        self.queue.submit([encoder.finish()]);
+        let write = |uniform: &FrameUniform| {
+            let bytes = bytemuck::bytes_of(uniform);
+            self.queue.write_buffer(&self.shared.frame_buffer, 0, bytes);
+        };
+        let number = uniform.number;
+        for turn in 0..probes.first_turns() {
+            uniform.probe_turn = probes.next_turn(true);
+            // Different rays every time, also from those of the next frames.
+            uniform.number = !turn;
+            write(&uniform);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            probes.update(&mut encoder, &mut None);
+            self.queue.submit([encoder.finish()]);
+        }
+        uniform.number = number;
+        uniform.probe_turn = probes.next_turn(still);
+        write(&uniform);
     }
 
     fn draw_gbuffer(
@@ -549,6 +628,10 @@ impl Targets {
         let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
         let shadow_sampler = wgpu::BindingResource::Sampler(&shared.shadows.sampler);
         let frame_buffer = &shared.frame_buffer;
+        let probes = match &shared.probes {
+            Some(probes) => &probes.textures,
+            None => &shared.no_probes,
+        };
         let gtao = gfx::bind(
             device,
             &shared.gtao_pipeline.get_bind_group_layout(0),
@@ -586,6 +669,10 @@ impl Targets {
                 (10, shadow_sampler),
                 (11, shared.clusters.as_entire_binding()),
                 (12, view(&occlusion)),
+                (13, view(&probes.light)),
+                (14, view(&probes.distance)),
+                (15, probes.states.as_entire_binding()),
+                (16, sampler.clone()),
             ],
         );
         let tonemap = gfx::bind(

@@ -17,14 +17,9 @@ use wgpu::BufferUsages as Usage;
 use crate::{
     gfx::{self, view},
     gpu::Gpu,
+    rays::World,
     renderer::{Frame, FrameUniform, Renderer},
-    scene::Scene,
-    scene_data,
 };
-
-/// What rays can hit. Must match the masks in path_trace.wgsl.
-const GLOWING: u8 = 2;
-const NOT_GLOWING: u8 = 1;
 
 /// The part of the picture to draw. Must match `Part` in path_trace.wgsl.
 #[repr(C)]
@@ -46,84 +41,35 @@ impl Part {
 
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
-    meshes: wgpu::Buffer,
     part: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
-    blases: Vec<wgpu::Blas>,
-    tlas: wgpu::Tlas,
+    world: World,
 }
 
 impl Reference {
     pub fn new(gpu: &Gpu, renderer: &Renderer) -> Result<Self, Box<dyn Error>> {
         let device = &gpu.device;
-        if !device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-        {
+        if !World::is_possible(device) {
             return Err("path tracing needs a graphics card with ray queries".into());
         }
-        let data = renderer.data();
-        let blases = create_blases(gpu, renderer);
-        // Without this wait, the first picture of a large scene came out empty on Metal.
-        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some("world"),
-            max_instances: renderer.scene.objects.len().max(1) as u32,
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-        });
-
+        let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
         let module = gfx::shader(
             device,
             "path trace",
             include_str!("shaders/path_trace.wgsl"),
         );
         let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
-        let starts: Vec<[u32; 2]> = data
-            .meshes
-            .iter()
-            .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
-            .collect();
-        let meshes = gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         let part = gfx::buffer(device, "part", &[Part::EVERYTHING], part);
         Ok(Self {
-            bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part),
+            bindings: bind(device, renderer, &pipeline, &world, &part),
             hdr: renderer.hdr().clone(),
             pipeline,
-            meshes,
             part,
-            blases,
-            tlas,
+            world,
         })
-    }
-
-    /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
-    fn place_objects(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        scene: &Scene,
-        time: f32,
-        only_moving: bool,
-    ) {
-        for (index, object) in scene.objects.iter().enumerate() {
-            if only_moving && object.motion.is_none() {
-                continue;
-            }
-            let glows = scene.materials[object.material].emission > 0.0;
-            let transform = scene_data::rows(object.transform_at(time));
-            self.tlas[index] = Some(wgpu::TlasInstance::new(
-                &self.blases[object.mesh],
-                bytemuck::cast(transform),
-                index as u32,
-                if glows { GLOWING } else { NOT_GLOWING },
-                0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
-            ));
-        }
-        encoder.build_acceleration_structures([], [&self.tlas]);
     }
 
     /// Draws a frame to `output`, following `samples` paths of light for each pixel.
@@ -137,7 +83,8 @@ impl Reference {
     ) -> Result<(), Box<dyn Error>> {
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.place_objects(&mut encoder, &renderer.scene, frame.time, false);
+        self.world
+            .place(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
 
         // One submission for each sample, so that no command runs long enough to be stopped.
@@ -167,8 +114,7 @@ fn bind(
     device: &wgpu::Device,
     renderer: &Renderer,
     pipeline: &wgpu::ComputePipeline,
-    tlas: &wgpu::Tlas,
-    meshes: &wgpu::Buffer,
+    world: &World,
     part: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
@@ -183,10 +129,10 @@ fn bind(
         &pipeline.get_bind_group_layout(0),
         &[
             (0, renderer.frame_buffer().as_entire_binding()),
-            (1, tlas.as_binding()),
+            (1, world.tlas.as_binding()),
             (2, data.objects.as_entire_binding()),
             (3, data.materials.as_entire_binding()),
-            (4, meshes.as_entire_binding()),
+            (4, world.meshes.as_entire_binding()),
             (5, data.vertices.as_entire_binding()),
             (6, data.indices.as_entire_binding()),
             (7, data.lights.as_entire_binding()),
@@ -283,8 +229,7 @@ impl Live {
                 &gpu.device,
                 renderer,
                 &known.pipeline,
-                &known.tlas,
-                &known.meshes,
+                &known.world,
                 &known.part,
             );
             self.shown = None;
@@ -323,7 +268,8 @@ impl Live {
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference
-                        .place_objects(&mut encoder, scene, frame.time, only_moving);
+                        .world
+                        .place(&mut encoder, scene, frame.time, only_moving);
                     self.placed = Some(frame.time);
                 }
                 self.shown = Some((frame, uniform));
@@ -493,55 +439,4 @@ impl Timer {
         let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
         Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)
     }
-}
-
-/// Prepares every mesh for tracing rays.
-fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
-    let data = renderer.data();
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let blases = data
-        .meshes
-        .iter()
-        .map(|mesh| {
-            let indices = &mesh.lods[0].0;
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: mesh.vertices.len() as u32,
-                index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(indices.len() as u32),
-                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-            };
-            let blas = gpu.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("mesh"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            encoder.build_acceleration_structures(
-                [&wgpu::BlasBuildEntry {
-                    blas: &blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                        wgpu::BlasTriangleGeometry {
-                            size: &size,
-                            vertex_buffer: &data.vertices,
-                            first_vertex: mesh.vertices.start,
-                            vertex_stride: size_of::<crate::mesh::Vertex>() as u64,
-                            index_buffer: Some(&data.indices),
-                            first_index: Some(indices.start),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
-                        },
-                    ]),
-                }],
-                [],
-            );
-            blas
-        })
-        .collect();
-    gpu.queue.submit([encoder.finish()]);
-    blases
 }

@@ -12,17 +12,23 @@ pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderM
     })
 }
 
+/// A shader that starts with `//#use rays` or `//#use probes` gets that file too.
 fn full_source(source: &str) -> String {
-    // Extensions have to be named before anything else.
-    let (extensions, source) = match source.split_once("//#body\n") {
-        Some((extensions, body)) => (extensions, body),
-        None => ("", source),
-    };
-    let common = include_str!("shaders/common.wgsl");
-    format!(
-        "{extensions}{}{common}{source}",
-        Settings::shader_constants()
-    )
+    let uses = |name: &str| source.contains(&format!("//#use {name}\n"));
+    let mut full = String::new();
+    if uses("rays") {
+        // Extensions have to be named before anything else.
+        full += "enable wgpu_ray_query;\n";
+    }
+    full += &Settings::shader_constants();
+    full += include_str!("shaders/common.wgsl");
+    if uses("rays") {
+        full += include_str!("shaders/rays.wgsl");
+    }
+    if uses("probes") {
+        full += include_str!("shaders/probes.wgsl");
+    }
+    full + source
 }
 
 pub fn compute_pipeline(
@@ -137,7 +143,11 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
-            if path.ends_with("common.wgsl") {
+            // These are only read as a part of the others.
+            if ["common.wgsl", "rays.wgsl", "probes.wgsl"]
+                .map(|part| path.ends_with(part))
+                .contains(&true)
+            {
                 continue;
             }
             let source = full_source(&std::fs::read_to_string(&path).unwrap());

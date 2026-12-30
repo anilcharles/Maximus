@@ -12,8 +12,10 @@ mod icons;
 mod mesh;
 mod picture;
 mod preferences;
+mod probes;
 mod profiler;
 mod random;
+mod rays;
 mod reference;
 mod renderer;
 mod scene;
@@ -249,6 +251,7 @@ impl ApplicationHandler for App {
             Some(target.largest_texture() as usize),
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_path_trace = target.can_path_trace();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
@@ -325,7 +328,7 @@ fn event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
 
 /// The place in the list of techniques that a number key switches.
 fn technique_key(key: KeyCode) -> Option<usize> {
-    const KEYS: [KeyCode; 9] = [
+    const KEYS: [KeyCode; 10] = [
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
@@ -335,6 +338,7 @@ fn technique_key(key: KeyCode) -> Option<usize> {
         KeyCode::Digit7,
         KeyCode::Digit8,
         KeyCode::Digit9,
+        KeyCode::Digit0,
     ];
     KEYS.iter().position(|known| *known == key)
 }
@@ -444,7 +448,7 @@ impl Arguments {
                     println!("  {name:<8} {techniques}");
                 }
                 println!(
-                    "\nTechniques, switched in the settings, or with 1 to 9 in the full window:"
+                    "\nTechniques, switched in the settings, or with 1 to 9 and 0 in the full window:"
                 );
                 for (name, purpose) in settings::TECHNIQUES {
                     println!("  {name:<20} {purpose}");

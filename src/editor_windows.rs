@@ -9,7 +9,7 @@ use egui::{
 
 use crate::{
     editor::{Command, Editor, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture},
+    editor_ui::{COMMAND, EXPLAINED, NO_BOUNCES, SHIFT, capitalized, example_picture},
     icons,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
@@ -63,7 +63,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⇧ F5", "Play in the full window"),
             ("Esc", "Stop"),
             ("P in the full window", "Next quality"),
-            ("1 to 9 in the full window", "Switch a technique on or off"),
+            (
+                "1 to 9 and 0 in the full window",
+                "Switch a technique on or off",
+            ),
         ],
     ),
     (
@@ -346,9 +349,13 @@ impl Editor {
                                 continue;
                             }
                             self.option(ui, index + 3, |editor, ui| {
-                                let mut on = editor.settings.has(technique.name);
+                                let mut on = editor.has(technique.name);
                                 let start = ui.cursor().left();
-                                if check(ui, &mut on, technique.title).changed() {
+                                let can = editor.can(technique.name);
+                                let shown = ui
+                                    .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
+                                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                                if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }
                                 ui.add_space(start + 176.0 - ui.cursor().left());

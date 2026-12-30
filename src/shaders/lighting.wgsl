@@ -1,3 +1,4 @@
+//#use probes
 // Lights every pixel of the G-buffer.
 
 @group(0) @binding(1) var color_texture: texture_2d<f32>;
@@ -156,10 +157,29 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.roughness = normal.z;
         surface.metallic = color.a;
         light = direct_light(surface, uv, depth);
-        if uses(USE_SKY) {
-            var diffuse = sky_irradiance(surface.normal);
-            let mirrored = sky(reflect(-view, surface.normal));
-            var reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
+        let probes = uses(USE_GI) && frame.probe_levels[0].w > 0.0;
+        if uses(USE_SKY) || probes {
+            let blur = surface.roughness * surface.roughness;
+            let mirrored = reflect(-view, surface.normal);
+            var diffuse = vec3f(0.0);
+            var reflected = vec3f(0.0);
+            if uses(USE_SKY) {
+                diffuse = sky_irradiance(surface.normal);
+                reflected = mix(sky(mirrored), diffuse / PI, blur);
+            }
+            var around = ProbeLight();
+            if probes {
+                around = probe_light_at(position, surface.normal, view, mirrored);
+            }
+            if around.ready {
+                diffuse = around.diffuse;
+                // Probes know no details. So where the sky is open, show it instead.
+                let open = dot(around.mirrored, vec3f(1.0))
+                    / max(dot(sky_irradiance(mirrored), vec3f(1.0)), 1e-4);
+                let clear = select(0.0, saturate(2.0 * open - 1.0), uses(USE_SKY));
+                let sharp = mix(around.mirrored / PI, sky(mirrored), clear);
+                reflected = mix(sharp, around.mirrored / PI, blur);
+            }
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);

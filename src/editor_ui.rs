@@ -929,9 +929,11 @@ impl Editor {
         });
         section(ui, "Techniques", |ui| {
             for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
-                let mut on = self.settings.has(name);
+                let mut on = self.has(name);
                 let text = technique(name).title;
-                if check(ui, &mut on, text).on_hover_text(*about).changed() {
+                let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, text));
+                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                if response.on_hover_text(*about).changed() {
                     self.settings.toggle(index);
                 }
             }
@@ -948,6 +950,16 @@ impl Editor {
                     self.commands.push(Command::ShowSettings(Page::Render));
                 }
             });
+    }
+
+    /// False if this computer can't do a technique.
+    pub fn can(&self, technique: &str) -> bool {
+        technique != "gi" || self.can_bounce_light
+    }
+
+    /// True if a technique is on and this computer can do it.
+    pub fn has(&self, technique: &str) -> bool {
+        self.settings.has(technique) && self.can(technique)
     }
 
     /// The size that the picture is drawn at.
@@ -1284,8 +1296,10 @@ pub struct Technique {
     pub is_light: bool,
 }
 
+pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
+
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 9] = [
+pub const EXPLAINED: [Technique; 10] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1303,8 +1317,16 @@ pub const EXPLAINED: [Technique; 9] = [
     Technique {
         name: "sky",
         title: "Sky",
-        about: "Light from the sky, without anything blocking it.",
-        more: "Fills the shadows. Contact shading darkens the corners.",
+        about: "Light from the sky.",
+        more: "Fills the shadows. Without Bounced light, not even a roof blocks it.",
+        is_light: true,
+    },
+    Technique {
+        name: "gi",
+        title: "Bounced light",
+        about: "Light bounces from one surface to the next.",
+        more: "A red wall colors what is next to it, and a closed room is dark. Follows changes \
+               within about a second. Needs a graphics card with ray queries.",
         is_light: true,
     },
     Technique {
@@ -1317,7 +1339,7 @@ pub const EXPLAINED: [Technique; 9] = [
     Technique {
         name: "gtao",
         title: "Contact shading",
-        about: "Darkens the light from the sky where nearby things block it.",
+        about: "Darkens the light from all around where things block it.",
         more: "Corners and the foot of objects look darker, as they do in real light.",
         is_light: true,
     },

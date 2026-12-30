@@ -5,8 +5,9 @@ import Budget from '../components/Budget.astro';
 import { REPO, SCENES, result, url } from '../engine';
 const slowest = Math.max(...SCENES.map((s) => result(s.name, 'high').gpu));
 const kept = [
+  ['Bounced light', 'Probes around the camera follow light from surface to surface, and keep up with changes. Needs ray queries.', 'Largest gain in quality in every scene'],
   ['Cascaded shadows', 'Sun shadows that stay sharp up close and reach 120 m away.', 'Large gain in quality outdoors'],
-  ['Ambient occlusion', 'GTAO darkens corners and the ground under objects.', 'Largest gain in quality outdoors'],
+  ['Ambient occlusion', 'GTAO darkens corners and the ground under objects.', 'Large gain in quality outdoors, for corners and grass'],
   ['Automatic detail', 'Distant objects are drawn with fewer triangles, chosen by the graphics card.', 'Saves 15.7 ms in the stress scene'],
   ['Clustered lighting', 'Each pixel is lit only by the lamps that reach it.', 'Saves 3.6 ms at night, same picture'],
   ['Culling on the graphics card', 'Objects out of view are never drawn.', 'Saves 2.9 ms outdoors, same picture'],
@@ -39,8 +40,7 @@ const kept = [
     <div><h2>Early, and open about it</h2>
       <p>You can build a scene in the editor, save it and play it. There is no way to add rules or scripts yet, so you can't build a whole game.</p></div>
     <ul class="missing">
-      <li>Light only bounces with path tracing, which is too slow for a game. Without it, rooms look too bright and flat.</li>
-      <li>Lamps also cast shadows only with path tracing.</li>
+      <li>Lamps cast shadows only with path tracing, which is too slow for a game. Mirrors also show the scene only there.</li>
       <li>There are no textures, model files, physics or sound.</li>
       <li>On Windows and Linux, edges aren't smoothed.</li>
     </ul>
