@@ -46,7 +46,14 @@ actual=$(echo "$actual" | tr -d '\\' | cut -d ' ' -f 1)
 [ "$actual" = "$sum" ] || { echo "$file is not the expected file" >&2; exit 1; }
 
 case "$file" in
-    *.zip) unzip -q "$work/$file" -d "$work" ;;
+    *.zip)
+        # Git Bash comes without unzip, but the tar of Windows opens zip files too.
+        if command -v unzip >/dev/null; then
+            unzip -q "$work/$file" -d "$work"
+        else
+            "$(cygpath "$SYSTEMROOT")/System32/tar.exe" xf "$work/$file" -C "$work"
+        fi
+        ;;
     *) tar xzf "$work/$file" -C "$work" ;;
 esac
 from=$(echo "$work"/oidn-*/)
