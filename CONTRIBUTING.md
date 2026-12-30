@@ -30,7 +30,8 @@ cargo run --release -- --last-light          # W A S D or arrows to walk, Space 
 ```
 
 The shooter is played in a fir forest, also built by a script from Poly Haven's models. It needs
-Pillow too, and downloads about 700 MB.
+Pillow too, and downloads about 700 MB. The character is built on the body of
+[MakeHuman](https://github.com/makehumancommunity/makehuman) (CC0).
 
 ```sh
 python3 docs/shooter_game.py
@@ -114,6 +115,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `docs/shooter_game.py` | Building the forest that the shooter is played in |
+| `docs/hero.py` | Building its character |
 | `site` | The website |
 
 ## The website

@@ -1,4 +1,4 @@
-//! A first-person shooter in the fir forest that docs/shooter_game.py builds: hostile drones
+//! A third-person shooter in the fir forest that docs/shooter_game.py builds: hostile drones
 //! come through the trees, and you have a pistol.
 
 mod rules;
@@ -34,7 +34,14 @@ use rules::{Block, DRONE_HITS, HEALTH, MAGAZINE, height};
 const SCENE: &str = "target/shooter/game.json";
 const LEVEL: &str = "target/shooter/level.json";
 
-const EYES: f32 = 1.65;
+/// The camera looks past a point beside the head, from this far behind it.
+const PIVOT: f32 = 1.55;
+const SHOULDER: f32 = 0.55;
+const BEHIND: f32 = 2.3;
+/// Pieces of the character for walking, after the one for standing. As in docs/hero.py.
+const WALK_FRAMES: usize = 16;
+/// How far one round of them takes it.
+const STRIDE: f32 = 1.5;
 const RADIUS: f32 = 0.35;
 const WALK: f32 = 3.6;
 const RUN: f32 = 6.0;
@@ -99,6 +106,9 @@ struct Game {
     blocks: Vec<Block>,
     camera: Camera,
     at: Vec2,
+    /// Where the character holds the pistol, from between its feet.
+    grip: Vec3,
+    moving: bool,
     health: f32,
     since_hit: f32,
     loaded: u32,
@@ -119,7 +129,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(arena: f32, blocks: Vec<Block>) -> Self {
+    fn new(arena: f32, blocks: Vec<Block>, grip: Vec3) -> Self {
         let at = vec2(0.0, 8.0);
         let drone = |n: usize| Drone {
             at: Vec3::ZERO,
@@ -131,12 +141,14 @@ impl Game {
             side: if n.is_multiple_of(2) { 1.0 } else { -1.0 },
             high: 1.5 + 0.25 * n as f32,
         };
-        let eyes = vec3(at.x, height(at.x, at.y) + EYES, at.y);
-        Self {
+        let eyes = vec3(at.x, height(at.x, at.y) + PIVOT, at.y);
+        let mut game = Self {
             arena,
             blocks,
             camera: Camera::new(eyes, eyes + Vec3::NEG_Z),
             at,
+            grip,
+            moving: false,
             health: HEALTH,
             since_hit: 0.0,
             loaded: MAGAZINE,
@@ -153,6 +165,50 @@ impl Game {
             walked: 0.0,
             phase: Phase::Playing,
             random: Random::new(5),
+        };
+        game.follow();
+        game
+    }
+
+    /// The point beside the head that the camera looks past.
+    fn pivot(&self) -> Vec3 {
+        let [right, _] = self.camera.sides();
+        vec3(self.at.x, height(self.at.x, self.at.y) + PIVOT, self.at.y) + right * SHOULDER
+    }
+
+    /// Puts the camera behind the character, closer where something is in the way.
+    fn follow(&mut self) {
+        let (pivot, back) = (self.pivot(), -self.camera.forward());
+        let free = rules::reaches(pivot, back, 8.0, &self.blocks);
+        let mut far = BEHIND.min(free - 0.2).max(0.6);
+        // Not into the ground when looking up.
+        while far > 0.6 && {
+            let at = pivot + back * far;
+            at.y < height(at.x, at.z) + 0.25
+        } {
+            far -= 0.1;
+        }
+        self.camera.position = pivot + back * far;
+    }
+
+    fn chest(&self) -> Vec3 {
+        vec3(self.at.x, height(self.at.x, self.at.y) + 1.25, self.at.y)
+    }
+
+    /// Where the character stands and which way it faces.
+    fn body(&self) -> Mat4 {
+        let forward = self.camera.forward();
+        let ground = height(self.at.x, self.at.y);
+        Mat4::from_translation(vec3(self.at.x, ground, self.at.y))
+            * Mat4::from_rotation_y(forward.x.atan2(forward.z))
+    }
+
+    /// Which piece of the character is shown.
+    fn step_shown(&self) -> usize {
+        if self.moving {
+            1 + (self.walked / STRIDE * WALK_FRAMES as f32) as usize % WALK_FRAMES
+        } else {
+            0
         }
     }
 
@@ -166,14 +222,29 @@ impl Game {
             at: vec2(x, z),
             radius,
         };
-        Ok(Self::new(arena, blocks.into_iter().map(block).collect()))
+        let grip = serde_json::from_value(level["grip"].clone())?;
+        Ok(Self::new(
+            arena,
+            blocks.into_iter().map(block).collect(),
+            grip,
+        ))
     }
 
     fn restart(&mut self) {
         let time = self.time;
-        *self = Self::new(self.arena, std::mem::take(&mut self.blocks));
+        *self = Self::new(self.arena, std::mem::take(&mut self.blocks), self.grip);
         // Time only goes on, for what moves.
         self.time = time;
+    }
+
+    /// Turns the camera so that the crosshair is on a point.
+    fn aim(&mut self, at: Vec3) {
+        // The point beside the head turns with the camera, so a few rounds.
+        for _ in 0..3 {
+            let pivot = self.pivot();
+            self.camera = Camera::new(pivot, at);
+            self.follow();
+        }
     }
 
     fn advance(&mut self, seconds: f32, wish: &Wish) {
@@ -187,19 +258,20 @@ impl Game {
         ] {
             *timer = (*timer - seconds).max(0.0);
         }
+        self.since_hit += seconds;
         if self.phase != Phase::Playing {
             return;
         }
         self.walk(seconds, wish);
+        self.follow();
         self.shoot(seconds, wish);
         self.fly(seconds);
-        self.since_hit += seconds;
         // A few quiet seconds behind a tree heal.
         if self.since_hit > 4.0 {
             self.health = (self.health + 8.0 * seconds).min(HEALTH);
         }
         if self.health <= 0.0 {
-            self.health = 0.0;
+            (self.health, self.reload, self.moving) = (0.0, 0.0, false);
             self.phase = Phase::Lost;
         } else if self.destroyed >= TO_DESTROY {
             self.phase = Phase::Won;
@@ -213,10 +285,9 @@ impl Game {
         let speed = if wish.run { RUN } else { WALK };
         let to = self.at + way.normalize_or_zero() * speed * seconds;
         let to = rules::step(to, RADIUS, self.arena, &self.blocks);
+        self.moving = to.distance(self.at) > seconds * 0.5;
         self.walked += to.distance(self.at);
         self.at = to;
-        let bob = (self.walked * 4.0).sin() * 0.03;
-        self.camera.position = vec3(to.x, height(to.x, to.y) + EYES + bob, to.y);
     }
 
     fn shoot(&mut self, seconds: f32, wish: &Wish) {
@@ -235,7 +306,10 @@ impl Game {
             return;
         }
         (self.loaded, self.ready, self.kick, self.flash) = (self.loaded - 1, 0.18, 0.12, 0.05);
-        let (from, way) = (self.camera.position, self.camera.forward());
+        // The crosshair's ray, from where it has passed the character.
+        let way = self.camera.forward();
+        let along = (self.pivot() - self.camera.position).dot(way);
+        let from = self.camera.position + way * along;
         let mut far = rules::reaches(from, way, 8.0, &self.blocks).min(60.0);
         let mut hit = None;
         for (n, drone) in self.drones.iter().enumerate() {
@@ -262,7 +336,7 @@ impl Game {
     }
 
     fn fly(&mut self, seconds: f32) {
-        let eyes = self.camera.position;
+        let eyes = self.chest();
         let coming = self.drones.iter().filter(|drone| drone.there).count() as u32;
         let mut wanted = TO_DESTROY - self.destroyed.min(TO_DESTROY) - coming;
         for drone in &mut self.drones {
@@ -302,7 +376,7 @@ impl Game {
             let up = (wanted_height - drone.at.y) * (seconds * 2.0).min(1.0);
             drone.at = vec3(moved.x, drone.at.y + up, moved.y);
             drone.wait -= seconds;
-            let way = (eyes - Vec3::Y * 0.2 - drone.at).normalize_or_zero();
+            let way = (eyes - drone.at).normalize_or_zero();
             let seen = rules::reaches(drone.at, way, 8.0, &self.blocks) > to.length();
             if drone.wait <= 0.0
                 && seen
@@ -324,8 +398,7 @@ impl Game {
             let length = BOLT_SPEED * seconds;
             bolt.left -= seconds;
             // The player, as a ball around the chest, so that stepping aside dodges a bolt.
-            let chest = eyes - Vec3::Y * 0.3;
-            let hit = rules::hits_ball(bolt.at, bolt.way, chest, 0.4).is_some_and(|d| d <= length);
+            let hit = rules::hits_ball(bolt.at, bolt.way, eyes, 0.4).is_some_and(|d| d <= length);
             if hit {
                 self.health -= BOLT_DAMAGE;
                 self.since_hit = 0.0;
@@ -337,21 +410,15 @@ impl Game {
         }
     }
 
-    /// Where the pistol is held: in front of the camera, to the right and below.
+    /// Where the pistol is: in the character's hands.
     fn gun(&self) -> Mat4 {
-        let bob = vec3(
-            (self.walked * 2.0).sin() * 0.006,
-            (self.walked * 4.0).sin().abs() * 0.008,
-            0.0,
-        );
         let reload = (self.reload / RELOAD * std::f32::consts::PI).sin();
-        let place = vec3(0.14, -0.13, -0.42) + bob + vec3(0.0, -0.12 * reload, self.kick * 0.35);
-        Mat4::from_translation(self.camera.position)
-            * Mat4::from_quat(self.camera.turn())
+        let place = self.grip + vec3(0.0, -0.1 * reload, -self.kick * 0.3);
+        self.body()
             * Mat4::from_translation(place)
-            * Mat4::from_rotation_x(self.kick * 1.8 - reload * 0.7)
+            * Mat4::from_rotation_x(-self.kick * 1.8 + reload * 0.7)
             // The model points along x.
-            * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
     }
 
     /// Where a group is, or nothing while it isn't to be seen.
@@ -360,6 +427,7 @@ impl Game {
         let kind = words.next().unwrap_or_default();
         let n = words.next().and_then(|n| n.parse::<usize>().ok());
         match (kind, n) {
+            ("hero", Some(n)) => (n == self.step_shown()).then(|| self.body()),
             ("gun", _) => Some(self.gun()),
             ("flash" | "muzzle", _) => (self.flash > 0.0)
                 .then(|| self.gun() * Mat4::from_translation(vec3(0.21, 0.055, 0.0))),
@@ -512,7 +580,7 @@ fn place(game: &Game, groups: &[Group], scene: &mut Scene) {
 }
 
 fn settings() -> Result<Settings, String> {
-    Settings::parse("high")
+    Settings::parse("high+scale67")
 }
 
 /// Plays a little without a window, saves what is seen, and says how long a frame takes.
@@ -555,7 +623,7 @@ pub fn pictures(out: &Path, settings: Option<Settings>) -> Result<(), Box<dyn Er
         game.health = HEALTH;
     }
     let drone = game.drones[0].at;
-    game.camera = Camera::new(game.camera.position, drone);
+    game.aim(drone);
     shot(&mut game, 8, true, "shooter-drone")?;
     Ok(())
 }
@@ -675,6 +743,7 @@ impl App {
             * seconds
             + std::mem::take(&mut self.mouse);
         self.game.camera.look(turn.x, turn.y);
+        self.game.follow();
         let wish = Wish {
             walk: vec2(
                 held(KeyCode::KeyD) - held(KeyCode::KeyA),
@@ -819,8 +888,8 @@ mod tests {
             let from = game.camera.position;
             let near = (game.drones.iter().filter(|d| d.there))
                 .min_by(|a, b| a.at.distance(from).total_cmp(&b.at.distance(from)));
-            if let Some(drone) = near {
-                game.camera = Camera::new(from, drone.at);
+            if let Some(at) = near.map(|drone| drone.at) {
+                game.aim(at);
             }
             let wish = Wish {
                 fire: true,
@@ -835,7 +904,7 @@ mod tests {
 
     #[test]
     fn shooting_every_drone_wins_and_standing_still_loses() {
-        let mut game = Game::new(24.0, Vec::new());
+        let mut game = Game::new(24.0, Vec::new(), vec3(0.0, 1.4, 0.45));
         play_aimed(&mut game, 120.0);
         assert_eq!((game.phase, game.destroyed), (Phase::Won, TO_DESTROY));
         game.restart();

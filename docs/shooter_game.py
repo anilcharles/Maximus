@@ -5,7 +5,7 @@ target/shooter/level.json, what stands in the way there.
     cargo run --release -- --shooter
 
 The firs, grass, ferns, rocks, the pistol and what the drones are built from are downloaded from
-https://polyhaven.com, which are CC0. Needs Pillow.
+https://polyhaven.com, which are CC0. docs/hero.py builds the character. Needs Pillow.
 """
 
 import json
@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import forest  # noqa: E402
+import hero  # noqa: E402
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "shooter"
 forest.OUT = OUT
@@ -28,7 +29,7 @@ PLANTS = ["fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01",
           "dry_branches_medium_01"]
 PROPS = ["service_pistol", "vintage_spacecraft_instrument", "portable_searchlight"]
 # The parts that make a loaded pistol. The others in the file are the same ones taken apart.
-PISTOL = ["pistol_a", "slide_a", "magazine_loaded", "hammer_a", "trigger_a"]
+PISTOL = ["pistol_a", "slide_a", "hammer_a", "trigger_a"]
 
 
 def nodes(name):
@@ -60,9 +61,41 @@ def ball(radius, stretch=1.0, rows=8, seg=12):
             faces.append([a, b, b + seg, a + seg])
     faces.append(list(range(seg))[::-1])
     faces.append([rows * seg + i for i in range(seg)])
-    # The way the editor writes meshes into a scene.
+    return dict(text(points, faces), smooth=60)
+
+
+def ring(radius, thick, seg=20, side=8):
+    """A flat ring around y, such as the guard of a rotor."""
+    points, faces = [], []
+    for i in range(seg):
+        a = i / seg * math.tau
+        for j in range(side):
+            b = j / side * math.tau
+            far = radius + thick * math.cos(b)
+            points.append([far * math.cos(a), thick * math.sin(b), far * math.sin(a)])
+    for i in range(seg):
+        for j in range(side):
+            a, b = i * side + j, i * side + (j + 1) % side
+            c, d = (i + 1) % seg * side + (j + 1) % side, (i + 1) % seg * side + j
+            faces.append([a, b, c, d])
+    return text(points, faces)
+
+
+def bar(end, thick):
+    """A square rod from the middle to `end`, which is level."""
+    across = math.hypot(end[0], end[2])
+    u = [end[2] / across * thick, 0, -end[0] / across * thick]
+    points = [[p[0] + u[0] * s, p[1] + thick * t, p[2] + u[2] * s]
+              for p in ([0, 0, 0], end) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    faces = [[0, 1, 2, 3], [7, 6, 5, 4]]
+    faces += [[i, i + 4, (i + 1) % 4 + 4, (i + 1) % 4] for i in range(4)]
+    return text(points, faces)
+
+
+def text(points, faces):
+    """A mesh the way the editor writes it into a scene."""
     return dict(points=", ".join(" ".join(f"{v:.4f}" for v in p) for p in points),
-                faces=", ".join(" ".join(map(str, f)) for f in faces), smooth=60)
+                faces=", ".join(" ".join(map(str, f)) for f in faces), smooth=40)
 
 
 def main():
@@ -125,7 +158,7 @@ def main():
         put("fir_tree_01", 0, x, z, scale, 0.05)
         block(x, z, 0.35 * scale)
     placed, tries = [], 0
-    while len(placed) < 260 and tries < 40000:
+    while len(placed) < 180 and tries < 40000:
         tries += 1
         angle, far = chance.uniform(0, math.tau), chance.uniform(ARENA + 1.5, ARENA + 34)
         x, z = far * math.cos(angle), far * math.sin(angle)
@@ -139,13 +172,13 @@ def main():
     for _ in range(45):
         x, z = spot(5, ARENA + 6, 0.8)
         put("fir_sapling_medium", chance.randrange(3), x, z, chance.uniform(0.6, 1.0), 0.05)
-    for _ in range(120):
+    for _ in range(60):
         x, z = spot(3, ARENA + 5, 0.3)
         put("fir_sapling", chance.randrange(3), x, z, chance.uniform(0.6, 1.4), 0.03)
-    for _ in range(700):
+    for _ in range(350):
         x, z = spot(1, ARENA + 6, 0.1)
         put("fern_02", chance.randrange(4), x, z, chance.uniform(0.7, 1.4), 0.02)
-    for _ in range(90):
+    for _ in range(50):
         x, z = spot(2, ARENA, 0.1)
         put("dry_branches_medium_01", chance.randrange(3), x, z, chance.uniform(0.7, 1.3))
 
@@ -154,7 +187,7 @@ def main():
              if "tiny" not in name]
     grass += [("grass_medium_02", i) for i in range(len(pieces["grass_medium_02"]))]
     count = 0
-    while count < 13000:
+    while count < 8000:
         angle, far = chance.uniform(0, math.tau), (ARENA + 8) * math.sqrt(chance.random())
         x, z = far * math.cos(angle), far * math.sin(angle)
         if math.sin(x * 0.7 + 2) * math.cos(z * 0.6 + x * 0.3) + chance.uniform(-0.2, 1.4) < 0:
@@ -172,6 +205,16 @@ def main():
         objects.append({"name": f"{group}|glow {len(objects)}", "shape": "cube", "mesh": mesh,
                         "position": list(position), "color": color, "glow": strength, "roughness": 1})
 
+    grip = hero.build(OUT)
+    for frame in range(1 + hero.WALK_FRAMES):
+        # The character looks towards +z.
+        objects.append({"name": f"hero {frame}|{frame}", "shape": "model", "model": "hero/hero.gltf",
+                        "piece": frame, "position": [0, 0, 0]})
+    def metal(group, mesh, position=(0, 0, 0)):
+        objects.append({"name": f"{group}|metal {len(objects)}", "shape": "cube", "mesh": mesh,
+                        "position": list(position), "color": [0.09, 0.09, 0.1], "metallic": True,
+                        "roughness": 0.45})
+
     for index, (name, at, _, _) in enumerate(nodes("service_pistol")):
         if name.removeprefix("service_pistol_") in PISTOL:
             prop("gun", "service_pistol", index, at)
@@ -181,6 +224,14 @@ def main():
         prop(f"drone {n}", "vintage_spacecraft_instrument", 0, (0, 0, 0), 2.0)
         prop(f"drone {n}", "portable_searchlight", 0, (0, -0.3, 0.08), 1.8)
         glow(f"drone {n}", ball(0.06), [1.0, 0.08, 0.03], 25, (0, -0.3, 0.32))
+        # Four arms with rotors, so that it reads as something that flies.
+        for x in (-0.6, 0.6):
+            for z in (-0.45, 0.45):
+                metal(f"drone {n}", bar([x, 0, z], 0.022))
+                metal(f"drone {n}", ring(0.23, 0.018), (x, 0.06, z))
+                metal(f"drone {n}", ring(0.04, 0.035), (x, 0.03, z))
+                metal(f"drone {n}", bar([0.2, 0, 0.03], 0.006), (x, 0.08, z))
+                metal(f"drone {n}", bar([-0.2, 0, -0.03], 0.006), (x, 0.08, z))
     for n in range(BOLTS):
         glow(f"bolt {n}", ball(0.05, 4.0), [1.0, 0.15, 0.05], 30)
     glow("spark", ball(0.07), [1.0, 0.75, 0.35], 30)
@@ -199,7 +250,7 @@ def main():
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
-    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks}))
+    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks, "grip": grip}))
     print(len(objects), "objects in", OUT / "game.json")
 
 
