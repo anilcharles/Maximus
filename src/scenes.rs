@@ -6,6 +6,7 @@ use glam::{Mat4, Quat, Vec3, vec3};
 
 use crate::{
     camera::Camera,
+    document::Shape,
     mesh,
     random::Random,
     scene::{Light, Material, Motion, Scene, Sky},
@@ -32,6 +33,31 @@ pub fn exists(name: &str) -> bool {
 pub fn by_name(name: &str) -> Option<Scene> {
     let (_, _, build) = SCENES.iter().find(|(known, ..)| *known == name)?;
     Some(build())
+}
+
+/// What each mesh of a scene becomes when a copy of it is edited, in the order that the scene adds
+/// them. The trunk of a tree comes with its crown.
+pub fn shapes(name: &str) -> &'static [Option<Shape>] {
+    const PLANE: Option<Shape> = Some(Shape::Plane);
+    const CUBE: Option<Shape> = Some(Shape::Cube);
+    const BALL: Option<Shape> = Some(Shape::Sphere);
+    const RING: Option<Shape> = Some(Shape::Torus);
+    const POST: Option<Shape> = Some(Shape::Post);
+    const ROCK: Option<Shape> = Some(Shape::Rock);
+    const TREE: Option<Shape> = Some(Shape::Tree);
+    const GRASS: Option<Shape> = Some(Shape::Grass);
+    match name {
+        "demo" => &[CUBE, PLANE],
+        "indoor" => &[CUBE, BALL, RING],
+        "outdoor" => &[
+            PLANE, None, TREE, None, TREE, None, TREE, None, TREE, ROCK, GRASS, GRASS, GRASS, GRASS,
+        ],
+        "night" => &[PLANE, CUBE, BALL, POST],
+        "stress" => &[
+            PLANE, CUBE, BALL, RING, ROCK, BALL, RING, ROCK, BALL, RING, ROCK, BALL, RING, ROCK,
+        ],
+        _ => &[],
+    }
 }
 
 /// The name of a scene as people read it.
