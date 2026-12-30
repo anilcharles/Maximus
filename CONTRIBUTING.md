@@ -48,6 +48,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/materials.rs` | Materials and images that objects share |
+| `src/folders.rs` | Folders that sort the hierarchy and the assets |
+| `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
 | `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |

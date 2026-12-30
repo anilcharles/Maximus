@@ -5,7 +5,8 @@ use std::sync::Arc;
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Slider, Stroke, StrokeKind,
-    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText, pos2, vec2,
+    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
+    collapsing_header::CollapsingState, pos2, vec2,
 };
 use glam::Vec3;
 
@@ -49,7 +50,7 @@ pub const WHOLE: Rect = Rect {
 };
 
 pub const SMALL: f32 = 12.0;
-const NORMAL: f32 = 13.0;
+pub const NORMAL: f32 = 13.0;
 
 fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -371,6 +372,8 @@ pub struct Row<'a> {
     pub right: &'a str,
     pub selected: bool,
     pub dim: bool,
+    /// How far to the right it starts, for what is inside something else.
+    pub indent: f32,
 }
 
 impl Row<'_> {
@@ -389,7 +392,7 @@ impl Row<'_> {
             color
         };
         ui.painter().rect_filled(rect, 0.0, fill);
-        let mut left = rect.left() + 10.0;
+        let mut left = rect.left() + 10.0 + self.indent;
         if let Some(icon) = self.icon {
             let middle = pos2(left + 8.0, rect.center().y);
             icon.paint(
@@ -483,10 +486,10 @@ pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Res
     response
 }
 
-/// A part of the inspector that can be folded.
+/// A part of the inspector that can be folded. It slides open and closed.
 pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     let id = ui.scope_id().with(("folded", name));
-    let mut folded = ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let size = vec2(ui.available_width(), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if response.hovered() {
@@ -496,16 +499,20 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     };
     ui.painter().rect_filled(rect, 0.0, fill);
     let square = Rect::from_center_size(rect.left_center() + vec2(14.0, 0.0), Vec2::splat(11.0));
-    let icon = if folded { icons::FOLD } else { icons::DOWN };
+    let icon = if state.is_open() {
+        icons::DOWN
+    } else {
+        icons::FOLD
+    };
     icon.paint(ui.painter(), square, BRIGHT);
     let place = rect.with_min_x(rect.left() + 25.0);
     text_in(ui, place, Align::Min, name, bold(NORMAL), BRIGHT);
     show_focus(ui, &response);
     if response.clicked() {
-        folded = !folded;
-        ui.data_mut(|data| data.insert_temp(id, folded));
+        state.toggle(ui);
     }
-    if !folded {
+    // What is under it moves along with it, instead of jumping.
+    state.show_body_unindented(ui, |ui| {
         Frame::new()
             .inner_margin(Margin {
                 left: 25,
@@ -517,7 +524,7 @@ pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 content(ui);
             });
-    }
+    });
     ui.add_space(1.0);
 }
 

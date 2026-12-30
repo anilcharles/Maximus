@@ -16,6 +16,9 @@ pub struct ImageAsset {
     pub id: u32,
     pub name: String,
     pub file: PathBuf,
+    /// Which of `Document::asset_folders` it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 impl ImageAsset {
@@ -59,6 +62,9 @@ pub struct MaterialAsset {
     pub id: u32,
     pub name: String,
     pub source: Source,
+    /// Which of `Document::asset_folders` it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -317,6 +323,7 @@ mod tests {
                 id,
                 name: "Test".into(),
                 source,
+                folder: None,
             })
         };
         let instance = |id, parent, shine: Option<f32>| {
@@ -348,7 +355,14 @@ mod tests {
     fn images_are_read_as_their_name_says() {
         let reading = |file: &str| {
             let (name, file) = (String::new(), file.into());
-            ImageAsset { id: 1, name, file }.reading()
+            let folder = None;
+            ImageAsset {
+                id: 1,
+                name,
+                file,
+                folder,
+            }
+            .reading()
         };
         assert_eq!(reading("a/brick_nor_gl_1k.png"), "Normal");
         assert_eq!(reading("a/brick_rough_1k.jpg"), "Linear");

@@ -12,6 +12,8 @@ mod editor_ui;
 mod editor_windows;
 mod environment;
 mod file_window;
+mod folder_ui;
+mod folders;
 mod foliage;
 mod gfx;
 mod gpu;
@@ -300,6 +302,8 @@ impl App {
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
+        // The nodes of a material can be in the viewport's place.
+        let size = (!self.editor.is_material_open()).then_some(size);
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
