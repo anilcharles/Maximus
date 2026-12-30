@@ -27,6 +27,7 @@ MATERIALS = {
     "green": ("green_metal_rust", (0.80, 0.85, 0.75), 2.0),
     "shutter": ("painted_metal_shutter", (0.60, 0.55, 0.45), 2.2),
     "roof": ("corrugated_iron_02", (0.60, 0.58, 0.55), 2.0),
+    "road": ("cracked_concrete", (0.70, 0.66, 0.60), 3.0),
 }
 # Half the width and half the depth of what can't be walked through, in the order of the pieces.
 # The storeys on the ground are modelled smaller and then made this much bigger.
@@ -47,11 +48,7 @@ LAYOUT = [
 WRECKS = [(-10.5, -17.0, 35), (9.0, -19.0, -70), (-14.0, 13.0, 110), (15.0, 4.0, 15)]
 # Circles around the small things on the ground: x, z and how big.
 PYLONS = [(-20.0, -23.0, 0.8), (-6.0, -36.0, 0.8), (1.0, -35.0, 0.8), (17.5, -21.0, 0.8)]
-CRATES = [(-7.0, -4.0), (8.5, 1.0), (-12.0, 9.0), (6.0, -14.0), (-3.0, -22.0)]
-BARRIERS = [(-4.0, -9.0, 15), (4.0, -6.0, -25), (11.0, 8.0, 80), (-10.0, 2.0, 100)]
-CIRCLES = (PYLONS + [(x, z, 1.1) for x, z in CRATES]
-           + [(x + math.cos(math.radians(t)) * d, z - math.sin(math.radians(t)) * d, 0.45)
-              for x, z, t in BARRIERS for d in (-0.8, 0.0, 0.8)]
+CIRCLES = (PYLONS
            + [(x + math.cos(math.radians(t)) * d, z - math.sin(math.radians(t)) * d, 1.2)
               for x, z, t in WRECKS for d in (-1.2, 1.2)])
 
@@ -741,23 +738,6 @@ def links(kit):
 
 def props(kit):
     """Things on the ground that show how big the rest is."""
-    for n, (x, z) in enumerate(CRATES):
-        for k, (dx, dz, size, lift) in enumerate([(-0.4, 0.1, 0.9, 0), (0.55, -0.15, 0.75, 0),
-                                                 (-0.3, 0.05, 0.65, 0.9)]):
-            base = ground_height(x, z) + lift - 0.05
-            turn = n * 0.7 + k * 0.4
-            colour = ("orange", "green", "yellow")[(n + k) % 3]
-            kit.box((x + dx, -(z + dz), base + size / 2), (size, size, size), colour, 0.06, turn)
-            for rise in (0.08, size - 0.08):
-                kit.box((x + dx, -(z + dz), base + rise), (size + 0.05, size + 0.05, 0.07), "plate", 0.01, turn)
-    for x, z, turn in BARRIERS:
-        base = ground_height(x, z)
-        t = math.radians(turn)
-        kit.box((x, -z, base + 0.15), (2.4, 0.65, 0.4), "concrete", 0.08, t)
-        kit.box((x, -z, base + 0.6), (2.3, 0.3, 0.65), "concrete", 0.1, t)
-        for d in (-0.7, 0.0, 0.7):
-            kit.box((x + d * math.cos(t), -z - d * math.sin(t), base + 0.72), (0.3, 0.33, 0.28),
-                    "yellow", 0.02, t)
     road(kit)
     for n, (x, z, turn) in enumerate(WRECKS):
         wreck(kit, x, z, turn, n)
@@ -845,7 +825,7 @@ def road(kit):
                 corners.append((px, -pz, ground_height(px, pz) + 0.035 + tilt[k]))
             points = corners + [(a, b, c - 0.2) for a, b, c in corners]
             kit.mesh(points, [(0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3),
-                              (3, 7, 4, 0)], "concrete")
+                              (3, 7, 4, 0)], "road")
 
 
 def materials(folder):

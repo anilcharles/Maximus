@@ -5,7 +5,7 @@ target/shooter/level.json, what stands in the way there.
     cargo run --release -- --shooter
 
 The firs, grass, ferns, rocks, the pistol and what the drones are built from are downloaded from
-https://polyhaven.com, which are CC0. The character comes from docs/mixamo_hero.py, or from docs/hero.py. Needs Pillow.
+https://polyhaven.com, which are CC0, as is what lies about the outpost. The character comes from docs/mixamo_hero.py, or from docs/hero.py. Needs Pillow.
 """
 
 import json
@@ -29,6 +29,12 @@ DRONES, BOLTS = 4, 12
 PLANTS = ["fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01", "grass_medium_02",
           "fern_02", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02", "tree_stump_01",
           "dry_branches_medium_01"]
+# What is left lying about the outpost.
+DRESSING = ["covered_car", "concrete_road_barrier", "concrete_road_barrier_02", "barrel_03",
+            "barrel_stove", "old_tyre", "rusted_wheel_rim_01", "can_rusted", "wooden_crate_02",
+            "old_military_crate", "metal_jerrycan", "propane_tank", "portable_generator",
+            "power_box_01", "utility_box_01", "street_lamp_01", "metal_trash_can", "trashbag",
+            "fire_hydrant", "worn_metal_rack", "tool_cart", "rock_07", "rock_09", "tree_stump_02"]
 PROPS = ["service_pistol", "vintage_spacecraft_instrument", "portable_searchlight"]
 # The parts that make a loaded pistol. The others in the file are the same ones taken apart.
 PISTOL = ["pistol_a", "slide_a", "hammer_a", "trigger_a"]
@@ -166,6 +172,84 @@ def main():
             x, z = far * math.cos(angle), far * math.sin(angle)
             if free(x, z, room):
                 return x, z
+
+    def whole(name, x, z, turn, scale=1.0, lie=0.0):
+        """All pieces of a model, together as they are in its file, standing on the ground."""
+        parts = nodes(name)
+        low = min(at[1] + lows[1] for _, at, lows, _ in parts)
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        for index, (part, at, _, _) in enumerate(parts):
+            position = [x + (at[0] * c + at[2] * s) * scale,
+                        forest.height(x, z) + (at[1] - low) * scale + lie,
+                        z + (at[2] * c - at[0] * s) * scale]
+            objects.append({"name": part, "shape": "model", "model": f"{name}/{name}.gltf",
+                            "piece": index, "position": [round(v, 3) for v in position],
+                            "rotation": [0, round(turn, 1), 0], "scale": [scale] * 3})
+
+    def size(name):
+        """How far from its middle a model reaches over the ground, and how high it is."""
+        parts = nodes(name)
+        reach = max(math.hypot(at[0] + p[0], at[2] + p[2])
+                    for _, at, low, high in parts for p in (low, high))
+        tall = (max(at[1] + high[1] for _, at, _, high in parts)
+                - min(at[1] + low[1] for _, at, low, _ in parts))
+        return reach, tall
+
+    def dress():
+        """Poly Haven's own things, among the ruins."""
+        detail, forest.SIZE = forest.SIZE, "1k"
+        for name in DRESSING:
+            forest.model(name, None)
+        forest.SIZE = detail
+
+        def stand(name, x, z, turn, scale=1.0, solid=True):
+            whole(name, x, z, turn, scale)
+            reach, tall = size(name)
+            if solid and tall * scale > 0.5:
+                block(x, z, min(reach * scale * 0.7, 1.4))
+
+        # Cars left where their drivers stopped.
+        for x, z, turn in [(4.5, -3.0, 160), (-4.5, -15.0, 20), (9.5, 11.0, 250)]:
+            whole("covered_car", x, z, turn)
+            a = math.radians(turn)
+            longways = size("covered_car")[0]
+            for d in (-0.55, 0.0, 0.55):
+                block(x + math.sin(a) * d * longways, z + math.cos(a) * d * longways, 0.95)
+        # Barriers that once closed the road.
+        for x, z, turn in [(-4.0, -9.0, 15), (4.0, -8.0, -25), (-5.5, 4.0, 80), (11.0, 8.0, 80),
+                           (-10.0, 2.0, 100), (2.5, -20.0, 5)]:
+            name = "concrete_road_barrier" if x < 0 else "concrete_road_barrier_02"
+            stand(name, x, z, turn)
+        for x, z in [(-6.0, -30.0), (6.5, -30.0), (-6.5, -2.0), (7.0, 14.0)]:
+            stand("street_lamp_01", x, z, 90 if x < 0 else -90, solid=False)
+            block(x, z, 0.3)
+        # Stores left behind, in heaps.
+        heap = ["wooden_crate_02", "old_military_crate", "barrel_03", "barrel_03", "metal_jerrycan",
+                "propane_tank", "wooden_crate_02", "metal_trash_can"]
+        for x, z in [(-7.0, -4.0), (8.5, 1.0), (-12.0, 9.0), (6.0, -14.0), (-3.0, -22.0),
+                     (13.0, -16.0), (-14.0, -20.0)]:
+            for k in range(chance.randrange(4, 7)):
+                a, far = k * 2.4, 0.35 + 0.28 * k
+                stand(chance.choice(heap), x + far * math.cos(a), z + far * math.sin(a),
+                      chance.uniform(0, 360))
+        for name, x, z in [("portable_generator", -12.5, -4.0), ("barrel_stove", -8.0, 6.0),
+                           ("tool_cart", 13.0, -5.0), ("worn_metal_rack", 14.5, -12.0),
+                           ("worn_metal_rack", -14.0, -3.0), ("fire_hydrant", 5.0, 3.0),
+                           ("power_box_01", -16.0, -16.0), ("utility_box_01", 9.0, -24.0),
+                           ("tree_stump_02", -9.0, 12.0), ("tree_stump_02", 12.0, -1.0)]:
+            stand(name, x, z, chance.uniform(0, 360))
+        # Litter, small enough to walk over.
+        litter = ["old_tyre", "rusted_wheel_rim_01", "can_rusted", "can_rusted", "trashbag",
+                  "rock_07", "rock_09", "rock_07", "rock_09"]
+        for _ in range(140):
+            x, z = spot(2, ARENA + 6, 0.1)
+            if chance.random() < 0.6:  # Most of it has come down near the road.
+                x = x * 0.3 + 2 * max(0.0, -z) / 88
+            if not inside(x, z):
+                whole(chance.choice(litter), x, z, chance.uniform(0, 360), chance.uniform(0.7, 1.3))
+
+    if outpost:
+        dress()
 
     # Cover: fallen trunks, rocks and stumps.
     for x, z, turn in [(-6, 0, 24), (7, -7, 100), (2, -15, 170)]:
