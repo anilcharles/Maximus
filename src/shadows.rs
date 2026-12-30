@@ -70,6 +70,9 @@ pub struct Shadows {
     parts: [wgpu::TextureView; CASCADES],
     pipeline: wgpu::RenderPipeline,
     bindings: [wgpu::BindGroup; CASCADES],
+    /// For meshes with holes.
+    cutout_pipeline: wgpu::RenderPipeline,
+    cutout_bindings: [wgpu::BindGroup; CASCADES],
     /// Tells how much of a small area is closer to the sun than a point.
     pub sampler: wgpu::Sampler,
 }
@@ -91,7 +94,8 @@ impl Shadows {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let pipeline = create_pipeline(device);
+        let pipeline = create_pipeline(device, false);
+        let cutout_pipeline = create_pipeline(device, true);
         Self {
             map: texture.create_view(&Default::default()),
             parts: std::array::from_fn(|index| {
@@ -102,8 +106,10 @@ impl Shadows {
                     ..Default::default()
                 })
             }),
-            bindings: bind(device, &pipeline, data, visibility),
+            bindings: bind(device, &pipeline, data, visibility, false),
             pipeline,
+            cutout_bindings: bind(device, &cutout_pipeline, data, visibility, true),
+            cutout_pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -121,7 +127,8 @@ impl Shadows {
         data: &SceneData,
         visibility: &Visibility,
     ) {
-        self.bindings = bind(device, &self.pipeline, data, visibility);
+        self.bindings = bind(device, &self.pipeline, data, visibility, false);
+        self.cutout_bindings = bind(device, &self.cutout_pipeline, data, visibility, true);
     }
 
     pub fn draw(
@@ -147,7 +154,10 @@ impl Shadows {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings[index], &[]);
-            visibility.draw(&mut pass, data, index + 1, |_| true);
+            visibility.draw(&mut pass, data, index + 1, |batch| !batch.cutout);
+            pass.set_pipeline(&self.cutout_pipeline);
+            pass.set_bind_group(0, &self.cutout_bindings[index], &[]);
+            visibility.draw(&mut pass, data, index + 1, |batch| batch.cutout);
         }
     }
 }
@@ -157,28 +167,34 @@ fn bind(
     pipeline: &wgpu::RenderPipeline,
     data: &SceneData,
     visibility: &Visibility,
+    cutout: bool,
 ) -> [wgpu::BindGroup; CASCADES] {
     std::array::from_fn(|index| {
-        gfx::bind(
-            device,
-            &pipeline.get_bind_group_layout(0),
-            &[
-                (1, data.objects.as_entire_binding()),
-                (2, visibility.visible()),
-                (3, visibility.view(index + 1)),
-            ],
-        )
+        let mut resources = vec![
+            (1, data.objects.as_entire_binding()),
+            (2, visibility.visible()),
+            (3, visibility.view(index + 1)),
+        ];
+        if cutout {
+            resources.extend([
+                (4, data.materials.as_entire_binding()),
+                (5, data.uvs.as_entire_binding()),
+                (6, gfx::view(&data.colors)),
+                (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            ]);
+        }
+        gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
     })
 }
 
-fn create_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
+fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {
     let module = gfx::shader(device, "shadow", include_str!("shaders/shadow.wgsl"));
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: None,
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_main"),
+            entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -200,7 +216,12 @@ fn create_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
             },
         }),
         multisample: Default::default(),
-        fragment: None,
+        fragment: cutout.then(|| wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_cutout"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
         multiview_mask: None,
         cache: None,
     })

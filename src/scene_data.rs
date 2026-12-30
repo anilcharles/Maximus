@@ -9,7 +9,8 @@ use wgpu::BufferUsages as Usage;
 use crate::{
     gfx,
     mesh::Mesh,
-    scene::{Light, Scene},
+    model::Image,
+    scene::{Images, Light, Scene},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -31,7 +32,7 @@ struct MaterialData {
     roughness: f32,
     metallic: f32,
     emission: f32,
-    padding: [f32; 2],
+    images: [u32; 2],
 }
 
 /// Must match `Light` in common.wgsl.
@@ -49,6 +50,7 @@ pub struct MeshRange {
     /// The full mesh first, then its simpler versions, with how far each is from the full one.
     pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
+    pub cutout: bool,
     /// A ball around the mesh.
     pub center: Vec3,
     pub radius: f32,
@@ -59,6 +61,7 @@ pub struct Batch {
     pub mesh: usize,
     pub objects: Range<u32>,
     pub two_sided: bool,
+    pub cutout: bool,
 }
 
 /// What `SceneData::edit` had to do.
@@ -74,6 +77,12 @@ pub enum Edit {
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
+    /// Where each vertex is on the images of its material.
+    pub uvs: wgpu::Buffer,
+    /// Every image, read as colors and as plain numbers.
+    pub colors: wgpu::TextureView,
+    pub values: wgpu::TextureView,
+    pub image_sampler: wgpu::Sampler,
     pub objects: wgpu::Buffer,
     pub materials: wgpu::Buffer,
     pub lights: wgpu::Buffer,
@@ -82,8 +91,9 @@ pub struct SceneData {
     pub object_count: u32,
     pub light_count: u32,
     material_count: usize,
-    /// What `vertices` and `indices` were made from.
+    /// What `vertices` and `indices`, and the images, were made from.
     sources: Vec<Arc<Mesh>>,
+    image_sources: Vec<Arc<Image>>,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
     /// A copy of `objects`, so that everything that changed can be sent at once.
@@ -121,6 +131,15 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .collect()
 }
 
+fn image_numbers(images: &Images) -> [u32; 2] {
+    let number = |image: Option<usize>| image.map_or(0, |image| image as u32 + 1);
+    let cutoff = (images.cutoff.clamp(0.0, 1.0) * 255.0) as u32;
+    [
+        number(images.color) | number(images.normal) << 16,
+        number(images.surface) | cutoff << 16,
+    ]
+}
+
 fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
     scene
         .materials_at(time)
@@ -130,7 +149,7 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             roughness: material.roughness,
             metallic: material.metallic,
             emission: material.emission,
-            padding: [0.0; 2],
+            images: image_numbers(&material.images),
         })
         .collect()
 }
@@ -149,6 +168,7 @@ fn batches(scene: &Scene) -> Vec<Batch> {
             mesh: group[0].mesh,
             objects: first..first + group.len() as u32,
             two_sided: scene.meshes[group[0].mesh].two_sided,
+            cutout: scene.meshes[group[0].mesh].cutout,
         });
     }
     batches
@@ -178,13 +198,16 @@ impl Changing {
 }
 
 impl SceneData {
-    pub fn new(device: &wgpu::Device, scene: &Scene) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
         let mut vertices = Vec::new();
+        let mut uvs: Vec<[f32; 2]> = Vec::new();
         let mut indices = Vec::new();
         let mut meshes = Vec::new();
         for mesh in &scene.meshes {
             let first_vertex = vertices.len() as u32;
             vertices.extend_from_slice(&mesh.vertices);
+            uvs.extend_from_slice(&mesh.uvs);
+            uvs.resize(vertices.len(), [0.0; 2]);
             let mut add = |new: &[u32], error| {
                 let first = indices.len() as u32;
                 indices.extend_from_slice(new);
@@ -198,6 +221,7 @@ impl SceneData {
                 radius,
                 lods,
                 vertices: first_vertex..vertices.len() as u32,
+                cutout: mesh.cutout,
             });
         }
 
@@ -208,6 +232,7 @@ impl SceneData {
         {
             geometry |= Usage::BLAS_INPUT;
         }
+        let [colors, values] = upload_images(device, queue, &scene.images);
         let Changing {
             objects,
             materials,
@@ -217,6 +242,19 @@ impl SceneData {
         Self {
             vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
             indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
+            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
+            colors,
+            values,
+            image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("images"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 8,
+                ..Default::default()
+            }),
             objects,
             materials,
             lights,
@@ -227,6 +265,7 @@ impl SceneData {
             moving: moving(scene),
             material_count: scene.materials.len(),
             sources: scene.meshes.clone(),
+            image_sources: scene.images.clone(),
             object_copy,
             lights_move: scene.lights.iter().any(Light::changes),
         }
@@ -236,6 +275,8 @@ impl SceneData {
     pub fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.image_sources.len() == scene.images.len()
+            && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
     /// Changes to an edited version of the scene, which must have the same meshes: see
@@ -299,4 +340,86 @@ impl SceneData {
             queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
         }
     }
+}
+
+/// The most memory that images may take on the graphics card, in bytes.
+const IMAGE_MEMORY: usize = 1 << 30;
+
+/// The size that all images get: that of the largest one, or less if there are too many.
+fn image_size(images: &[Arc<Image>]) -> u32 {
+    let mut size = images.iter().map(|image| image.size()).max().unwrap_or(1);
+    // Four bytes for each pixel, and a third more for the smaller versions.
+    while size > 1 && images.len() * (size as usize).pow(2) * 16 / 3 > IMAGE_MEMORY {
+        size /= 2;
+    }
+    size
+}
+
+/// Puts all images in one array, because a shader can only choose freely within one. Returns it
+/// twice: for images that are colors, and for those that hold plain numbers.
+fn upload_images(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    images: &[Arc<Image>],
+) -> [wgpu::TextureView; 2] {
+    let most = device.limits().max_texture_array_layers as usize;
+    if images.len() > most {
+        log::warn!("only {most} of {} images are shown", images.len());
+    }
+    let images = &images[..images.len().min(most)];
+    let size = image_size(images);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("images"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: images.len().max(1) as u32,
+        },
+        mip_level_count: size.ilog2() + 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        texture_binding_view_dimension: None,
+    });
+    for (layer, image) in images.iter().enumerate() {
+        for (level, pixels) in image.levels_for(size).iter().enumerate() {
+            let side = size >> level;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d {
+                        z: layer as u32,
+                        ..Default::default()
+                    },
+                    ..texture.as_image_copy()
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        // Hands the image over, so that the copies on the way don't pile up.
+        queue.submit([]);
+    }
+    [
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ]
+    .map(|format| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(format),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
+    })
 }

@@ -14,7 +14,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
-    document::{Document, Library, Object, Shape},
+    document::{self, Document, Library, Object, Shape},
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -37,6 +37,9 @@ pub enum Command {
     Quit,
     Undo,
     Redo,
+    /// Asks for a file with a 3D model, and adds what is in it.
+    Import,
+    ImportFile(PathBuf),
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
     Duplicate,
@@ -467,6 +470,11 @@ impl Editor {
         self.document.objects.get(self.selected?)
     }
 
+    /// Tells how much detail models can have.
+    pub fn set_largest_buffer(&mut self, bytes: u64) {
+        self.library.largest_buffer = bytes;
+    }
+
     pub fn scene(&self) -> Scene {
         self.example
             .and_then(scenes::by_name)
@@ -532,6 +540,9 @@ impl Editor {
             command,
             Command::ShowSettings(_) | Command::ToggleFullscreen
         );
+        if self.show_start && matches!(command, Command::ImportFile(_)) {
+            self.run_now(Command::New);
+        }
         if self.show_start && !leaves_document && !works_anywhere {
             return None;
         }
@@ -558,7 +569,7 @@ impl Editor {
                 self.selected = Some(1);
             }
             Command::Open => {
-                if let Some(path) = self.ask_for_file(|dialog| dialog.pick_file()) {
+                if let Some(path) = self.ask_for_file(&SCENE_FILES, |dialog| dialog.pick_file()) {
                     self.open(&path);
                 }
             }
@@ -633,9 +644,15 @@ impl Editor {
                     self.go_to(document);
                 }
             }
+            Command::Import => {
+                if let Some(path) = self.ask_for_file(&MODEL_FILES, |dialog| dialog.pick_file()) {
+                    self.import(&path);
+                }
+            }
+            Command::ImportFile(path) => self.import(&path),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
-                object.position = self.free_place(shape, point);
+                object.position = self.free_place(&object, point);
                 self.add(object);
             }
             Command::Animate(action) => self.animate(action),
@@ -743,9 +760,9 @@ impl Editor {
 
     /// Where a new object goes: standing on what is at a point in the window, or on the floor in
     /// the middle of the view, next to what is there.
-    fn free_place(&self, shape: Shape, point: Option<Pos2>) -> Vec3 {
-        let object = Object::new(shape);
-        let [low, _] = self.library.corners(shape);
+    fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
+        let shape = object.shape;
+        let [low, _] = self.library.corners(object);
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
@@ -784,6 +801,30 @@ impl Editor {
         place
     }
 
+    /// Adds the pieces of a model, as far from each other as in the file.
+    fn import(&mut self, path: &Path) {
+        let (objects, notes) = match self.library.import(path) {
+            Ok(found) => found,
+            Err(error) => return self.fail(error),
+        };
+        let Some(first) = objects.first() else { return };
+        let place = self.free_place(first, None);
+        let moved = (place - first.position).with_y(0.0);
+        let lowest = |object: &Object| object.position.y + self.library.corners(object)[0].y;
+        let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
+        // Nothing starts below the floor.
+        let moved = moved + Vec3::Y * (-lowest).max(0.0);
+        let text = format!("Imported {}", path.display());
+        self.say(Level::Info, text);
+        for note in notes {
+            self.say(Level::Warning, note);
+        }
+        for mut object in objects {
+            object.position += moved;
+            self.add(object);
+        }
+    }
+
     fn add(&mut self, mut object: Object) {
         object.name = self.document.free_name(&object.name);
         self.document.objects.push(object);
@@ -803,7 +844,9 @@ impl Editor {
         self.changed = true;
     }
 
-    fn show_document(&mut self, document: Document, path: Option<PathBuf>) {
+    /// Returns which models could not be read.
+    fn show_document(&mut self, document: Document, path: Option<PathBuf>) -> Vec<String> {
+        let errors = self.library.load_all(&document);
         self.stop();
         self.show_start = false;
         self.example = None;
@@ -815,6 +858,7 @@ impl Editor {
         self.go_to(document);
         self.selected = None;
         self.reset_view();
+        errors
     }
 
     /// Shows a copy of the example as a new scene, seen from the same place.
@@ -854,10 +898,18 @@ impl Editor {
 
     fn open(&mut self, path: &Path) {
         match Document::open(path) {
-            Ok(document) => {
-                self.show_document(document, Some(path.into()));
+            Ok(mut document) => {
+                let view = document.view.take();
+                let errors = self.show_document(document, Some(path.into()));
+                if let Some(view) = view {
+                    self.camera = view.camera();
+                    self.distance = view.from.distance(view.to);
+                }
                 self.used(path);
                 self.say(Level::Info, format!("Opened {}", path.display()));
+                if !errors.is_empty() {
+                    self.fail(errors.join("\n"));
+                }
             }
             Err(error) => self.fail(error),
         }
@@ -873,7 +925,12 @@ impl Editor {
             _ => self.ask_where_to_save(),
         };
         let Some(path) = path else { return false };
-        match self.document.save(&path) {
+        let mut file = self.document.clone();
+        file.view = Some(document::View {
+            from: self.camera.position,
+            to: self.camera.position + self.camera.forward() * self.distance,
+        });
+        match file.save(&path) {
             Ok(()) => {
                 self.saved = self.document.clone();
                 self.used(&path);
@@ -891,10 +948,11 @@ impl Editor {
     /// Shows the system's window to choose a file.
     fn ask_for_file(
         &mut self,
+        (name, endings): &(&str, &[&str]),
         ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
     ) -> Option<PathBuf> {
         let start = Instant::now();
-        let path = ask(rfd::FileDialog::new().add_filter("Maximus scene", &["json"]));
+        let path = ask(rfd::FileDialog::new().add_filter(*name, endings));
         // On Linux it comes from another program, and a missing one looks like a "no". Nobody
         // says no this fast, and the first try takes the longest, about 300 ms.
         let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
@@ -907,7 +965,9 @@ impl Editor {
     }
 
     fn ask_where_to_save(&mut self) -> Option<PathBuf> {
-        let chosen = self.ask_for_file(|dialog| dialog.set_file_name("scene.json").save_file())?;
+        let chosen = self.ask_for_file(&SCENE_FILES, |dialog| {
+            dialog.set_file_name("scene.json").save_file()
+        })?;
         let path = with_ending(&chosen);
         // The system only asked about replacing the name that was typed.
         if path != chosen && path.exists() {
@@ -924,7 +984,7 @@ impl Editor {
 
     /// The radius of a ball around an object.
     fn size_of(&self, object: &Object) -> f32 {
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         corners
             .map(|corner| (corner * object.scale).length())
             .into_iter()
@@ -980,8 +1040,8 @@ impl Editor {
             let inverse = self.shown(object).transform_at(self.time).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
-            hit_box(from, along, self.library.corners(object.shape))?;
-            Some((index, self.library.hit(object.shape, from, along)?))
+            hit_box(from, along, self.library.corners(object))?;
+            Some((index, self.library.hit(object, from, along)?))
         });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -991,7 +1051,7 @@ impl Editor {
     pub fn outline(&self) -> Option<Vec<Pos2>> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
         let transform = self.shown(object).transform_at(self.time);
-        let points = self.library.outer_points(object.shape).iter();
+        let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
             .collect();
@@ -1001,7 +1061,7 @@ impl Editor {
     /// The corners of the box around the selected object, each with the index of its corner.
     pub fn selected_box(&self) -> Option<[Vec3; 8]> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         let transform = self.shown(object).transform_at(self.time);
         Some(std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
@@ -1181,6 +1241,10 @@ impl Editor {
         }
     }
 }
+
+/// What can be chosen in the system's window: the name, and the endings of the files.
+const SCENE_FILES: (&str, &[&str]) = ("Maximus scene", &["json"]);
+const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
@@ -1476,6 +1540,25 @@ mod tests {
         run(&mut editor, Command::Add(Shape::Cube, Some(point)));
         let cube = editor.document.objects.last().unwrap();
         assert!((cube.position - place - Vec3::Y * 0.5).length() < 1e-3);
+    }
+
+    #[test]
+    fn an_imported_model_stands_on_the_floor() {
+        let path = crate::model::tests::write_square("import", [0, 1, 2, 0, 2, 3]);
+        let mut editor = editor();
+        let before = editor.document.objects.len();
+        editor.show_start = true;
+        run(&mut editor, Command::ImportFile(path.clone()));
+        assert!(!editor.show_start);
+        run(&mut editor, Command::ImportFile("nothing.glb".into()));
+        assert!(editor.alert.is_some());
+        assert_eq!(editor.document.objects.len(), before + 1);
+        let object = editor.selected_object().unwrap();
+        let low = editor.library.corners(object)[0].y;
+        assert!(object.position.y + low >= 0.0);
+        run(&mut editor, Command::Undo);
+        assert_eq!(editor.document.objects.len(), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 ---
 import Site from '../layouts/Site.astro';
 import { PRESETS, REPO, TECHNIQUES } from '../engine';
-const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down and up, Shift for faster'],['Drag, or two fingers','Turn around the scene'],['Middle mouse, or Shift and two fingers','Move the view'],['Mouse wheel, or pinch','Closer or further away'],['Left click','Select'],['Q / W / E / R','Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap'],['F','Look at the selected object, or at everything'],['Cmd or Ctrl D / Delete','Duplicate / delete the object, or the selected keys'],['F2 / H','Rename / hide or show'],['K','Add a key for the selected object, in the Animation tab'],['Space','Preview the animation, while that tab is open'],['F5','Play in the viewport. Esc stops it and puts everything back'],['Shift F5','Play in the full window'],['P, 1 to 9','In the full window: next preset, switch a technique on or off']];
+const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down and up, Shift for faster'],['Drag, or two fingers','Turn around the scene'],['Middle mouse, or Shift and two fingers','Move the view'],['Mouse wheel, or pinch','Closer or further away'],['Left click','Select'],['Q / W / E / R','Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap'],['F','Look at the selected object, or at everything'],['Cmd or Ctrl D / Delete','Duplicate / delete the object, or the selected keys'],['F2 / H','Rename / hide or show'],['K','Add a key for the selected object, in the Animation tab'],['Space','Preview the animation, while that tab is open'],['F5','Play in the viewport. Esc stops it and puts everything back'],['Shift F5','Play in the full window'],['Drop a file on the window','Import a glTF model, or open a scene'],['P, 1 to 9','In the full window: next preset, switch a technique on or off']];
 ---
 <Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, choose a preset and measure your graphics card.">
   <section class="hero wrap"><h1>Run Maximus</h1>
@@ -14,7 +14,8 @@ const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down an
 cd Maximus
 cargo run --release</code></pre>
       <p>This opens a start screen, where you make a new scene, open a recent one or look at an example. In the editor, drag shapes from <code>Assets</code> into the scene and change them in the <code>Inspector</code>. Y is up.</p>
-      <p>To animate an object, open the <code>Animation</code> tab, select the object and press the red button. Choose a time on the ruler and move, turn or recolor the object. That makes keys. Clips with <code>In game</code> checked start when you play.</p>
+      <p><code>File > Import 3D Model</code> adds a <code>.gltf</code> or <code>.glb</code> file with its textures. The file's own animations and glow are left out for now, and glass is drawn solid or not at all. Keep the file near the saved scene, which only remembers where it is.</p>
+      <p>To animate an object, open the <code>Animation</code> tab, select the object and press the red button. Choose a time on the ruler and move, turn or recolor the object. That makes keys. Clips with <code>In game</code> checked start when you play. An imported model can move, turn and change its size, but keeps its colors.</p>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 
@@ -26,6 +27,7 @@ cargo run --release</code></pre>
       <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from the start screen or <code>Assets</code>, or by name. To change one, choose <code>File</code> &gt; <code>Edit a Copy</code>. A scene you saved opens with <code>--open</code>.</p>
       <pre tabindex="0"><code>cargo run --release -- --scene night
 cargo run --release -- --open my-scene.json
+cargo run --release -- --reference --open my-scene.json
 cargo run --release -- --scene outdoor --with ultra
 cargo run --release -- --with high-gtao</code></pre>
       <p>After <code>--with</code> comes a preset, and then techniques to add with <code>+</code> or remove with <code>-</code>. Start with <code>none</code> to choose every technique yourself. <code>scale75</code> draws at 75% of the viewport's size, or any number from 33 to 100. Without <code>--with</code>, the editor remembers what you chose last time.</p>
