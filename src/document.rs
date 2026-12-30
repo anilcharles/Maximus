@@ -26,6 +26,14 @@ use crate::{
     texture_cache::TextureCache,
 };
 
+/// True if both have the same images, in whatever folders.
+pub fn same_images(a: &[Arc<ImageAsset>], b: &[Arc<ImageAsset>]) -> bool {
+    let same = |(a, b): (&Arc<ImageAsset>, &Arc<ImageAsset>)| {
+        (a.id, &a.name, &a.file) == (b.id, &b.name, &b.file)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(same)
+}
+
 /// Why a file from a newer version can't be opened.
 pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
@@ -190,6 +198,9 @@ pub struct Object {
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    /// Which of `Document::object_folders` the hierarchy shows it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 fn is_first(piece: &usize) -> bool {
@@ -227,6 +238,7 @@ impl Default for Object {
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             tracks: Vec::new(),
+            folder: None,
         }
     }
 }
@@ -477,6 +489,11 @@ pub struct Document {
     pub materials: Vec<Arc<MaterialAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Arc<ImageAsset>>,
+    /// The folders that sort the hierarchy, and those of the materials and images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_folders: Vec<String>,
 }
 
 impl Default for Document {
@@ -508,6 +525,8 @@ impl Default for Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            object_folders: Vec::new(),
+            asset_folders: Vec::new(),
         }
     }
 }
@@ -593,6 +612,8 @@ impl Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            object_folders: Vec::new(),
+            asset_folders: Vec::new(),
         }
     }
 
@@ -822,10 +843,19 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
+        // Folders only sort, so moving into one doesn't draw anything else.
+        let object = |(a, b): (&Object, &Object)| {
+            a == b || {
+                let mut a = a.clone();
+                a.folder.clone_from(&b.folder);
+                a == *b
+            }
+        };
         self.world == other.world
-            && self.objects == other.objects
+            && self.objects.len() == other.objects.len()
+            && self.objects.iter().zip(&other.objects).all(object)
             && self.clips == other.clips
-            && self.images == other.images
+            && same_images(&self.images, &other.images)
             && self.materials.len() == other.materials.len()
             && self.materials.iter().zip(&other.materials).all(same)
     }
@@ -1799,6 +1829,7 @@ mod tests {
         let mut document = Document::default();
         document.images.push(Arc::new(ImageAsset {
             id: 7,
+            folder: None,
             name: "Bricks".into(),
             file: folder.join("textures").join("bricks.png"),
         }));
@@ -1821,7 +1852,12 @@ mod tests {
             ),
         ] {
             let name = format!("Material {id}");
-            (document.materials).push(Arc::new(MaterialAsset { id, name, source }));
+            (document.materials).push(Arc::new(MaterialAsset {
+                id,
+                name,
+                source,
+                folder: None,
+            }));
         }
         document.objects[1].material = Some(4);
         let written = document.for_file(&folder.join("scene.json"));
@@ -1851,6 +1887,9 @@ mod tests {
             clips: _,
             materials: _,
             images: _,
+            // For change_folders.
+            object_folders: _,
+            asset_folders: _,
         } = Document::default();
     }
 }

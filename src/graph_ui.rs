@@ -1335,6 +1335,7 @@ pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
         right: &key_of(kind),
         selected: marked,
         dim: false,
+        indent: 0.0,
     };
     let response = row.show(ui, 22.0, 10.0);
     let dot = Rect::from_center_size(

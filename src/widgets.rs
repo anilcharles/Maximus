@@ -50,7 +50,7 @@ pub const WHOLE: Rect = Rect {
 };
 
 pub const SMALL: f32 = 12.0;
-const NORMAL: f32 = 13.0;
+pub const NORMAL: f32 = 13.0;
 
 fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
@@ -372,6 +372,8 @@ pub struct Row<'a> {
     pub right: &'a str,
     pub selected: bool,
     pub dim: bool,
+    /// How far to the right it starts, for what is inside something else.
+    pub indent: f32,
 }
 
 impl Row<'_> {
@@ -390,7 +392,7 @@ impl Row<'_> {
             color
         };
         ui.painter().rect_filled(rect, 0.0, fill);
-        let mut left = rect.left() + 10.0;
+        let mut left = rect.left() + 10.0 + self.indent;
         if let Some(icon) = self.icon {
             let middle = pos2(left + 8.0, rect.center().y);
             icon.paint(

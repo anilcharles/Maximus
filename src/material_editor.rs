@@ -174,7 +174,7 @@ impl Document {
         by_id(&self.materials, id)
     }
 
-    fn material_mut(&mut self, id: u32) -> Result<&mut MaterialAsset, String> {
+    pub fn material_mut(&mut self, id: u32) -> Result<&mut MaterialAsset, String> {
         let known = self.materials.iter_mut().find(|known| known.id == id);
         let known = known.ok_or_else(|| format!("There is no material {id}."))?;
         Ok(Arc::make_mut(known))
@@ -212,7 +212,12 @@ impl Document {
         let id = id.unwrap_or(0) + 1;
         let taken = self.materials.iter().map(|known| known.name.as_str());
         let name = free_name(name, &taken.collect::<Vec<_>>());
-        let material = MaterialAsset { id, name, source };
+        let material = MaterialAsset {
+            id,
+            name,
+            source,
+            folder: None,
+        };
         self.materials.push(Arc::new(material));
         id
     }
@@ -285,6 +290,11 @@ pub struct Parameter<'a> {
     pub usual: Value,
     /// The instance has a value of its own.
     pub is_own: bool,
+}
+
+fn known_folder(document: &Document, material: u32) -> Option<String> {
+    let folder = document.asset_folder(Asset::Material(material));
+    folder.map(String::from)
 }
 
 /// A name that is not taken yet, such as `Brick 2`.
@@ -406,7 +416,9 @@ impl Editor {
                     graph: Graph::default(),
                     draft: None,
                 };
+                let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
                 let id = self.document.add_material("Material", source);
+                self.document.material_mut(id)?.folder = folder.clone();
                 self.give(&objects, id)?;
                 self.open_material(id);
                 return Ok(Some(id));
@@ -447,8 +459,10 @@ impl Editor {
                     parent,
                     values: BTreeMap::new(),
                 };
+                let folder = known_folder(&self.document, parent);
                 let name = format!("{name} Instance");
                 let id = self.document.add_material(&name, source);
+                self.document.material_mut(id)?.folder = folder;
                 self.give(&objects, id)?;
                 if objects.is_empty() {
                     self.choose(Asset::Material(id));
@@ -465,7 +479,9 @@ impl Editor {
             Act::Duplicate(id) => {
                 let known = self.document.material(id).ok_or_else(|| unknown(id))?;
                 let (name, source) = (known.name.clone(), known.source.clone());
+                let folder = known.folder.clone();
                 let id = self.document.add_material(&name, source);
+                self.document.material_mut(id)?.folder = folder;
                 self.choose(Asset::Material(id));
                 return Ok(Some(id));
             }
@@ -597,7 +613,10 @@ impl Editor {
 
     /// Gives objects a material that was just made. It is gone again if they can't have one.
     fn give(&mut self, objects: &[usize], id: u32) -> Result<(), String> {
-        if !self.materials.quiet {
+        let in_it = self.seen_asset_folder().is_some()
+            && self.document.asset_folder(Asset::Material(id))
+                == self.seen_asset_folder().as_deref();
+        if !self.materials.quiet && !in_it {
             self.folder = 2;
         }
         let given = self.document.assign(objects, Some(id));
@@ -806,6 +825,9 @@ impl Editor {
         self.run_now(Command::Select(None));
         self.materials.asset = Some(asset);
         match asset {
+            // Its own folder shows it.
+            _ if self.seen_asset_folder().as_deref() == self.document.asset_folder(asset)
+                && self.seen_asset_folder().is_some() => {}
             Asset::Material(_) if self.folder > 2 => self.folder = 2,
             Asset::Image(_) if self.folder != 0 => self.folder = 3,
             _ => {}
@@ -831,10 +853,12 @@ impl Editor {
                 let taken = self.document.images.iter().map(|image| image.name.as_str());
                 let name = free_name(&image_name(&path), &taken.collect::<Vec<_>>());
                 self.say(Level::Info, format!("Imported {}", path.display()));
+                let folder = self.seen_asset_folder();
                 let image = ImageAsset {
                     id,
                     name,
                     file: path,
+                    folder: folder.filter(|_| !self.materials.quiet),
                 };
                 self.document.images.push(Arc::new(image));
                 id
@@ -842,7 +866,9 @@ impl Editor {
         };
         if !self.materials.quiet {
             self.choose(Asset::Image(id));
-            self.folder = 3;
+            if self.seen_asset_folder().is_none() {
+                self.folder = 3;
+            }
         }
         Ok(id)
     }

@@ -16,6 +16,8 @@ use crate::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
     },
+    folder_ui::{Dragged, Line},
+    folders::{FolderAct, Kind},
     icons::{self, Icon},
     material_editor::{Act, Asset},
     mcp::State,
@@ -272,6 +274,10 @@ impl Editor {
                 });
                 ui.menu_button("Object", |ui| {
                     self.shapes(ui, editable);
+                    menu_line(ui);
+                    let folder = FolderAct::New(Kind::Objects, Vec::new());
+                    self.new_folder_item(ui, "New Folder", folder, editable);
+                    self.object_folder_menu(ui, editable);
                     menu_line(ui);
                     self.movement(ui);
                 });
@@ -542,6 +548,10 @@ impl Editor {
                 .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, LINE));
         };
         line(ui);
+        // A new folder has to be seen, to type its name.
+        if self.name_new_folder == Some(Kind::Objects) {
+            self.searches[0].clear();
+        }
         let wanted = self.searches[0].to_lowercase();
         let objects = self.document.objects.iter().enumerate();
         let mut found: Vec<usize> = objects
@@ -554,15 +564,55 @@ impl Editor {
             Shape::Sky => 1,
             _ => 2,
         });
+        self.name_the_new_folder();
+        let lines = self.hierarchy_lines(&found, !wanted.is_empty());
+        let shown = lines.iter().filter_map(|line| match line {
+            Line::Object(index, _) => Some(*index),
+            Line::Folder(_) => None,
+        });
+        let shown: Vec<usize> = shown.collect();
+        // Under the rows, for what misses them.
+        let rect = ui.available_rect_before_wrap();
+        let rect = rect.with_max_y(rect.bottom() - 22.0);
+        let empty = ui.interact(rect, ui.scope_id().with("empty"), Sense::hover());
+        empty.container_context_menu(|ui| {
+            let folder = FolderAct::New(Kind::Objects, Vec::new());
+            self.new_folder_item(ui, "New Folder", folder, editable);
+            menu_line(ui);
+            ui.add_enabled_ui(editable, |ui| {
+                ui.menu_button("Add", |ui| self.shapes(ui, true));
+            });
+        });
         // Only the rows that are seen, because there can be thousands.
-        ScrollArea::vertical()
-            .auto_shrink(false)
+        let mut list = ScrollArea::vertical();
+        let new = self.renaming.as_ref().filter(|renaming| renaming.focus);
+        if let Some(new) = new.filter(|renaming| renaming.kind == Kind::Objects) {
+            let is_it = |line: &Line| matches!(line, Line::Folder(name) if *name == new.old);
+            if let Some(row) = lines.iter().position(is_it) {
+                list = list.vertical_scroll_offset(row.saturating_sub(2) as f32 * 22.0);
+            }
+        }
+        list.auto_shrink(false)
             .max_height(ui.available_height() - 22.0)
-            .show_rows(ui, 22.0, found.len(), |ui, rows| {
-                for &index in &found[rows] {
-                    ui.push_id(index, |ui| self.object_row(ui, index, editable, &found));
+            .show_rows(ui, 22.0, lines.len(), |ui, rows| {
+                for line in &lines[rows] {
+                    match line {
+                        Line::Folder(name) => {
+                            ui.push_id(name, |ui| self.folder_row(ui, name, editable));
+                        }
+                        &Line::Object(index, inside) => {
+                            ui.push_id(index, |ui| {
+                                self.object_row(ui, index, inside, editable, &shown);
+                            });
+                        }
+                    }
                 }
             });
+        // Dropped below the rows, it leaves its folder.
+        if let Some(dragged) = empty.dnd_release_payload::<Dragged>() {
+            let act = FolderAct::MoveObjects(dragged.0.clone(), None);
+            self.commands.push(Command::Folder(act));
+        }
         line(ui);
         bar(ui, 22.0, PANEL, 10.0, |ui| {
             ui.label(soft(count(self.document.objects.len(), "object")).size(SMALL));
@@ -570,7 +620,14 @@ impl Editor {
     }
 
     /// `found` are the objects in the list, for selecting all from one to another.
-    fn object_row(&mut self, ui: &mut Ui, index: usize, editable: bool, found: &[usize]) {
+    fn object_row(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        inside: bool,
+        editable: bool,
+        found: &[usize],
+    ) {
         let object = &self.document.objects[index];
         let hidden = object.hidden;
         let selected = self.selected.contains(&index);
@@ -580,8 +637,10 @@ impl Editor {
             right: object.kind(),
             selected,
             dim: hidden,
+            indent: if inside { 16.0 } else { 0.0 },
         };
         let response = row.show(ui, 22.0, 34.0);
+        self.drag_object(&response, index, editable);
         if response.clicked() {
             let modifiers = ui.input(|input| input.modifiers);
             let place = |index: usize| found.iter().position(|known| *known == index);
@@ -1397,12 +1456,22 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 6] = ["All", "Shapes", "Materials", "Images", "Examples", "Skies"];
+        const FOLDERS: [&str; 6] = ASSET_FOLDERS;
+        // Its folder may be gone after undo.
+        let own = match self.example {
+            Some(_) => 0,
+            None => self.document.asset_folders.len(),
+        };
+        if self.folder >= FOLDERS.len() + own {
+            self.folder = 0;
+        }
+        self.name_the_new_folder();
+        let title = self.asset_folder_title();
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 11.0, |ui| {
             ui.label("Assets");
             ui.label(soft("  /  "));
-            ui.label(FOLDERS[self.folder]);
+            ui.label(&title);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 search(ui, &mut self.searches[1], 200.0);
                 ui.add_space(4.0);
@@ -1425,30 +1494,42 @@ impl Editor {
         let left = rect.with_max_x(rect.left() + 148.0);
         ui.painter().vline(left.right(), left.y_range(), line);
         inside(ui, left.shrink2(vec2(0.0, 4.0)), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let (materials, images) = match self.example {
-                Some(_) => (0, 0),
-                None => (self.document.materials.len(), self.document.images.len()),
-            };
-            let sky = self.far_object(Shape::Sky);
-            let file =
-                sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
-            let skies = usize::from(file.is_some() && self.example.is_none());
-            let (shapes, scenes) = (SHAPES.len(), SCENES.len());
-            let all = shapes + materials + images + scenes + skies;
-            let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
-            for (index, name) in FOLDERS.into_iter().enumerate() {
-                let row = Row {
-                    icon: Some(icons::FOLDER),
-                    text: name,
-                    right: &sizes[index].to_string(),
-                    selected: self.folder == index,
-                    dim: false,
+            ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (materials, images) = match self.example {
+                    Some(_) => (0, 0),
+                    None => (self.document.materials.len(), self.document.images.len()),
                 };
-                if row.show(ui, 22.0, 10.0).clicked() {
-                    self.folder = index;
+                let sky = self.far_object(Shape::Sky);
+                let file =
+                    sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
+                let skies = usize::from(file.is_some() && self.example.is_none());
+                let (shapes, scenes) = (SHAPES.len(), SCENES.len());
+                let all = shapes + materials + images + scenes + skies;
+                let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
+                for (index, name) in FOLDERS.into_iter().enumerate() {
+                    let row = Row {
+                        icon: Some(icons::FOLDER),
+                        text: name,
+                        right: &sizes[index].to_string(),
+                        selected: self.folder == index,
+                        dim: false,
+                        indent: 0.0,
+                    };
+                    let response = row.show(ui, 22.0, 10.0);
+                    if response.clicked() {
+                        self.folder = index;
+                    }
+                    // Dropped here, it leaves its folder.
+                    if matches!(index, 0 | 2 | 3) {
+                        self.drop_asset(&response, None, editable);
+                    }
+                    // The person's own folders come first, where a new one is seen at once.
+                    if index == 0 {
+                        self.asset_folder_rows(ui, FOLDERS.len(), editable);
+                    }
                 }
-            }
+            });
         });
         let wanted = self.searches[1].to_lowercase();
         let found = |name: &str| name.to_lowercase().contains(&wanted);
@@ -1507,7 +1588,9 @@ impl Editor {
     }
 
     /// What a right click in the assets offers, where nothing has a menu of its own.
-    fn create_menu(&mut self, ui: &mut Ui, editable: bool) {
+    pub fn create_menu(&mut self, ui: &mut Ui, editable: bool) {
+        let folder = FolderAct::New(Kind::Assets, Vec::new());
+        self.new_folder_item(ui, "New Folder", folder, editable);
         let command = Command::Material(Act::New(Vec::new()));
         self.item(ui, "New Material", "", editable, command);
         menu_line(ui);
@@ -1665,6 +1748,9 @@ impl Editor {
         });
     }
 }
+
+/// The folders of the assets that are always there.
+pub const ASSET_FOLDERS: [&str; 6] = ["All", "Shapes", "Materials", "Images", "Examples", "Skies"];
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()
@@ -2003,6 +2089,131 @@ mod tests {
         let texts = draw(&mut editor, &context, Vec::new());
         let has = |name: &str| texts.iter().any(|(text, _)| text == name);
         assert!(has("Duplicate") && !has("Import 3D Model…"));
+    }
+
+    /// Right clicks at a place, and chooses from the menu.
+    fn choose(editor: &mut Editor, context: &egui::Context, at: Pos2, item: &str) {
+        click(editor, context, at, PointerButton::Secondary);
+        let texts = draw(editor, context, Vec::new());
+        let found = texts.iter().rfind(|(text, _)| text == item);
+        let place = found.expect("in the menu").1;
+        click(editor, context, place, PointerButton::Primary);
+        editor.run_commands();
+        editor.finish_frame(false);
+    }
+
+    fn place(editor: &mut Editor, context: &egui::Context, name: &str, below: bool) -> Pos2 {
+        let texts = draw(editor, context, Vec::new());
+        // The inspector, on the right, has some of the same words.
+        let fits = |(text, at): &&(String, Pos2)| {
+            text == name && (at.y > 560.0) == below && (below || at.x < 250.0)
+        };
+        texts.iter().find(fits).expect(name).1
+    }
+
+    fn drag(editor: &mut Editor, context: &egui::Context, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let moved = egui::Event::PointerMoved;
+        draw(editor, context, vec![moved(from), button(from, true)]);
+        draw(editor, context, vec![moved(from + vec2(0.0, -20.0))]);
+        draw(editor, context, vec![moved(to)]);
+        draw(editor, context, vec![button(to, false)]);
+        editor.run_commands();
+        editor.finish_frame(false);
+    }
+
+    #[test]
+    fn folders_sort_the_hierarchy_and_the_assets() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.finish_frame(false);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, Vec::new());
+
+        // Empty space in the hierarchy.
+        choose(&mut editor, &context, pos2(100.0, 450.0), "New Folder");
+        assert_eq!(editor.document.object_folders, ["New Folder"]);
+        for _ in 0..2 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let typed = egui::Event::Text("Props".into());
+        draw(&mut editor, &context, vec![typed]);
+        draw(&mut editor, &context, vec![enter]);
+        draw(&mut editor, &context, Vec::new());
+        editor.run_commands();
+        editor.finish_frame(false);
+        assert_eq!(editor.document.object_folders, ["Props"]);
+
+        // An object is dragged into it, and out again.
+        let cube = place(&mut editor, &context, "Cube", false);
+        let folder = place(&mut editor, &context, "Props", false);
+        drag(&mut editor, &context, cube, folder);
+        let cube_folder = |editor: &Editor| {
+            let mut objects = editor.document.objects.iter();
+            let cube = objects.find(|object| object.name == "Cube");
+            cube.expect("a cube").folder.clone()
+        };
+        assert_eq!(cube_folder(&editor).as_deref(), Some("Props"));
+        let cube = place(&mut editor, &context, "Cube", false);
+        drag(&mut editor, &context, cube, pos2(100.0, 450.0));
+        assert_eq!(cube_folder(&editor), None);
+        editor.run_now(Command::Undo);
+        assert_eq!(cube_folder(&editor).as_deref(), Some("Props"));
+
+        // A small drag on a selected object doesn't take the others out of their folder.
+        let ground = editor.document.objects.iter();
+        let ground = ground.map(|object| object.name.as_str());
+        let ground = ground.clone().position(|name| name == "Ground").unwrap();
+        let cube_place = editor
+            .document
+            .objects
+            .iter()
+            .position(|o| o.name == "Cube");
+        editor.run_now(Command::AddSelected(vec![cube_place.unwrap(), ground]));
+        let row = place(&mut editor, &context, "Ground", false);
+        drag(&mut editor, &context, row + vec2(20.0, 0.0), row);
+        assert_eq!(cube_folder(&editor).as_deref(), Some("Props"));
+
+        // A folder in the assets, and a material that is made while it is seen.
+        let empty = pos2(700.0, 755.0);
+        choose(&mut editor, &context, empty, "New Folder");
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        draw(&mut editor, &context, vec![egui::Event::PointerGone]);
+        click(&mut editor, &context, empty, PointerButton::Primary);
+        let folder = place(&mut editor, &context, "New Folder", true);
+        click(&mut editor, &context, folder, PointerButton::Primary);
+        editor.run_commands();
+        choose(&mut editor, &context, empty, "New Material");
+        let material = &editor.document.materials[0];
+        assert_eq!(material.folder.as_deref(), Some("New Folder"));
+
+        // Saved, and still there when it is read again.
+        let file = serde_json::to_string(&editor.document).unwrap();
+        let read: crate::document::Document = serde_json::from_str(&file).unwrap();
+        assert_eq!(read.object_folders, ["Props"]);
+        assert_eq!(read.asset_folders, ["New Folder"]);
+
+        // Deleting keeps what is in it.
+        let delete = FolderAct::Delete(Kind::Objects, "Props".into());
+        editor.run_now(Command::Folder(delete));
+        assert!(editor.document.object_folders.is_empty());
+        assert_eq!(cube_folder(&editor), None);
     }
 
     #[test]

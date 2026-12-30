@@ -370,6 +370,7 @@ impl Editor {
                     right: "",
                     selected: false,
                     dim: false,
+                    indent: 0.0,
                 };
                 if row.show(ui, 22.0, 0.0).clicked() {
                     self.go_to_node(node.id);
@@ -699,6 +700,7 @@ impl Editor {
                     right: "Show",
                     selected: false,
                     dim: false,
+                    indent: 0.0,
                 };
                 if row.show(ui, 22.0, 10.0).clicked() {
                     self.go_to_node(problem.node);
@@ -1115,8 +1117,10 @@ impl Editor {
             return;
         }
         let editable = self.can_edit();
-        if matches!(self.folder, 0 | 2) {
+        let own = self.seen_asset_folder();
+        if matches!(self.folder, 0 | 2) || own.is_some() {
             let mut materials = self.document.materials.clone();
+            materials.retain(|known| own.is_none() || known.folder == own);
             materials.sort_by_key(|material| material.name.to_lowercase());
             for material in materials.iter().filter(|known| found(&known.name)) {
                 let asset = Asset::Material(material.id);
@@ -1154,14 +1158,16 @@ impl Editor {
                     if menu_item(ui, "Rename", "F2", false, editable) {
                         self.commands.push(Command::Rename);
                     }
+                    self.asset_folder_menu(ui, asset, editable);
                     let delete = Command::Material(Act::Delete(id));
                     self.item(ui, "Delete", "Delete", editable, delete);
                 });
                 response.on_hover_text(format!("{}\n{hint}", material.name));
             }
         }
-        if matches!(self.folder, 0 | 3) {
+        if matches!(self.folder, 0 | 3) || own.is_some() {
             let mut images = self.document.images.clone();
+            images.retain(|known| own.is_none() || known.folder == own);
             images.sort_by_key(|image| image.name.to_lowercase());
             for image in images.iter().filter(|image| found(&image.name)) {
                 let picture = self.picture_of(ui.ctx(), image.id);
@@ -1172,6 +1178,7 @@ impl Editor {
                     if menu_item(ui, "Rename", "F2", false, editable) {
                         self.commands.push(Command::Rename);
                     }
+                    self.asset_folder_menu(ui, asset, editable);
                     let delete = Command::Material(Act::DeleteImage(id));
                     self.item(ui, "Delete", "Delete", editable, delete);
                 });

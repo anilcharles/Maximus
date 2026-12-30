@@ -11,6 +11,7 @@ use std::{
 use egui::TextureId;
 use glam::{Mat4, UVec2, Vec3};
 
+use crate::document::same_images;
 use crate::{
     camera::Camera,
     document::Shape,
@@ -143,7 +144,7 @@ impl Editor {
     fn balls(&mut self, order: &mut Order) {
         let shown = &self.materials.previews;
         let materials = &self.document.materials;
-        let same_images = shown.images == self.document.images;
+        let same_images = same_images(&shown.images, &self.document.images);
         let is_same = |material: &Arc<MaterialAsset>| {
             by_id(&shown.materials, material.id)
                 .is_some_and(|known| Arc::ptr_eq(known, material) || known.looks_like(material))

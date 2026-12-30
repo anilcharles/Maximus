@@ -63,6 +63,7 @@ pub const SHUT: Icon = Icon(
 pub const PLUS: Icon = Icon("M8 3L8 13M3 8L13 8");
 pub const FOLD: Icon = Icon("M5.5 3L10.5 8L5.5 13");
 pub const DOWN: Icon = Icon("M4 6L8 10L12 6");
+pub const CLOSED: Icon = Icon("M6 4L10 8L6 12");
 pub const BACK: Icon = Icon(
     "M3 5.5L9.5 5.5C11.43 5.5 13 7.07 13 9C13 10.93 11.43 12.5 9.5 12.5L5 12.5 \
      M5.5 3L3 5.5L5.5 8",
