@@ -13,7 +13,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 
 use crate::{
     camera::{Camera, NEAR},
-    document::{Document, Library, Object, Shape},
+    document::{self, Document, Library, Object, Shape},
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -451,6 +451,11 @@ impl Editor {
         self.document.objects.get(self.selected?)
     }
 
+    /// Tells how much detail models can have.
+    pub fn set_largest_buffer(&mut self, bytes: u64) {
+        self.library.largest_buffer = bytes;
+    }
+
     pub fn scene(&self) -> Scene {
         self.example
             .and_then(scenes::by_name)
@@ -810,9 +815,14 @@ impl Editor {
 
     fn open(&mut self, path: &Path) {
         match Document::open(path) {
-            Ok(document) => {
+            Ok(mut document) => {
+                let view = document.view.take();
                 let errors = self.library.load_all(&document);
                 self.show_document(document, Some(path.into()));
+                if let Some(view) = view {
+                    self.camera = view.camera();
+                    self.distance = view.from.distance(view.to);
+                }
                 self.used(path);
                 self.say(Level::Info, format!("Opened {}", path.display()));
                 if !errors.is_empty() {
@@ -833,7 +843,12 @@ impl Editor {
             _ => file_dialog().set_file_name("scene.json").save_file(),
         };
         let Some(path) = path else { return false };
-        match self.document.save(&path) {
+        let mut file = self.document.clone();
+        file.view = Some(document::View {
+            from: self.camera.position,
+            to: self.camera.position + self.camera.forward() * self.distance,
+        });
+        match file.save(&path) {
             Ok(()) => {
                 self.saved = self.document.clone();
                 self.used(&path);
@@ -1369,6 +1384,23 @@ mod tests {
         run(&mut editor, Command::Add(Shape::Cube, Some(point)));
         let cube = editor.document.objects.last().unwrap();
         assert!((cube.position - place - Vec3::Y * 0.5).length() < 1e-3);
+    }
+
+    #[test]
+    fn an_imported_model_stands_on_the_floor() {
+        let path = crate::model::tests::write_square("import", [0, 1, 2, 0, 2, 3]);
+        let mut editor = editor();
+        let before = editor.document.objects.len();
+        run(&mut editor, Command::ImportFile(path.clone()));
+        run(&mut editor, Command::ImportFile("nothing.glb".into()));
+        assert!(editor.alert.is_some());
+        assert_eq!(editor.document.objects.len(), before + 1);
+        let object = editor.selected_object().unwrap();
+        let low = editor.library.corners(object)[0].y;
+        assert!(object.position.y + low >= 0.0);
+        run(&mut editor, Command::Undo);
+        assert_eq!(editor.document.objects.len(), before);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -83,6 +83,11 @@ impl WindowTarget {
         self.gpu.device.limits().max_texture_dimension_2d
     }
 
+    /// The most bytes that shaders can read from one buffer.
+    pub fn largest_buffer(&self) -> u64 {
+        self.gpu.largest_buffer()
+    }
+
     /// Changes to another scene, or an edited version of this one.
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
         if let Some(scene) = self.renderer.edit(scene, time) {

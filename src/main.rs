@@ -250,6 +250,7 @@ impl ApplicationHandler for App {
             Some(target.largest_texture() as usize),
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";

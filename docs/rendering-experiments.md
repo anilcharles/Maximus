@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor |
+| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -256,7 +256,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.
-- Materials have no textures yet.
+- The test scenes have no textures. Imported glTF models do, but none was measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
 - The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.

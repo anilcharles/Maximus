@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Affine2, Mat3, Mat4, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
 use image::{RgbaImage, imageops};
 
@@ -37,8 +37,9 @@ pub struct Image {
 }
 
 impl Image {
-    /// `is_color` is false for images that hold numbers, such as how rough a surface is.
-    fn new(image: RgbaImage, is_color: bool) -> Self {
+    /// `is_color` is false for images that hold numbers, such as how rough a surface is. Where the
+    /// alpha is less than `cutoff`, the image has holes.
+    fn new(image: RgbaImage, is_color: bool, cutoff: f32) -> Self {
         let size = image.width().max(image.height()).next_power_of_two();
         let size = size.min(LARGEST_IMAGE);
         let image = if image.dimensions() == (size, size) {
@@ -52,6 +53,12 @@ impl Image {
             let next = halved(&levels[levels.len() - 1], size, is_color);
             levels.push(next);
             size /= 2;
+        }
+        if cutoff > 0.0 {
+            let solid = solid_part(&levels[0], cutoff, 1.0);
+            for level in &mut levels[1..] {
+                keep_solid(level, cutoff, solid);
+            }
         }
         Self { levels }
     }
@@ -89,6 +96,33 @@ impl Image {
         }
         levels.extend(self.levels.iter().cloned());
         levels
+    }
+}
+
+/// How much of an image is solid, from 0 to 1, if its alpha is multiplied by `factor`.
+fn solid_part(pixels: &[u8], cutoff: f32, factor: f32) -> f32 {
+    let pixels = pixels.as_chunks::<4>().0;
+    let solid = |pixel: &&[u8; 4]| f32::from(pixel[3]) * factor >= cutoff * 255.0;
+    pixels.iter().filter(solid).count() as f32 / pixels.len() as f32
+}
+
+/// Makes at least as much of a smaller image solid as of the largest, or thin leaves would vanish in the
+/// distance. From "Computing Alpha Mipmaps" (Castaño, 2010).
+fn keep_solid(pixels: &mut [u8], cutoff: f32, solid: f32) {
+    let (mut low, mut high) = (1.0, 16.0);
+    if solid_part(pixels, cutoff, low) >= solid {
+        return;
+    }
+    for _ in 0..12 {
+        let middle = (low + high) / 2.0;
+        if solid_part(pixels, cutoff, middle) < solid {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[3] = (f32::from(pixel[3]) * high).min(255.0) as u8;
     }
 }
 
@@ -152,14 +186,19 @@ struct Known<'a> {
 }
 
 impl Known<'_> {
-    fn place(&mut self, texture: &gltf::Texture, is_color: bool) -> Result<usize, String> {
+    fn place(
+        &mut self,
+        texture: &gltf::Texture,
+        is_color: bool,
+        cutoff: f32,
+    ) -> Result<usize, String> {
         let source = texture.source().index();
         if let Some(&place) = self.places.get(&source) {
             return Ok(place);
         }
         let data = self.data.get(source).ok_or("an image is missing")?;
         self.images
-            .push(Arc::new(Image::new(rgba(data)?, is_color)));
+            .push(Arc::new(Image::new(rgba(data)?, is_color, cutoff)));
         self.places.insert(source, self.images.len() - 1);
         Ok(self.images.len() - 1)
     }
@@ -167,9 +206,14 @@ impl Known<'_> {
     fn material(&mut self, material: &gltf::Material) -> Result<Material, String> {
         let surface = material.pbr_metallic_roughness();
         let [r, g, b, _] = surface.base_color_factor();
+        let cutoff = match material.alpha_mode() {
+            AlphaMode::Opaque => 0.0,
+            AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
+            AlphaMode::Blend => 0.5,
+        };
         let mut place = |texture: Option<gltf::Texture>, is_color| {
             texture
-                .map(|texture| self.place(&texture, is_color))
+                .map(|texture| self.place(&texture, is_color, cutoff))
                 .transpose()
         };
         let images = Images {
@@ -179,11 +223,7 @@ impl Known<'_> {
                 surface.metallic_roughness_texture().map(|i| i.texture()),
                 false,
             )?,
-            cutoff: match material.alpha_mode() {
-                AlphaMode::Opaque => 0.0,
-                AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
-                AlphaMode::Blend => 0.5,
-            },
+            cutoff,
         };
         Ok(Material {
             color: Vec3::new(r, g, b),
@@ -302,13 +342,20 @@ fn mesh(
     }
     // All images of a material are expected to use the same places.
     let material = primitive.material();
-    let set = material
-        .pbr_metallic_roughness()
-        .base_color_texture()
-        .map_or(0, |info| info.tex_coord());
-    let uvs: Option<Vec<_>> = reader
-        .read_tex_coords(set)
-        .map(|uvs| uvs.into_f32().collect());
+    let image = material.pbr_metallic_roughness().base_color_texture();
+    let moved = image.as_ref().and_then(|image| image.texture_transform());
+    let set = image.as_ref().map_or(0, |image| image.tex_coord());
+    let set = moved.as_ref().and_then(|m| m.tex_coord()).unwrap_or(set);
+    let moved = moved.map_or(Affine2::IDENTITY, |moved| {
+        // The angle in the file goes the other way around, because v points down.
+        let (scale, offset) = (moved.scale().into(), moved.offset().into());
+        Affine2::from_scale_angle_translation(scale, -moved.rotation(), offset)
+    });
+    let uvs: Option<Vec<[f32; 2]>> = reader.read_tex_coords(set).map(|uvs| {
+        let uvs = uvs.into_f32();
+        uvs.map(|uv| moved.transform_point2(uv.into()).into())
+            .collect()
+    });
     let uvs = uvs.filter(|uvs| uvs.len() == positions.len());
     let normals: Option<Vec<Vec3>> = reader.read_normals().map(|normals| {
         let turn = turn.inverse().transpose();
@@ -415,8 +462,22 @@ pub mod tests {
     }
 
     #[test]
+    fn thin_leaves_stay_solid_in_the_distance() {
+        // Every fourth column is solid, which is a quarter of each smaller image too.
+        let leaf = |x: u32, _| [0, 0, 0, if x % 16 < 4 { 255 } else { 0 }].into();
+        let image = Image::new(RgbaImage::from_fn(64, 64, leaf), true, 0.5);
+        for level in &image.levels[..3] {
+            assert!((solid_part(level, 0.5, 1.0) - 0.25).abs() < 0.01);
+        }
+    }
+
+    #[test]
     fn images_get_larger_and_smaller() {
-        let image = Image::new(RgbaImage::from_fn(4, 4, |x, _| [x as u8; 4].into()), false);
+        let image = Image::new(
+            RgbaImage::from_fn(4, 4, |x, _| [x as u8; 4].into()),
+            false,
+            0.0,
+        );
         assert_eq!(image.levels.len(), 3);
         assert_eq!(image.levels_for(2)[0].len(), 2 * 2 * 4);
         let larger = image.levels_for(8);

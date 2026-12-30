@@ -110,6 +110,8 @@ impl Mesh {
     pub fn with_lods(mut self) -> Self {
         match self.piece {
             Some(piece) => self.thin_out(piece),
+            // Its leaves are loose, and simplifying them would make most of them vanish.
+            None if self.cutout => {}
             None => self.simplify(),
         }
         self
@@ -184,6 +186,15 @@ impl Mesh {
         let corners = &self.vertices[index * piece..(index + 1) * piece];
         let distance = |v: &Vertex| center.distance(v.position.into());
         corners.iter().map(distance).fold(0.0, f32::max)
+    }
+
+    /// How many bytes its vertices, and all its indices, take on the graphics card.
+    pub fn bytes(&self) -> [u64; 2] {
+        let indices = self.lods.iter().map(|lod| lod.indices.len()).sum::<usize>();
+        [
+            size_of_val(&self.vertices[..]) as u64,
+            ((self.indices.len() + indices) * size_of::<u32>()) as u64,
+        ]
     }
 
     /// The lowest and highest corner of a box around the mesh.

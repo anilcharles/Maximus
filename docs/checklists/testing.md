@@ -18,7 +18,9 @@ Do these by hand:
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.
-6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+6. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+   Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there.
+7. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
@@ -26,4 +28,6 @@ Do these by hand:
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
+   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+     1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs)

@@ -220,9 +220,25 @@ impl World {
     }
 }
 
+/// Where a scene was looked at from, and what was in the middle.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct View {
+    pub from: Vec3,
+    pub to: Vec3,
+}
+
+impl View {
+    pub fn camera(&self) -> Camera {
+        Camera::new(self.from, self.to)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Document {
     version: u32,
+    /// Only in files. While editing, looking around is not a change to the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
     #[serde(default)]
     pub world: World,
     #[serde(default)]
@@ -244,6 +260,7 @@ impl Default for Document {
         lamp.power = 2.0;
         Self {
             version: VERSION,
+            view: None,
             world: World::default(),
             objects: vec![ground, cube, lamp],
         }
@@ -270,6 +287,11 @@ impl Document {
             return Err("it was saved by a newer version of Maximus".into());
         }
         document.version = VERSION;
+        if let Some(View { from, to }) = document.view
+            && !(from.is_finite() && to.is_finite() && from.distance(to) > 0.01)
+        {
+            document.view = None;
+        }
         for object in &document.objects {
             let numbers = [object.position, object.rotation, object.scale];
             if !numbers.iter().all(|vector| vector.is_finite()) {
@@ -371,6 +393,8 @@ pub struct Library {
     shapes: Vec<Look>,
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
+    /// The most bytes that all vertices, or all indices, can take.
+    pub largest_buffer: u64,
     /// Stands for a model whose file can't be read: an empty box.
     missing: Look,
 }
@@ -406,6 +430,8 @@ impl Library {
                 .collect(),
             models: Vec::new(),
             images: Vec::new(),
+            // What every graphics card has.
+            largest_buffer: 128 << 20,
             missing: Look {
                 meshes: Vec::new(),
                 corners: [Vec3::splat(-0.5), Vec3::splat(0.5)],
@@ -421,8 +447,7 @@ impl Library {
             return Ok(Vec::new());
         }
         let model = Model::open(path)?;
-        let first_image = self.images.len();
-        self.images.extend(model.images);
+        let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
         let mut pieces = Vec::new();
         for piece in model.pieces {
             let mut meshes = Vec::new();
@@ -434,6 +459,16 @@ impl Library {
             let look = Look::new(meshes, &self.meshes);
             pieces.push((piece.name, piece.position, look));
         }
+        let bytes = self.meshes.iter().map(|mesh| mesh.bytes());
+        let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
+        if bytes.iter().any(|&bytes| bytes > self.largest_buffer) {
+            self.meshes.truncate(first_mesh);
+            return Err(format!(
+                "{} has too much detail for this graphics card",
+                path.display()
+            ));
+        }
+        self.images.extend(model.images);
         self.models.push(Loaded {
             path: path.into(),
             pieces,
@@ -629,6 +664,11 @@ mod tests {
         let object = &document.objects[3];
         assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
 
+        let mut library = Library::new();
+        library.largest_buffer = 100;
+        assert!(library.load_all(&document)[0].contains("too much detail"));
+        assert_eq!(library.scene(&document).objects.len(), 3);
+
         std::fs::remove_dir_all(folder).unwrap();
         let mut library = Library::new();
         assert_eq!(library.load_all(&document).len(), 1);
@@ -641,6 +681,16 @@ mod tests {
         assert!(Document::parse("{").is_err());
         assert!(Document::parse(r#"{"version": 99}"#).is_err());
         assert!(Document::parse(r#"{"version": 1, "objects": [{"scale": [1, 0, 1]}]}"#).is_err());
+    }
+
+    #[test]
+    fn a_view_of_nothing_is_left_out() {
+        let view = |to: &str| {
+            let text = format!(r#"{{"version": 1, "view": {{"from": [1, 2, 3], "to": {to}}}}}"#);
+            Document::parse(&text).unwrap().view
+        };
+        assert!(view("[1, 2, 0]").is_some());
+        assert!(view("[1, 2, 3]").is_none());
     }
 
     #[test]
