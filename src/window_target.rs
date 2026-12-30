@@ -214,10 +214,6 @@ impl WindowTarget {
     /// the scene must not change.
     pub fn start_still(&mut self, still: Still) -> Result<(), String> {
         if let Source::Viewport(corner) = still.source {
-            // What it showed last may be out of date.
-            if self.scene_is_hidden {
-                self.renderer.draw(&self.viewport, &still.frame, None);
-            }
             let whole = self.viewport_size();
             let corner = corner.min(whole - 1);
             let size = still.size.min(whole - corner);

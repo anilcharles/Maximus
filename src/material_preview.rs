@@ -47,6 +47,8 @@ const DISTANCE: f32 = 2.08;
 pub struct Order {
     /// The material next to the nodes.
     scene: Option<Scene>,
+    /// It is another material than the one seen last.
+    is_other: bool,
     /// How large it is in pixels, and the time in seconds. None if it is not seen.
     size: Option<(UVec2, f32)>,
     balls: Option<Scene>,
@@ -132,6 +134,7 @@ impl Editor {
         // With an error, the last one that worked stays.
         if is_right || is_other {
             order.scene = Some(scene);
+            order.is_other = is_other;
         }
         self.materials.previews.draft = Some(draft);
         order
@@ -199,6 +202,8 @@ impl Editor {
 pub struct Previews {
     preview: Compiled,
     view: Option<wgpu::TextureView>,
+    /// The renderer still shows another material than the one that is open.
+    is_behind: bool,
     balls: Compiled,
     /// The materials in the order of the balls, and those whose picture still has to be drawn.
     places: Vec<u32>,
@@ -213,7 +218,14 @@ impl Previews {
         format: wgpu::TextureFormat,
         order: Order,
     ) {
-        self.draw_preview(gpu, painter, format, order.scene, order.size);
+        self.draw_preview(
+            gpu,
+            painter,
+            format,
+            order.scene,
+            order.is_other,
+            order.size,
+        );
         for id in order.gone {
             self.waiting.retain(|waiting| *waiting != id);
             painter.forget(ball(id));
@@ -249,6 +261,7 @@ impl Previews {
         painter: &mut UiPainter,
         format: wgpu::TextureFormat,
         scene: Option<Scene>,
+        is_other: bool,
         size: Option<(UVec2, f32)>,
     ) {
         // While it is not seen, it is kept, because making it again takes a while.
@@ -260,6 +273,14 @@ impl Previews {
             self.preview.wanted = Some(scene);
         }
         let mut is_new = self.preview.update(gpu, format, size);
+        self.is_behind = (self.is_behind || is_other) && self.preview.is_compiling();
+        // The picture of another material would be taken for this one.
+        if self.is_behind {
+            if is_other {
+                self.view = Some(create_shown(&gpu.device, painter, PREVIEW, format, size));
+            }
+            return;
+        }
         let view = self
             .view
             .get_or_insert_with(|| create_shown(&gpu.device, painter, PREVIEW, format, size));
@@ -310,8 +331,9 @@ impl Compiled {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.compiling = None;
-                    // Compiling it again would only fail again.
-                    self.wanted = None;
+                    // It would draw what it has in the wrong places. A newer scene that waits
+                    // is compiled next.
+                    self.renderer = None;
                 }
             }
         }

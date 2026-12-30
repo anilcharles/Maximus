@@ -164,8 +164,8 @@ impl Editor {
                 .show_separator_line(false)
                 .frame(panel(Margin { top: 2, ..none }))
                 .show(ui, |ui| self.below(ui));
-            // As small as possible, like behind the start screen.
-            self.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(16.0, 9.0)));
+            // The viewport keeps its size, so that nothing has to be made again when the scene
+            // is back.
             return self.material_workspace(ui);
         }
         Panel::right("right")
