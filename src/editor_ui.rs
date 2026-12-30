@@ -1414,7 +1414,9 @@ impl Editor {
             });
         });
         let rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(rect, Sense::hover());
+        // Under the folders and tiles, so it gets the clicks that miss them.
+        let empty = ui.allocate_rect(rect, Sense::click());
+        empty.context_menu(|ui| self.create_menu(ui, editable));
         let line = Stroke::new(1.0, LINE);
         ui.painter().hline(rect.x_range(), rect.top(), line);
         let left = rect.with_max_x(rect.left() + 148.0);
@@ -1440,9 +1442,11 @@ impl Editor {
                     selected: self.folder == index,
                     dim: false,
                 };
-                if row.show(ui, 22.0, 10.0).clicked() {
+                let response = row.show(ui, 22.0, 10.0);
+                if response.clicked() {
                     self.folder = index;
                 }
+                response.context_menu(|ui| self.create_menu(ui, editable));
             }
         });
         let wanted = self.searches[1].to_lowercase();
@@ -1472,6 +1476,7 @@ impl Editor {
                             let square = Rect::from_center_size(point, Vec2::splat(28.0));
                             shape_icon(shape).paint(&painter, square, Color32::WHITE);
                         }
+                        response.context_menu(|ui| self.create_menu(ui, editable));
                         response.on_hover_text(match shape {
                             Shape::Camera => {
                                 "Click to create it where you are looking from, or drag it into \
@@ -1492,6 +1497,7 @@ impl Editor {
                         let response = tile(ui, &name, None, true);
                         let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
                         example_picture(ui, id, picture);
+                        response.context_menu(|ui| self.create_menu(ui, editable));
                         if response.on_hover_text(about).clicked() {
                             self.commands.push(Command::OpenExample(id));
                         }
@@ -1499,6 +1505,17 @@ impl Editor {
                 });
             });
         });
+    }
+
+    /// What a right click in the assets offers, where nothing has a menu of its own.
+    pub fn create_menu(&mut self, ui: &mut Ui, editable: bool) {
+        let command = Command::Material(Act::New(Vec::new()));
+        self.item(ui, "New Material", "", editable, command);
+        menu_line(ui);
+        let keys = format!("{SHIFT}{COMMAND}I");
+        let command = Command::Material(Act::Import(None));
+        self.item(ui, "Import Image…", &keys, editable, command);
+        self.item(ui, "Import 3D Model…", "", editable, Command::Import);
     }
 
     fn console(&mut self, ui: &mut Ui) {
@@ -1894,6 +1911,70 @@ pub fn count(number: usize, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws one frame of the editor, and returns where each text is.
+    fn draw(editor: &mut Editor, context: &egui::Context, events: Vec<egui::Event>) -> Texts {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            editor.show(ui);
+        });
+        let text = |clipped: &egui::epaint::ClippedShape| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                Some((text.galley.text().to_string(), rect.center()))
+            }
+            _ => None,
+        };
+        output.textures_delta.clear();
+        output.shapes.iter().filter_map(text).collect()
+    }
+
+    type Texts = Vec<(String, Pos2)>;
+
+    fn click(editor: &mut Editor, context: &egui::Context, at: Pos2, button: PointerButton) {
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            };
+            draw(editor, context, vec![egui::Event::PointerMoved(at), event]);
+        }
+    }
+
+    #[test]
+    fn a_right_click_in_the_assets_can_create_a_material() {
+        // Empty space, a folder and a tile.
+        for target in ["", "Images", "Cube"] {
+            let mut editor = Editor::new(None, None);
+            editor.run_now(Command::New);
+            let context = egui::Context::default();
+            apply_style(&context);
+            draw(&mut editor, &context, Vec::new());
+            let texts = draw(&mut editor, &context, Vec::new());
+            let at = match target {
+                "" => pos2(700.0, 755.0),
+                // The hierarchy has a cube too, above the assets.
+                _ => {
+                    let below = |(text, at): &&(String, Pos2)| text == target && at.y > 560.0;
+                    texts.iter().find(below).expect("in the assets").1
+                }
+            };
+            let before = editor.document.materials.len();
+            click(&mut editor, &context, at, PointerButton::Secondary);
+            let texts = draw(&mut editor, &context, Vec::new());
+            let item = texts.iter().rfind(|(text, _)| text == "New Material");
+            let item = item.expect("the menu is open").1;
+            click(&mut editor, &context, item, PointerButton::Primary);
+            editor.run_commands();
+            assert_eq!(editor.document.materials.len(), before + 1, "{target:?}");
+        }
+    }
 
     #[test]
     fn every_technique_is_explained() {
