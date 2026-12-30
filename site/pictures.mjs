@@ -22,5 +22,5 @@ for (const scene of ['indoor', 'outdoor', 'night', 'stress']) {
     }
   }
 }
-await sharp(path.join(bench, 'outdoor-270-high.png')).resize(1200, 630).jpeg({ quality: 85 }).toFile(path.join(out, 'social.jpg'));
+await sharp(path.join(root, 'docs/images/forest.jpg')).resize(1200, 630).jpeg({ quality: 85 }).toFile(path.join(out, 'social.jpg'));
 fs.copyFileSync(path.join(root, 'assets/logo.svg'), path.join(out, 'logo.svg'));

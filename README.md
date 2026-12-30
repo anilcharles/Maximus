@@ -6,7 +6,7 @@
 
 **A small 3D game engine in Rust that measures its own picture.**
 
-![A forest clearing with tall grass, drawn by Maximus, with the shadows of the trees across it](docs/images/hero.jpg)
+![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
 [![Website](https://img.shields.io/badge/Website-FF7A00?style=for-the-badge)](https://anilcharles.github.io/Maximus/)
 [![Docs](https://img.shields.io/badge/Docs-D95300?style=for-the-badge)](https://anilcharles.github.io/Maximus/docs/)
@@ -40,9 +40,7 @@ with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
-![Fir trees around a clearing with tall grass and rocks, path traced by Maximus](docs/images/forest.jpg)
-
-This forest is path traced by Maximus. Its plants, rocks and ground are free models from
+The forest at the top is path traced by Maximus. Its plants, rocks and ground are free models from
 [Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
 which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/forest.json`.
 
@@ -60,8 +58,8 @@ remembers where the file is, so keep the two together. It also remembers where y
   cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
-Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
-`docs/forest.py` shows how to add it.
+Poly Haven's glTF downloads of plants leave out the alpha image and the translucency, so their leaves
+look like solid cards. `docs/forest.py` shows how to add both.
 
 ## Controls
 
@@ -218,7 +216,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
-| `docs/forest.py` | Building the forest in the picture above |
+| `docs/forest.py` | Building the forest in the picture at the top |
 | `site` | The website |
 
 ## Contributing
