@@ -39,6 +39,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
             ("H", "Hide or show"),
+            (
+                "Drop a file on the window",
+                "Import a glTF model, or open a scene",
+            ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],
     ),
@@ -69,6 +73,20 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "M in the full window",
                 "Next of Realtime, Path Traced and Static",
             ),
+        ],
+    ),
+    (
+        "Animation",
+        &[
+            ("K", "Add a key for the selected object"),
+            ("Space", "Preview the clip, or stop there"),
+            ("← / →", "A step back / forward"),
+            (", / .", "Previous / next key"),
+            ("Drag a key, or a box around several", "Move / select keys"),
+            ("⌘ while dragging a key", "Place it between steps"),
+            ("⇧ click", "Select more keys"),
+            ("⌘ D / Delete", "Duplicate / delete the selected keys"),
+            ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
         ],
     ),
     (

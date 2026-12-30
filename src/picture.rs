@@ -9,9 +9,18 @@ use crate::gpu::Gpu;
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// The colors of a picture: red, green and blue for each pixel.
+#[derive(PartialEq)]
 pub struct Picture {
     size: UVec2,
     rgb: Vec<u8>,
+}
+
+#[cfg(test)]
+impl Picture {
+    /// All of its light, to tell if a picture is darker than another.
+    pub fn sum(&self) -> u64 {
+        self.rgb.iter().map(|part| u64::from(*part)).sum()
+    }
 }
 
 /// A texture to draw to, that can be saved as a picture.

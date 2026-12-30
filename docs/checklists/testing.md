@@ -6,6 +6,11 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
+Two tests are left out of the automatic checks, because they draw. Run them yourself after a change to
+the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, and an
+animated scene with one that was built the way it looks at that time. They also work with a software
+graphics card.
+
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
@@ -21,7 +26,12 @@ Do these by hand:
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.
-6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+6. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+   Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
+   seen from the same place.
+7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+   Save the scene and open it again.
+8. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
@@ -29,4 +39,6 @@ Do these by hand:
    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
+   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+     1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs)

@@ -62,6 +62,11 @@ struct Material {
     roughness: f32,
     metallic: f32,
     emission: f32,
+    // Places in the array of images, counted from 1. 0 is none.
+    // x: the color, and in the upper half the small bumps
+    // y: how rough and metallic it is, and in the upper half where it is cut out: 255 times the
+    // least alpha that is solid
+    images: vec2u,
 }
 
 // Must match `LightData` in scene_data.rs.
@@ -191,6 +196,74 @@ fn ggx_visibility(n_l: f32, n_v: f32, alpha: f32) -> f32 {
 
 fn ggx_alpha(roughness: f32) -> f32 {
     return max(roughness * roughness, 0.002);
+}
+
+// Where a point is on the images of its material.
+struct Place {
+    uv: vec2f,
+    // How far `uv` moves in two directions, to pick an image of the right size.
+    uv_x: vec2f,
+    uv_y: vec2f,
+    // How far the point moves in the same directions.
+    x: vec3f,
+    y: vec3f,
+}
+
+// The direction of a surface with small bumps. Bumps are stored relative to the image, so this
+// finds how the image lies on the surface, from "Followup: Normal Mapping Without Precomputed
+// Tangents" (Schüler, 2013).
+fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
+    let across_x = cross(normal, place.x);
+    let across_y = cross(place.y, normal);
+    let side = select(-1.0, 1.0, dot(place.x, across_y) >= 0.0);
+    let right = (across_y * place.uv_x.x + across_x * place.uv_y.x) * side;
+    let down = (across_y * place.uv_x.y + across_x * place.uv_y.y) * side;
+    let size = max(dot(right, right), dot(down, down));
+    if size <= 0.0 {
+        return normal;
+    }
+    let b = bump * 2.0 - 1.0;
+    let up = sqrt(max(1.0 - dot(b, b), 0.0));
+    return normalize((right * b.x - down * b.y) / sqrt(size) + normal * up);
+}
+
+// How rough and metallic something is, its color and its small bumps, all from its images.
+// `sizes` is how far `uv` moves within a pixel, or zero for the largest images.
+fn add_images(
+    plain: Surface,
+    material: Material,
+    place: Place,
+    sizes: mat2x2f,
+    colors: texture_2d_array<f32>,
+    values: texture_2d_array<f32>,
+    image_sampler: sampler,
+) -> Surface {
+    var surface = plain;
+    let color = material.images.x & 0xffffu;
+    if color != 0u {
+        let found = textureSampleGrad(
+            colors, image_sampler, place.uv, color - 1u, sizes[0], sizes[1]);
+        surface.color *= found.rgb;
+    }
+    let bumps = material.images.x >> 16u;
+    if bumps != 0u {
+        let found = textureSampleGrad(
+            values, image_sampler, place.uv, bumps - 1u, sizes[0], sizes[1]);
+        surface.normal = bumpy_normal(surface.normal, found.xy, place);
+    }
+    let rough = material.images.y & 0xffffu;
+    if rough != 0u {
+        let found = textureSampleGrad(
+            values, image_sampler, place.uv, rough - 1u, sizes[0], sizes[1]);
+        surface.roughness *= found.g;
+        surface.metallic *= found.b;
+    }
+    return surface;
+}
+
+// The least alpha that is solid. 0 if nothing is cut out.
+fn cutoff(material: Material) -> f32 {
+    return f32(material.images.y >> 16u) / 255.0;
 }
 
 // How much light from `light` a surface sends to the camera, including the cosine.

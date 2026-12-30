@@ -1,5 +1,6 @@
 //! Maximus: a small 3D game engine.
 
+mod animation;
 mod bench;
 mod camera;
 mod document;
@@ -10,6 +11,7 @@ mod gfx;
 mod gpu;
 mod icons;
 mod mesh;
+mod model;
 mod path_settings;
 mod picture;
 mod preferences;
@@ -22,6 +24,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod timeline;
 mod ui_painter;
 mod upscaler;
 mod visibility;
@@ -33,7 +36,7 @@ use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::I
 use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
@@ -58,6 +61,8 @@ struct App {
     /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
+    /// Where the hidden mouse pointer goes back to, on systems that can't hold it in place.
+    pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
 }
@@ -76,6 +81,7 @@ impl App {
             editor,
             keys: HashSet::new(),
             mouse_captured: false,
+            pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
         }
@@ -88,12 +94,24 @@ impl App {
         }
         self.mouse_captured = if capture {
             // Not every platform supports both modes, so fall back to the other.
+            let pointer = self.interface.pointer_latest_pos();
+            let scale = self.interface.pixels_per_point();
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                .or_else(|_| {
+                    let confined = window.set_cursor_grab(CursorGrabMode::Confined);
+                    // It can still move around in the window, unseen.
+                    confined.inspect(|()| {
+                        self.pointer_home =
+                            pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
+                    })
+                })
                 .inspect_err(|e| log::warn!("could not capture the mouse: {e}"))
                 .is_ok()
         } else {
+            if let Some(home) = self.pointer_home.take() {
+                let _ = window.set_cursor_position(home);
+            }
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             false
         };
@@ -116,9 +134,7 @@ impl App {
         // Cap the step so a long pause does not fling the camera away.
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.editor.play == Play::Playing {
-            self.editor.time += dt;
-        }
+        self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
                 self.axis(KeyCode::KeyD, KeyCode::KeyA),
@@ -146,13 +162,13 @@ impl App {
         };
         if let Some(scene) = self.editor.take_changed_scene() {
             self.editor.triangles = scene.triangles();
-            target.set_scene(scene, self.editor.time);
+            target.set_scene(scene, self.editor.shown_time());
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
         let frame = Frame {
             camera: self.editor.camera,
-            time: self.editor.time,
+            time: self.editor.shown_time(),
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
@@ -253,6 +269,7 @@ impl ApplicationHandler for App {
             Some(target.largest_texture() as usize),
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
@@ -284,6 +301,14 @@ impl ApplicationHandler for App {
                 if let Some(target) = &mut self.target {
                     target.resize(size);
                 }
+            }
+            WindowEvent::DroppedFile(path) => {
+                let is_scene = path.extension().is_some_and(|ending| ending == "json");
+                self.editor.commands.push(if is_scene {
+                    Command::OpenFile(path)
+                } else {
+                    Command::ImportFile(path)
+                });
             }
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => self.stop_flying(),
@@ -354,7 +379,8 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit
+  --open FILE          a saved scene to edit, or to make a picture of with
+                       --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
@@ -474,6 +500,9 @@ impl Arguments {
                 quick: self.quick,
             })?,
             Some("--reference") => {
+                if let Some(file) = &self.file {
+                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {

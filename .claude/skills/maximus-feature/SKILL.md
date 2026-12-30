@@ -47,7 +47,7 @@ mockup. Keep to it.
   Traced or Static (one moment, path traced, with the game paused).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it.
-- **Assets and Console** along the bottom. Assets can be dragged into the scene.
+- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene.
 - **Playing** happens inside the editor. Stop puts everything back as it was.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
   the right mouse button and use W A S D to fly; drag to turn around.
