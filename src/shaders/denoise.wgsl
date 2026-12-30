@@ -4,9 +4,13 @@
 // What is still rough is blurred, but not across edges, and less the more is known. After
 // "Spatiotemporal Variance-Guided Filtering" (Schied et al., 2017). Matte and glossy light are kept
 // apart, both without the color of the surface, so that images on it stay sharp.
+//
+// Blurring takes the most time. While one path stands for a block of pixels, it only looks at every
+// other pixel of every other row, and `compose` makes the picture whole again along the edges of the
+// surfaces.
 
 @group(0) @binding(1) var<uniform> work: Work;
-// x: the size of the gaps in `smooth_light`, before it is made larger for large blocks.
+// x: the size of the gaps in `smooth_light` in pixels, before it is made larger for large blocks.
 @group(0) @binding(2) var<uniform> gap: vec4u;
 @group(0) @binding(3) var color_texture: texture_2d<f32>;
 @group(0) @binding(4) var normal_texture: texture_2d<f32>;
@@ -25,6 +29,9 @@
 @group(0) @binding(14) var surface_output: texture_storage_2d<rgba16float, write>;
 // The exact picture so far.
 @group(0) @binding(15) var<storage, read> total: array<vec4f>;
+// The history before any blur, for what must stay sharp.
+@group(0) @binding(16) var sharp_matte: texture_2d<f32>;
+@group(0) @binding(17) var sharp_glossy: texture_2d<f32>;
 
 // Must match `Work` in denoiser.rs.
 struct Work {
@@ -59,6 +66,11 @@ fn blockiness(row: i32) -> f32 {
     return clamp(f32(work.preview_block) / (1.0 + 0.5 * real), 1.0, 4.0);
 }
 
+// How many pixels apart the blurred ones are.
+fn spacing() -> i32 {
+    return select(1, 2, work.block > 1u);
+}
+
 struct Pixel {
     normal: vec3f,
     roughness: f32,
@@ -85,6 +97,11 @@ fn load_pixel(place: vec2i) -> Pixel {
 
 fn is_inside(place: vec2i) -> bool {
     return all(place >= vec2i(0)) && all(place < vec2i(frame.size.xy));
+}
+
+// The blurred light has one pixel for each square of `spacing` pixels on a side, at its top left.
+fn is_inside_blurred(place: vec2i) -> bool {
+    return all(place >= vec2i(0)) && all(place * spacing() < vec2i(frame.size.xy));
 }
 
 fn brightness(light: vec3f) -> f32 {
@@ -267,13 +284,14 @@ fn direction_sharpness(roughness: f32) -> f32 {
 }
 
 // Finds out how uncertain the light is: from how much it changed, or from the pixels around it
-// if there were only a few frames.
+// if there were only a few frames. Also makes it smaller, if fewer pixels are blurred.
 @compute @workgroup_size(8, 8)
 fn estimate(@builtin(global_invocation_id) id: vec3u) {
-    let place = vec2i(id.xy);
-    if !is_inside(place) {
+    let blurred = vec2i(id.xy);
+    if !is_inside_blurred(blurred) {
         return;
     }
+    let place = blurred * spacing();
     let pixel = load_pixel(place);
     if !pixel.is_lit {
         return;
@@ -282,7 +300,23 @@ fn estimate(@builtin(global_invocation_id) id: vec3u) {
     var glossy = textureLoad(glossy_texture, place, 0);
     let count = textureLoad(surface_texture, place, 0).w;
     var frames = count;
-    if count < 4.0 {
+    if count >= 4.0 && work.block > 1u {
+        // The matte light of the other three pixels of the square, as far as they are on the
+        // same surface. Glossy light would get less sharp.
+        var sum = 1.0;
+        for (var i = 1; i < 4; i++) {
+            let at = place + vec2i(i & 1, i >> 1u);
+            if !is_inside(at) || textureLoad(surface_texture, at, 0).w < 4.0 {
+                continue;
+            }
+            let other = load_pixel(at);
+            let weight = same_plane(pixel, other.position, 1.0)
+                * same_direction(pixel.normal, other.normal, 32.0);
+            matte += textureLoad(matte_texture, at, 0) * weight;
+            sum += weight;
+        }
+        matte /= sum;
+    } else if count < 4.0 {
         matte = vec4f(0.0);
         glossy = vec4f(0.0);
         var sums = vec2f(1e-9);
@@ -317,18 +351,18 @@ fn estimate(@builtin(global_invocation_id) id: vec3u) {
     }
     let bright = vec2f(brightness(matte.rgb), brightness(glossy.rgb));
     let spread = max(vec2f(matte.a, glossy.a) - bright * bright, vec2f(0.0)) / max(frames, 1.0);
-    textureStore(matte_output, place, vec4f(matte.rgb, spread.x));
-    textureStore(glossy_output, place, vec4f(glossy.rgb, spread.y));
+    textureStore(matte_output, blurred, vec4f(matte.rgb, spread.x));
+    textureStore(glossy_output, blurred, vec4f(glossy.rgb, spread.y));
 }
 
 // Blurs with the pixels around, with gaps between them that get larger in every pass.
 @compute @workgroup_size(8, 8)
 fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
     let place = vec2i(id.xy);
-    if !is_inside(place) {
+    if !is_inside_blurred(place) {
         return;
     }
-    let pixel = load_pixel(place);
+    let pixel = load_pixel(place * spacing());
     if !pixel.is_lit {
         return;
     }
@@ -337,12 +371,13 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
     let bright = vec2f(brightness(matte.rgb), brightness(glossy.rgb));
     // Differences larger than this are more likely to be real than noise.
     // Neighbouring pixels share the few paths of large blocks, so they seem more certain.
-    let block = blockiness(place.y);
+    let block = blockiness(place.y * spacing());
     let noise = 4.0 * sqrt(block) * sqrt(vec2f(matte.a, glossy.a)) + 1e-4 + 0.005 * bright;
     // Up to 4 times as large, but the first stay small, or pixels in between would be left out.
     let wider = 1.0 + 0.25 * log2(block);
-    let gap_size = i32(round(pow(f32(gap.x), wider)));
-    let reach = f32(gap_size);
+    // Counted in blurred pixels.
+    let gap_size = max(i32(round(pow(f32(gap.x), wider))) / spacing(), 1);
+    let reach = f32(gap_size * spacing());
     // A mirror shows its surroundings sharply.
     let glossy_reach = saturate(pixel.roughness * pixel.roughness * 80.0 / reach);
     let sharpness = direction_sharpness(pixel.roughness);
@@ -354,10 +389,10 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
         for (var x = -1; x <= 1; x++) {
             let offset = vec2i(x, y) * gap_size;
             let at = place + offset;
-            if (x == 0 && y == 0) || !is_inside(at) {
+            if (x == 0 && y == 0) || !is_inside_blurred(at) {
                 continue;
             }
-            let other = load_pixel(at);
+            let other = load_pixel(at * spacing());
             if !other.is_lit {
                 continue;
             }
@@ -384,6 +419,55 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
         glossy_output, place, glossy_sum * vec4f(vec3f(glossy_part), glossy_part * glossy_part));
 }
 
+struct Found {
+    matte: vec3f,
+    glossy: vec3f,
+}
+
+// The light at a pixel, from the up to four blurred pixels around it that are on the same surface.
+fn whole_size(place: vec2i, pixel: Pixel) -> Found {
+    let part = vec2f(place & vec2i(1)) * 0.5;
+    var out: Found;
+    var sums = vec2f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let offset = vec2i(i & 1, i >> 1u);
+        let at = place / 2 + offset;
+        if !is_inside_blurred(at) {
+            continue;
+        }
+        let other = load_pixel(at * 2);
+        if !other.is_lit {
+            continue;
+        }
+        let share = select(1.0 - part, part, offset == vec2i(1));
+        // A little of the others too, for a pixel whose own side of an edge has no other.
+        let plane = (share.x * share.y + 0.001) * same_plane(pixel, other.position, 2.0);
+        let rough = saturate(1.0 - 8.0 * abs(pixel.roughness - other.roughness));
+        // Light from another surface is still better than none.
+        let weights = 1e-9 + plane * vec2f(
+            same_direction(pixel.normal, other.normal, 32.0),
+            same_direction(pixel.normal, other.normal, direction_sharpness(pixel.roughness)) * rough,
+        );
+        out.matte += textureLoad(matte_texture, at, 0).rgb * weights.x;
+        out.glossy += textureLoad(glossy_texture, at, 0).rgb * weights.y;
+        sums += weights;
+    }
+    out.matte /= max(sums.x, 1e-9);
+    out.glossy /= max(sums.y, 1e-9);
+    // Thin things, such as leaves, may have nothing of their own around them. Their history is
+    // better then, if it has anything.
+    if textureLoad(surface_texture, place, 0).w > 0.0 {
+        let sharp = textureLoad(sharp_glossy, place, 0).rgb;
+        // A mirror shows its surroundings sharply.
+        let blurry = saturate(pixel.roughness * pixel.roughness * 40.0);
+        out.glossy = mix(sharp, out.glossy, select(0.0, blurry, sums.y > 1e-5));
+        if sums.x <= 1e-5 {
+            out.matte = textureLoad(sharp_matte, place, 0).rgb;
+        }
+    }
+    return out;
+}
+
 // Puts the light back on the surfaces.
 @compute @workgroup_size(8, 8)
 fn compose(@builtin(global_invocation_id) id: vec3u) {
@@ -407,8 +491,14 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
             surface.color = color.rgb;
             surface.roughness = normal.z;
             surface.metallic = color.a;
-            light = textureLoad(matte_texture, place, 0).rgb * matte_color(surface)
-                + textureLoad(glossy_texture, place, 0).rgb * glossy_color(surface);
+            var found: Found;
+            if work.block > 1u {
+                found = whole_size(place, load_pixel(place));
+            } else {
+                found.matte = textureLoad(matte_texture, place, 0).rgb;
+                found.glossy = textureLoad(glossy_texture, place, 0).rgb;
+            }
+            light = found.matte * matte_color(surface) + found.glossy * glossy_color(surface);
         }
         light = fog(light, -view, distance(frame.camera_position.xyz, world_position(uv, depth)));
     }
