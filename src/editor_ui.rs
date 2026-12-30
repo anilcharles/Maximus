@@ -152,6 +152,7 @@ impl Editor {
                     self.item(ui, "New Scene", &key("N"), true, Command::New);
                     self.item(ui, "Open Scene…", &key("O"), true, Command::Open);
                     self.item(ui, "Start Screen", "", true, Command::ShowStart);
+                    self.item(ui, "Edit a Copy", "", !saves, Command::EditCopy);
                     menu_line(ui);
                     self.item(ui, "Save", &key("S"), saves, Command::Save);
                     self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
@@ -392,8 +393,12 @@ impl Editor {
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.label(soft(
-                    "This example is written in code, so its objects can't be listed or edited.",
-                ));
+                        "This is an example. To see its objects and change them, edit a copy.",
+                    ));
+                    ui.add_space(8.0);
+                    if ui.button("Edit a Copy").clicked() {
+                        self.commands.push(Command::EditCopy);
+                    }
                 });
             return;
         }
@@ -411,18 +416,18 @@ impl Editor {
         };
         line(ui);
         let wanted = self.searches[0].to_lowercase();
+        let objects = self.document.objects.iter().enumerate();
+        let found: Vec<usize> = objects
+            .filter(|(_, object)| wanted.is_empty() || object.name.to_lowercase().contains(&wanted))
+            .map(|(index, _)| index)
+            .collect();
+        // Only the rows that are seen, because there can be thousands.
         ScrollArea::vertical()
             .auto_shrink(false)
             .max_height(ui.available_height() - 22.0)
-            .show(ui, |ui| {
-                for index in 0..self.document.objects.len() {
-                    if self.document.objects[index]
-                        .name
-                        .to_lowercase()
-                        .contains(&wanted)
-                    {
-                        self.object_row(ui, index, editable);
-                    }
+            .show_rows(ui, 22.0, found.len(), |ui, rows| {
+                for &index in &found[rows] {
+                    ui.push_id(index, |ui| self.object_row(ui, index, editable));
                 }
             });
         line(ui);
@@ -764,7 +769,9 @@ impl Editor {
             .auto_shrink(false)
             .show(ui, |ui| match self.tab {
                 Tab::Render => self.render_tab(ui),
-                _ if self.example.is_some() => empty(ui, "An example is written in code."),
+                _ if self.example.is_some() => {
+                    empty(ui, "An example can't be changed. Edit a copy of it.")
+                }
                 Tab::World => {
                     ui.add_enabled_ui(editable, |ui| self.world_tab(ui));
                 }
@@ -879,19 +886,25 @@ impl Editor {
                     }
                 });
             });
-            number(
-                ui,
-                "Turning",
-                &mut object.turning,
-                0.0,
-                -360.0..=360.0,
-                false,
-            );
             property(ui, "Visible", false, |ui| {
                 let mut visible = !object.hidden;
                 check(ui, &mut visible, "");
                 object.hidden = !visible;
             });
+        });
+        // Seen while the scene plays.
+        section(ui, "Motion", |ui| {
+            let [width, depth] = &mut object.circle;
+            for (name, value, limits) in [
+                ("Turning", &mut object.turning, -360.0..=360.0),
+                ("Tumbling", &mut object.tumbling, -360.0..=360.0),
+                ("Circling", &mut object.circling, -360.0..=360.0),
+                ("Circle X", width, 0.0..=50.0),
+                ("Circle Z", depth, 0.0..=50.0),
+                ("Start", &mut object.circle_start, 0.0..=360.0),
+            ] {
+                number(ui, name, value, 0.0, limits, false);
+            }
         });
     }
 
@@ -1184,7 +1197,7 @@ impl Editor {
             Play::Stopped => {
                 let selected = match self.selected_object() {
                     Some(object) => format!("{} selected", object.name),
-                    None if self.example.is_some() => "Example, only to look at".into(),
+                    None if self.example.is_some() => "Example, edit a copy to change it".into(),
                     None => "Nothing selected".into(),
                 };
                 let unsaved = if self.is_unsaved() { ", not saved" } else { "" };

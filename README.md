@@ -30,8 +30,11 @@ Install [Rust](https://rustup.rs) and a C++ compiler, then:
 cargo run --release
 ```
 
-This opens a start screen with your recent scenes and the examples. The examples are written in code,
-so they can be looked at but not edited.
+This opens a start screen with your recent scenes and the examples. The examples are written in code
+and stay as they are. To change one, open it and choose **File > Edit a Copy**.
+
+On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`. Most desktops come
+with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
@@ -48,7 +51,7 @@ so they can be looked at but not edited.
 | F | Look at the selected object, or at everything |
 | Cmd or Ctrl D / Delete | Duplicate / delete |
 | F2 / H | Rename / hide or show |
-| Tab, or double click an object | Edit its mesh: see below |
+| Tab, or double click an object | Edit its mesh: points, edges and faces |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
