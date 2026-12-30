@@ -1706,7 +1706,7 @@ pub struct Technique {
 pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 10] = [
+pub const EXPLAINED: [Technique; 11] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1734,6 +1734,13 @@ pub const EXPLAINED: [Technique; 10] = [
         about: "Light bounces from one surface to the next.",
         more: "A red wall colors what is next to it, and a closed room is dark. Follows changes \
                within about a second. Needs a graphics card with ray queries.",
+        is_light: true,
+    },
+    Technique {
+        name: "lampshadows",
+        title: "Lamp shadows",
+        about: "Shadows cast by the two lamps that light most of what is around the camera.",
+        more: "Each of the two lamps draws the scene in six directions.",
         is_light: true,
     },
     Technique {

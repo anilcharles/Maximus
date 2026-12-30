@@ -13,6 +13,7 @@ mod editor_windows;
 mod gfx;
 mod gpu;
 mod icons;
+mod lamp_shadows;
 mod mcp;
 mod mesh;
 mod mesh_edit;

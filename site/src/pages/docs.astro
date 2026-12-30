@@ -37,7 +37,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>Choose <code>Path Traced</code> in the <code>Render</code> menu to follow light as it bounces. The picture gets better while nothing moves, and a denoiser hides most of the noise until then, also while you play. <code>Static</code> draws one moment without the denoiser: the game pauses until you press Play. Both need a graphics card with ray queries and timers. Bounced light, on in High and Ultra, only needs ray queries.</p>
       <p>The <code>Render</code> tab next to the <code>Inspector</code> then has the settings for samples, the denoiser, bounces, caustics and clamping. They work like the ones of Cycles in Blender, and are remembered.</p>
       <table><thead><tr><th>Key in the full window</th><th>Technique</th><th>What it does</th></tr></thead>
-        <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td><kbd>{(i + 1) % 10}</kbd></td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
+        <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td>{i < 10 ? <kbd>{(i + 1) % 10}</kbd> : null}</td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
     </div></section>
 
   <section class="wrap block split"><div><h2 id="measure">Measure your computer</h2></div>

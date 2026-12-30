@@ -19,6 +19,19 @@ struct MeshInfo {
 // Five numbers for each draw. The second is how many objects to draw.
 @group(0) @binding(4) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
+@group(0) @binding(6) var<storage, read> materials: array<Material>;
+
+// Without its technique, or enough lamps, nothing looks at what is in a view.
+fn is_drawn(view: u32) -> bool {
+    if view == 0u {
+        return true;
+    }
+    if view < FIRST_LAMP_VIEW {
+        return uses(USE_SHADOWS);
+    }
+    let lamp = frame.shadowed_lamps[(view - FIRST_LAMP_VIEW) / 6u];
+    return uses(USE_LAMPSHADOWS) && lamp < frame.light_count;
+}
 
 fn in_view(view: u32, center: vec3f, radius: f32) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -53,11 +66,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let scale = max(length(axes[0]), max(length(axes[1]), length(axes[2])));
     let radius = mesh.radius * scale;
 
-    let view_count = select(1u, VIEWS, uses(USE_SHADOWS));
+    // The bulb that is drawn around a lamp would block all of its light.
+    let glows = materials[object.material].emission > 0.0;
     let draws_per_view = arrayLength(&draws) / (VIEWS * 5u);
     let slots_per_view = arrayLength(&visible) / VIEWS;
     let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);
-    for (var view = 0u; view < view_count; view++) {
+    for (var view = 0u; view < VIEWS; view++) {
+        if !is_drawn(view) || (glows && view >= FIRST_LAMP_VIEW) {
+            continue;
+        }
         if uses(USE_CULLING) && !in_view(view, center, radius) {
             continue;
         }

@@ -25,6 +25,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "gi",
         "let light bounce between surfaces, with probes lit by ray queries",
     ),
+    ("lampshadows", "shadows for the two strongest lamps"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -39,11 +40,11 @@ pub const PRESETS: &[(&str, &str)] = &[
     ),
     (
         "high",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+scale67",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale67",
     ),
     (
         "ultra",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale80",
     ),
 ];
 

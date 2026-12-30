@@ -12,6 +12,7 @@ use crate::{
     camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
+    lamp_shadows::{self, FACES, LampShadows},
     mesh::Vertex,
     probes::{self, Probes},
     profiler::Profiler,
@@ -60,6 +61,8 @@ pub struct FrameUniform {
     settings: u32,
     number: u32,
     pub sample: u32,
+    shadowed_lamps: [u32; lamp_shadows::LAMPS],
+    padding: [u32; 2],
 }
 
 /// What to draw.
@@ -87,6 +90,8 @@ struct Targets {
     settings: Settings,
     /// Whether `lighting` reads the probes, or what stands in for them.
     has_probes: bool,
+    /// The same for the shadows of lamps.
+    has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
     upscaler: Option<(Upscaler, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
@@ -116,6 +121,8 @@ struct Shared {
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
+    /// Takes next to no memory until it is first needed.
+    lamp_shadows: LampShadows,
     clusters: wgpu::Buffer,
     cluster_pipeline: wgpu::ComputePipeline,
     cluster_bindings: wgpu::BindGroup,
@@ -167,6 +174,7 @@ impl Renderer {
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
+        let lamp_shadows = LampShadows::new(device, &shadows.caster, &data, &visibility, false);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
         let gbuffer_pipelines = [
             (Some(wgpu::Face::Back), "fs_main"),
@@ -211,6 +219,7 @@ impl Renderer {
             frame_buffer,
             visibility,
             shadows,
+            lamp_shadows,
         };
         Self {
             device: device.clone(),
@@ -248,6 +257,8 @@ impl Renderer {
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
             (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).objects_replaced(device, caster, data, &shared.visibility);
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -298,7 +309,14 @@ impl Renderer {
             let probes = Probes::new(&self.device, &self.queue, &self.scene, inputs);
             self.shared.probes = Some(probes);
         }
+        if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
+            let shared = &mut self.shared;
+            let (caster, data) = (&shared.shadows.caster, &shared.data);
+            shared.lamp_shadows =
+                LampShadows::new(&self.device, caster, data, &shared.visibility, true);
+        }
         if self.targets.has_probes != self.shared.probes.is_some()
+            || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
             || known.has("upscaling") != settings.has("upscaling")
         {
@@ -366,6 +384,10 @@ impl Renderer {
             .data
             .update(&self.queue, &self.scene, frame.time, previous.time);
         let sky = (self.scene.sky)(frame.time);
+        let lamps: Vec<_> = (self.scene.lights.iter())
+            .map(|light| light.at(frame.time))
+            .collect();
+        let shadowed_lamps = lamp_shadows::choose(&lamps, &frame.camera);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -393,6 +415,8 @@ impl Renderer {
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            shadowed_lamps,
+            padding: [0; 2],
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -403,6 +427,15 @@ impl Renderer {
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
+        }
+        let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
+        for (sides, lamp) in sides.zip(shadowed_lamps) {
+            if let Some(lamp) = lamps.get(lamp as usize) {
+                for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
+                    // As detailed as the camera sees it, so that shadows fit what casts them.
+                    *view = (from_lamp, [half_pixel, 0.0]);
+                }
+            }
         }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
@@ -467,6 +500,12 @@ impl Renderer {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if frame.settings.has("lampshadows") && frame.settings.has("lights") {
+            let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
         }
         if bounce && let Some(probes) = &shared.probes {
             probes.update(encoder, &mut profiler);
@@ -721,6 +760,7 @@ impl Targets {
             size,
             settings,
             has_probes: shared.probes.is_some(),
+            has_lamp_shadows: shared.lamp_shadows.is_on(),
             upscaler,
             gbuffer,
             depth,
@@ -781,6 +821,7 @@ fn bind_lighting(
             (14, view(&probes.distance)),
             (15, probes.states.as_entire_binding()),
             (16, sampler(&shared.linear_sampler)),
+            (17, view(&shared.lamp_shadows.map)),
         ],
     )
 }
@@ -959,6 +1000,23 @@ mod tests {
         frame.settings.switch("gi", false);
         renderer.draw(&canvas.view, &frame, None);
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_cast_shadows() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [without, with] = [false, true].map(|on| {
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("lampshadows", on);
+            renderer.number = 0;
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        });
+        assert!(with.sum() < without.sum());
     }
 
     #[test]

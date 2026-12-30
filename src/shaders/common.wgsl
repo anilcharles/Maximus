@@ -39,13 +39,17 @@ struct Frame {
     number: u32,
     // Only for the path tracer: the sample being drawn.
     sample: u32,
+    // The lamps that cast shadows. The largest number there is stands for none.
+    shadowed_lamps: vec2u,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
 const CASCADES = 4u;
-// The camera, then the parts of the sun's shadow.
-const VIEWS = 1u + CASCADES;
+const SHADOWED_LAMPS = 2u;
+// The camera, then the parts of the sun's shadow, then six sides for each lamp with a shadow.
+const FIRST_LAMP_VIEW = 1u + CASCADES;
+const VIEWS = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
 
 // Must match `ViewData` in visibility.rs.
 struct View {
