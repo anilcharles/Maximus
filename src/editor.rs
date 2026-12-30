@@ -349,14 +349,14 @@ pub struct Editor {
     pub selected: Vec<usize>,
     pub library: Library,
     pub settings: Settings,
-    /// Follows light through the scene instead of using the techniques. Slow, but it shows light
-    /// that bounces.
+    /// Follows light through the scene instead of using the techniques. Slow, but exact.
     pub path_tracing: bool,
     /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
     pub can_upscale: bool,
+    pub can_bounce_light: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The static picture has all of its samples, but is still being denoised.
@@ -444,7 +444,7 @@ impl Editor {
         let known = preferences
             .rendering
             .as_deref()
-            .and_then(|text| Settings::parse(text).ok());
+            .and_then(Settings::remembered);
         let document = Document::default();
         let library = Library::new();
         let camera = (library.scene(&document, Moves::Game).path)(0.0);
@@ -467,6 +467,7 @@ impl Editor {
             settings: settings.or(known).unwrap_or_default(),
             can_path_trace: false,
             can_upscale: false,
+            can_bounce_light: false,
             path_samples: None,
             is_cleaning: false,
             camera,

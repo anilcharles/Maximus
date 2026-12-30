@@ -180,7 +180,9 @@ impl WindowTarget {
         for (index, (frame, size)) in wanted.iter().enumerate() {
             let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
             // So few pixels need smooth edges. Simpler meshes than this would also get wrong shadows.
-            let settings = plain(frame.settings, 200);
+            let mut settings = plain(frame.settings, 200);
+            // The probes follow one camera. Small previews are not worth moving them.
+            settings.switch("gi", false);
             let frame = Frame { settings, ..*frame };
             let known = self.previews[index].take_if(|known| known.size == size);
             let mut known = known.unwrap_or_else(|| Preview {
@@ -240,8 +242,11 @@ impl WindowTarget {
                 ..still.frame
             };
             self.renderer.swap(&mut side);
+            // The picture may be of another place than the probes were lit for.
+            self.renderer.restart_light();
             self.renderer.draw(&view, &frame, None);
             self.renderer.swap(&mut side);
+            self.renderer.restart_light();
             return self.save_still(&still, view.texture(), UVec2::ZERO, size);
         };
         let mut path_tracer = match self.path_tracer.take() {

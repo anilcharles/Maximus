@@ -1,5 +1,8 @@
 // Shared by every shader. Comes after the USE_ constants from settings.rs.
 
+// Must match `LEVELS` in probes.rs.
+const PROBE_LEVELS = 3u;
+
 // Must match `FrameUniform` in renderer.rs.
 struct Frame {
     // From the world to the screen, now and in the previous frame.
@@ -31,12 +34,19 @@ struct Frame {
     map: vec4f,
     // The size in pixels, and 1 / size.
     size: vec4f,
+    // xyz: the first cell of each grid of probes. w: how far apart they are, or 0 for no probes.
+    probe_levels: array<vec4f, PROBE_LEVELS>,
+    // The probes to light in this frame. x: the first, y: how many, z: how many earlier times
+    // still count.
+    probe_turn: vec4u,
     light_count: u32,
     // The techniques that are on: USE_SKY and so on.
     settings: u32,
     number: u32,
     // Only for the path tracer: the sample being drawn.
     sample: u32,
+    // The lamps that cast shadows. The largest number there is stands for none.
+    shadowed_lamps: vec2u,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -44,8 +54,10 @@ struct Frame {
 @group(0) @binding(21) var environment_sampler: sampler;
 
 const CASCADES = 4u;
-// The camera, then the parts of the sun's shadow.
-const VIEWS = 1u + CASCADES;
+const SHADOWED_LAMPS = 2u;
+// The camera, then the parts of the sun's shadow, then six sides for each lamp with a shadow.
+const FIRST_LAMP_VIEW = 1u + CASCADES;
+const VIEWS = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
 
 // Must match `ViewData` in visibility.rs.
 struct View {
