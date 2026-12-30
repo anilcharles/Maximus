@@ -64,6 +64,8 @@ pub struct Reference {
     part: wgpu::Buffer,
     /// The light of every pixel, from all samples so far.
     total: wgpu::Buffer,
+    /// How much the samples of every pixel differ, to tell which ones are clean.
+    spread: wgpu::TextureView,
     /// The same for the denoiser. Only a single pixel if there is none.
     for_denoiser: denoiser::Samples,
     bindings: wgpu::BindGroup,
@@ -96,6 +98,7 @@ impl Reference {
         let usual = Part::everything(PathSettings::default());
         let part = gfx::buffer(device, "part", &[usual], part);
         let total = create_total(device, renderer);
+        let spread = create_spread(device, renderer);
         let for_denoiser = denoiser::create_samples(device, (1, 1));
         Ok(Self {
             bindings: bind(
@@ -106,9 +109,11 @@ impl Reference {
                 &meshes,
                 &part,
                 &total,
+                &spread,
                 &for_denoiser,
             ),
             total,
+            spread,
             for_denoiser,
             hdr: renderer.hdr().clone(),
             glow: renderer.glow().clone(),
@@ -136,6 +141,7 @@ impl Reference {
             &self.meshes,
             &self.part,
             &self.total,
+            &self.spread,
             &self.for_denoiser,
         );
     }
@@ -244,6 +250,16 @@ fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
     })
 }
 
+fn create_spread(device: &wgpu::Device, renderer: &Renderer) -> wgpu::TextureView {
+    gfx::texture(
+        device,
+        "spread of samples",
+        renderer.size().into(),
+        wgpu::TextureFormat::R32Float,
+        wgpu::TextureUsages::STORAGE_BINDING,
+    )
+}
+
 #[expect(clippy::too_many_arguments, reason = "one for each thing to bind")]
 fn bind(
     device: &wgpu::Device,
@@ -253,6 +269,7 @@ fn bind(
     meshes: &wgpu::Buffer,
     part: &wgpu::Buffer,
     total: &wgpu::Buffer,
+    spread: &wgpu::TextureView,
     [matte, glossy]: &denoiser::Samples,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
@@ -278,6 +295,7 @@ fn bind(
             (17, data.parameters.as_entire_binding()),
             (15, view(matte)),
             (16, view(glossy)),
+            (18, view(spread)),
         ],
     )
 }
@@ -316,6 +334,8 @@ pub struct Live {
     /// How many milliseconds a path takes in each strip of the picture, from top to bottom.
     /// The sky can be ten times as fast as a city below it.
     costs: [f32; STRIPS],
+    /// The costs from before clean pixels were left out, which made them look much cheaper.
+    full_costs: Option<[f32; STRIPS]>,
     /// The strips that are being timed, and how long they were expected to take.
     timed: (Range<usize>, f32),
     /// What the picture shows. `None` if the scene itself changed.
@@ -357,6 +377,7 @@ impl Live {
             reference: Reference::new(gpu, renderer)?,
             timer: Timer::new(&gpu.device),
             costs: [FIRST_COST; STRIPS],
+            full_costs: None,
             timed: (0..0, 0.0),
             shown: None,
             placed: None,
@@ -448,6 +469,7 @@ impl Live {
             known.hdr = renderer.hdr().clone();
             known.glow = renderer.glow().clone();
             known.total = create_total(&gpu.device, renderer);
+            known.spread = create_spread(&gpu.device, renderer);
         }
         if resized || paths.denoise != self.denoiser.is_some() {
             if resized || !self.keeps_samples(paths) {
@@ -539,6 +561,10 @@ impl Live {
                     self.is_denoiser_ready = true;
                 }
                 self.shown = Some((frame, uniform));
+                // A new picture needs all paths again, and must not take too long.
+                if let Some(costs) = self.full_costs.take() {
+                    self.costs = costs;
+                }
                 self.samples = 0;
                 self.settled = 0;
                 // All of it at once, or it would show two moments.
@@ -559,6 +585,9 @@ impl Live {
             true => (1 << 31) + self.previews,
             false => self.samples,
         };
+        if paths.noise_threshold > 0.0 && !preview && self.samples >= paths.minimum_samples() {
+            self.full_costs.get_or_insert(self.costs);
+        }
         renderer.write_frame(&uniform);
         let part = bytemuck::bytes_of(&self.part);
         gpu.queue.write_buffer(&self.reference.part, 0, part);
@@ -1040,6 +1069,48 @@ mod tests {
                 "{samples} samples"
             );
         }
+    }
+
+    /// Shows how far off each picture is, with `--nocapture`.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_lower_noise_threshold_gives_a_cleaner_picture() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let size = UVec2::new(96, 54);
+        let draw = |samples, noise_threshold, seed| {
+            let scene = scenes::by_name("indoor").unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, size);
+            let paths = PathSettings {
+                samples,
+                noise_threshold,
+                seed,
+                denoise: false,
+                ..usual()
+            };
+            let frame = frame(&renderer, 0);
+            for _ in 0..100_000 {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if live.samples().0 == samples {
+                    return canvas.read(&gpu).unwrap();
+                }
+            }
+            panic!("the picture was never finished");
+        };
+        // Other noise, so that it favours none of the pictures.
+        let expected = draw(768, 0.0, 1);
+        let [loose, strict, off] = [0.1, 0.02, 0.0].map(|threshold| {
+            let picture = draw(192, threshold, 0);
+            let error = picture.difference(&expected);
+            println!("threshold {threshold}: {error:.2}");
+            error
+        });
+        assert!(loose > strict && strict >= off, "{loose} {strict} {off}");
     }
 
     #[test]
