@@ -463,7 +463,7 @@ impl Live {
         if let Some(still) = &mut self.still {
             if moved {
                 still.restart();
-            } else if self.part.first_row == 0
+            } else if (self.part.first_row == 0 || self.samples >= paths.samples)
                 && self.part.block == 1
                 && still.is_due(self.samples, paths.samples)
             {
@@ -1169,6 +1169,19 @@ mod tests {
             );
             // More samples go on from there.
             assert!(draw(24, true).difference(&expected) < before);
+            // As if the samples were lowered while a part of the next one is drawn.
+            (live.samples, live.part.first_row) = (25, 8);
+            let fewer = PathSettings {
+                samples: 20,
+                denoise_static: true,
+                ..usual()
+            };
+            let is_done = (0..1000).any(|_| {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, fewer);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                !live.is_cleaning()
+            });
+            assert!(is_done, "it stays unfinished");
         }
     }
 
