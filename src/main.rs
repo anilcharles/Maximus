@@ -12,6 +12,7 @@ mod gpu;
 mod icons;
 mod mcp;
 mod mesh;
+mod model;
 mod picture;
 mod preferences;
 mod profiler;
@@ -338,6 +339,7 @@ impl ApplicationHandler for App {
             Some(target.largest_texture() as usize),
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
@@ -369,6 +371,14 @@ impl ApplicationHandler for App {
                 if let Some(target) = &mut self.target {
                     target.resize(size);
                 }
+            }
+            WindowEvent::DroppedFile(path) => {
+                let is_scene = path.extension().is_some_and(|ending| ending == "json");
+                self.editor.commands.push(if is_scene {
+                    Command::OpenFile(path)
+                } else {
+                    Command::ImportFile(path)
+                });
             }
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => {
@@ -451,7 +461,8 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit
+  --open FILE          a saved scene to edit, or to make a picture of with
+                       --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
@@ -571,6 +582,9 @@ impl Arguments {
                 quick: self.quick,
             })?,
             Some("--reference") => {
+                if let Some(file) = &self.file {
+                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {

@@ -33,7 +33,8 @@ linear red, green and blue from 0 to 1, so the middle gray of a picture is about
 a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
 2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
 high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
-the real size of any object. Objects are called by their name.
+the real size of any object. Objects are called by their name. Models from glTF files come in with \
+import_model, and keep their own materials.
 
 Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
 Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
@@ -148,6 +149,16 @@ const TOOLS: &[Tool] = &[
         "Adds objects, with any of their properties. Without a position, an object goes on the \
          floor in the middle of the view, next to what is there. If a name is taken, the object \
          gets a number after it, so use the names in the answer."
+    ),
+    tool!(
+        "import_model",
+        "Import a 3D model",
+        Changes,
+        ImportModel,
+        import_model,
+        "Adds a 3D model from a glTF file, with its textures. A file with several things in it, such \
+         as a set of plants, becomes several objects. The scene only remembers where the file is, so \
+         it has to stay there."
     ),
     tool!(
         "change_objects",
@@ -481,6 +492,20 @@ const OBJECT: &[Field] = &[
     ),
 ];
 
+/// What does nothing for an imported model.
+const NOT_FOR_MODELS: [&str; 7] = [
+    "shape",
+    "color",
+    "roughness",
+    "metallic",
+    "glow",
+    "power",
+    "reach",
+];
+
+/// The endings of files that can be imported.
+const MODELS: [&str; 2] = ["gltf", "glb"];
+
 const WORLD: &[Field] = &[
     field(
         "sun_height",
@@ -704,6 +729,17 @@ struct AddObjects {
 
 fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "array", "items": new_object_schema(generator), "maxItems": MOST })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ImportModel {
+    /// A .gltf or .glb file on this computer: its full path, or only its name if it is in the
+    /// folder that list_scenes gives.
+    file: PathBuf,
+    /// Where the first of its objects goes. The others stay as far from it as in the file. On the
+    /// floor in the middle of the view if left out.
+    position: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1148,6 +1184,9 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         value["keys"] = keys_of(editor, object);
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
+            if object.shape == Shape::Model {
+                value.retain(|name, _| name == "shape" || !NOT_FOR_MODELS.contains(&name.as_str()));
+            }
         }
         let [low, high] = box_around(editor, object);
         value["box"] = json!({ "low": shown(&low), "high": shown(&high) });
@@ -1179,7 +1218,7 @@ fn keys_of(editor: &Editor, object: &Object) -> Value {
 /// The lowest and highest x, y and z that an object reaches, before it moves.
 fn box_around(editor: &Editor, object: &Object) -> [Vec3; 2] {
     let transform = object.transform();
-    let points = editor.library.outer_points(object.shape).iter();
+    let points = editor.library.outer_points(object).iter();
     let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
     points.fold(start, |[low, high], point| {
         let point = transform.transform_point3(*point);
@@ -1266,9 +1305,9 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
     let mut names = Vec::new();
     for (mut object, properties) in objects.into_iter().zip(&given.objects) {
         if !properties.contains_key("position") {
-            object.position = editor.free_place(object.shape, None);
+            object.position = editor.free_place(&object, None);
             if object.shape != Shape::Lamp {
-                let [low, _] = editor.library.corners(object.shape);
+                let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
         }
@@ -1287,6 +1326,31 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     changed(&Object::new(shape), OBJECT, properties)
 }
 
+/// Whether a file has one of these endings.
+fn ends_with(path: &Path, endings: &[&str]) -> bool {
+    let end = path.extension().unwrap_or_default();
+    endings.iter().any(|known| end.eq_ignore_ascii_case(known))
+}
+
+fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    if !ends_with(&given.file, &MODELS) {
+        return Err("Only .gltf and .glb files can be imported.".into());
+    }
+    let path = if given.file.is_absolute() {
+        given.file
+    } else {
+        folder(editor)?.join(given.file)
+    };
+    let place = given.position.map(point).transpose()?;
+    let (objects, notes) = editor.read_model(&path, place)?;
+    let names = add(editor, objects);
+    Ok(Outcome::Done(
+        format!("Added {}", named(&names)),
+        json!({ "added": names, "not_shown": notes }),
+    ))
+}
+
 fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, String> {
     needs_editing(editor)?;
     if given.changes.is_empty() || given.changes.len() > MOST {
@@ -1296,7 +1360,18 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
     let mut names = Vec::new();
     for change in &given.changes {
         let place = find(editor, &change.object)?;
-        let object = changed(&document.objects[place], OBJECT, &change.set)
+        let old = &document.objects[place];
+        if old.shape == Shape::Model
+            && let Some(name) = NOT_FOR_MODELS
+                .iter()
+                .find(|name| change.set.contains_key(**name))
+        {
+            return Err(format!(
+                "{}: a model has its own shape and materials, so {name} can't be changed.",
+                change.object
+            ));
+        }
+        let object = changed(old, OBJECT, &change.set)
             .map_err(|error| format!("{}: {error}", change.object))?;
         if change.set.contains_key("name") {
             let mut others = document.objects.iter().enumerate();
@@ -1742,16 +1817,15 @@ fn file_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
 fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
     let folder = folder(editor)?;
     let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
-    let mut files: Vec<_> = files
-        .map(|file| file.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|end| end.eq_ignore_ascii_case("json"))
-        })
-        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .collect();
-    files.sort();
-    files.truncate(PAGE);
+    let files: Vec<_> = files.map(|file| file.path()).collect();
+    let named = |endings: &[&str]| {
+        let files = files.iter().filter(|path| ends_with(path, endings));
+        let names = files.filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names.truncate(PAGE);
+        names
+    };
     let recent = editor
         .preferences
         .recent
@@ -1760,7 +1834,8 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
     let examples = SCENES.map(|(name, about, _)| json!({ "name": name, "about": about }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
-        "files": files,
+        "files": named(&["json"]),
+        "models": named(&MODELS),
         "recent": recent.collect::<Vec<_>>(),
         "examples": examples,
     })))
@@ -1773,6 +1848,7 @@ fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
+    let mut missing = Vec::new();
     match (given.file, given.example) {
         (Some(file), None) => {
             if given.edit_copy {
@@ -1784,7 +1860,7 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
                 None => file_in(&folder(editor)?, &file)?,
             };
             may_close(editor, given.discard_changes)?;
-            editor.open_file(&path)?;
+            missing = editor.open_file(&path)?;
         }
         (None, Some(example)) => {
             let mut names = SCENES.iter().map(|(name, ..)| *name);
@@ -1802,7 +1878,7 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     }
     Ok(Outcome::Done(
         format!("Opened {}", editor.name()),
-        Value::Null,
+        json!({ "opened": editor.name(), "problems": missing }),
     ))
 }
 
@@ -1871,6 +1947,7 @@ mod tests {
         Command::Undo => "undo",
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
+        Command::Import | Command::ImportFile(_) => "import_model",
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
@@ -1918,6 +1995,9 @@ mod tests {
         let Object {
             name: _,
             shape: _,
+            // Only import_model says what these are.
+            model: _,
+            piece: _,
             position: _,
             rotation: _,
             scale: _,
@@ -2181,6 +2261,50 @@ mod tests {
         }
         call(&mut editor, "move_camera", json!({})).unwrap();
         call(&mut editor, "take_picture", json!({ "time": 1 })).unwrap();
+    }
+
+    #[test]
+    fn models_come_in_with_their_own_look() {
+        let path = crate::model::tests::write_square("tool", [0, 1, 2, 0, 2, 3]);
+        let mut editor = editor();
+        let before = editor.document.clone();
+        editor.selected = Some(2);
+        let given = json!({ "file": path, "position": [4, 0, 1] });
+        let added = call(&mut editor, "import_model", given).unwrap();
+        let name = added["added"][0].as_str().unwrap().to_string();
+        assert_eq!(editor.selected, Some(2));
+        let known = call(&mut editor, "get_objects", json!({ "objects": [name] })).unwrap();
+        assert_eq!(known[0]["shape"], "model");
+        assert_eq!(known[0]["position"], json!([4.0, 0.0, 1.0]));
+        assert!(known[0].get("color").is_none());
+        for set in [json!({ "color": [1, 0, 0] }), json!({ "shape": "cube" })] {
+            let given = json!({ "changes": [{ "object": name, "set": set }] });
+            assert!(call(&mut editor, "change_objects", given).is_err());
+        }
+        let given = json!({ "changes": [{ "object": name, "set": { "scale": [2, 2, 2] } }] });
+        call(&mut editor, "change_objects", given).unwrap();
+
+        // Saved and opened again next to the model, and without it.
+        let folder = path.parent().unwrap();
+        editor.save_file(folder.join("scene.json")).unwrap();
+        let listed = call(&mut editor, "list_scenes", json!({})).unwrap();
+        assert_eq!(listed["models"], json!(["square.gltf"]));
+        let open = json!({ "file": "scene.json" });
+        let opened = call(&mut editor, "open_scene", open.clone()).unwrap();
+        assert_eq!(opened["problems"], json!([]));
+        call(
+            &mut editor,
+            "import_model",
+            json!({ "file": "square.gltf" }),
+        )
+        .unwrap();
+        call(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(editor.document.objects.len(), before.objects.len() + 1);
+        assert!(call(&mut editor, "import_model", json!({ "file": "scene.json" })).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let opened = call(&mut editor, "open_scene", open).unwrap();
+        assert_eq!(opened["problems"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

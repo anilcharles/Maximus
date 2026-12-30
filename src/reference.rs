@@ -221,6 +221,10 @@ fn bind(
             (8, total.as_entire_binding()),
             (9, view(renderer.hdr())),
             (10, part.as_entire_binding()),
+            (11, data.uvs.as_entire_binding()),
+            (12, view(&data.colors)),
+            (13, view(&data.values)),
+            (14, wgpu::BindingResource::Sampler(&data.image_sampler)),
         ],
     )
 }
@@ -538,7 +542,12 @@ fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
                 vertex_count: mesh.vertices.len() as u32,
                 index_format: Some(wgpu::IndexFormat::Uint32),
                 index_count: Some(indices.len() as u32),
-                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                // Rays only have to look at the images of what has holes.
+                flags: if mesh.cutout {
+                    wgpu::AccelerationStructureGeometryFlags::empty()
+                } else {
+                    wgpu::AccelerationStructureGeometryFlags::OPAQUE
+                },
             };
             let blas = gpu.device.create_blas(
                 &wgpu::CreateBlasDescriptor {
