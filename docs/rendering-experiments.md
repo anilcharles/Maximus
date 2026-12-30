@@ -290,6 +290,8 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
+- Outside of path tracing, thick things that let light through are too bright, because the sky lights
+  them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one.
 - The test scenes have no textures. Imported glTF models do, but none was measured.

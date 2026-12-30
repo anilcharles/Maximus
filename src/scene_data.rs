@@ -154,7 +154,8 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             metallic: material.metallic,
             emission: material.emission,
             images: image_numbers(material),
-            dull: material.dull,
+            // In the steps of `pack_leaf` in common.wgsl, so that the denoiser finds the same.
+            dull: (material.dull * 15.0).round() / 15.0,
             padding: [0.0; 3],
         })
         .collect()

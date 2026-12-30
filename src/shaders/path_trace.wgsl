@@ -252,7 +252,7 @@ fn bounce(hit: Hit) -> Bounce {
     let f = fresnel(surface, n_v);
     let glossy = max(f.r, max(f.g, f.b));
     let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
-    let chance = select(clamp(glossy / (glossy + matte), 0.1, 1.0), 0.0, hit.only_matte);
+    let chance = select(clamp(glossy / max(glossy + matte, 1e-6), 0.1, 1.0), 0.0, hit.only_matte);
 
     var out: Bounce;
     out.glossy = random() < chance;

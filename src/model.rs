@@ -203,6 +203,27 @@ fn dull(material: &gltf::Material) -> f32 {
     (1.0 - factor * brightest).clamp(0.0, 1.0) as f32
 }
 
+/// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
+fn has_leaf_images(material: &gltf::Material) -> bool {
+    [
+        (
+            "KHR_materials_diffuse_transmission",
+            "diffuseTransmissionTexture",
+        ),
+        (
+            "KHR_materials_diffuse_transmission",
+            "diffuseTransmissionColorTexture",
+        ),
+        ("KHR_materials_specular", "specularTexture"),
+        ("KHR_materials_specular", "specularColorTexture"),
+    ]
+    .iter()
+    .any(|(extension, image)| {
+        let known = material.extension_value(extension);
+        known.is_some_and(|known| known.get(image).is_some())
+    })
+}
+
 /// The images that are used, each once.
 struct Known<'a> {
     data: &'a [gltf::image::Data],
@@ -309,6 +330,9 @@ impl Model {
                     let material = primitive.material();
                     if material.alpha_mode() == AlphaMode::Blend {
                         note("Its see-through parts are either solid or left out.");
+                    }
+                    if has_leaf_images(&material) {
+                        note("Its images of what shines through or mirrors less are left out.");
                     }
                     if material.emissive_factor() != [0.0; 3] {
                         note("Its glow is left out.");
@@ -493,12 +517,13 @@ pub mod tests {
             r#""alphaMode": "MASK""#,
             r#""alphaMode": "MASK", "extensions": {"KHR_materials_diffuse_transmission":
                 {"diffuseTransmissionFactor": 0.4}, "KHR_materials_specular":
-                {"specularFactor": 0.5, "specularColorFactor": [0.5, 0.2, 0.2]}}"#,
+                {"specularTexture": {"index": 0}, "specularFactor": 0.5, "specularColorFactor": [0.5, 0.2, 0.2]}}"#,
         );
         fs::write(&path, text).unwrap();
         let model = Model::open(&path).unwrap();
         let leaf = model.pieces[0].parts[0].1;
         assert_eq!((leaf.translucent, leaf.dull), (0.4, 0.75));
+        assert_eq!(model.notes.len(), 1);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
