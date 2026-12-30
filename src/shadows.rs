@@ -102,17 +102,7 @@ impl Shadows {
                     ..Default::default()
                 })
             }),
-            bindings: std::array::from_fn(|index| {
-                gfx::bind(
-                    device,
-                    &pipeline.get_bind_group_layout(0),
-                    &[
-                        (1, data.objects.as_entire_binding()),
-                        (2, visibility.visible.as_entire_binding()),
-                        (3, visibility.view(index + 1)),
-                    ],
-                )
-            }),
+            bindings: bind(device, &pipeline, data, visibility),
             pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
@@ -122,6 +112,16 @@ impl Shadows {
                 ..Default::default()
             }),
         }
+    }
+
+    /// Call when `data` and `visibility` have new buffers.
+    pub fn objects_replaced(
+        &mut self,
+        device: &wgpu::Device,
+        data: &SceneData,
+        visibility: &Visibility,
+    ) {
+        self.bindings = bind(device, &self.pipeline, data, visibility);
     }
 
     pub fn draw(
@@ -150,6 +150,25 @@ impl Shadows {
             visibility.draw(&mut pass, data, index + 1, |_| true);
         }
     }
+}
+
+fn bind(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    data: &SceneData,
+    visibility: &Visibility,
+) -> [wgpu::BindGroup; CASCADES] {
+    std::array::from_fn(|index| {
+        gfx::bind(
+            device,
+            &pipeline.get_bind_group_layout(0),
+            &[
+                (1, data.objects.as_entire_binding()),
+                (2, visibility.visible()),
+                (3, visibility.view(index + 1)),
+            ],
+        )
+    })
 }
 
 fn create_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {

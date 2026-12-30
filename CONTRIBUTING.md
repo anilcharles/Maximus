@@ -8,6 +8,7 @@ macOS the C++ compiler comes with Xcode's command line tools, and on Windows wit
 ```sh
 cargo run --release                          # start the engine
 cargo test                                   # run the tests
+cargo test -- --ignored                      # the test that needs a graphics card
 cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```

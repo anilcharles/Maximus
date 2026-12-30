@@ -1,6 +1,6 @@
 //! A scene as it is edited and saved.
 
-use std::{f32::consts::PI, path::Path};
+use std::{f32::consts::PI, path::Path, sync::Arc};
 
 use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
@@ -279,7 +279,7 @@ impl Document {
 
 /// The meshes of every shape. Making them takes a moment, so it is done once.
 pub struct Library {
-    meshes: Vec<Mesh>,
+    meshes: Vec<Arc<Mesh>>,
     corners: Vec<[Vec3; 2]>,
     /// The points of each shape that can be at its edge, wherever it is seen from.
     outer_points: Vec<Vec<Vec3>>,
@@ -304,7 +304,7 @@ impl Library {
             mesh::grass(random, 60),
         ]
         .into_iter()
-        .map(Mesh::with_lods)
+        .map(|mesh| Arc::new(mesh.with_lods()))
         .collect();
         Self {
             outer_points: SHAPES
@@ -314,7 +314,7 @@ impl Library {
                     outer_points(parts.flat_map(|mesh| &mesh.vertices))
                 })
                 .collect(),
-            corners: meshes.iter().map(Mesh::corners).collect(),
+            corners: meshes.iter().map(|mesh| mesh.corners()).collect(),
             meshes,
         }
     }
