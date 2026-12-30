@@ -231,9 +231,11 @@ camera and moving lamps. At 320×180, against 64 samples, on a software graphics
 | Scene | Paths | Without | With |
 |---|---|---|---|
 | indoor | 1 for each pixel | 48.7 | 15.8 |
-| indoor | 1 for each 4×4 pixels | 52.0 | 17.8 |
+| indoor | 1 for each 4×4 pixels | 52.0 | 17.7 |
 | night | 1 for each pixel | 20.9 | 10.2 |
 | night | 1 for each 4×4 pixels | 25.0 | 11.5 |
+
+Its textures take about 350 MiB more graphics memory at 2560×1440, by calculation.
 
 The reference still has noise of its own, which is part of every number. **What it costs on the M1 Max
 is not measured yet.** This shows it, at 2560×1440:

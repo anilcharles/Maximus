@@ -6,10 +6,11 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
-Three tests are left out of the automatic checks, because they draw. Run them yourself after a change to
+Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
-different settings. They also work with a software graphics card.
+different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
+the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
 
 Do these by hand:
 

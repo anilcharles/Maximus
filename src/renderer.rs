@@ -263,10 +263,11 @@ impl Renderer {
         (self.targets.gbuffer.each_ref(), &self.targets.depth)
     }
 
-    /// Only finds out what each pixel shows. Call `prepare` first.
+    /// Only finds out what each pixel shows, also of surfaces seen from behind, because rays hit
+    /// those too. Call `prepare` first.
     pub fn draw_surfaces(&self, encoder: &mut wgpu::CommandEncoder) {
         self.shared.visibility.cull(encoder, &mut None);
-        self.draw_gbuffer(encoder, &mut None);
+        self.draw_gbuffer(encoder, &mut None, true);
     }
 
     pub fn data(&self) -> &SceneData {
@@ -379,7 +380,7 @@ impl Renderer {
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
         }
-        self.draw_gbuffer(encoder, &mut profiler);
+        self.draw_gbuffer(encoder, &mut profiler, false);
         if frame.settings.has("clusters") {
             // The shader has groups of 64 blocks in a row, instead of 8 x 8 pixels.
             gfx::compute(
@@ -440,6 +441,7 @@ impl Renderer {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         profiler: &mut Option<&mut Profiler>,
+        from_behind: bool,
     ) {
         let color_attachments = self.targets.gbuffer.each_ref().map(|view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -467,9 +469,11 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        for (kind, pipeline) in self.gbuffer_pipelines.iter().enumerate() {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.gbuffer_bindings[kind], &[]);
+        for kind in 0..self.gbuffer_pipelines.len() {
+            // The second doesn't leave out either side.
+            let pipeline = if from_behind { kind.max(1) } else { kind };
+            pass.set_pipeline(&self.gbuffer_pipelines[pipeline]);
+            pass.set_bind_group(0, &self.gbuffer_bindings[pipeline], &[]);
             let shared = &self.shared;
             shared
                 .visibility

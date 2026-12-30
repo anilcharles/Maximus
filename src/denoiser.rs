@@ -24,7 +24,9 @@ pub struct Work {
     pub moved: u32,
     pub longest: f32,
     pub exact: f32,
-    pub blur: u32,
+    pub preview_block: u32,
+    pub samples: u32,
+    pub padding: [u32; 3],
 }
 
 /// Where the path tracer leaves matte and glossy light.
@@ -206,5 +208,22 @@ impl Denoiser {
         }
         run("compose", &self.compose, &self.compose_bindings);
         self.next = 1 - next;
+    }
+
+    /// Leaves the exact picture in the renderer's `hdr` instead.
+    pub fn show_exact(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+    ) {
+        let work = Work {
+            exact: 1.0,
+            ..Work::zeroed()
+        };
+        queue.write_buffer(&self.work, 0, bytemuck::bytes_of(&work));
+        let (pipeline, bindings) = (&self.compose, &self.compose_bindings);
+        let size = renderer.size().into();
+        gfx::compute(encoder, &mut None, "compose", pipeline, bindings, size);
     }
 }

@@ -175,10 +175,14 @@ pub struct PathUniform {
 }
 
 impl PathSettings {
-    /// The same picture, whatever the number of samples.
+    /// The same picture, whatever the number of samples, and with or without the denoiser.
     pub fn looks_like(self, other: Self) -> bool {
-        let samples = self.samples;
-        self == Self { samples, ..other }
+        let (samples, denoise) = (self.samples, self.denoise);
+        self == Self {
+            samples,
+            denoise,
+            ..other
+        }
     }
 
     /// Without values that nothing can draw. They come from a file that anyone may edit.

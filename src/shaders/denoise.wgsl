@@ -41,12 +41,23 @@ struct Work {
     longest: f32,
     // How much of the exact picture to show, from 0 to 1.
     exact: f32,
-    // How large the blocks are that most of the light is still from. Larger ones need more blur.
-    blur: u32,
+    // How large the blocks were before the real samples, and how many of those are complete.
+    preview_block: u32,
+    samples: u32,
 }
 
 // Brighter light would not fit into 16 bits when it is squared.
 const BRIGHTEST = 200.0;
+
+// How large the blocks are that most of the light in a row is still from, from 1 to 4. Larger ones
+// need more blur, but too much would also remove real light, such as the sun through a window.
+fn blockiness(row: i32) -> f32 {
+    var real = f32(work.samples);
+    if work.block == 1u && u32(row) < work.end_row {
+        real += 1.0;
+    }
+    return clamp(f32(work.preview_block) / (1.0 + 0.5 * real), 1.0, 4.0);
+}
 
 struct Pixel {
     normal: vec3f,
@@ -169,9 +180,9 @@ fn history(place: vec2i, pixel: Pixel) -> History {
     let corner = floor(before);
     let part = before - corner;
     let distance = (frame.previous_view_projection * vec4f(pixel.position, 1.0)).w;
-    // The distance changes quickly along a surface that is seen from the side.
+    // The surface itself may have come closer. The distance also changes quickly along a surface that is seen from the side.
     let facing = max(dot(pixel.normal, normalize(frame.camera_position.xyz - pixel.position)), 0.03);
-    let allowed = 0.01 * pixel.distance + 2.0 * pixel.size / facing;
+    let allowed = 0.03 * pixel.distance + 2.0 * pixel.size / facing;
     var sum = 0.0;
     for (var i = 0; i < 4; i++) {
         let offset = vec2i(i & 1, i >> 1u);
@@ -278,7 +289,7 @@ fn estimate(@builtin(global_invocation_id) id: vec3u) {
         for (var y = -3; y <= 3; y++) {
             for (var x = -3; x <= 3; x++) {
                 // Far enough apart to reach other blocks.
-                let offset = vec2i(x, y) * i32(max(max(work.block, work.blur) / 2u, 1u));
+                let offset = vec2i(x, y) * i32(max(work.preview_block / 2u, 1u));
                 let at = place + offset;
                 if !is_inside(at) {
                     continue;
@@ -325,14 +336,14 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
     let glossy = textureLoad(glossy_texture, place, 0);
     let bright = vec2f(brightness(matte.rgb), brightness(glossy.rgb));
     // Differences larger than this are more likely to be real than noise.
-    // Neighbouring pixels share the few paths of large blocks, so they seem more certain. More
-    // blur than for blocks of 4 would also remove real light, such as the sun through a window.
-    let noise = 4.0 * sqrt(f32(min(work.blur, 4u))) * sqrt(vec2f(matte.a, glossy.a)) + 1e-4 + 0.005 * bright;
-    // A mirror shows its surroundings sharply.
+    // Neighbouring pixels share the few paths of large blocks, so they seem more certain.
+    let block = blockiness(place.y);
+    let noise = 4.0 * sqrt(block) * sqrt(vec2f(matte.a, glossy.a)) + 1e-4 + 0.005 * bright;
     // Up to 4 times as large, but the first stay small, or pixels in between would be left out.
-    let wider = 1.0 + 0.25 * log2(f32(clamp(work.blur / 2u, 1u, 4u)));
+    let wider = 1.0 + 0.25 * log2(block);
     let gap_size = i32(round(pow(f32(gap.x), wider)));
     let reach = f32(gap_size);
+    // A mirror shows its surroundings sharply.
     let glossy_reach = saturate(pixel.roughness * pixel.roughness * 80.0 / reach);
     let sharpness = direction_sharpness(pixel.roughness);
     var matte_sum = matte;
