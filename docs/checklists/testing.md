@@ -2,7 +2,7 @@
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
 audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen, a
-scene, the demo room and a scene with sound. The Linux run uses a software graphics card and only
+scene, the demo room, a scene with sound and two games. The rules of `examples/last_light` are proven with Kani. The Linux run uses a software graphics card and only
 checks that the engine keeps running, not how it looks. When the website or a file it reads changes,
 the website is built, tested and opened on a phone and a desktop screen too.
 
@@ -43,7 +43,7 @@ Do these by hand:
 8. With headphones, open `scenes/sound.json`, press Play and fly around the ball. The hum should repeat
    without a gap or clicks, get louder as you come near, and move from ear to ear as you turn. It should
    wait during Pause and end with Stop. Choose another sound for the ball, undo, and save.
-9. After a change to `src/game`: play the three `examples`, listen to the shots in the shooter, and change `examples/assets/shooter.toml`
+9. After a change to `src/game`: play the four `examples`, listen to the shots in the shooter, and change `examples/assets/shooter.toml`
    while the shooter runs. Make a game with `cargo run -- new ../my_game` and start it.
 10. If the picture changed, retake the pictures at 2560×1440 with
     `--bench --pictures-only --with none+sun+lights+sky,high,high+probes`, then

@@ -40,7 +40,16 @@ test = true
 name = "boss_fight"
 test = true
 
+[[example]]
+name = "last_light"
+path = "examples/last_light/main.rs"
+test = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-metal = "0.3"
 objc2-metal-fx = "0.3"
+
+# The proofs of examples/last_light/rules.rs, which only Kani reads.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

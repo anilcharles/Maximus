@@ -26,12 +26,13 @@ The folder has these files:
 | `AGENTS.md` | Rules for AI agents. `CLAUDE.md` tells Claude Code to read it |
 | `Cargo.toml` | The name of the game and what it is built with |
 
-The engine has three more games to read and change:
+The engine has four more games to read and change:
 
 ```sh
 cargo run --example hello_cube   # the smallest one
 cargo run --example shooter      # a menu, enemies, a score
 cargo run --example boss_fight   # a boss with phases
+cargo run --example last_light   # a maze from the editor, walls, and proven rules
 ```
 
 ## The idea
@@ -304,6 +305,45 @@ assert!(game.all::<Transform>()[0].position.x > 4.0);
 `cargo run -- --picture look.png --after 3 --hold W,Space` plays for three seconds with these keys held, and then
 saves a picture. `cargo run -- --help` lists the options.
 
+## Rules that are proven
+
+A test tries a few values. [Kani](https://github.com/model-checking/kani) tries all of them, within limits that you
+choose. It can't look into the engine, so put the rule in a plain function that knows nothing about it, and let a system
+call that function:
+
+```rust
+/// Burns some light. What is left is never below 0.
+#[cfg_attr(kani, kani::requires(light.is_finite() && light >= 0.0 && amount >= 0.0))]
+#[cfg_attr(kani, kani::ensures(|left: &f32| *left >= 0.0 && *left <= light))]
+fn burn(light: f32, amount: f32) -> f32 {
+    (light - amount).max(0.0)
+}
+
+#[cfg(kani)]
+#[kani::proof_for_contract(burn)]
+fn light_is_never_below_zero() {
+    burn(kani::any(), kani::any());
+}
+```
+
+`requires` is what has to be true before, and `ensures` what is true afterwards. The game is built without both, so
+the systems still need a test that plays the game.
+[`examples/last_light`](https://github.com/anilcharles/Maximus/tree/main/examples/last_light) does all of this:
+`rules.rs` has the rules and proofs, and `tests.rs` finds a way through the maze. With your rules in `src/rules.rs`,
+this proves them:
+
+```sh
+cargo install --locked kani-verifier && cargo kani setup    # once, on Linux or macOS
+kani src/rules.rs -Z function-contracts --target-dir target/kani
+```
+
+Add this to `Cargo.toml`, or the compiler warns that it doesn't know `kani`:
+
+```toml
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+```
+
 ## When something is wrong
 
 - **It doesn't build:** read the first error, and the lines that start with `note:` or `help:` below it.
@@ -317,7 +357,7 @@ saves a picture. `cargo run -- --help` lists the options.
 ## What doesn't work yet
 
 - There is no physics and no gamepad. Bullets hit balls (`Collider::ball`), and nothing stops the
-  player from walking through walls.
+  player from walking through walls, unless the game does it, as in `examples/last_light`.
 - Animations from the editor and from model files don't play in games.
 - Games are drawn in real time only, not path traced, and without bounced light. The editor does
   have it.
