@@ -72,7 +72,7 @@ pub enum Edit {
     /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
     /// are new buffers, so whatever was bound to them has to be bound again.
     Replaced,
-    /// A mesh was changed, added or removed. All buffers are new ones.
+    /// A mesh or an image was changed, added or removed. All buffers are new ones.
     ReplacedMeshes,
 }
 
@@ -309,7 +309,11 @@ impl SceneData {
     fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
-            && self.image_sources.len() == scene.images.len()
+            && self.has_images_of(scene)
+    }
+
+    fn has_images_of(&self, scene: &Scene) -> bool {
+        self.image_sources.len() == scene.images.len()
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
@@ -327,6 +331,10 @@ impl SceneData {
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
         let same_meshes = self.has_meshes_of(scene);
+        if !self.has_images_of(scene) {
+            [self.colors, self.values] = upload_images(device, queue, &scene.images);
+            self.image_sources = scene.images.clone();
+        }
         if !same_meshes {
             let new = Geometry::new(device, scene);
             self.vertices = new.vertices;

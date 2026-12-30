@@ -995,6 +995,27 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, like the test above"]
+    fn a_model_imported_later_gets_its_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let new = |scene| Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut library = Library::new();
+        let mut document = Document::default();
+        let mut edited = new(library.scene(&document, Moves::Game));
+        let file = crate::model::tests::write_square("later", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let edit = edited.edit(library.scene(&document, Moves::Game), 0.0);
+        assert!(matches!(edit, Ok(Edit::ReplacedMeshes)));
+        let mut fresh = new(library.scene(&document, Moves::Game));
+        assert!(draw(&gpu, &mut edited, 0.0) == draw(&gpu, &mut fresh, 0.0));
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, like the test above"]
     fn path_tracing_follows_its_settings() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !Live::is_possible(&gpu) {
