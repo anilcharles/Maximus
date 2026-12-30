@@ -1,7 +1,7 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
+audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for static pictures cleans up a small pattern on Linux and Windows, without a
@@ -56,7 +56,12 @@ Do these by hand:
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
    folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-13. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+13. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+   `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
+   Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
+   sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
+   open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
+14. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide

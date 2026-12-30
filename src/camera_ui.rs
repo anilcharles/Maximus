@@ -25,6 +25,9 @@ fn pilot_keys() -> String {
     format!("{SHIFT}{COMMAND}P")
 }
 
+/// The height of the line with the name above the picture of a camera.
+pub const PREVIEW_TITLE: f32 = 24.0;
+
 impl Editor {
     /// The menu of the viewport, which is about what it looks through.
     pub fn camera_menu(&mut self, ui: &mut Ui) {
@@ -246,7 +249,7 @@ impl Editor {
         self.previews = self.preview_places();
         for (index, place) in self.previews.clone().into_iter().enumerate() {
             let (camera, picture) = place;
-            let whole = picture.with_min_y(picture.top() - 24.0);
+            let whole = picture.with_min_y(picture.top() - PREVIEW_TITLE);
             let id = Id::unique(("preview", camera));
             let response = ui.interact(whole, id, egui::Sense::click());
             let painter = ui.painter();
