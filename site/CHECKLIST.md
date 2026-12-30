@@ -20,6 +20,6 @@ Go through this for every change to the website before calling it done.
    table under "Presets" in `docs/rendering-experiments.md`. These are written by hand, so compare
    them with the report: the savings under "What was kept" and the list of what is missing
    (`src/pages/index.astro`), what each scene contains (`src/engine.ts`), how it is measured
-   (`src/pages/rendering.astro`), and the preset table in the README.
+   (`src/pages/rendering.astro`).
 5. **Pictures.** If the engine draws differently, make them again: see `pictures.mjs`.
 6. **Say what you did not check.**

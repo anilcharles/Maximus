@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Every key and mouse button. A name starting with ⌘ is shown as Ctrl where there is no such key.
-/// The README and the website list the main ones.
+/// The website's docs page is made from this list.
 const CONTROLS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing",
