@@ -60,7 +60,6 @@ table { border-collapse: collapse; width: 100%; font-size: 16px; }
 th, td { text-align: left; font-weight: 400; padding: 10px 20px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 thead th { color: var(--soft); font-size: 14px; }
 tbody th { font-weight: 600; }
-.scroll { overflow-x: auto; }
 
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 32px; margin-top: 112px; padding-block: 28px; border-top: 1px solid var(--line); color: var(--soft); font-size: 15px; }
 

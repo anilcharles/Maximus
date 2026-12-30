@@ -2,7 +2,7 @@
 
 Go through this for every change to the website before calling it done.
 
-1. **Test it.** The second command opens every page on a phone and a desktop, light and dark. It
+1. **Test it.** The second command opens every page on a phone and a desktop. It
    needs Google Chrome, or another Chromium named in `CHROMIUM`.
 
    ```sh
@@ -12,7 +12,7 @@ Go through this for every change to the website before calling it done.
    node test/screens.mjs
    ```
 2. **Look at every page** with `npm run preview` (http://localhost:4321/Maximus/), at 390 px and
-   1280 px wide, light and dark. The script only finds sideways scrolling, errors and blurry or
+   1280 px wide. The script only finds sideways scrolling, errors and blurry or
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
