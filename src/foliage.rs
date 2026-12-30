@@ -1,8 +1,8 @@
 //! Simpler versions of plants: meshes made of many loose pieces, such as leaves and twigs.
 //!
 //! Simplifying such a mesh as one surface makes most of it vanish. So here each piece is simplified
-//! on its own, and once that is more visible than leaving pieces out, every second piece goes and
-//! the others grow to cover as much as before. That part is "Stochastic Simplification of Aggregate
+//! on its own, and once that is more visible than leaving pieces out, every second small piece goes
+//! and the other small ones grow to cover as much as before. That part is "Stochastic Simplification of Aggregate
 //! Detail" (Cook et al., 2007).
 
 use std::{collections::HashMap, f32::consts::SQRT_2, thread};
