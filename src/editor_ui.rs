@@ -19,6 +19,7 @@ use crate::{
     path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
+    sound::Sound,
     timeline::{Action, key_button},
     widgets::*,
     window_target::VIEWPORT,
@@ -224,7 +225,11 @@ impl Editor {
                         self.show_grid = !self.show_grid;
                     }
                 });
-                ui.menu_button("Object", |ui| self.shapes(ui, editable));
+                ui.menu_button("Object", |ui| {
+                    self.shapes(ui, editable);
+                    menu_line(ui);
+                    self.item(ui, "Choose Sound…", "", selected, Command::ChooseSound);
+                });
                 ui.menu_button("Animation", |ui| self.animation_menu(ui));
                 ui.menu_button("Render", |ui| {
                     self.modes(ui);
@@ -973,6 +978,40 @@ impl Editor {
                 number(ui, name, value, 0.0, limits, false);
             }
         });
+        let mut choose = false;
+        section(ui, "Sound", |ui| {
+            property(ui, "File", false, |ui| {
+                let Some(sound) = &object.sound else {
+                    choose = ui.button("Choose…").clicked();
+                    return;
+                };
+                let name = sound.file.file_name().unwrap_or_default();
+                let name = name.to_string_lossy().into_owned();
+                let path = sound.file.display().to_string();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let hint = "Remove the sound";
+                    let remove = icon_button(ui, icons::CLOSE, hint, Look::Plain, true);
+                    let button = egui::Button::new(name).truncate();
+                    choose = ui.add(button).on_hover_text(path).clicked();
+                    if remove.clicked() {
+                        object.sound = None;
+                    }
+                });
+            });
+            if let Some(sound) = &mut object.sound {
+                let usual = Sound::default();
+                let volume = &mut sound.volume;
+                number(ui, "Volume", volume, usual.volume, 0.0..=1.0, false);
+                let reach = &mut sound.reach;
+                number(ui, "Reach", reach, usual.reach, 1.0..=500.0, true);
+                property(ui, "Repeat", false, |ui| {
+                    check(ui, &mut sound.repeats, "");
+                });
+            }
+        });
+        if choose {
+            self.commands.push(Command::ChooseSound);
+        }
         if *object != shown {
             let object = std::mem::take(object);
             self.change(index, object);

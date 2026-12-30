@@ -36,6 +36,7 @@ mod screen_light;
 mod settings;
 mod shadows;
 mod simulation;
+mod sound;
 mod timeline;
 mod tracing;
 mod ui_painter;

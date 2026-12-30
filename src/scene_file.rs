@@ -1,6 +1,7 @@
 //! Opening scenes without the editor, and checking scene files.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -15,6 +16,7 @@ use crate::{
     gpu::Gpu,
     scene::Scene,
     scenes,
+    sound::{self, Sound},
 };
 
 /// The room that lighting is judged in, for when its file isn't there.
@@ -103,6 +105,9 @@ pub fn check(path: &Path) -> Result<Report, String> {
         Ok(document) => {
             check_values(&document, &mut problems);
             problems.extend(Library::new().load_all(&document));
+            let sounds = document.objects.iter().filter_map(|o| o.sound.as_ref());
+            let files: BTreeSet<_> = sounds.map(|sound| &sound.file).collect();
+            problems.extend(files.into_iter().filter_map(|file| sound::read(file).err()));
             let lamps = |object: &&Object| object.shape == Shape::Lamp;
             let count = document.objects.iter().filter(lamps).count();
             summary = format!(
@@ -134,6 +139,7 @@ fn example() -> Value {
     document.objects = vec![Object {
         model: Some("model.glb".into()),
         piece: 1,
+        sound: Some(Sound::default()),
         tracks: vec![track],
         ..Object::default()
     }];
@@ -209,6 +215,13 @@ fn check_values(document: &Document, problems: &mut Vec<String>) {
         if !within(object.roughness) {
             problems.push(format!("{at}: roughness must be from 0 to 1"));
         }
+        if let Some(sound) = &object.sound
+            && !(within(sound.volume) && sound.reach > 0.0)
+        {
+            problems.push(format!(
+                "{at}: a sound needs a volume from 0 to 1 and a reach above 0"
+            ));
+        }
         if object.shape == Shape::Model && object.model.is_none() {
             problems.push(format!("{at}: a model needs the name of its file in model"));
         }
@@ -258,6 +271,9 @@ mod tests {
     fn values_that_make_no_sense_are_found() {
         let text = r#"{"version": 1, "objects": [{"shape": "lamp", "reach": 0, "color": [2, 1, 1]}, {"shape": "model"}]}"#;
         assert_eq!(check_text(text).problems.len(), 3);
+        // The file isn't there either.
+        let text = r#"{"version": 1, "objects": [{"sound": {"file": "a.ogg", "reach": 0}}]}"#;
+        assert_eq!(check_text(text).problems.len(), 2);
         assert_eq!(
             check_text(r#"{"version": 1, "objects": [{"shape": "pyramid"}]}"#)
                 .problems

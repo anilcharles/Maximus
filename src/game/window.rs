@@ -20,7 +20,7 @@ use super::{
     errors,
     files::Files,
     input::{Input, Key},
-    prefabs::{Place, Text},
+    prefabs::{Place, Sound, Text, Transform},
 };
 use crate::{
     camera::Camera,
@@ -29,6 +29,7 @@ use crate::{
     renderer::{Frame, Renderer},
     scene::Scene,
     settings::Settings,
+    sound::{Heard, Speakers},
     ui_painter::{Picture, UiPainter},
     widgets,
     window_target::{VIEWPORT, WindowTarget, create_viewport},
@@ -124,6 +125,7 @@ fn open(game: Game) -> Result<(), Box<dyn Error>> {
     let mut app = App {
         game,
         interface: interface(),
+        speakers: Speakers::default(),
         shown: None,
         pointer: None,
         last_frame: Instant::now(),
@@ -141,6 +143,7 @@ fn interface() -> egui::Context {
 struct App {
     game: Game,
     interface: egui::Context,
+    speakers: Speakers,
     /// From when the window opens.
     shown: Option<(Arc<Window>, WindowTarget)>,
     pointer: Option<PhysicalPosition<f64>>,
@@ -170,6 +173,9 @@ impl App {
         });
         self.game.world().resource_mut::<Input>().ray = ray;
         self.game.advance(delta);
+        for problem in play_sounds(&mut self.speakers, self.game.world()) {
+            eprintln!("error: {problem}");
+        }
 
         self.game.show();
         if let Some(scene) = new_meshes(self.game.world()) {
@@ -245,6 +251,21 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// Lets the sounds of the game be heard from the camera. Returns what went wrong.
+fn play_sounds(speakers: &mut Speakers, world: &mut World) -> Vec<String> {
+    let camera = draw::camera(world);
+    let mut sounds = world.query::<(&Sound, &Transform)>();
+    let heard = sounds.iter(world).map(|(sound, transform)| Heard {
+        number: sound.number,
+        file: &sound.file,
+        volume: sound.volume,
+        reach: sound.reach,
+        repeats: sound.repeats,
+        place: transform.position,
+    });
+    speakers.update(&camera, &heard.collect::<Vec<_>>(), false)
 }
 
 /// All meshes, if the game uses some that the renderer doesn't know.

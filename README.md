@@ -17,11 +17,12 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
-with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
-ambient occlusion and many lights, with automatic detail and upscaling. The editor also shows bounced
-light. That and shadows for lamps are in no preset yet, and are being measured. A rendering technique stays
-only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
+Maximus is at an early stage. It has an editor where you build a scene, light it, animate it with
+keyframes, give objects sounds, save it and play it. It imports 3D models with their textures, and
+draws shadows, ambient occlusion and many lights, with automatic detail and upscaling. The editor
+also shows bounced light. That and shadows for lamps are in no preset yet, and are being measured. A
+rendering technique stays only after it is measured: how long it takes, and how close it brings the
+picture to a path-traced one.
 
 ## Run it
 
@@ -34,8 +35,9 @@ cargo run --release
 This opens a start screen with your recent scenes and the examples. The examples are written in code
 and stay as they are. To change one, open it and choose **File > Edit a Copy**.
 
-On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`. Most desktops come
-with one of them.
+On Linux, building also needs the headers of ALSA for sound (`libasound2-dev` on Debian and Ubuntu,
+`alsa-lib-devel` on Fedora). Opening and saving scenes needs `zenity` or `xdg-desktop-portal`. Most
+desktops come with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
@@ -125,6 +127,19 @@ change its size, but keeps its colors.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
+## Sound
+
+Select an object and choose a `.wav` or `.ogg` file under **Sound** in the **Inspector**, or with
+**Object > Choose Sound**. It plays while the scene plays, pauses with it and ends with **Stop**. It gets
+louder as the camera comes near, and comes from the side where the object is.
+
+- **Volume** is how loud it is right next to the object, and **Reach** how far away it can still be heard.
+- **Repeat** starts it again whenever it ends.
+- Hidden objects are silent. A saved scene remembers where the file is, so keep the two together.
+
+To hear it, open [scenes/sound.json](scenes/sound.json), press Play and fly closer to the ball. Without
+a sound device everything else works, and the **Console** says that there is no sound.
+
 ## Presets
 
 High is the default. Change it in the **Render** menu, which is remembered for next time. To try
@@ -209,6 +224,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/simulation.rs` | The ECS world, and the copy of it that is drawn |
 | `src/frame_timer.rs` | The time of every single frame |
 | `src/random.rs` | Repeatable random numbers |
+| `src/sound.rs` | Playing sounds, louder the closer they are |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
 | `src/scene_file.rs` | Finding, checking and loading scene files |
@@ -240,7 +256,7 @@ Which rendering techniques are being tested, and the results so far:
 | `scenes` | Scene files that come with Maximus |
 | `src/game` | What games are written with: prefabs, events, states and files that reload |
 | `macros` | `#[derive(Event)]` and `#[tuning]` |
-| `examples` | Three small games |
+| `examples` | Three small games, with their numbers and sounds |
 | `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |
 
@@ -253,5 +269,6 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [ ] Bounced light and shadows for lamps in the presets, once they are measured
 - [x] Loading 3D models with their textures
 - [ ] Textures on the built-in shapes
-- [ ] Physics and sound
+- [x] Sound
+- [ ] Physics
 - [ ] A small trench level to walk through

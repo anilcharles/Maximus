@@ -1,11 +1,14 @@
 //! Common things that a game can add with one line, and what they are made of.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use bevy_ecs::{lifecycle::HookContext, prelude::*, world::DeferredWorld};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, vec3};
 
-use super::{Time, events::EventWriter, input::Input};
+use super::{Time, events::EventWriter, files, input::Input};
 use crate::document::Shape;
 use maximus_macros::Event;
 
@@ -195,6 +198,73 @@ impl PointLight {
             color: [red, green, blue],
             ..self
         }
+    }
+}
+
+/// A sound that is heard from where the entity is, louder the closer the camera is. It starts when it
+/// is added, and stops when it or its entity is removed. To start it again, insert it again.
+///
+/// ```
+/// # use maximus::prelude::*;
+/// fn explode(mut world: Commands) {
+///     let bang = Sound::load("assets/bang.ogg").reach(60.0);
+///     world.spawn((bang, Transform::at(3.0, 0.0, 0.0), RemoveAfter(2.0)));
+/// }
+/// # Game::new("test").on_start(explode).advance(0.1);
+/// ```
+#[derive(Component, Clone, Debug)]
+#[require(Transform)]
+#[component(on_insert = start_sound)]
+pub struct Sound {
+    /// From 0 to 1, as loud as the file.
+    pub volume: f32,
+    /// How far away it can still be heard, in meters.
+    pub reach: f32,
+    pub(super) file: PathBuf,
+    pub(super) repeats: bool,
+    /// Different each time that a sound is added.
+    pub(super) number: u64,
+}
+
+impl Sound {
+    /// A `.wav` or `.ogg` file, such as `"assets/bang.ogg"`.
+    pub fn load(path: impl Into<PathBuf>) -> Self {
+        Self {
+            volume: 1.0,
+            reach: 20.0,
+            file: path.into(),
+            repeats: false,
+            number: 0,
+        }
+    }
+
+    pub fn volume(self, volume: f32) -> Self {
+        Self { volume, ..self }
+    }
+
+    pub fn reach(self, reach: f32) -> Self {
+        Self { reach, ..self }
+    }
+
+    /// Equally loud wherever the camera is, such as music.
+    pub fn everywhere(self) -> Self {
+        self.reach(f32::INFINITY)
+    }
+
+    /// Starts from the beginning whenever it ends.
+    pub fn repeating(self) -> Self {
+        Self {
+            repeats: true,
+            ..self
+        }
+    }
+}
+
+fn start_sound(mut world: DeferredWorld, context: HookContext) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if let Some(mut sound) = world.get_mut::<Sound>(context.entity) {
+        sound.number = NEXT.fetch_add(1, Ordering::Relaxed);
+        sound.file = files::find(&sound.file);
     }
 }
 
@@ -492,6 +562,7 @@ pub(super) fn follow(players: Query<&Transform, With<Player>>, mut cameras: Quer
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Game;
 
     #[test]
     fn a_fast_bullet_skips_nothing() {
@@ -501,6 +572,19 @@ mod tests {
         assert_eq!(touch(Vec3::X * 10.0, Vec3::X * -5.0), None);
         assert_eq!(touch(Vec3::X * 0.1, Vec3::X), Some(0.0));
         assert_eq!(touch(Vec3::new(10.0, 1.0, 0.0), Vec3::X * -100.0), None);
+    }
+
+    #[test]
+    fn a_sound_that_is_added_again_starts_again() {
+        let mut game = Game::new("test");
+        let world = game.world();
+        let entity = world.spawn(Sound::load("a.ogg")).id();
+        let number = |world: &World| world.get::<Sound>(entity).unwrap().number;
+        let first = number(world);
+        world.get_mut::<Sound>(entity).unwrap().volume = 0.5;
+        assert_eq!(number(world), first);
+        world.entity_mut(entity).insert(Sound::load("a.ogg"));
+        assert_ne!(number(world), first);
     }
 
     #[test]

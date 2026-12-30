@@ -82,6 +82,7 @@ A prefab makes something common in one line. Whatever you add next to it replace
 | `Camera::at(0.0, 5.0, 8.0)` | A camera that looks at the middle of the world. `looking_at` changes that |
 | `Camera::following_player(0.0, 9.0, 8.0)` | A camera that stays behind and above the player |
 | `Bullet::fire(shooter, from, velocity, 10.0)` | A bullet that sends `Damage` when it hits a `Collider` |
+| `Sound::load("assets/bang.ogg")` | A sound, louder the closer the camera is |
 | `Text::new("Score: 0").at(Place::TopRight)` | A text on the screen |
 
 Shapes are `Model::cube()`, `sphere()`, `plane()`, `torus()`, `post()`, `rock()` and `tree()`. Give them a
@@ -138,6 +139,41 @@ fn show(mut died: EventReader<PlayerDied>, mut world: Commands) {
 
 Every system sees each event once. The engine sends `Damage` when a bullet hits. What damage does is up to
 your game. A system has to read its events in every frame or the one after: later they are gone.
+
+## Sound
+
+A sound is a component. It is heard from where its entity is, starts when it is added, and stops when it or its
+entity is removed. Files can be `.wav` or `.ogg`.
+
+```rust
+use maximus::prelude::*;
+
+#[derive(Event)]
+struct Exploded {
+    at: Vec3,
+}
+
+/// Heard once. It needs an entity of its own, because what exploded is gone.
+fn explode(mut exploded: EventReader<Exploded>, mut world: Commands) {
+    for event in exploded.read() {
+        let bang = Sound::load("assets/bang.ogg").reach(60.0);
+        world.spawn((bang, Transform::from_position(event.at), RemoveAfter(2.0)));
+    }
+}
+
+fn setup(mut world: Commands) {
+    // Starts again whenever it ends, and moves with the torch.
+    world.spawn((Model::post(), Sound::load("assets/fire.ogg").repeating()));
+    // Equally loud everywhere.
+    world.spawn(Sound::load("assets/music.ogg").repeating().everywhere().volume(0.4));
+}
+```
+
+- `reach` is how far away it can be heard, 20 meters without it. What counts is the distance to the camera, so a
+  game seen from high above needs more.
+- `RemoveAfter` removes the entity of a sound that is heard once. Give it longer than the sound takes.
+- A system can change `volume` and `reach` of a sound that is playing. To start it again, insert it again.
+- A minute of music takes about 20 MB of memory.
 
 ## State machines
 
@@ -231,7 +267,8 @@ Save the file while the game runs, and the new numbers are used a moment later. 
 game goes on with the old numbers and shows on the screen what is wrong.
 
 `.scene("assets/level.json")` adds a scene that you built and saved in the editor. It reloads too, so you can
-keep the editor and the game open next to each other. Its objects have a `Name`, which systems can look
+keep the editor and the game open next to each other. Its objects
+have their sounds, and a `Name`, which systems can look
 for with `Query<(&Name, &mut Transform)>`.
 
 Paths start at the folder with `Cargo.toml` while you develop. When you give the game to somebody, put
@@ -272,11 +309,13 @@ saves a picture. `cargo run -- --help` lists the options.
 - **"the game has no `Balance`":** a system uses `Res<Balance>`, but `Game` has no `.insert(..)` or `.tuning(..)` for it.
 - **"two queries can reach the same `Transform`":** add `Without<..>` to one of them, as the message says.
 - **A pink cube:** the file of the model wasn't found or can't be read. The terminal says why.
+- **Nothing is heard:** the terminal says if the file can't be read or if there is no sound device. If it says
+  nothing, the camera may be further away than `reach`.
 - **A system does nothing:** `Single` skips the system unless exactly one entity fits.
 
 ## What doesn't work yet
 
-- There is no sound, no physics and no gamepad. Bullets hit balls (`Collider::ball`), and nothing stops the
+- There is no physics and no gamepad. Bullets hit balls (`Collider::ball`), and nothing stops the
   player from walking through walls.
 - Animations from the editor and from model files don't play in games.
 - Games are drawn in real time only, not path traced, and without bounced light. The editor does

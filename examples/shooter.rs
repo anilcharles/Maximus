@@ -79,6 +79,12 @@ fn enemy(place: Vec3, health: f32) -> impl Bundle {
     )
 }
 
+/// A sound that is heard once.
+fn noise(file: &str, place: Vec3) -> impl Bundle {
+    let sound = Sound::load(file).volume(0.6).reach(60.0);
+    (sound, Transform::from_position(place), RemoveAfter(1.0))
+}
+
 fn build_arena(mut world: Commands) {
     let floor = Transform::default().scaled(60.0, 1.0, 60.0);
     world.spawn((Model::plane(), floor, Material::color(0.3, 0.32, 0.35)));
@@ -149,6 +155,7 @@ fn shoot(
         let velocity = at.forward() * balance.gun.speed;
         let bullet = Bullet::fire(player, at.position, velocity, balance.gun.damage);
         world.spawn((bullet, IN_MATCH));
+        world.spawn(noise("examples/assets/shot.ogg", at.position));
     }
 }
 
@@ -197,9 +204,10 @@ fn apply_damage(
     }
 }
 
-/// Pieces fly away where an enemy died.
+/// Pieces fly away, with a bang, where an enemy died.
 fn burst(mut died: EventReader<EnemyDied>, mut world: Commands) {
     for event in died.read() {
+        world.spawn(noise("examples/assets/bang.ogg", event.place));
         for index in 0..8 {
             let (z, x) = (index as f32 * 0.785).sin_cos();
             world.spawn((
@@ -277,6 +285,7 @@ mod tests {
     fn turning_and_shooting_scores() {
         let mut game = play(0.1);
         game.hold(Key::Space);
+        let mut heard = false;
         for _ in 0..600 {
             let world = game.world();
             let mut players = world.query_filtered::<&mut Transform, With<Player>>();
@@ -284,7 +293,9 @@ mod tests {
                 player.turn(0.6);
             }
             game.advance(1.0 / 60.0);
+            heard |= !game.all::<Sound>().is_empty();
         }
         assert!(game.world().resource::<Score>().0 > 0);
+        assert!(heard);
     }
 }

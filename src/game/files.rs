@@ -9,7 +9,7 @@ use std::{
 use bevy_ecs::prelude::*;
 use serde::de::DeserializeOwned;
 
-use super::prefabs::{Look, Material, Model, PointLight, Transform};
+use super::prefabs::{Look, Material, Model, PointLight, Sound, Transform};
 use crate::document::{Document, Object, Shape};
 
 /// How often files are looked at.
@@ -153,14 +153,20 @@ impl SceneFile {
                 Some((known, entity)) if known == object => entity,
                 // It is gone if the game removed it, and then it stays gone.
                 Some((_, entity)) if world.get_entity(entity).is_err() => entity,
-                Some((_, entity)) => {
+                Some((known, entity)) => {
                     (world.entity_mut(entity)).remove::<(Model, PointLight, Material)>();
                     place(world, entity, &object);
+                    // It goes on playing if something else was changed.
+                    if (&known.sound, known.hidden) != (&object.sound, object.hidden) {
+                        world.entity_mut(entity).remove::<Sound>();
+                        give_sound(world, entity, &object);
+                    }
                     entity
                 }
                 None => {
                     let entity = world.spawn(Name::new(object.name.clone())).id();
                     place(world, entity, &object);
+                    give_sound(world, entity, &object);
                     entity
                 }
             };
@@ -213,6 +219,17 @@ fn place(world: &mut World, entity: Entity, object: &Object) {
             brightness: object.power * 100.0,
             color: object.color,
             reach: object.reach,
+        });
+    }
+}
+
+fn give_sound(world: &mut World, entity: Entity, object: &Object) {
+    if let Some(sound) = object.sound.as_ref().filter(|_| !object.hidden) {
+        world.entity_mut(entity).insert(Sound {
+            repeats: sound.repeats,
+            ..Sound::load(&sound.file)
+                .volume(sound.volume)
+                .reach(sound.reach)
         });
     }
 }
@@ -300,6 +317,12 @@ mod tests {
         for mut transform in world.query::<&mut Transform>().iter_mut(world) {
             transform.position = Vec3::ONE;
         }
+        let sound = |game: &mut Game| game.all::<Sound>().first().map(|sound| sound.number);
+        document.objects[1].sound = Some(crate::sound::Sound::default());
+        file.write(&text(&document));
+        game.reload_files();
+        let playing = sound(&mut game);
+        assert!(playing.is_some());
         document.objects[1].position = vec3(7.0, 8.0, 9.0);
         document.objects[2].name = "Moon".into();
         file.write(&text(&document));
@@ -309,5 +332,11 @@ mod tests {
         assert_eq!(place(&mut game, "Ground"), Some(Vec3::ONE));
         assert!(place(&mut game, "Moon").is_some());
         assert_eq!(place(&mut game, "Lamp"), None);
+        // Moving an object doesn't start its sound again.
+        assert_eq!(sound(&mut game), playing);
+        document.objects[1].hidden = true;
+        file.write(&text(&document));
+        game.reload_files();
+        assert_eq!(sound(&mut game), None);
     }
 }

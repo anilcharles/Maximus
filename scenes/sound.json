@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "view": {
+    "from": [0.0, 1.7, 16.0],
+    "to": [0.0, 1.0, 0.0]
+  },
+  "world": {},
+  "objects": [
+    {
+      "name": "Ground",
+      "shape": "plane",
+      "scale": [40.0, 1.0, 40.0],
+      "color": [0.24, 0.24, 0.24],
+      "roughness": 0.9
+    },
+    {
+      "name": "Humming ball",
+      "shape": "sphere",
+      "position": [0.0, 1.0, 0.0],
+      "scale": [0.6, 0.6, 0.6],
+      "color": [1.0, 0.45, 0.1],
+      "glow": 1.0,
+      "sound": {
+        "file": "hum.ogg",
+        "volume": 1.0,
+        "reach": 20.0,
+        "repeats": true
+      }
+    }
+  ]
+}

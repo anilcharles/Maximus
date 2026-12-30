@@ -9,13 +9,14 @@ const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down an
 
   <section class="wrap block split"><div><h2 id="build">Build and start it</h2></div>
     <div class="prose">
-      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows. On Linux, opening and saving scenes also needs <code>zenity</code> or <code>xdg-desktop-portal</code>, which most desktops come with.</p>
+      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows. On Linux, you also need <code>libasound2-dev</code> to build it (<code>alsa-lib-devel</code> on Fedora), and opening and saving scenes needs <code>zenity</code> or <code>xdg-desktop-portal</code>, which most desktops come with.</p>
       <pre tabindex="0"><code>git clone {REPO}.git
 cd Maximus
 cargo run --release</code></pre>
       <p>This opens a start screen, where you make a new scene, open a recent one or look at an example. In the editor, drag shapes from <code>Assets</code> into the scene and change them in the <code>Inspector</code>. Y is up.</p>
       <p><code>File > Import 3D Model</code> adds a <code>.gltf</code> or <code>.glb</code> file with its textures. The file's own animations and glow are left out for now, and glass is drawn solid or not at all. Keep the file near the saved scene, which only remembers where it is.</p>
       <p>To animate an object, open the <code>Animation</code> tab, select the object and press the red button. Choose a time on the ruler and move, turn or recolor the object. That makes keys. Clips with <code>In game</code> checked start when you play. An imported model can move, turn and change its size, but keeps its colors.</p>
+      <p>An object can have a sound: choose a <code>.wav</code> or <code>.ogg</code> file under <code>Sound</code> in the <code>Inspector</code>. It plays while the scene plays, and gets louder as the camera comes near. To hear it, open <code>scenes/sound.json</code>, press Play and fly closer to the ball.</p>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 

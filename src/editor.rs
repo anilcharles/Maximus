@@ -21,6 +21,7 @@ use crate::{
     scene::Scene,
     scenes,
     settings::Settings,
+    sound::{self, Heard},
     timeline::{Action, Timeline},
 };
 
@@ -42,6 +43,8 @@ pub enum Command {
     /// Asks for a file with a 3D model, and adds what is in it.
     Import,
     ImportFile(PathBuf),
+    /// Asks for a file that the selected object plays.
+    ChooseSound,
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
     Duplicate,
@@ -682,6 +685,13 @@ impl Editor {
                 }
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::ChooseSound => {
+                if self.selected_object().is_some()
+                    && let Some(path) = self.ask_for_file(&SOUND_FILES, |dialog| dialog.pick_file())
+                {
+                    self.give_sound(&path);
+                }
+            }
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
                 object.position = self.free_place(&object, point);
@@ -918,6 +928,42 @@ impl Editor {
         }
     }
 
+    /// Lets the selected object play a file. How loud it is and the rest stay as they were.
+    fn give_sound(&mut self, path: &Path) {
+        if let Err(error) = sound::read(path) {
+            return self.fail(error);
+        }
+        let object = self
+            .selected
+            .and_then(|index| self.document.objects.get_mut(index));
+        if let (Some(object), Ok(path)) = (object, std::path::absolute(path)) {
+            object.sound.get_or_insert_default().file = path;
+            self.tab = Tab::Inspector;
+        }
+    }
+
+    /// What is heard at this moment of the game. Hidden objects are silent.
+    pub fn sounds(&self) -> Vec<Heard<'_>> {
+        if self.play == Play::Stopped || self.example.is_some() {
+            return Vec::new();
+        }
+        let objects = self.document.objects.iter().enumerate();
+        let heard = objects.filter(|(_, object)| !object.hidden);
+        let heard = heard.filter_map(|(index, object)| {
+            let sound = object.sound.as_ref()?;
+            let place = self.shown(object).transform_at(self.time).w_axis;
+            Some(Heard {
+                number: index as u64,
+                file: &sound.file,
+                volume: sound.volume,
+                reach: sound.reach,
+                repeats: sound.repeats,
+                place: place.truncate(),
+            })
+        });
+        heard.collect()
+    }
+
     fn add(&mut self, mut object: Object) {
         object.name = self.document.free_name(&object.name);
         self.document.objects.push(object);
@@ -993,7 +1039,9 @@ impl Editor {
         match Document::open(path) {
             Ok(mut document) => {
                 let view = document.view.take();
-                let errors = self.show_document(document, Some(path.into()));
+                let sounds = document.missing_sounds();
+                let mut errors = self.show_document(document, Some(path.into()));
+                errors.extend(sounds);
                 if let Some(view) = view {
                     self.camera = view.camera();
                     self.distance = view.from.distance(view.to);
@@ -1338,6 +1386,7 @@ impl Editor {
 /// What can be chosen in the system's window: the name, and the endings of the files.
 const SCENE_FILES: (&str, &[&str]) = ("Maximus scene", &["json"]);
 const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
+const SOUND_FILES: (&str, &[&str]) = ("Sound", sound::ENDINGS);
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
@@ -1721,6 +1770,41 @@ mod tests {
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document.objects.len(), before);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_object_is_heard_where_it_is_while_the_scene_plays() {
+        let file = crate::sound::tests::write_tone("object.wav", 0.1);
+        let mut editor = editor();
+        editor.give_sound(&file);
+        editor.finish_frame(false);
+        assert!(editor.can_undo() && editor.alert.is_none());
+        let cube = &mut editor.document.objects[1];
+        (cube.circle, cube.circling) = ([3.0, 3.0], 90.0);
+        assert!(editor.sounds().is_empty());
+        run(&mut editor, Command::Play);
+        let start = editor.sounds()[0].place;
+        editor.advance(1.0);
+        let heard = editor.sounds();
+        assert_eq!((heard.len(), heard[0].file), (1, file.as_path()));
+        assert!(heard[0].place.distance(start) > 2.0);
+        run(&mut editor, Command::Stop);
+        assert!(editor.sounds().is_empty());
+
+        editor.document.objects[1].hidden = true;
+        run(&mut editor, Command::Play);
+        assert!(editor.sounds().is_empty());
+        run(&mut editor, Command::Stop);
+        let before = editor.document.clone();
+        editor.give_sound(Path::new("nothing.wav"));
+        assert!(editor.alert.is_some() && editor.document == before);
+        // An example is shown instead of the scene that was open.
+        editor.document.objects[1].hidden = false;
+        run(&mut editor, Command::OpenExample("demo"));
+        editor.answer(false);
+        run(&mut editor, Command::Play);
+        assert!(editor.example.is_some() && editor.sounds().is_empty());
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

@@ -23,6 +23,7 @@ use crate::{
     renderer::Frame,
     scene_file, scenes,
     settings::{self, Settings},
+    sound::Speakers,
     ui_painter::Picture,
     widgets,
     window_target::WindowTarget,
@@ -35,6 +36,7 @@ struct App {
     interface: egui::Context,
     input: Option<egui_winit::State>,
     editor: Editor,
+    speakers: Speakers,
     /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
@@ -60,6 +62,7 @@ impl App {
             interface,
             input: None,
             editor,
+            speakers: Speakers::default(),
             keys: HashSet::new(),
             mouse_captured: false,
             pointer_home: None,
@@ -133,6 +136,12 @@ impl App {
         let Some(picture) = self.draw_interface(event_loop) else {
             return;
         };
+        let paused = self.editor.play == Play::Paused;
+        let sounds = self.editor.sounds();
+        let problems = (self.speakers).update(&self.editor.camera, &sounds, paused);
+        for problem in problems {
+            self.editor.say(Level::Warning, problem);
+        }
         let title = self.editor.title();
         if let Some(window) = &self.window
             && title != self.title

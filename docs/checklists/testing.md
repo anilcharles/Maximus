@@ -1,10 +1,10 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen, a scene and the demo room. The Linux run uses a
-software graphics card and only checks that the engine keeps running, not how it looks. When the
-website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
-screen too.
+audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen, a
+scene, the demo room and a scene with sound. The Linux run uses a software graphics card and only
+checks that the engine keeps running, not how it looks. When the website or a file it reads changes,
+the website is built, tested and opened on a phone and a desktop screen too.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
@@ -40,9 +40,12 @@ Do these by hand:
    seen from the same place.
 7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-8. After a change to `src/game`: play the three `examples`, and change `examples/assets/shooter.toml`
+8. With headphones, open `scenes/sound.json`, press Play and fly around the ball. The hum should repeat
+   without a gap or clicks, get louder as you come near, and move from ear to ear as you turn. It should
+   wait during Pause and end with Stop. Choose another sound for the ball, undo, and save.
+9. After a change to `src/game`: play the three `examples`, listen to the shots in the shooter, and change `examples/assets/shooter.toml`
    while the shooter runs. Make a game with `cargo run -- new ../my_game` and start it.
-9. If the picture changed, retake the pictures at 2560×1440 with
+10. If the picture changed, retake the pictures at 2560×1440 with
    `--bench --pictures-only --with none+sun+lights+sky,high,high+probes`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide

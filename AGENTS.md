@@ -26,7 +26,7 @@ the game for that many seconds with those keys held, and then saves what is on t
 2. Keep data in components and logic in systems. Don't write objects with an `update` method, managers,
    or traits for kinds of enemies. A kind of enemy is a set of components.
 3. Let a system do one thing. Add systems to `Game` in the order they should run.
-4. Use the engine's prefabs before you write your own: `Player`, `PointLight`, `Camera`, `Bullet`, `Text`.
+4. Use the engine's prefabs before you write your own: `Player`, `PointLight`, `Camera`, `Bullet`, `Text`, `Sound`.
    Your own prefab is a function that returns `impl Bundle`.
 5. Send an event when one system has to tell another something. Don't call systems from systems.
 6. Use `State<S>` for the whole game, such as menu, playing and lost. Use `StateMachine<S>` for one entity.
@@ -211,6 +211,7 @@ In a game, put the `Game` in a function that both `main` and the tests call, and
 | `#[derive(Component)]` is missing, and the error names a whole tuple | Look for the struct in the tuple that lacks it |
 | Reading a state right after `go()` | It changes at the start of the next frame |
 | `spawn_batch` with a prefab function | A `for` loop with `spawn` |
+| `Sound` on an entity that is despawned in the same moment | Spawn the sound on its own, with a `Transform` and `RemoveAfter(2.0)` |
 | Expecting `Bullet` or `Damage` to remove health | The game does that, as in `apply_damage` above |
 
 ## Units and directions

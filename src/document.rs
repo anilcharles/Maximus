@@ -18,6 +18,7 @@ use crate::{
     model::{Image, Model},
     random::Random,
     scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
+    sound::Sound,
 };
 
 /// Changes when older versions of the engine can't read the files any more.
@@ -113,6 +114,9 @@ pub struct Object {
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
+    /// Heard from where it is, while the scene plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
@@ -144,6 +148,7 @@ impl Default for Object {
             circle_start: 0.0,
             power: 8.0,
             reach: 15.0,
+            sound: None,
             tracks: Vec::new(),
         }
     }
@@ -169,6 +174,12 @@ impl Object {
             }
         }
         object
+    }
+
+    /// The files that it needs.
+    fn files(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let sound = self.sound.as_mut().map(|sound| &mut sound.file);
+        self.model.iter_mut().chain(sound)
     }
 
     pub fn turn(&self) -> Quat {
@@ -402,9 +413,8 @@ impl Document {
             .map_err(|error| format!("Could not open {name}: {error}"))?;
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
-        let models = document.objects.iter_mut();
-        for model in models.filter_map(|object| object.model.as_mut()) {
-            *model = folder_of(path).join(&model);
+        for file in document.objects.iter_mut().flat_map(Object::files) {
+            *file = folder_of(path).join(&file);
         }
         Ok(document)
     }
@@ -520,17 +530,30 @@ impl Document {
             .map_err(|error| failed(error.to_string()))
     }
 
-    /// How it is written to a file. Models near the file are named relative to it, so that a
+    /// What to say about sounds whose files are gone.
+    pub fn missing_sounds(&self) -> Vec<String> {
+        let sounds = self.objects.iter().filter_map(|o| o.sound.as_ref());
+        let mut files: Vec<_> = sounds.map(|sound| &sound.file).collect();
+        files.sort();
+        files.dedup();
+        let missing = files.into_iter().filter(|file| !file.is_file());
+        let say = |file: &PathBuf| format!("The sound {} is not there", file.display());
+        missing.map(say).collect()
+    }
+
+    /// How it is written to a file. Models and sounds near the file are named relative to it, so that a
     /// folder with both can be moved.
     fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.version = WITHOUT_MODELS;
         for object in &mut document.objects {
-            if let Some(model) = &mut object.model {
+            if object.model.is_some() {
                 document.version = VERSION;
-                if let Ok(near) = model.strip_prefix(&folder) {
-                    *model = near.to_string_lossy().replace('\\', "/").into();
+            }
+            for file in object.files() {
+                if let Ok(near) = file.strip_prefix(&folder) {
+                    *file = near.to_string_lossy().replace('\\', "/").into();
                 }
             }
         }
@@ -995,6 +1018,29 @@ mod tests {
         assert_eq!(library.load_all(&document).len(), 1);
         assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
         assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_sound_is_named_relative_to_its_scene() {
+        let folder = std::env::temp_dir().join(format!("maximus-sounds-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut document = Document::default();
+        document.objects[1].sound = Some(Sound {
+            file: folder.join("hum.ogg"),
+            volume: 0.5,
+            ..Sound::default()
+        });
+        let path = folder.join("scene.json");
+        document.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Older versions can still open it, without the sound.
+        assert!(text.contains(r#""file": "hum.ogg""#) && text.contains(r#""version": 1"#));
+        let opened = Document::open(&path).unwrap();
+        assert_eq!(opened, document);
+        assert_eq!(opened.missing_sounds().len(), 1);
+        std::fs::write(folder.join("hum.ogg"), "").unwrap();
+        assert!(opened.missing_sounds().is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

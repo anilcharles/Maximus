@@ -35,7 +35,7 @@ pub mod prelude {
         input::{Input, Key},
         prefabs::{
             Bullet, Camera, Collider, Damage, Material, Model, Place, Player, PointLight,
-            RemoveAfter, Text, Transform, Velocity, Walk,
+            RemoveAfter, Sound, Text, Transform, Velocity, Walk,
         },
         states::{OnlyDuring, State, StateMachine, States},
         steps::Systems,

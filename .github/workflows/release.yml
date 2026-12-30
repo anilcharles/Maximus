@@ -63,6 +63,9 @@ jobs:
         with: { ref: "${{ needs.release-please.outputs.tag }}" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
+      - name: What sound needs on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --locked --release --target "$TARGET"
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'

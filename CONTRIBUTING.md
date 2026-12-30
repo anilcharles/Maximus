@@ -4,7 +4,8 @@
 
 You need [Rust](https://rustup.rs) and a C++ compiler, for the library that simplifies meshes. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
-On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`.
+On Linux, building also needs `libasound2-dev` (`alsa-lib-devel` on Fedora) for sound, and opening
+and saving scenes needs `zenity` or `xdg-desktop-portal`.
 
 ```sh
 cargo run --release                          # start the engine
