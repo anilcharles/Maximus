@@ -47,15 +47,20 @@ struct MeshInfo {
 
 pub struct Visibility {
     views: wgpu::Buffer,
+    pipeline: wgpu::ComputePipeline,
+    lists: Lists,
+}
+
+/// The lists of visible objects, which depend on what is in the scene.
+struct Lists {
     draw_buffer: wgpu::Buffer,
     /// `draw_buffer` before any object has been found to be visible.
     empty_draws: Vec<u32>,
     draws_per_view: usize,
     /// The first draw of each batch, and how many versions its mesh has.
     batch_draws: Vec<(usize, usize)>,
-    pub visible: wgpu::Buffer,
+    visible: wgpu::Buffer,
     object_count: u32,
-    pipeline: wgpu::ComputePipeline,
     bindings: wgpu::BindGroup,
 }
 
@@ -74,8 +79,14 @@ fn planes(view_projection: Mat4) -> [Vec4; 6] {
     })
 }
 
-impl Visibility {
-    pub fn new(device: &wgpu::Device, frame_buffer: &wgpu::Buffer, data: &SceneData) -> Self {
+impl Lists {
+    fn new(
+        device: &wgpu::Device,
+        pipeline: &wgpu::ComputePipeline,
+        views: &wgpu::Buffer,
+        frame_buffer: &wgpu::Buffer,
+        data: &SceneData,
+    ) -> Self {
         let mut infos = vec![MeshInfo::zeroed(); data.meshes.len()];
         let mut batch_draws = Vec::new();
         // For one view: the mesh, the version and the first slot of each draw.
@@ -117,12 +128,6 @@ impl Visibility {
             })
             .collect();
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
-        let views = gfx::buffer(
-            device,
-            "views",
-            &[ViewData::zeroed(); VIEWS],
-            Usage::UNIFORM | Usage::COPY_DST,
-        );
         let draw_buffer = gfx::buffer(
             device,
             "draws",
@@ -135,8 +140,6 @@ impl Visibility {
             usage: Usage::STORAGE,
             mapped_at_creation: false,
         });
-        let module = gfx::shader(device, "cull", include_str!("shaders/cull.wgsl"));
-        let pipeline = gfx::compute_pipeline(device, "cull", &module, "main");
         let bindings = gfx::bind(
             device,
             &pipeline.get_bind_group_layout(0),
@@ -150,16 +153,47 @@ impl Visibility {
             ],
         );
         Self {
-            views,
             draw_buffer,
             empty_draws,
             draws_per_view: draws.len(),
             batch_draws,
             visible,
             object_count: data.object_count,
-            pipeline,
             bindings,
         }
+    }
+}
+
+impl Visibility {
+    pub fn new(device: &wgpu::Device, frame_buffer: &wgpu::Buffer, data: &SceneData) -> Self {
+        let views = gfx::buffer(
+            device,
+            "views",
+            &[ViewData::zeroed(); VIEWS],
+            Usage::UNIFORM | Usage::COPY_DST,
+        );
+        let module = gfx::shader(device, "cull", include_str!("shaders/cull.wgsl"));
+        let pipeline = gfx::compute_pipeline(device, "cull", &module, "main");
+        Self {
+            lists: Lists::new(device, &pipeline, &views, frame_buffer, data),
+            views,
+            pipeline,
+        }
+    }
+
+    /// Call when `data` has new buffers. `visible` is a new one afterwards.
+    pub fn objects_replaced(
+        &mut self,
+        device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
+        data: &SceneData,
+    ) {
+        self.lists = Lists::new(device, &self.pipeline, &self.views, frame_buffer, data);
+    }
+
+    /// The numbers of the visible objects.
+    pub fn visible(&self) -> wgpu::BindingResource<'_> {
+        self.lists.visible.as_entire_binding()
     }
 
     /// All views, for shaders that need to know where they are.
@@ -188,9 +222,9 @@ impl Visibility {
         });
         queue.write_buffer(&self.views, 0, bytemuck::cast_slice(&views));
         queue.write_buffer(
-            &self.draw_buffer,
+            &self.lists.draw_buffer,
             0,
-            bytemuck::cast_slice(&self.empty_draws),
+            bytemuck::cast_slice(&self.lists.empty_draws),
         );
     }
 
@@ -201,8 +235,8 @@ impl Visibility {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute("cull")),
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
-        pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+        pass.set_bind_group(0, &self.lists.bindings, &[]);
+        pass.dispatch_workgroups(self.lists.object_count.div_ceil(64), 1, 1);
     }
 
     /// Draws the visible objects of a view. `choose` picks which meshes to draw.
@@ -215,11 +249,11 @@ impl Visibility {
     ) {
         pass.set_vertex_buffer(0, data.vertices.slice(..));
         pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (batch, (first, count)) in data.batches.iter().zip(&self.batch_draws) {
+        for (batch, (first, count)) in data.batches.iter().zip(&self.lists.batch_draws) {
             if choose(batch) {
                 for draw in *first..first + count {
-                    let offset = (view * self.draws_per_view + draw) * DRAW_LENGTH * 4;
-                    pass.draw_indexed_indirect(&self.draw_buffer, offset as u64);
+                    let offset = (view * self.lists.draws_per_view + draw) * DRAW_LENGTH * 4;
+                    pass.draw_indexed_indirect(&self.lists.draw_buffer, offset as u64);
                 }
             }
         }

@@ -6,6 +6,9 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
+The checks have no graphics card for this test, so run it yourself after a change to the renderer. It
+compares an edited scene with a newly opened one: `cargo test -- --ignored`.
+
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
