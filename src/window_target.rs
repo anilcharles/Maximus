@@ -1,4 +1,5 @@
-//! Shows the editor in a window, with the scene in its viewport.
+//! Shows the editor in a window, with the scene in its viewport. Also draws pictures of a scene for
+//! AI tools, without the window.
 
 use std::{error::Error, sync::Arc};
 

@@ -290,7 +290,7 @@ impl Remote {
             Err(_) => {
                 return Err(
                     "The editor is busy, so nothing was done. The person may have a file \
-                            window open or be moving an object. Try again."
+                            window open, or be typing or moving something. Try again."
                         .into(),
                 );
             }

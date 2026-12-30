@@ -126,11 +126,19 @@ impl App {
         let (Some(server), Some(target)) = (&self.server, &self.target) else {
             return;
         };
-        // Nobody else moves what the person holds.
-        if self.editor.drag.is_some() || self.editor.timeline.is_dragging() {
+        // Nobody else changes what the person holds or types in. Only the front window has a text
+        // field that is being typed in: see `Focused` below.
+        let context = &self.interface;
+        if self.editor.drag.is_some()
+            || self.editor.timeline.is_dragging()
+            || context.input(|input| input.pointer.any_down())
+            || context.text_edit_focused()
+        {
             return;
         }
-        if let Some(call) = server.next_call() {
+        // One event can stand for several calls, so none may be left without a new one.
+        let start = Instant::now();
+        while let Some(call) = server.next_call() {
             let editor = &mut self.editor;
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
@@ -143,6 +151,11 @@ impl App {
                         .map_err(|error| format!("Could not draw the picture: {error}"))
                 })
             });
+            // The window has to go on too.
+            if start.elapsed() > Duration::from_millis(30) {
+                let _ = self.waker.send_event(());
+                break;
+            }
         }
     }
 
@@ -358,7 +371,17 @@ impl ApplicationHandler for App {
                 }
             }
             // Key releases are not delivered while unfocused.
-            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::Focused(false) => {
+                self.stop_flying();
+                // A forgotten text field would keep AI tools waiting.
+                if self.server.is_some() {
+                    self.interface.memory_mut(|memory| {
+                        if let Some(field) = memory.focused() {
+                            memory.surrender_focus(field);
+                        }
+                    });
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Right,

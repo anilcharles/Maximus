@@ -1,4 +1,4 @@
-//! Drawing to a file instead of a window, and comparing the results.
+//! Drawing to a picture instead of a window, and comparing the results.
 
 use std::{error::Error, fs, io::Write, path::Path};
 

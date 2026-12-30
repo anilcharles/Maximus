@@ -797,7 +797,7 @@ impl Editor {
         place
     }
 
-    pub fn add(&mut self, mut object: Object) {
+    fn add(&mut self, mut object: Object) {
         object.name = self.document.free_name(&object.name);
         self.document.objects.push(object);
         self.timeline.select_nothing();
@@ -959,7 +959,7 @@ impl Editor {
     /// Looks from one place at another.
     pub fn look_from(&mut self, position: Vec3, target: Vec3) {
         self.camera = Camera::new(position, target);
-        self.distance = position.distance(target).clamp(0.2, 500.0);
+        self.distance = position.distance(target).max(0.2);
         self.view = View::Perspective;
     }
 

@@ -2,7 +2,7 @@
 //!
 //! Everything that a person can do needs a tool too. Two tests see to that: one stops working when
 //! there is a new `Command`, the other when an object or the world has a new property.
-//! What a tool changes is one step to undo, and is written in the console.
+//! What a call changes in the scene is one step to undo, and is written in the console.
 
 use std::path::{Path, PathBuf};
 
@@ -968,6 +968,30 @@ fn needs_scene(editor: &Editor) -> Result<(), String> {
     Ok(())
 }
 
+/// An example has no names, and the scene from before it is still there.
+fn needs_list(editor: &Editor) -> Result<(), String> {
+    needs_scene(editor)?;
+    if editor.example.is_some() {
+        return Err(
+            "The objects of an example have no names. Open a copy: open_scene with \
+                    edit_copy."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Adds objects and returns their names. The person's selection stays as it is.
+fn add(editor: &mut Editor, objects: impl IntoIterator<Item = Object>) -> Vec<String> {
+    let mut names = Vec::new();
+    for mut object in objects {
+        object.name = editor.document.free_name(&object.name);
+        names.push(object.name.clone());
+        editor.document.objects.push(object);
+    }
+    names
+}
+
 fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
     if editor.is_unsaved() && !discard {
         return Err(
@@ -981,6 +1005,7 @@ fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
 
 /// The place of an object in the list.
 fn find(editor: &Editor, name: &str) -> Result<usize, String> {
+    needs_list(editor)?;
     let objects = editor.document.objects.iter().enumerate();
     let mut found = objects.filter(|(_, object)| object.name == name);
     match (found.next(), found.next()) {
@@ -1247,8 +1272,7 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
         }
-        editor.add(object);
-        names.extend(editor.selected_object().map(|object| object.name.clone()));
+        names.extend(add(editor, [object]));
     }
     Ok(Outcome::Done(
         format!("Added {}", named(&names)),
@@ -1313,11 +1337,7 @@ fn duplicate_objects(editor: &mut Editor, given: DuplicateObjects) -> Result<Out
             added.push(copy);
         }
     }
-    let mut names = Vec::new();
-    for object in added {
-        editor.add(object);
-        names.extend(editor.selected_object().map(|object| object.name.clone()));
-    }
+    let names = add(editor, added);
     Ok(Outcome::Done(
         format!("Added {}", named(&names)),
         json!({ "added": names }),
@@ -1335,6 +1355,8 @@ fn delete_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String
     places.sort_unstable();
     for place in places.into_iter().rev() {
         editor.selected = Some(place);
+        // Else it would delete the keys that the person selected.
+        editor.timeline.select_nothing();
         editor.run_for_tool(Command::Delete);
     }
     // What the person selected may have another place now.
@@ -1354,6 +1376,7 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
 }
 
 fn find_clip(editor: &Editor, name: &str) -> Result<u32, String> {
+    needs_list(editor)?;
     let mut found = editor
         .document
         .clips
@@ -1668,8 +1691,10 @@ fn step_back(editor: &mut Editor, given: Steps, back: bool) -> Result<Outcome, S
         return Err(format!("There is nothing to {word}."));
     }
     let steps = if done == 1 { "step" } else { "steps" };
+    let did = if back { "Undid" } else { "Did" };
+    let end = if back { "" } else { " again" };
     Ok(Outcome::Done(
-        format!("{done} {steps} to {word} done"),
+        format!("{did} {done} {steps}{end}"),
         Value::Null,
     ))
 }
@@ -2102,6 +2127,60 @@ mod tests {
         )
         .unwrap();
         assert!(editor.selected.is_none() && editor.document.objects.is_empty());
+    }
+
+    #[test]
+    fn deleting_an_object_leaves_selected_keys() {
+        let mut editor = editor();
+        editor.selected = Some(1);
+        editor.run_for_tool(Command::Animate(Action::AddKeys));
+        editor.timeline.select_key(1, Property::Location, 0.0);
+        assert!(editor.timeline.has_selected_keys());
+        call(
+            &mut editor,
+            "delete_objects",
+            json!({ "objects": ["Lamp"] }),
+        )
+        .unwrap();
+        assert_eq!(editor.document.objects.len(), 2);
+        assert!(!editor.document.objects[1].tracks.is_empty());
+    }
+
+    #[test]
+    fn adding_leaves_the_selection() {
+        let mut editor = editor();
+        editor.selected = Some(2);
+        call(
+            &mut editor,
+            "add_objects",
+            json!({ "objects": [{ "shape": "cube" }] }),
+        )
+        .unwrap();
+        call(
+            &mut editor,
+            "duplicate_objects",
+            json!({ "objects": ["Cube"] }),
+        )
+        .unwrap();
+        assert_eq!(editor.selected, Some(2));
+    }
+
+    #[test]
+    fn an_example_hides_the_scene_before_it() {
+        let mut editor = editor();
+        call(&mut editor, "add_clip", json!({ "name": "Old" })).unwrap();
+        let given = json!({ "example": "demo", "discard_changes": true });
+        call(&mut editor, "open_scene", given).unwrap();
+        for (tool, given) in [
+            ("get_objects", json!({ "objects": ["Cube"] })),
+            ("select_object", json!({ "object": "Cube" })),
+            ("move_camera", json!({ "object": "Cube" })),
+            ("take_picture", json!({ "clip": "Old" })),
+        ] {
+            assert!(call(&mut editor, tool, given).is_err(), "{tool}");
+        }
+        call(&mut editor, "move_camera", json!({})).unwrap();
+        call(&mut editor, "take_picture", json!({ "time": 1 })).unwrap();
     }
 
     #[test]

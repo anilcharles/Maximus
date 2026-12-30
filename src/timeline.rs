@@ -86,6 +86,15 @@ impl Timeline {
         self.drag = None;
         self.boxed = None;
     }
+
+    #[cfg(test)]
+    pub fn select_key(&mut self, object: usize, property: Property, time: f32) {
+        self.selected.push(KeyId {
+            object,
+            property,
+            time,
+        });
+    }
 }
 
 pub fn track_of(tracks: &[Track], clip: u32, property: Property) -> Option<&Track> {

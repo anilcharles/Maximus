@@ -72,12 +72,13 @@ A scene can have several clips. Those with **In game** checked start when you pl
 
 An AI tool such as Claude Code can use the editor through the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, the
-sky and animations, play, take pictures, and open and save scenes. You see it happen, and can undo what
-it changes in the scene.
+sky and animations, play, take pictures, and open and save scenes. You see what it
+changes, and can undo changes to the scene.
 
-Choose **File > Connect AI Tools**, turn it on, and paste the copied command in a terminal. It is off
+Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste the copied command in a terminal. It is off
 until you do. Only programs on this computer that have the key can connect, and they can only open and
-save scenes in the folder of the open scene, and open those you used last.
+save scenes in the folder of the open or last used scene, or in `Documents/Maximus` if there is none, and
+open those you used last.
 
 ## Presets
 
@@ -143,7 +144,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing the editor and the scene in the window |
+| `src/window_target.rs` | Showing the editor and the scene in the window, and pictures for AI tools |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |

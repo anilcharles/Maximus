@@ -404,7 +404,7 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, play \
-                 it, take pictures of it, and open and save scenes. You see everything it does, \
+                 it, take pictures of it, and open and save scenes. You see what it changes, \
                  and can undo its changes to the scene. Only programs on this computer that have the key can connect.",
             ));
             ui.add_space(14.0);
