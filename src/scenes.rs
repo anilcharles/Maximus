@@ -203,12 +203,13 @@ fn indoor() -> Scene {
     let bulb = scene.material(Material::glowing(color, 12.0));
     scene
         .add(ball, bulb, place(position, Vec3::splat(0.06)))
-        .motion = circle;
+        .motion = circle.clone();
     scene.lights.push(Light {
         position,
         color: color * 5.0,
         range: 14.0,
         motion: circle,
+        keys: None,
     });
     scene.finish()
 }
@@ -394,12 +395,13 @@ fn night() -> Scene {
             scene.add(post, iron, place(foot, vec3(0.05, 3.1, 0.05)));
         }
         let size = Vec3::splat(0.12);
-        scene.add(ball, bulbs[kind], place(position, size)).motion = motion;
+        scene.add(ball, bulbs[kind], place(position, size)).motion = motion.clone();
         scene.lights.push(Light {
             position,
             color: colors[kind] * 7.0,
             range: 16.0,
             motion,
+            keys: None,
         });
     }
     scene.finish()

@@ -13,13 +13,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
+    animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     document::{Object, SHAPES, Shape, World},
-    editor::{Command, Editor, Level, Play, View, with_ending},
+    editor::{Below, Command, Editor, Level, Play, View, with_ending},
     mcp::Answer,
     renderer::Frame,
     scene::Scene,
     scenes::SCENES,
     settings::Settings,
+    timeline::{Action, set_key, take_key},
 };
 
 pub const INSTRUCTIONS: &str = "\
@@ -27,9 +29,15 @@ Maximus is a 3D game engine. These tools use its editor, which a person has open
 at the same time. Start with get_scene, and look at your work with take_picture.
 
 Y is up, and distances are in meters. Rotations are in degrees, around x, y and z. Colors are \
-linear red, green and blue from 0 to 1, so the middle gray of a picture is about 0.2. A cube, \
-sphere or post with a scale of 1 is about 1 meter large, with its position in the middle. A plane \
-faces up. Objects are called by their name.
+linear red, green and blue from 0 to 1, so the middle gray of a picture is about 0.2. With \
+a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
+2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
+high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
+the real size of any object. Objects are called by their name.
+
+Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
+Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
+say what a property is at a time. A property with keys follows them instead of its own value.
 
 Every call that changes the scene is one step to undo. Nothing is saved until save_scene. The \
 examples can't be changed, only copies of them.";
@@ -173,6 +181,57 @@ const TOOLS: &[Tool] = &[
         ChangeWorld,
         change_world,
         "Changes the sun, the sky, the fog and the exposure. What isn't named stays as it is."
+    ),
+    tool!(
+        "add_clip",
+        "Add an animation clip",
+        Changes,
+        AddClip,
+        add_clip,
+        "Adds an animation clip, such as a door that opens, with keys if you have them already."
+    ),
+    tool!(
+        "change_clip",
+        "Change an animation clip",
+        Changes,
+        ChangeClip,
+        change_clip,
+        "Changes the name or the length of an animation clip, and how it plays. What isn't named \
+         stays as it is."
+    ),
+    tool!(
+        "delete_clip",
+        "Delete an animation clip",
+        Changes,
+        DeleteClip,
+        delete_clip,
+        "Deletes an animation clip with all its keys. This can be undone."
+    ),
+    tool!(
+        "set_keys",
+        "Set animation keys",
+        Changes,
+        SetKeys,
+        set_keys,
+        "Adds keys to an animation clip, or changes those that are at the same time already. \
+         get_objects has the keys of an object."
+    ),
+    tool!(
+        "delete_keys",
+        "Delete animation keys",
+        Changes,
+        DeleteKeys,
+        delete_keys,
+        "Deletes keys from an animation clip. To move a key, delete it and set it at another time."
+    ),
+    tool!(
+        "show_animation",
+        "Show an animation",
+        Changes,
+        ShowAnimation,
+        show_animation,
+        "Opens the Animation tab with a clip, so that the person sees it in the viewport, at a \
+         time or playing. take_picture can show a clip without this."
     ),
     tool!(
         "select_object",
@@ -536,6 +595,35 @@ fn world_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "object", "properties": properties(WORLD), "additionalProperties": false })
 }
 
+/// The properties that can have keys, by their names in `OBJECT`.
+const ANIMATED: [(&str, Property); 8] = [
+    ("position", Property::Location),
+    ("rotation", Property::Rotation),
+    ("scale", Property::Scale),
+    ("color", Property::Color),
+    ("roughness", Property::Rough),
+    ("glow", Property::Glow),
+    ("power", Property::Power),
+    ("reach", Property::Reach),
+];
+
+fn animated_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "enum": ANIMATED.map(|(name, _)| name) })
+}
+
+/// The property with this name, and what it can be.
+fn animated(name: &str) -> Result<(Property, &'static Kind), String> {
+    let known = ANIMATED.iter().find(|(known, _)| *known == name);
+    let field = OBJECT.iter().find(|field| field.name == name);
+    known
+        .zip(field)
+        .map(|((_, property), field)| (*property, &field.kind))
+        .ok_or_else(|| {
+            let names = ANIMATED.map(|(name, _)| name).join(", ");
+            format!("{name:?} can't have keys, only {names}")
+        })
+}
+
 /// Returns `old` with some properties changed.
 fn changed<T: Serialize + DeserializeOwned>(
     old: &T,
@@ -597,8 +685,11 @@ struct TakePicture {
     position: Option<[f32; 3]>,
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
-    /// How many seconds the scene has played, to see things move. The editor's time if left out.
+    /// In seconds, to see things move: how long the game has played, or the time in the clip. What
+    /// the editor shows now if left out.
     time: Option<f32>,
+    /// The name of an animation clip to show. Without it, a time shows the game.
+    clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
     /// bounces. 64 gives a good idea. Slow, and only possible on some graphics cards.
     path_traced_samples: Option<u32>,
@@ -647,6 +738,116 @@ struct DuplicateObjects {
 struct ChangeWorld {
     #[schemars(schema_with = "world_schema")]
     set: JsonObject,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddClip {
+    /// What it is called.
+    name: String,
+    /// In seconds, up to an hour. 2 if left out.
+    length: Option<f32>,
+    /// Starts again at its end. True if left out.
+    repeats: Option<bool>,
+    /// Starts when the game does. True if left out.
+    in_game: Option<bool>,
+    #[serde(default)]
+    keys: Vec<NewKey>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChangeClip {
+    /// The name of the clip.
+    clip: String,
+    /// What it should be called.
+    name: Option<String>,
+    /// In seconds. No key can be after the end.
+    length: Option<f32>,
+    /// Starts again at its end.
+    repeats: Option<bool>,
+    /// Starts when the game does.
+    in_game: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeleteClip {
+    /// The name of the clip.
+    clip: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetKeys {
+    /// The name of the clip.
+    clip: String,
+    keys: Vec<NewKey>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NewKey {
+    /// The name of the object.
+    object: String,
+    #[schemars(schema_with = "animated_schema")]
+    property: String,
+    /// In seconds from the start of the clip, in steps of 0.05.
+    time: f32,
+    /// What the property is then: a number, or a list of three. An object turns the way that its
+    /// angles say, so 0 to 360 is a full turn.
+    #[schemars(schema_with = "value_schema")]
+    value: Value,
+    /// How it goes on to the next key: smooth slows down at each end, linear is always as fast, and
+    /// hold stays and then jumps. Smooth if left out.
+    #[schemars(schema_with = "easing_schema")]
+    #[serde(default)]
+    easing: Easing,
+}
+
+fn value_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": ["number", "array"],
+        "items": { "type": "number" },
+        "minItems": 3,
+        "maxItems": 3,
+    })
+}
+
+fn easing_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "enum": Easing::ALL })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeleteKeys {
+    /// The name of the clip.
+    clip: String,
+    keys: Vec<OldKey>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OldKey {
+    /// The name of the object.
+    object: String,
+    #[schemars(schema_with = "animated_schema")]
+    property: String,
+    /// In seconds. All keys of the property in this clip if left out.
+    time: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ShowAnimation {
+    /// The name of the clip.
+    clip: String,
+    /// In seconds. The start if left out.
+    #[serde(default)]
+    time: f32,
+    /// Plays it from there in the viewport, instead of showing one moment.
+    #[serde(default)]
+    play: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -894,6 +1095,15 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         let listed: Vec<_> = listed.collect();
         let end = given.skip + listed.len();
         answer["world"] = shown(&editor.document.world);
+        let clips = editor.document.clips.iter().map(|clip| {
+            json!({
+                "name": clip.name,
+                "length": shown(&clip.length),
+                "repeats": clip.repeats,
+                "in_game": clip.in_game,
+            })
+        });
+        answer["clips"] = clips.collect();
         answer["selected"] = json!(editor.selected_object().map(|object| &object.name));
         answer["object_count"] = found.len().into();
         answer["objects"] = listed.into();
@@ -910,11 +1120,35 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
     let objects = places.into_iter().map(|place| {
         let object = &editor.document.objects[place];
         let mut value = shown(object);
+        value["keys"] = keys_of(editor, object);
+        if let Some(value) = value.as_object_mut() {
+            value.remove("tracks");
+        }
         let [low, high] = box_around(editor, object);
         value["box"] = json!({ "low": shown(&low), "high": shown(&high) });
         value
     });
     Ok(Outcome::Tell(objects.collect()))
+}
+
+/// The animation of an object, with names instead of numbers.
+fn keys_of(editor: &Editor, object: &Object) -> Value {
+    let tracks = object.tracks.iter().filter_map(|track| {
+        let clip = editor.document.clip(track.clip)?;
+        let (name, _) = ANIMATED
+            .iter()
+            .find(|(_, known)| *known == track.property)?;
+        let (_, kind) = animated(name).ok()?;
+        let keys = track.keys.iter().map(|key| {
+            let value = match kind {
+                Kind::Number(..) => shown(&key.value.x),
+                _ => shown(&key.value),
+            };
+            json!({ "time": shown(&key.time), "value": value, "easing": key.easing })
+        });
+        Some(json!({ "clip": clip.name, "property": name, "keys": keys.collect::<Vec<_>>() }))
+    });
+    tracks.collect()
 }
 
 /// The lowest and highest x, y and z that an object reaches, before it moves.
@@ -957,7 +1191,20 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
-    let time = given.time.unwrap_or(editor.time);
+    let time = given.time.unwrap_or(match given.clip {
+        Some(_) => 0.0,
+        None => editor.shown_time(),
+    });
+    let document = &editor.document;
+    let scene = match (&given.clip, given.time) {
+        // Something else than the editor shows, which an example doesn't have.
+        (Some(clip), _) => {
+            let clip = find_clip(editor, clip)?;
+            editor.library.scene(document, Moves::Clip(clip))
+        }
+        (None, Some(_)) if editor.example.is_none() => editor.library.scene(document, Moves::Game),
+        _ => editor.scene(),
+    };
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
@@ -968,7 +1215,7 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     let mut settings = editor.settings;
     settings.scale = 100;
     Ok(Outcome::Draw(Box::new(Order {
-        scene: editor.scene(),
+        scene,
         frame: Frame {
             camera,
             time,
@@ -1060,10 +1307,10 @@ fn duplicate_objects(editor: &mut Editor, given: DuplicateObjects) -> Result<Out
     let mut added = Vec::new();
     for place in places {
         for number in 1..=copies {
-            let mut object = editor.document.objects[place].clone();
-            object.position += offset * number as f32;
-            point(object.position.to_array())?;
-            added.push(object);
+            let object = &editor.document.objects[place];
+            let copy = Editor::moved_aside(object, offset * number as f32);
+            point(copy.position.to_array())?;
+            added.push(copy);
         }
     }
     let mut names = Vec::new();
@@ -1104,6 +1351,233 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     let world: World = changed(&editor.document.world, WORLD, &given.set)?;
     editor.document.world = world;
     Ok(Outcome::Done("Changed the world".into(), Value::Null))
+}
+
+fn find_clip(editor: &Editor, name: &str) -> Result<u32, String> {
+    let mut found = editor
+        .document
+        .clips
+        .iter()
+        .filter(|clip| clip.name == name);
+    match (found.next(), found.next()) {
+        (Some(clip), None) => Ok(clip.id),
+        (Some(_), Some(_)) => Err(format!(
+            "Several clips are called {name:?}. The person has to rename one of them."
+        )),
+        (None, _) => Err(format!("No clip is called {name:?}.")),
+    }
+}
+
+/// Changes a clip as far as something is given.
+fn change(
+    editor: &mut Editor,
+    id: u32,
+    name: Option<String>,
+    length: Option<f32>,
+    repeats: Option<bool>,
+    in_game: Option<bool>,
+) -> Result<(), String> {
+    let clips = &editor.document.clips;
+    let place = clips
+        .iter()
+        .position(|clip| clip.id == id)
+        .ok_or("The clip is gone.")?;
+    let known = &clips[place];
+    let name = name.unwrap_or_else(|| known.name.clone());
+    if name.trim().is_empty() {
+        return Err("A clip needs a name.".into());
+    }
+    if clips.iter().any(|clip| clip.id != id && clip.name == name) {
+        return Err(format!("Another clip is called {name:?} already."));
+    }
+    let length = length.map_or(known.length, snapped_time);
+    let tracks = editor
+        .document
+        .objects
+        .iter()
+        .flat_map(|object| &object.tracks);
+    let keys = tracks
+        .filter(|track| track.clip == id)
+        .flat_map(|track| &track.keys);
+    let last = keys.map(|key| key.time).fold(0.0, f32::max);
+    if !(0.05..=LONGEST).contains(&length) || length < last {
+        return Err(format!(
+            "The length should be from 0.05 to {LONGEST} seconds, and the last key is at {last}."
+        ));
+    }
+    editor.document.clips[place] = Clip {
+        id,
+        name,
+        length,
+        repeats: repeats.unwrap_or(known.repeats),
+        in_game: in_game.unwrap_or(known.in_game),
+    };
+    Ok(())
+}
+
+fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), String> {
+    if keys.len() > MOST {
+        return Err(format!("One call sets up to {MOST} keys."));
+    }
+    let length = editor.document.clip(clip).map_or(0.0, |clip| clip.length);
+    for key in keys {
+        let place = find(editor, &key.object)?;
+        let wrong = |error: String| format!("{}, {}: {error}", key.object, key.property);
+        let (property, kind) = animated(&key.property).map_err(wrong)?;
+        let object = &mut editor.document.objects[place];
+        if !property.fits(object.shape) {
+            let shape = object.shape.name().to_lowercase();
+            return Err(wrong(format!("this does nothing for a {shape}")));
+        }
+        kind.check(&key.value)
+            .map_err(|wanted| wrong(format!("the value should be {wanted}, not {}", key.value)))?;
+        let time = snapped_time(key.time);
+        if !(0.0..=length).contains(&time) {
+            return Err(wrong(format!(
+                "the time should be from 0 to {length} seconds"
+            )));
+        }
+        let value = match kind {
+            Kind::Number(..) => Vec3::splat(key.value.as_f64().unwrap_or_default() as f32),
+            _ => serde_json::from_value(key.value.clone())
+                .map_err(|error| wrong(error.to_string()))?,
+        };
+        let easing = key.easing;
+        set_key(
+            &mut object.tracks,
+            clip,
+            property,
+            Key {
+                time,
+                value,
+                easing,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Does all of it, or nothing if there is a mistake.
+fn all_or_nothing<T>(
+    editor: &mut Editor,
+    change: impl FnOnce(&mut Editor) -> Result<T, String>,
+) -> Result<T, String> {
+    let before = editor.document.clone();
+    let result = change(editor);
+    if result.is_err() {
+        editor.document = before;
+    }
+    // The keys that the person selected may be gone.
+    editor.check_selected_keys();
+    result
+}
+
+fn add_clip(editor: &mut Editor, given: AddClip) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let what = format!("Added the clip {}", given.name);
+    all_or_nothing(editor, |editor| {
+        let id = editor.document.add_clip();
+        change(
+            editor,
+            id,
+            Some(given.name),
+            given.length,
+            given.repeats,
+            given.in_game,
+        )?;
+        put_keys(editor, id, &given.keys)
+    })?;
+    Ok(Outcome::Done(what, Value::Null))
+}
+
+fn change_clip(editor: &mut Editor, given: ChangeClip) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let id = find_clip(editor, &given.clip)?;
+    change(
+        editor,
+        id,
+        given.name,
+        given.length,
+        given.repeats,
+        given.in_game,
+    )?;
+    Ok(Outcome::Done(
+        format!("Changed the clip {}", given.clip),
+        Value::Null,
+    ))
+}
+
+fn delete_clip(editor: &mut Editor, given: DeleteClip) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let id = find_clip(editor, &given.clip)?;
+    all_or_nothing(editor, |editor| {
+        editor.document.remove_clip(id);
+        Ok(())
+    })?;
+    Ok(Outcome::Done(
+        format!("Deleted the clip {}", given.clip),
+        Value::Null,
+    ))
+}
+
+fn set_keys(editor: &mut Editor, given: SetKeys) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let id = find_clip(editor, &given.clip)?;
+    all_or_nothing(editor, |editor| put_keys(editor, id, &given.keys))?;
+    Ok(Outcome::Done(
+        format!("Set keys in the clip {}", given.clip),
+        Value::Null,
+    ))
+}
+
+fn delete_keys(editor: &mut Editor, given: DeleteKeys) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let id = find_clip(editor, &given.clip)?;
+    all_or_nothing(editor, |editor| {
+        for key in &given.keys {
+            let place = find(editor, &key.object)?;
+            let (property, _) = animated(&key.property)?;
+            let tracks = &mut editor.document.objects[place].tracks;
+            let before = tracks.len();
+            let found = match key.time {
+                Some(time) => take_key(tracks, id, property, snapped_time(time)).is_some(),
+                None => {
+                    tracks.retain(|track| track.clip != id || track.property != property);
+                    tracks.len() < before
+                }
+            };
+            if !found {
+                return Err(format!(
+                    "{} has no such key for {}.",
+                    key.object, key.property
+                ));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Outcome::Done(
+        format!("Deleted keys in the clip {}", given.clip),
+        Value::Null,
+    ))
+}
+
+fn show_animation(editor: &mut Editor, given: ShowAnimation) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let id = find_clip(editor, &given.clip)?;
+    let length = editor.document.clip(id).map_or(0.0, |clip| clip.length);
+    if !(0.0..=length).contains(&given.time) {
+        return Err(format!("The time should be from 0 to {length} seconds."));
+    }
+    editor.open_below(Below::Animation);
+    editor.run_for_tool(Command::Animate(Action::Choose(id)));
+    editor.go_to_time(given.time);
+    if given.play {
+        editor.run_for_tool(Command::Animate(Action::Preview));
+    }
+    Ok(Outcome::Done(
+        format!("Showed the clip {}", given.clip),
+        Value::Null,
+    ))
 }
 
 fn select_object(editor: &mut Editor, given: SelectObject) -> Result<Outcome, String> {
@@ -1380,6 +1854,15 @@ mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        Command::Animate(Action::NewClip) => "add_clip",
+        Command::Animate(Action::RemoveClip) => "delete_clip",
+        Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
+        Command::Animate(Action::AddKeys | Action::DuplicateKeys | Action::Ease(_)) => "set_keys",
+        Command::Animate(Action::ToggleKey(_)) => "set_keys",
+        Command::Animate(Action::DeleteKeys) => "delete_keys",
+        // Going from key to key, and recording what a person drags.
+        Command::Animate(Action::NextKey | Action::PreviousKey) => "",
+        Command::Animate(Action::Forward | Action::Back | Action::Record) => "",
     }
 
     #[test]
@@ -1402,8 +1885,37 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(names(OBJECT), known(shown(&Object::default())));
+        let mut object = shown(&Object::default());
+        // The keys have tools of their own.
+        object.as_object_mut().unwrap().remove("tracks");
+        assert_eq!(names(OBJECT), known(object));
+        // One that isn't always in the file would be missed above. Here it doesn't compile.
+        let Object {
+            name: _,
+            shape: _,
+            position: _,
+            rotation: _,
+            scale: _,
+            hidden: _,
+            color: _,
+            roughness: _,
+            metallic: _,
+            glow: _,
+            turning: _,
+            tumbling: _,
+            circling: _,
+            circle: _,
+            circle_start: _,
+            power: _,
+            reach: _,
+            tracks: _,
+        } = Object::default();
         assert_eq!(names(WORLD), known(shown(&World::default())));
+        let clip = known(shown(&Clip::default()));
+        assert_eq!(clip, ["id", "in_game", "length", "name", "repeats"]);
+        for property in Property::ALL {
+            assert!(ANIMATED.iter().any(|(_, known)| *known == property));
+        }
     }
 
     #[test]
@@ -1413,7 +1925,8 @@ mod tests {
             .iter()
             .chain(&Editor::new(None, None).document.objects)
         {
-            let all = shown(object).as_object().cloned().unwrap();
+            let mut all = shown(object).as_object().cloned().unwrap();
+            all.remove("tracks");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
         let world = World::default();
@@ -1508,6 +2021,67 @@ mod tests {
             assert!(call(&mut editor, tool, given.clone()).is_err(), "{given}");
             assert!(editor.document == before && !editor.can_undo(), "{given}");
         }
+    }
+
+    #[test]
+    fn an_animation_can_be_made_and_changed() {
+        let mut editor = editor();
+        let key = |time: f32, value: Value| json!({ "object": "Cube", "property": "position", "time": time, "value": value });
+        let given = json!({ "name": "Jump", "length": 1, "keys": [
+            key(0.0, json!([0, 0.5, 0])), key(0.5, json!([0, 3, 0])), key(1.0, json!([0, 0.5, 0])),
+        ]});
+        call(&mut editor, "add_clip", given.clone()).unwrap();
+        assert!(
+            call(&mut editor, "add_clip", given).is_err(),
+            "the name is taken"
+        );
+        let cube = call(&mut editor, "get_objects", json!({ "objects": ["Cube"] })).unwrap();
+        assert_eq!(
+            cube[0]["keys"][0]["keys"][1]["value"],
+            json!([0.0, 3.0, 0.0])
+        );
+        assert_eq!(cube[0]["keys"][0]["clip"], "Jump");
+        call(
+            &mut editor,
+            "show_animation",
+            json!({ "clip": "Jump", "time": 0.5 }),
+        )
+        .unwrap();
+        assert_eq!(editor.shown(&editor.document.objects[1]).position.y, 3.0);
+
+        let before = editor.document.clone();
+        let light = json!({ "object": "Cube", "property": "power", "time": 0, "value": 3 });
+        for keys in [
+            json!([key(0.2, json!([0, 9, 0])), key(1.5, json!([0, 0, 0]))]),
+            json!([key(0.2, json!(4))]),
+            json!([light]),
+            json!([{ "object": "Cube", "property": "shape", "time": 0, "value": 3 }]),
+            json!([{ "object": "Cube", "property": "scale", "time": 0, "value": [0, 1, 1] }]),
+        ] {
+            let given = json!({ "clip": "Jump", "keys": keys });
+            assert!(call(&mut editor, "set_keys", given).is_err());
+        }
+        assert!(
+            call(
+                &mut editor,
+                "change_clip",
+                json!({ "clip": "Jump", "length": 0.5 })
+            )
+            .is_err()
+        );
+        assert_eq!(editor.document, before);
+
+        let given = json!({ "clip": "Jump", "name": "Hop", "repeats": false });
+        call(&mut editor, "change_clip", given).unwrap();
+        let old = json!({ "object": "Cube", "property": "position", "time": 1 });
+        let given = json!({ "clip": "Hop", "keys": [old] });
+        call(&mut editor, "delete_keys", given.clone()).unwrap();
+        assert!(call(&mut editor, "delete_keys", given).is_err());
+        assert_eq!(editor.document.objects[1].tracks[0].keys.len(), 2);
+        call(&mut editor, "delete_clip", json!({ "clip": "Hop" })).unwrap();
+        assert!(editor.document.objects[1].tracks.is_empty());
+        call(&mut editor, "undo", json!({ "steps": 3 })).unwrap();
+        assert_eq!(editor.document, before);
     }
 
     #[test]

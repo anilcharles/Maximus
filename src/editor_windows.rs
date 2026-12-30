@@ -67,6 +67,20 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Animation",
+        &[
+            ("K", "Add a key for the selected object"),
+            ("Space", "Preview the clip, or stop there"),
+            ("← / →", "A step back / forward"),
+            (", / .", "Previous / next key"),
+            ("Drag a key, or a box around several", "Move / select keys"),
+            ("⌘ while dragging a key", "Place it between steps"),
+            ("⇧ click", "Select more keys"),
+            ("⌘ D / Delete", "Duplicate / delete the selected keys"),
+            ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),
@@ -391,7 +405,7 @@ impl Editor {
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, play \
                  it, take pictures of it, and open and save scenes. You see everything it does, \
-                 and can undo it. Only programs on this computer that have the key can connect.",
+                 and can undo its changes to the scene. Only programs on this computer that have the key can connect.",
             ));
             ui.add_space(14.0);
             let (address, key) = match &settings.state {
@@ -428,6 +442,7 @@ impl Editor {
                 setting_name(ui, "Address");
                 ui.label(address);
             });
+            ui.spacing_mut().button_padding.y = 2.0;
             port(ui, &mut settings.port);
             ui.horizontal(|ui| {
                 setting_name(ui, "Key");
