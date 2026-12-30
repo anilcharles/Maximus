@@ -10,7 +10,7 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::Image,
-    scene::{Images, Light, Scene},
+    scene::{Light, Material, Scene},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -131,12 +131,14 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .collect()
 }
 
-fn image_numbers(images: &Images) -> [u32; 2] {
+fn image_numbers(material: &Material) -> [u32; 2] {
+    let images = &material.images;
     let number = |image: Option<usize>| image.map_or(0, |image| image as u32 + 1);
-    let cutoff = (images.cutoff.clamp(0.0, 1.0) * 255.0) as u32;
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0) as u32;
+    let (cutoff, translucent) = (byte(images.cutoff), byte(material.translucent));
     [
         number(images.color) | number(images.normal) << 16,
-        number(images.surface) | cutoff << 16,
+        number(images.surface) | cutoff << 16 | translucent << 24,
     ]
 }
 
@@ -149,7 +151,7 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             roughness: material.roughness,
             metallic: material.metallic,
             emission: material.emission,
-            images: image_numbers(&material.images),
+            images: image_numbers(material),
         })
         .collect()
 }

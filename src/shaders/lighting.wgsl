@@ -74,7 +74,10 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     if uses(USE_SUN) {
         var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
         if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
-            sun *= sun_visibility(surface.position, surface.normal);
+            // The sun can shine through from the other side.
+            let is_behind = dot(surface.normal, frame.sun_direction.xyz) < 0.0;
+            let lit_side = select(surface.normal, -surface.normal, is_behind);
+            sun *= sun_visibility(surface.position, lit_side);
         }
         light += sun;
     }
@@ -147,7 +150,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let color = textureLoad(color_texture, pixel, 0);
     let normal = textureLoad(normal_texture, pixel, 0);
     var light = color.rgb * normal.w;
-    if normal.w == 0.0 {
+    if normal.w <= 0.0 {
         var surface: Surface;
         surface.position = position;
         surface.normal = decode_direction(normal.xy);
@@ -155,11 +158,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.color = color.rgb;
         surface.roughness = normal.z;
         surface.metallic = color.a;
+        surface.translucent = -normal.w;
         light = direct_light(surface, uv, depth);
         if uses(USE_SKY) {
-            var diffuse = sky_irradiance(surface.normal);
+            let front = sky_irradiance(surface.normal);
+            var diffuse = front;
+            if surface.translucent > 0.0 {
+                diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
+            }
             let mirrored = sky(reflect(-view, surface.normal));
-            var reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
+            var reflected = mix(mirrored, front / PI, surface.roughness * surface.roughness);
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);

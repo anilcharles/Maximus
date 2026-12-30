@@ -244,6 +244,8 @@ pub struct World {
     pub sun_color: [f32; 3],
     pub zenith: [f32; 3],
     pub horizon: [f32; 3],
+    /// How much of the sun's light the air spreads around it.
+    pub haze: f32,
     pub fog: f32,
     pub exposure: f32,
 }
@@ -258,6 +260,7 @@ impl Default for World {
             // A neutral gray, so that it doesn't tint what is built in it.
             zenith: [0.1, 0.103, 0.108],
             horizon: [0.13, 0.133, 0.138],
+            haze: 0.0,
             fog: 0.005,
             exposure: 1.0,
         }
@@ -276,6 +279,7 @@ impl World {
             sun_color: (sky.sun_color / strength.max(f32::MIN_POSITIVE)).to_array(),
             zenith: sky.zenith.to_array(),
             horizon: sky.horizon.to_array(),
+            haze: sky.haze,
             fog: sky.fog,
             exposure: sky.exposure,
         }
@@ -289,6 +293,7 @@ impl World {
             sun_color: Vec3::from_array(self.sun_color) * self.sun_strength * PI,
             zenith: self.zenith.into(),
             horizon: self.horizon.into(),
+            haze: self.haze,
             fog: self.fog,
             exposure: self.exposure,
         }
@@ -847,6 +852,7 @@ fn material(object: &Object) -> Material {
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
+        translucent: 0.0,
         images: Images::NONE,
     }
 }

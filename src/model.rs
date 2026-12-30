@@ -178,6 +178,15 @@ fn rgba(data: &gltf::image::Data) -> Result<RgbaImage, String> {
         .ok_or_else(|| "it has a broken image".into())
 }
 
+/// How much light shines through, from the extension `KHR_materials_diffuse_transmission`. Its image
+/// and its own color aren't used.
+fn translucent(material: &gltf::Material) -> f32 {
+    let known = material.extension_value("KHR_materials_diffuse_transmission");
+    let factor = known.and_then(|known| known.get("diffuseTransmissionFactor"));
+    let factor = factor.and_then(|factor| factor.as_f64()).unwrap_or(0.0);
+    factor.clamp(0.0, 1.0) as f32
+}
+
 /// The images that are used, each once.
 struct Known<'a> {
     data: &'a [gltf::image::Data],
@@ -232,6 +241,7 @@ impl Known<'_> {
             roughness: surface.roughness_factor(),
             metallic: surface.metallic_factor(),
             emission: 0.0,
+            translucent: translucent(material),
             images,
         })
     }

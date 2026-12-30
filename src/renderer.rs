@@ -293,7 +293,7 @@ impl Renderer {
             jitter: jitter.extend(0.0).extend(0.0),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
-            sun_color: sky.sun_color.extend(0.0),
+            sun_color: sky.sun_color.extend(sky.haze),
             zenith: sky.zenith.extend(sky.exposure),
             horizon: sky.horizon.extend(sky.fog),
             sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),

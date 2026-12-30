@@ -103,6 +103,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
+    (*hit).surface.translucent = translucency(material);
     if any(material.images != vec2u(0u)) {
         let uv_x = uvs[b] - uvs[a];
         let uv_y = uvs[c] - uvs[a];
@@ -126,28 +127,34 @@ fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
-// Just off the surface, so that a ray doesn't hit where it starts.
-fn leave(hit: Hit) -> vec3f {
-    let p = abs(hit.surface.position);
-    return hit.surface.position + hit.flat_normal * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
+// If light can leave a surface in a direction. Only thin things let it through.
+fn can_leave(hit: Hit, direction: vec3f) -> bool {
+    return hit.surface.translucent > 0.0 || dot(hit.flat_normal, direction) > 0.0;
 }
 
-fn sunlight(hit: Hit, origin: vec3f) -> vec3f {
+// Just off the surface, on the side of `direction`, so that a ray doesn't hit where it starts.
+fn leave(hit: Hit, direction: vec3f) -> vec3f {
+    let p = abs(hit.surface.position);
+    let side = select(-1.0, 1.0, dot(hit.flat_normal, direction) > 0.0);
+    return hit.surface.position + hit.flat_normal * side * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
+}
+
+fn sunlight(hit: Hit) -> vec3f {
     // Anywhere on the sun's disc.
     let u = random2();
     let radius = sqrt(u.x) * frame.sun_direction.w;
     let around = vec2f(cos(u.y * 2.0 * PI), sin(u.y * 2.0 * PI)) * radius;
     let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
     let light = brdf(hit.surface, direction) * frame.sun_color.rgb;
-    if all(light == vec3f(0.0)) || dot(hit.flat_normal, direction) <= 0.0
-        || blocked(origin, direction, 1.0e5) {
+    if all(light == vec3f(0.0)) || !can_leave(hit, direction)
+        || blocked(leave(hit, direction), direction, 1.0e5) {
         return vec3f(0.0);
     }
     return light;
 }
 
 // Picks one lamp, more often if it would add more light.
-fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
+fn lamplight(hit: Hit) -> vec3f {
     var sum = 0.0;
     var chosen = vec3f(0.0);
     var chosen_weight = 0.0;
@@ -171,9 +178,10 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
     if chosen_weight == 0.0 {
         return vec3f(0.0);
     }
+    let origin = leave(hit, chosen_position - hit.surface.position);
     let to_light = chosen_position - origin;
     let distance = length(to_light);
-    if dot(hit.flat_normal, to_light) <= 0.0 || blocked(origin, to_light / distance, distance) {
+    if !can_leave(hit, to_light) || blocked(origin, to_light / distance, distance) {
         return vec3f(0.0);
     }
     return chosen * sum / chosen_weight;
@@ -199,18 +207,27 @@ fn bounce(surface: Surface) -> Bounce {
     if random() < chance {
         let h = frame_of_surface * visible_normal(vec3f(view.xy, n_v), alpha, random2());
         out.direction = reflect(-surface.view, h);
+        if dot(surface.normal, out.direction) <= 0.0 {
+            return out;
+        }
     } else {
-        out.direction = cosine_direction(surface.normal, random2());
+        let is_through = surface.translucent > 0.0 && random() < surface.translucent;
+        let side = select(surface.normal, -surface.normal, is_through);
+        out.direction = cosine_direction(side, random2());
     }
     let n_l = dot(surface.normal, out.direction);
     if n_l <= 0.0 {
+        let density = (1.0 - chance) * surface.translucent * -n_l / PI;
+        if density > 0.0 {
+            out.weight = brdf(surface, out.direction) / density;
+        }
         return out;
     }
     let h = normalize(out.direction + surface.view);
     let a2 = alpha * alpha;
     let g1 = 2.0 / (n_v + sqrt(a2 + (1.0 - a2) * n_v * n_v));
     let glossy_density = g1 * ggx(saturate(dot(surface.normal, h)), alpha) / 4.0;
-    let density = chance * glossy_density + (1.0 - chance) * n_l / PI;
+    let density = chance * glossy_density + (1.0 - chance) * (1.0 - surface.translucent) * n_l / PI;
     out.weight = brdf(surface, out.direction) / density;
     return out;
 }
@@ -240,19 +257,19 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 break;
             }
         }
-        origin = leave(hit);
         if uses(USE_SUN) {
-            light += carried * sunlight(hit, origin);
+            light += carried * sunlight(hit);
         }
         if uses(USE_LIGHTS) {
-            light += carried * lamplight(hit, origin);
+            light += carried * lamplight(hit);
         }
         let next = bounce(hit.surface);
         carried *= next.weight;
-        if all(carried == vec3f(0.0)) || dot(next.direction, hit.flat_normal) <= 0.0 {
+        if all(carried == vec3f(0.0)) || !can_leave(hit, next.direction) {
             break;
         }
         direction = next.direction;
+        origin = leave(hit, direction);
         // Stop some of the paths that no longer matter, and count the rest for more.
         if i >= 3u {
             let keep = clamp(max(carried.r, max(carried.g, carried.b)), 0.05, 1.0);

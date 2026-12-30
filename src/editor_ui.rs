@@ -978,6 +978,7 @@ impl Editor {
         section(ui, "Sky", |ui| {
             color(ui, "Above", &mut world.zenith, usual.zenith);
             color(ui, "Horizon", &mut world.horizon, usual.horizon);
+            number(ui, "Sun haze", &mut world.haze, usual.haze, 0.0..=1.0, true);
             number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
         });
         section(ui, "Camera", |ui| {
