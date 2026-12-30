@@ -5,8 +5,8 @@
 // "Spatiotemporal Variance-Guided Filtering" (Schied et al., 2017). Matte and glossy light are kept
 // apart, both without the color of the surface, so that images on it stay sharp.
 //
-// Blurring takes the most time. While one path stands for a block of pixels, it only looks at every
-// other pixel of every other row, and `compose` makes the picture whole again along the edges of the
+// Blurring takes the most time. In a picture that starts from one path for a block of pixels, it
+// only looks at every other pixel of every other row, and `compose` makes the picture whole again along the edges of the
 // surfaces.
 
 @group(0) @binding(1) var<uniform> work: Work;
@@ -459,8 +459,8 @@ fn whole_size(place: vec2i, pixel: Pixel) -> Found {
     out.matte /= max(sums.x, 1e-9);
     out.glossy /= max(sums.y, 1e-9);
     // Thin things, such as leaves, may have nothing of their own around them. Their history is
-    // better then, if it has anything.
-    if textureLoad(surface_texture, place, 0).w > 0.0 {
+    // better then, if it is from enough frames.
+    if textureLoad(surface_texture, place, 0).w >= 4.0 {
         let sharp = textureLoad(sharp_glossy, place, 0).rgb;
         // A mirror shows its surroundings sharply.
         let blurry = saturate(pixel.roughness * pixel.roughness * 40.0);
@@ -468,7 +468,7 @@ fn whole_size(place: vec2i, pixel: Pixel) -> Found {
         if sums.x <= 1e-5 {
             out.matte = textureLoad(sharp_matte, place, 0).rgb;
         }
-    } else if sums.x == 0.0 {
+    } else if sums.x < 1e-5 {
         // Nothing is known here at all, so take what the pixels around know.
         var count = 0.0;
         for (var y = -3; y <= 3; y++) {

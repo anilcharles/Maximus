@@ -265,7 +265,7 @@ camera and moving lamps. At 320×180, against 64 samples, on a software graphics
 | indoor | 1 for each pixel | 48.7 | 15.8 |
 | indoor | 1 for each 4×4 pixels | 52.0 | 17.6 |
 | night | 1 for each pixel | 20.9 | 10.2 |
-| night | 1 for each 4×4 pixels | 25.0 | 11.7 |
+| night | 1 for each 4×4 pixels | 25.0 | 11.6 |
 
 How much the blotches in `indoor` change from one frame to the next, from 0 to 255: how much the
 difference from the reference, averaged over squares of 8×8 pixels, changes. Same setup:
@@ -278,8 +278,9 @@ difference from the reference, averaged over squares of 8×8 pixels, changes. Sa
 Giving the history what the first blur found, as SVGF does, was tried and left out. It calmed the
 blotches by about 4% more, and took the difference from the reference in `night` from 12.1 to 13.0 with 4×4 blocks in that trial.
 
-The blur at half size costs accuracy in busy scenes: in a trial before the last changes, the
-difference from the reference grew by about 4% in `outdoor` and 5% in `stress`, with 4×4 blocks.
+The blur at half size also costs some accuracy in busy scenes (about 4 to 5% in `outdoor` and `stress` in
+a trial with 4×4 blocks) and in a paused picture until the exact one takes over (`night` after 66 frames:
+8.3 instead of 7.7).
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
