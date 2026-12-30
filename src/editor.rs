@@ -223,7 +223,7 @@ pub struct Editor {
     /// The document as it is in its file.
     saved: Document,
     path: Option<PathBuf>,
-    /// The name of an example. These are written in code, so they can only be looked at.
+    /// The name of an example. These are written in code, so only a copy can be edited.
     pub example: Option<&'static str>,
     /// The document at the last step that can be undone.
     last: Document,
@@ -737,7 +737,9 @@ impl Editor {
         let taken = |place: Vec3| {
             let mut others = self.document.objects.iter();
             others.any(|other| {
-                other.shape != Shape::Plane && (other.position - place).with_y(0.0).length() < 0.9
+                // Things can stand in grass, which can be everywhere.
+                !matches!(other.shape, Shape::Plane | Shape::Grass)
+                    && (other.position - place).with_y(0.0).length() < 0.9
             })
         };
         while shape != Shape::Plane && taken(place) {
@@ -792,7 +794,10 @@ impl Editor {
         // It is in no file yet, so closing it has to ask.
         self.saved = Document::default();
         let title = scenes::title(name);
-        let mut text = format!("Opened a copy of the example {title}. Save it to keep it.");
+        let mut text = format!(
+            "Opened a copy of the example {title}. Save it to keep it. It is made of the shapes in \
+             Assets, so some objects can look a little different."
+        );
         if (scene.sky)(0.0) != (scene.sky)(5.0) {
             text += " The sun stands still in the copy.";
         }
@@ -1393,6 +1398,17 @@ mod tests {
         assert_eq!(editor.document, copy);
         run(&mut editor, Command::New);
         assert_eq!(editor.waiting, Some(Command::New));
+    }
+
+    #[test]
+    fn a_new_object_can_stand_in_grass() {
+        let mut editor = editor();
+        run(&mut editor, Command::OpenExample("outdoor"));
+        run(&mut editor, Command::EditCopy);
+        let center = editor.camera.position + editor.camera.forward() * editor.distance;
+        run(&mut editor, Command::Add(Shape::Cube, None));
+        let cube = editor.document.objects.last().unwrap();
+        assert!((cube.position - center).with_y(0.0).length() < 5.0);
     }
 
     #[test]

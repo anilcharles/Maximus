@@ -1171,7 +1171,7 @@ impl Editor {
             Play::Stopped => {
                 let selected = match self.selected_object() {
                     Some(object) => format!("{} selected", object.name),
-                    None if self.example.is_some() => "Example, only to look at".into(),
+                    None if self.example.is_some() => "Example, edit a copy to change it".into(),
                     None => "Nothing selected".into(),
                 };
                 let unsaved = if self.is_unsaved() { ", not saved" } else { "" };
