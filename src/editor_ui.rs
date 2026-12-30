@@ -465,8 +465,12 @@ impl Editor {
                 }
                 _ => Command::Select(Some(index)),
             });
-        } else if response.secondary_clicked() && !selected {
-            self.commands.push(Command::Select(Some(index)));
+        } else if response.secondary_clicked() {
+            // The menu is for everything that is selected, and its Rename for this one.
+            self.commands.push(match selected {
+                true => Command::AddSelected(vec![index]),
+                false => Command::Select(Some(index)),
+            });
         }
         if response.double_clicked() {
             self.commands.push(Command::Rename);
@@ -690,12 +694,11 @@ impl Editor {
         let painter = ui.painter_at(self.viewport.rect);
         let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
         // More lines than this can't be told apart, and would take long to draw.
-        const MOST: usize = 200;
-        let shown = self.selected.len().saturating_sub(MOST);
-        for object in self.selected_objects().skip(shown) {
-            if object.hidden {
-                continue;
-            }
+        const MOST: usize = 100;
+        let seen = self.selected.iter().rev();
+        let seen = seen.filter_map(|&index| self.document.objects.get(index));
+        let seen = seen.filter(|object| !object.hidden);
+        for object in seen.take(MOST) {
             if let Some(outline) = self.outline(object) {
                 for (width, color) in edges {
                     let stroke = Stroke::new(width, color);

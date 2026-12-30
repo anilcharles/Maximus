@@ -24,8 +24,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Q / W / E / R", "Select / move / rotate / scale"),
             ("Click", "Select"),
-            ("Shift + click", "Add to what is selected, or take out"),
-            ("Shift + drag", "Select everything in a box"),
+            ("Shift or ⌘ + click", "Add to what is selected, or take out"),
+            ("Shift + drag", "Select what has its middle in a box"),
             (
                 "⌘ or Shift + click in the hierarchy",
                 "Add one, or all up to there",
@@ -40,7 +40,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "⌘ while dragging",
                 "Snap to steps, or not if snapping is on",
             ),
-            ("Esc", "Put back what is being dragged, or select nothing"),
+            (
+                "Esc",
+                "Put back what is dragged, end a box, or select nothing",
+            ),
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),

@@ -19,8 +19,8 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
-5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
-   all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
+5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do
+   the same with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.
 6. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:

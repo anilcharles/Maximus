@@ -1316,9 +1316,8 @@ impl Drag {
                         (right * moved.x - up * moved.y) * viewport.point_size(center)
                     }
                 };
-                if snap {
-                    let from = alone.map_or(Vec3::ZERO, |object| object.position);
-                    let on_grid = snapped(from + offset, STEPS[0]) - from;
+                if snap && alone.is_none() {
+                    let on_grid = snapped(offset, STEPS[0]);
                     match axis {
                         Some(index) => offset[index] = on_grid[index],
                         None => offset = on_grid,
@@ -1326,6 +1325,14 @@ impl Drag {
                 }
                 for (_, object) in &mut objects {
                     object.position += offset;
+                    // Exactly on the grid, without what adding rounds away.
+                    if snap && alone.is_some() {
+                        let on_grid = snapped(object.position, STEPS[0]);
+                        match axis {
+                            Some(index) => object.position[index] = on_grid[index],
+                            None => object.position = on_grid,
+                        }
+                    }
                 }
             }
             Tool::Rotate => {

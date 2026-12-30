@@ -169,7 +169,12 @@ impl Object {
         take!(
             shape, hidden, color, roughness, metallic, glow, power, reach
         );
-        take!(turning, tumbling, circle, circling, circle_start);
+        take!(turning, tumbling, circling, circle_start);
+        for axis in 0..2 {
+            if before.circle[axis] != after.circle[axis] {
+                self.circle[axis] = after.circle[axis];
+            }
+        }
     }
 
     pub fn turn(&self) -> Quat {
@@ -683,13 +688,16 @@ mod tests {
             name: "Other".into(),
             position: vec3(0.0, 2.0, 0.0),
             glow: 3.0,
+            circle: [4.0, 0.0],
             ..before.clone()
         };
         let mut other = Object::new(Shape::Rock);
         other.position = vec3(5.0, 6.0, 7.0);
+        other.circle = [1.0, 2.0];
         let expected = Object {
             position: vec3(5.0, 2.0, 7.0),
             glow: 3.0,
+            circle: [4.0, 2.0],
             ..other.clone()
         };
         other.take_changes(&before, &after);

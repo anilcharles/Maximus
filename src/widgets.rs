@@ -33,7 +33,7 @@ pub const ON_SELECTED: Color32 = Color32::from_rgb(201, 216, 234);
 pub const GO: Color32 = Color32::from_rgb(132, 189, 114);
 pub const HALT: Color32 = Color32::from_rgb(224, 113, 108);
 pub const WARNING: Color32 = Color32::from_rgb(220, 181, 101);
-/// Around the selected object.
+/// Around the selected objects.
 pub const OUTLINE: Color32 = Color32::from_rgb(255, 157, 61);
 /// The colors of x, y and z.
 pub const AXES: [Color32; 3] = [
@@ -580,6 +580,8 @@ pub fn vector(ui: &mut Ui, name: &str, value: &mut Vec3, usual: Vec3, range: &Ra
             let field = DragValue::new(&mut value[axis])
                 .speed(range.speed)
                 .range(range.limits.clone())
+                // Only showing a number must not change it.
+                .clamp_existing_to_range(false)
                 .custom_formatter(|number, _| short_number(number));
             number_field(ui, Some(axis), width, field).on_hover_text(range.unit);
         }
@@ -623,6 +625,8 @@ pub fn slider(
     let field = DragValue::new(value)
         .speed(span / 400.0)
         .range(limits)
+        // Only showing a number must not change it.
+        .clamp_existing_to_range(false)
         .clamp_existing_to_range(false)
         .custom_formatter(|number, _| short_number(number))
         .suffix(unit);
@@ -648,9 +652,10 @@ pub fn number(
 pub fn color(ui: &mut Ui, name: &str, value: &mut [f32; 3], usual: [f32; 3]) {
     let reset = property(ui, name, *value != usual, |ui| {
         ui.spacing_mut().interact_size = vec2(ui.available_width(), 20.0);
-        // Only showing a color already rounds it a little, which must not count as a change.
+        // Opening the picker already rounds a color a little, which must not count as a change.
         let mut shown = *value;
-        if ui.color_edit_button_rgb(&mut shown).changed() {
+        let differs = |shown: [f32; 3]| (0..3).any(|i| (shown[i] - value[i]).abs() > 1e-5);
+        if ui.color_edit_button_rgb(&mut shown).changed() && differs(shown) {
             *value = shown;
         }
     });
