@@ -4,6 +4,7 @@ use std::{
     f32::consts::PI,
     path::{Path, PathBuf, absolute},
     sync::Arc,
+    time::SystemTime,
 };
 
 use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
@@ -349,6 +350,9 @@ impl Document {
     }
 }
 
+/// The most images that every graphics card can choose from.
+const MOST_IMAGES: usize = 256;
+
 /// The folder that a file is in.
 fn folder_of(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
@@ -382,17 +386,24 @@ impl Look {
 /// A file that was read.
 struct Loaded {
     path: PathBuf,
+    /// To notice when it is exported again.
+    changed: Option<SystemTime>,
     /// The name, place and look of each piece.
     pieces: Vec<(String, Vec3, Look)>,
 }
 
-/// The meshes of every shape. Making them takes a moment, so it is done once.
+/// The meshes of every shape, and the models of the open scene. Making or reading them takes a
+/// moment, so it is done once.
 pub struct Library {
     meshes: Vec<Arc<Mesh>>,
+    /// How many of them belong to shapes. The rest are from models.
+    own_meshes: usize,
     /// In the order of `SHAPES`.
     shapes: Vec<Look>,
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
+    /// Goes up when models are forgotten or read again: see `Scene::version`.
+    version: u32,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
     /// Stands for a model whose file can't be read: an empty box.
@@ -429,7 +440,9 @@ impl Library {
                 })
                 .collect(),
             models: Vec::new(),
+            own_meshes: meshes.len(),
             images: Vec::new(),
+            version: 1,
             // What every graphics card has.
             largest_buffer: 128 << 20,
             missing: Look {
@@ -441,13 +454,21 @@ impl Library {
         }
     }
 
-    /// Reads a model, unless it is known. Returns what the file has that is not shown.
+    /// Reads a model, unless it is known and still the same. Returns what the file has that is not shown.
     fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
-        if self.models.iter().any(|model| model.path == path) {
+        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let known = self.models.iter().position(|model| model.path == path);
+        if known.is_some_and(|known| self.models[known].changed == changed) {
             return Ok(Vec::new());
         }
         let model = Model::open(path)?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
+        if first_image + model.images.len() > MOST_IMAGES {
+            return Err(format!(
+                "{} has too many images: a scene can have {MOST_IMAGES}",
+                path.display()
+            ));
+        }
         let mut pieces = Vec::new();
         for piece in model.pieces {
             let mut meshes = Vec::new();
@@ -469,15 +490,26 @@ impl Library {
             ));
         }
         self.images.extend(model.images);
+        if let Some(known) = known {
+            self.models.remove(known);
+            self.version += 1;
+        }
         self.models.push(Loaded {
             path: path.into(),
+            changed,
             pieces,
         });
         Ok(model.notes)
     }
 
-    /// Reads the models of a scene. Returns what went wrong.
+    /// Reads the models of a scene, and forgets all others. Returns what went wrong.
     pub fn load_all(&mut self, document: &Document) -> Vec<String> {
+        if !self.models.is_empty() {
+            self.models.clear();
+            self.images.clear();
+            self.meshes.truncate(self.own_meshes);
+            self.version += 1;
+        }
         let mut paths: Vec<_> = document
             .objects
             .iter()
@@ -565,6 +597,7 @@ impl Library {
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
+        scene.version = self.version;
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         for object in document.objects.iter().filter(|object| !object.hidden) {
             let color = Vec3::from_array(object.color);
@@ -663,6 +696,20 @@ mod tests {
         let above = vec3(0.0, 0.0, 5.0);
         let object = &document.objects[3];
         assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
+
+        // Exported again, it is read again. In a scene without it, it is forgotten.
+        let version = scene.version;
+        let text = std::fs::read_to_string(&model).unwrap();
+        std::fs::write(&model, text.replace("[0, 3, 0]", "[0, 7, 0]")).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(9);
+        let file = std::fs::File::options().write(true).open(&model).unwrap();
+        file.set_modified(later).unwrap();
+        let (objects, _) = library.import(&model).unwrap();
+        assert_eq!(objects[0].position.y, 7.0);
+        assert_ne!(library.scene(&document).version, version);
+        library.load_all(&Document::default());
+        let scene = library.scene(&Document::default());
+        assert_eq!((scene.images.len(), scene.meshes.len()), (0, 9));
 
         let mut library = Library::new();
         library.largest_buffer = 100;

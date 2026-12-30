@@ -80,6 +80,7 @@ pub struct SceneData {
     pub object_count: u32,
     pub light_count: u32,
     material_count: usize,
+    version: u32,
     /// The objects that need new data on every frame.
     moving: Vec<usize>,
     /// A copy of `objects`, so that everything that changed can be sent at once.
@@ -223,6 +224,7 @@ impl SceneData {
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
             material_count: scene.materials.len(),
+            version: scene.version,
             object_copy: objects,
             lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
         }
@@ -235,6 +237,7 @@ impl SceneData {
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
         if !same_objects
+            || self.version != scene.version
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {

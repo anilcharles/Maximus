@@ -35,7 +35,7 @@ so they can be looked at but not edited.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
-![Fir trees around a clearing with tall grass, mossy rocks and a tree stump, path traced by Maximus](docs/images/forest.jpg)
+![Fir trees around a clearing with tall grass and rocks, path traced by Maximus](docs/images/forest.jpg)
 
 This forest is path traced by Maximus. Its plants, rocks and ground are free models from
 [Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
@@ -45,10 +45,12 @@ which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/
 
 **File > Import 3D Model** adds a `.gltf` or `.glb` file to the scene, and so does dropping it on the
 window. A file with several objects, such as a set of plants, becomes several objects. A saved scene
-remembers where the file is, so keep the two together.
+remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
-- Left out for now: animations, glow, glass and light that shines through leaves.
+- Left out for now: animations, glow, and light that shines through glass or leaves. Glass is drawn
+  solid, or not at all where it is very clear.
+- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
 `docs/forest.py` shows how to add it.

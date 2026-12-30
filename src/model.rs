@@ -207,6 +207,8 @@ impl Known<'_> {
         let surface = material.pbr_metallic_roughness();
         let [r, g, b, _] = surface.base_color_factor();
         let cutoff = match material.alpha_mode() {
+            // The holes are in the color image.
+            _ if surface.base_color_texture().is_none() => 0.0,
             AlphaMode::Opaque => 0.0,
             AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
             AlphaMode::Blend => 0.5,
@@ -264,7 +266,12 @@ impl Model {
             let name = root.name().unwrap_or_default().to_owned();
             let mut parts = Vec::new();
             let mut waiting = vec![(root, Mat4::from_translation(-position))];
+            let mut seen = 0;
             while let Some((node, parent)) = waiting.pop() {
+                seen += 1;
+                if seen > document.nodes().len() {
+                    return Err("an object is inside itself".into());
+                }
                 let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
                 waiting.extend(node.children().map(|child| (child, place)));
                 for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
@@ -455,6 +462,10 @@ pub mod tests {
     fn broken_files_are_refused() {
         let path = write_square("broken", [0, 1, 2, 0, 2, 9]);
         assert!(Model::open(&path).is_err_and(|error| error.contains("doesn't have")));
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(r#""mesh": 0,"#, r#""mesh": 0, "children": [0],"#);
+        fs::write(&path, text).unwrap();
+        assert!(Model::open(&path).is_err());
         fs::write(&path, "{").unwrap();
         assert!(Model::open(&path).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();

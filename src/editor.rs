@@ -512,6 +512,9 @@ impl Editor {
             command,
             Command::ShowSettings(_) | Command::ToggleFullscreen
         );
+        if self.show_start && matches!(command, Command::ImportFile(_)) {
+            self.run_now(Command::New);
+        }
         if self.show_start && !leaves_document && !works_anywhere {
             return None;
         }
@@ -791,7 +794,9 @@ impl Editor {
         self.changed = true;
     }
 
-    fn show_document(&mut self, document: Document, path: Option<PathBuf>) {
+    /// Returns which models could not be read.
+    fn show_document(&mut self, document: Document, path: Option<PathBuf>) -> Vec<String> {
+        let errors = self.library.load_all(&document);
         self.stop();
         self.show_start = false;
         self.example = None;
@@ -802,6 +807,7 @@ impl Editor {
         self.go_to(document);
         self.selected = None;
         self.reset_view();
+        errors
     }
 
     /// Starts to look at a scene that was just opened.
@@ -817,8 +823,7 @@ impl Editor {
         match Document::open(path) {
             Ok(mut document) => {
                 let view = document.view.take();
-                let errors = self.library.load_all(&document);
-                self.show_document(document, Some(path.into()));
+                let errors = self.show_document(document, Some(path.into()));
                 if let Some(view) = view {
                     self.camera = view.camera();
                     self.distance = view.from.distance(view.to);
@@ -1391,7 +1396,9 @@ mod tests {
         let path = crate::model::tests::write_square("import", [0, 1, 2, 0, 2, 3]);
         let mut editor = editor();
         let before = editor.document.objects.len();
+        editor.show_start = true;
         run(&mut editor, Command::ImportFile(path.clone()));
+        assert!(!editor.show_start);
         run(&mut editor, Command::ImportFile("nothing.glb".into()));
         assert!(editor.alert.is_some());
         assert_eq!(editor.document.objects.len(), before + 1);

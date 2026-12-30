@@ -1,4 +1,4 @@
-//! Vertex data for the built-in shapes.
+//! Vertex data: the built-in shapes, and what imported models are made of.
 
 use std::f32::consts::{PI, TAU};
 

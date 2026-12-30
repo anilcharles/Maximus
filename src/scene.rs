@@ -206,6 +206,8 @@ pub struct Scene {
     pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
     pub images: Vec<Arc<Image>>,
+    /// Another number means that the meshes and images may be others, even at the same places.
+    pub version: u32,
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
@@ -233,6 +235,7 @@ impl Scene {
             meshes: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            version: 0,
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
