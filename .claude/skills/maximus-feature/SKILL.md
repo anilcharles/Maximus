@@ -43,7 +43,8 @@ mockup. Keep to it.
 - **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
   quality on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
-- **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime or Path Traced.
+- **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime, Path
+  Traced or Static (one moment, path traced, with the game paused).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it.
 - **Assets and Console** along the bottom. Assets can be dragged into the scene.

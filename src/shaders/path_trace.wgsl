@@ -22,9 +22,21 @@ struct Part {
     first_row: u32,
     // Follows one path for each block of this many pixels on a side.
     block: u32,
+    @align(16) paths: Paths,
 }
 
-const BOUNCES = 8u;
+// Must match `PathUniform` in path_settings.rs, which explains them.
+struct Paths {
+    seed: u32,
+    bounces: u32,
+    diffuse: u32,
+    glossy: u32,
+    caustics: u32,
+    filter_glossy: f32,
+    direct_limit: f32,
+    indirect_limit: f32,
+}
+
 // Must match the masks in reference.rs.
 const EVERYTHING = 0xffu;
 const NOT_GLOWING = 1u;
@@ -35,6 +47,8 @@ struct Hit {
     flat_normal: vec3f,
     distance: f32,
     emission: f32,
+    // Without its reflections, which would be caustics.
+    only_matte: bool,
 }
 
 fn load_vertex(index: u32, offset: u32) -> vec3f {
@@ -93,13 +107,24 @@ fn leave(hit: Hit) -> vec3f {
     return hit.surface.position + hit.flat_normal * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
 }
 
+// How much light from `light` goes on to where the ray came from, including the cosine.
+fn reflected(hit: Hit, light: vec3f) -> vec3f {
+    if !hit.only_matte {
+        return brdf(hit.surface, light);
+    }
+    let surface = hit.surface;
+    let n_l = max(dot(surface.normal, light), 0.0);
+    let f = fresnel(reflectance(surface), saturate(dot(surface.view, normalize(light + surface.view))));
+    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI * n_l;
+}
+
 fn sunlight(hit: Hit, origin: vec3f) -> vec3f {
     // Anywhere on the sun's disc.
     let u = random2();
     let radius = sqrt(u.x) * frame.sun_direction.w;
     let around = vec2f(cos(u.y * 2.0 * PI), sin(u.y * 2.0 * PI)) * radius;
     let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
-    let light = brdf(hit.surface, direction) * frame.sun_color.rgb;
+    let light = reflected(hit, direction) * frame.sun_color.rgb;
     if all(light == vec3f(0.0)) || dot(hit.flat_normal, direction) <= 0.0
         || blocked(origin, direction, 1.0e5) {
         return vec3f(0.0);
@@ -119,7 +144,7 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
         if distance >= lights[i].range {
             continue;
         }
-        let light = brdf(hit.surface, to_light / distance)
+        let light = reflected(hit, to_light / distance)
             * lights[i].color * falloff(distance, lights[i].range);
         let weight = light.r + light.g + light.b;
         sum += weight;
@@ -143,10 +168,13 @@ fn lamplight(hit: Hit, origin: vec3f) -> vec3f {
 struct Bounce {
     direction: vec3f,
     weight: vec3f,
+    density: f32,
+    glossy: bool,
 }
 
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
-fn bounce(surface: Surface) -> Bounce {
+fn bounce(hit: Hit) -> Bounce {
+    let surface = hit.surface;
     let frame_of_surface = basis(surface.normal);
     let alpha = ggx_alpha(surface.roughness);
     let view = surface.view * frame_of_surface;
@@ -154,10 +182,11 @@ fn bounce(surface: Surface) -> Bounce {
     let f = fresnel(reflectance(surface), n_v);
     let glossy = max(f.r, max(f.g, f.b));
     let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
-    let chance = clamp(glossy / (glossy + matte), 0.1, 1.0);
+    let chance = select(clamp(glossy / (glossy + matte), 0.1, 1.0), 0.0, hit.only_matte);
 
     var out: Bounce;
-    if random() < chance {
+    out.glossy = random() < chance;
+    if out.glossy {
         let h = frame_of_surface * visible_normal(vec3f(view.xy, n_v), alpha, random2());
         out.direction = reflect(-surface.view, h);
     } else {
@@ -171,9 +200,20 @@ fn bounce(surface: Surface) -> Bounce {
     let a2 = alpha * alpha;
     let g1 = 2.0 / (n_v + sqrt(a2 + (1.0 - a2) * n_v * n_v));
     let glossy_density = g1 * ggx(saturate(dot(surface.normal, h)), alpha) / 4.0;
-    let density = chance * glossy_density + (1.0 - chance) * n_l / PI;
-    out.weight = brdf(surface, out.direction) / density;
+    out.density = chance * glossy_density + (1.0 - chance) * n_l / PI;
+    out.weight = reflected(hit, out.direction) / out.density;
     return out;
+}
+
+// Keeps one path from adding more light than is allowed. `bounces` is how many it made before.
+fn limited(light: vec3f, bounces: u32) -> vec3f {
+    let limit = select(part.paths.indirect_limit, part.paths.direct_limit, bounces == 0u);
+    let sum = light.r + light.g + light.b;
+    // As in Cycles, the limit is for the average of the three colors.
+    if limit > 0.0 && sum > 3.0 * limit {
+        return light * (3.0 * limit / sum);
+    }
+    return light;
 }
 
 fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
@@ -182,16 +222,25 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var carried = vec3f(1.0);
     var light = vec3f(0.0);
     var first_distance = 0.0;
+    var diffuse = 0u;
+    var glossy = 0u;
+    // How little is known about where the path went, from its most blurred bounce.
+    var lowest_density = 1.0e30;
+    // After the last bounce, only light straight from the sky still counts.
+    var only_sky = false;
     var hit: Hit;
-    for (var i = 0u; i <= BOUNCES; i++) {
+    for (var i = 0u; ; i++) {
         // Glowing things are only seen by the camera. Their lamps are counted by `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
-            if uses(USE_SKY) || i == 0u {
-                light += carried * sky(direction);
-            }
             if i == 0u {
-                return light;
+                return sky(direction);
             }
+            if uses(USE_SKY) {
+                light += limited(carried * sky(direction), i - 1u);
+            }
+            break;
+        }
+        if only_sky {
             break;
         }
         if i == 0u {
@@ -201,19 +250,34 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 break;
             }
         }
+        hit.only_matte = diffuse > 0u && part.paths.caustics == 0u;
+        let blur = part.paths.filter_glossy;
+        if blur > 0.0 && lowest_density < blur {
+            let least = sqrt(1.0 - lowest_density / blur) * 0.5;
+            hit.surface.roughness = max(hit.surface.roughness, sqrt(least));
+        }
         origin = leave(hit);
         if uses(USE_SUN) {
-            light += carried * sunlight(hit, origin);
+            light += limited(carried * sunlight(hit, origin), i);
         }
         if uses(USE_LIGHTS) {
-            light += carried * lamplight(hit, origin);
+            light += limited(carried * lamplight(hit, origin), i);
         }
-        let next = bounce(hit.surface);
+        let next = bounce(hit);
         carried *= next.weight;
         if all(carried == vec3f(0.0)) || dot(next.direction, hit.flat_normal) <= 0.0 {
             break;
         }
         direction = next.direction;
+        lowest_density = min(lowest_density, next.density);
+        only_sky = i >= part.paths.bounces;
+        if next.glossy {
+            only_sky = only_sky || glossy >= part.paths.glossy;
+            glossy++;
+        } else {
+            only_sky = only_sky || diffuse >= part.paths.diffuse;
+            diffuse++;
+        }
         // Stop some of the paths that no longer matter, and count the rest for more.
         if i >= 3u {
             let keep = clamp(max(carried.r, max(carried.g, carried.b)), 0.05, 1.0);
@@ -233,7 +297,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(pixel >= size) {
         return;
     }
-    seed_random(pixel, frame.sample);
+    seed_random(pixel, frame.sample ^ (part.paths.seed * 0x9e3779b9u));
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
     let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
     let index = pixel.y * size.x + pixel.x;

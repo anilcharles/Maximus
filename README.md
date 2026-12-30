@@ -51,6 +51,7 @@ so they can be looked at but not edited.
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
+| M | In the full window: next of Realtime, Path Traced and Static |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
 
@@ -69,7 +70,11 @@ another one without changing what is remembered: `cargo run --release -- --with 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
 **Render > Path Traced** follows light as it bounces through the scene. The picture starts out rough
-and gets better while nothing moves, up to 1,024 samples for each pixel. It needs a graphics card with
+and gets better while nothing moves, up to 1,024 samples for each pixel. **Static** draws one moment
+the same way: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
+and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
+the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
+in Blender. Both modes need a graphics card with
 ray queries and timers. The one in an M1 Max works from about 10 ms on a sample in a new scene to about
 a second in `outdoor`.
 
@@ -110,6 +115,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |

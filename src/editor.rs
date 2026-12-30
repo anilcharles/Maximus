@@ -14,6 +14,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use crate::{
     camera::{Camera, NEAR},
     document::{Document, Library, Object, Shape},
+    path_settings::PathSettings,
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -79,7 +80,35 @@ pub enum Tab {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Render,
+    PathTracing,
     Controls,
+}
+
+/// How the scene is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// With the techniques, as fast as possible.
+    Realtime,
+    /// By following light, also while the scene moves.
+    PathTraced,
+    /// By following light, for one moment that stands still.
+    Static,
+}
+
+impl Mode {
+    pub const ALL: [Self; 3] = [Self::Realtime, Self::PathTraced, Self::Static];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Realtime => "Realtime",
+            Self::PathTraced => "Path Traced",
+            Self::Static => "Static",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,6 +264,9 @@ pub struct Editor {
     /// Follows light through the scene instead of using the techniques. Slow, but it shows light
     /// that bounces.
     pub path_tracing: bool,
+    /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
+    pub still: bool,
+    pub path_settings: PathSettings,
     pub can_path_trace: bool,
     pub can_upscale: bool,
     /// The samples in the path-traced picture, and how many it will get.
@@ -311,6 +343,8 @@ impl Editor {
             library,
             remember_settings: settings.is_none(),
             path_tracing: preferences.path_tracing && settings.is_none(),
+            still: preferences.still && settings.is_none(),
+            path_settings: preferences.path_settings.checked(),
             settings: settings.or(known).unwrap_or_default(),
             can_path_trace: false,
             can_upscale: false,
@@ -384,6 +418,8 @@ impl Editor {
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
+            known.still = self.still;
+            known.path_settings = self.path_settings;
         }
         if known == self.preferences {
             return;
@@ -569,7 +605,10 @@ impl Editor {
                 self.play = match self.play {
                     Play::Stopped => Play::Stopped,
                     Play::Playing => Play::Paused,
-                    Play::Paused => Play::Playing,
+                    Play::Paused => {
+                        self.still = false;
+                        Play::Playing
+                    }
                 }
             }
             Command::Step => {
@@ -668,9 +707,44 @@ impl Editor {
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
+        self.still = false;
         self.play = Play::Playing;
         self.full_window = full_window;
         self.flying = full_window;
+    }
+
+    /// How the scene is drawn now.
+    pub fn mode(&self) -> Mode {
+        match self.can_path_trace {
+            true if self.still => Mode::Static,
+            true if self.path_tracing => Mode::PathTraced,
+            _ => Mode::Realtime,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode != Mode::Realtime && !self.can_path_trace {
+            let text = "Path tracing needs a graphics card with ray queries and timers.";
+            self.alert = Some(text.into());
+            return;
+        }
+        self.still = mode == Mode::Static;
+        match mode {
+            Mode::Static if self.play == Play::Playing => self.play = Play::Paused,
+            Mode::Static => {}
+            _ => self.path_tracing = mode == Mode::PathTraced,
+        }
+    }
+
+    /// Changes to the mode after this one, in the full window. There is no other way to go on
+    /// playing there.
+    pub fn next_mode(&mut self) {
+        if self.can_path_trace {
+            self.set_mode(self.mode().next());
+            if !self.still {
+                self.play = Play::Playing;
+            }
+        }
     }
 
     /// Ends playing, and puts everything back as it was.
@@ -1223,6 +1297,38 @@ mod tests {
         assert!(editor.document == start && !editor.can_undo() && !editor.is_unsaved());
         run(&mut editor, Command::Redo);
         assert_eq!(editor.document.objects.len(), start.objects.len() + 1);
+    }
+
+    #[test]
+    fn nothing_moves_in_a_static_picture() {
+        let mut editor = editor();
+        editor.set_mode(Mode::Static);
+        assert_eq!(editor.mode(), Mode::Realtime, "it can't trace rays");
+        editor.can_path_trace = true;
+        editor.set_mode(Mode::PathTraced);
+        run(&mut editor, Command::Play);
+        editor.set_mode(Mode::Static);
+        assert_eq!((editor.play, editor.mode()), (Play::Paused, Mode::Static));
+        run(&mut editor, Command::Step);
+        assert_eq!((editor.play, editor.mode()), (Play::Paused, Mode::Static));
+        // Playing goes on as before.
+        for command in [Command::Pause, Command::Play] {
+            editor.set_mode(Mode::Static);
+            run(&mut editor, command);
+            let now = (editor.play, editor.mode());
+            assert_eq!(now, (Play::Playing, Mode::PathTraced));
+        }
+        run(&mut editor, Command::PlayFullWindow);
+        let modes = [(); 3].map(|()| {
+            editor.next_mode();
+            (editor.mode(), editor.play)
+        });
+        let expected = [
+            (Mode::Static, Play::Paused),
+            (Mode::Realtime, Play::Playing),
+            (Mode::PathTraced, Play::Playing),
+        ];
+        assert_eq!(modes, expected);
     }
 
     #[test]
