@@ -144,6 +144,34 @@ impl Object {
         object
     }
 
+    /// Changes the same things that are different between two versions of another object, except
+    /// the name.
+    pub fn take_changes(&mut self, before: &Self, after: &Self) {
+        for axis in 0..3 {
+            let vectors = [
+                (&mut self.position, before.position, after.position),
+                (&mut self.rotation, before.rotation, after.rotation),
+                (&mut self.scale, before.scale, after.scale),
+            ];
+            for (own, before, after) in vectors {
+                if before[axis] != after[axis] {
+                    own[axis] = after[axis];
+                }
+            }
+        }
+        macro_rules! take {
+            ($($field:ident),*) => {$(
+                if before.$field != after.$field {
+                    self.$field = after.$field;
+                }
+            )*};
+        }
+        take!(
+            shape, hidden, color, roughness, metallic, glow, power, reach
+        );
+        take!(turning, tumbling, circle, circling, circle_start);
+    }
+
     pub fn turn(&self) -> Quat {
         let [x, y, z] = self.rotation.to_array().map(f32::to_radians);
         Quat::from_euler(EulerRot::YXZ, y, x, z)
@@ -382,20 +410,42 @@ impl Document {
     }
 
     /// A name that no object has yet, such as `Cube.001`.
-    pub fn free_name(&self, name: &str) -> String {
-        let names: HashSet<&str> = self.objects.iter().map(|o| o.name.as_str()).collect();
-        let taken = |name: &str| names.contains(name);
-        if !taken(name) {
-            return name.into();
+    #[cfg(test)]
+    fn free_name(&self, name: &str) -> String {
+        let names = self.objects.iter().map(|object| object.name.clone());
+        free_name(name, &names.collect(), &mut HashMap::new())
+    }
+
+    /// Adds objects, each with a name that no other has.
+    pub fn add(&mut self, objects: Vec<Object>) {
+        let names = self.objects.iter().map(|object| object.name.clone());
+        let mut names: HashSet<String> = names.collect();
+        let mut next = HashMap::new();
+        for mut object in objects {
+            object.name = free_name(&object.name, &names, &mut next);
+            names.insert(object.name.clone());
+            self.objects.push(object);
         }
-        let base = match name.rsplit_once('.') {
-            Some((base, end)) if end.len() == 3 && end.parse::<u32>().is_ok() => base,
-            _ => name,
-        };
-        (1..)
-            .map(|number| format!("{base}.{number:03}"))
-            .find(|name| !taken(name))
-            .expect("there are more numbers than objects")
+    }
+}
+
+/// `next` remembers which number to try first after each name, because many objects can be added
+/// at once.
+fn free_name(name: &str, taken: &HashSet<String>, next: &mut HashMap<String, u32>) -> String {
+    if !taken.contains(name) {
+        return name.into();
+    }
+    let base = match name.rsplit_once('.') {
+        Some((base, end)) if end.len() >= 3 && end.parse::<u32>().is_ok() => base,
+        _ => name,
+    };
+    let number = next.entry(base.into()).or_insert(1);
+    loop {
+        let name = format!("{base}.{number:03}");
+        *number += 1;
+        if !taken.contains(&name) {
+            return name;
+        }
     }
 }
 
@@ -564,6 +614,9 @@ mod tests {
         assert_eq!(document.free_name("Cube"), "Cube.001");
         document.objects[1].name = "Cube.001".into();
         assert_eq!(document.free_name("Cube.001"), "Cube.002");
+        document.add(vec![Object::new(Shape::Cube); 1200]);
+        let last = &document.objects.last().unwrap().name;
+        assert_eq!(document.free_name(last), "Cube.1201");
     }
 
     #[test]
@@ -621,6 +674,26 @@ mod tests {
             assert!(sky.sun_direction.abs_diff_eq(known.sun_direction, 1e-3));
             assert!(sky.sun_color.abs_diff_eq(known.sun_color, 1e-3));
         }
+    }
+
+    #[test]
+    fn only_what_changed_is_taken_over() {
+        let before = Object::new(Shape::Cube);
+        let after = Object {
+            name: "Other".into(),
+            position: vec3(0.0, 2.0, 0.0),
+            glow: 3.0,
+            ..before.clone()
+        };
+        let mut other = Object::new(Shape::Rock);
+        other.position = vec3(5.0, 6.0, 7.0);
+        let expected = Object {
+            position: vec3(5.0, 2.0, 7.0),
+            glow: 3.0,
+            ..other.clone()
+        };
+        other.take_changes(&before, &after);
+        assert_eq!(other, expected);
     }
 
     #[test]

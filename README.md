@@ -46,10 +46,11 @@ with one of them.
 | Drag, or two fingers | Turn around the scene |
 | Middle mouse, or Shift and two fingers | Move the view |
 | Mouse wheel, or pinch | Closer or further away |
-| Left click | Select |
+| Left click | Select. With Shift, add to what is selected or take out |
+| Shift and drag | Select everything in a box |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
-| F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete |
+| F | Look at what is selected, or at everything |
+| Cmd or Ctrl A / D / Delete | Select all / duplicate / delete |
 | F2 / H | Rename / hide or show |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |

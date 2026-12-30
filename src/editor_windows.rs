@@ -24,6 +24,13 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Q / W / E / R", "Select / move / rotate / scale"),
             ("Click", "Select"),
+            ("Shift + click", "Add to what is selected, or take out"),
+            ("Shift + drag", "Select everything in a box"),
+            (
+                "⌘ or Shift + click in the hierarchy",
+                "Add one, or all up to there",
+            ),
+            ("⌘ A", "Select all"),
             (
                 "Drag an arrow, a ring or a box",
                 "Move, rotate or scale along one axis",
@@ -53,7 +60,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag, or two fingers", "Turn around the scene"),
             ("Middle mouse, or Shift + two fingers", "Move the view"),
             ("Mouse wheel, or pinch", "Closer or further away"),
-            ("F", "Look at the selected object, or at everything"),
+            ("F", "Look at what is selected, or at everything"),
         ],
     ),
     (
