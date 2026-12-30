@@ -220,12 +220,12 @@ impl Document {
         let known = |index: &usize| self.objects.get(*index).ok_or("No such object.");
         let mut shapes = objects.iter().map(|index| Ok(known(index)?.shape));
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
-        if !objects.is_empty() && shapes.iter().all(|shape| *shape == Shape::Lamp) {
-            return Err("A lamp has a color, but no material.".into());
+        if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
+            return Err("Lamps and cameras have no material.".into());
         }
         for &index in objects {
             let object = &mut self.objects[index];
-            if object.shape != Shape::Lamp {
+            if object.shape.has_material() {
                 object.material = material;
             }
         }
@@ -846,7 +846,7 @@ impl Editor {
     pub fn material_target(&self, point: Pos2) -> Option<usize> {
         let index = self.pick(point)?;
         let object = &self.document.objects[index];
-        (object.shape != Shape::Lamp).then_some(index)
+        (object.shape.has_material()).then_some(index)
     }
 
     /// True while the nodes of a material are seen, and can be changed.

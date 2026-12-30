@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The picture next to the nodes.
-pub const PREVIEW: TextureId = TextureId::User(1);
+pub const PREVIEW: TextureId = TextureId::User(1 << 33);
 pub const SHAPES: [Shape; 3] = [Shape::Sphere, Shape::Cube, Shape::Plane];
 
 /// The picture of a material on a ball.
@@ -211,7 +211,7 @@ impl Previews {
         self.draw_preview(gpu, painter, format, order.scene, order.size);
         for id in order.gone {
             self.waiting.retain(|waiting| *waiting != id);
-            painter.forget_texture(ball(id));
+            painter.forget(ball(id));
         }
         let size = UVec2::splat(BALL_SIZE);
         if let Some(scene) = order.balls {

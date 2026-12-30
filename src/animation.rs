@@ -91,7 +91,9 @@ impl Property {
     /// Whether it does anything for a shape.
     pub fn fits(self, shape: Shape) -> bool {
         match self {
-            Self::Location | Self::Rotation | Self::Scale => true,
+            Self::Location | Self::Rotation => true,
+            _ if shape == Shape::Camera => false,
+            Self::Scale => true,
             // A model has its own materials, or a shared one.
             Self::Color => shape != Shape::Model,
             Self::Rough | Self::Glow => !matches!(shape, Shape::Lamp | Shape::Model),

@@ -454,8 +454,8 @@ impl Editor {
                     (Some(mesh.clone()), mesh)
                 }
                 None => {
-                    let text = "Trees, grass, lamps and imported models can't be edited. Choose another \
-                                shape.";
+                    let text = "Trees, grass, lamps, cameras and imported models can't be edited. \
+                                Choose another object or shape.";
                     self.say(Level::Warning, text);
                     self.alert = Some(text.into());
                     return;

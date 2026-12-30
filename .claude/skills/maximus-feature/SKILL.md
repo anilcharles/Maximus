@@ -23,6 +23,7 @@ description: What the owner of Maximus wants from its features and interface. Us
    - `src/editor_ui.rs`: the menus and panels
    - `src/editor_windows.rs`: the start screen and settings, and `CONTROLS`, the list in Help >
      Keys and Mouse
+   - `src/camera_ui.rs` and `src/picture_ui.rs`: cameras, screenshots and the Render Queue
    - `src/widgets.rs` and `src/icons.rs`: colors, controls and icons. Use these, don't make new ones
    - `src/document.rs`: what a scene file holds
 3. If the request can be read in two very different ways, ask one short question first.
@@ -43,7 +44,7 @@ Decided on 29 December 2026 from the documentation of all three, and approved by
 mockup. Keep to it.
 
 - **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
-  quality on the right.
+  Render Queue and quality on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime, Path
   Traced or Static (one moment, path traced, with the game paused).
@@ -52,6 +53,8 @@ mockup. Keep to it.
 - **Material Editor** in a tab beside the scene, laid out like Unreal's: preview and details on the left,
   nodes in the middle, palette on the right. The scene changes with Apply.
 - **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene.
+- **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
+  the viewport. Screenshots and the Render Queue save PNG files.
 - **Playing** happens inside the editor. Stop puts everything back as it was.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
   the right mouse button and use W A S D to fly; drag to turn around.

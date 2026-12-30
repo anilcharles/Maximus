@@ -117,7 +117,8 @@ impl UiPainter {
         self.textures.insert(id, (view.texture().clone(), bindings));
     }
 
-    pub fn forget_texture(&mut self, id: TextureId) {
+    /// The opposite of `show_texture`.
+    pub fn forget(&mut self, id: TextureId) {
         self.textures.remove(&id);
     }
 

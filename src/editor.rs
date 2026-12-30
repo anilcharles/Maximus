@@ -1,6 +1,6 @@
 //! What the editor does: commands, undo, selecting, moving things in the viewport, and playing.
 //!
-//! editor_ui.rs and editor_windows.rs draw it.
+//! editor_ui.rs, editor_windows.rs, camera_ui.rs and picture_ui.rs draw it.
 
 use std::{
     collections::HashSet,
@@ -15,11 +15,13 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
+    cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
     material_editor::{Act, Asset, MaterialTabs},
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
+    pictures::Pictures,
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -65,6 +67,29 @@ pub enum Command {
     /// Looks at what is selected, or at everything.
     Focus,
     Look(View),
+    /// Lets the viewport look through a camera, or no longer.
+    Pilot(Option<usize>),
+    /// Pilots the selected camera, or stops.
+    TogglePilot,
+    /// Shows exactly the picture of the piloted camera, or everything around it, too.
+    ExactView,
+    Thirds,
+    /// Moves the view to the main selected object, looking the same way.
+    CameraToObject,
+    /// Moves the main selected object to where the view is from.
+    ObjectToCamera,
+    /// Shows what a selected camera sees in the corner of the viewport, or no longer.
+    PreviewCameras,
+    /// Keeps showing what a camera sees, or no longer.
+    Pin(usize),
+    /// Saves a picture of the viewport, this many times as large.
+    Screenshot(u32),
+    ShowScreenshot,
+    /// Opens the render queue with all cameras, or with only one of them ticked.
+    ShowQueue(Option<usize>),
+    /// Saves a picture from each of these cameras, as the render queue is set up.
+    Render(Vec<usize>),
+    StopRendering,
     Play,
     PlayFullWindow,
     Pause,
@@ -319,7 +344,15 @@ pub struct Editor {
     pub camera: Camera,
     pub view: View,
     /// From the camera to the point it turns around.
-    distance: f32,
+    pub distance: f32,
+    pub pilot: Pilot,
+    pub preview_cameras: bool,
+    /// The cameras whose pictures stay in the corner of the viewport.
+    pub pinned: Vec<usize>,
+    /// Where the pictures of cameras are in the window now.
+    pub previews: Vec<(usize, Rect)>,
+    /// The screenshots and the render queue.
+    pub pictures: Pictures,
     pub viewport: Viewport,
     pub tool: Tool,
     pub snapping: bool,
@@ -332,6 +365,8 @@ pub struct Editor {
     pub play: Play,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
+    /// If the view moved since then. Without that, it was only a click.
+    pub flew: bool,
     /// Playing without the editor around it.
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
@@ -408,6 +443,11 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
+            pilot: Pilot::default(),
+            preview_cameras: true,
+            pinned: Vec::new(),
+            previews: Vec::new(),
+            pictures: Pictures::new(preferences.output.clone()),
             viewport: Viewport {
                 rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0)),
                 camera,
@@ -420,6 +460,7 @@ impl Editor {
             select_box: None,
             play: Play::Stopped,
             flying: false,
+            flew: false,
             full_window: false,
             camera_before_play: None,
             time: 0.0,
@@ -489,6 +530,7 @@ impl Editor {
         known.snapping = self.snapping;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
+        known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
@@ -591,12 +633,21 @@ impl Editor {
             return;
         }
         self.check_editing();
+        self.follow_pilot();
+        let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
         self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
         if self.document == self.last {
             return;
         }
         let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
         if !busy && !is_held {
+            self.keep_step();
+        }
+    }
+
+    /// Makes what changed since the last step a new one.
+    pub fn keep_step(&mut self) {
+        if self.document != self.last {
             let before = std::mem::replace(&mut self.last, self.document.clone());
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
@@ -723,6 +774,7 @@ impl Editor {
             Command::OpenExample(name) => {
                 self.stop();
                 self.materials = MaterialTabs::default();
+                self.leave_cameras();
                 self.example = Some(name);
                 self.selected.clear();
                 self.show_start = false;
@@ -747,7 +799,9 @@ impl Editor {
             Command::ShowSettings(page) => self.settings_page = Some(page),
             Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
             Command::Focus => self.focus(),
+            Command::Look(View::Perspective) if self.piloted().is_some() => self.stop_piloting(),
             Command::Look(view) => {
+                self.stop_piloting();
                 let center = self.camera.position + self.camera.forward() * self.distance;
                 let side = view.side().normalize();
                 self.camera = Camera::new(center + side * self.distance, center);
@@ -775,6 +829,13 @@ impl Editor {
             Command::Select(None) if self.materials.shown.is_some() => {
                 self.materials.nodes.clear();
             }
+            Command::Pilot(None) => self.stop_piloting(),
+            Command::ExactView => self.pilot.is_wide = !self.pilot.is_wide,
+            Command::Thirds => self.pilot.thirds = !self.pilot.thirds,
+            Command::PreviewCameras => self.preview_cameras = !self.preview_cameras,
+            Command::Screenshot(times) => self.take_screenshot(times),
+            Command::ShowScreenshot => self.pictures.asks_size = !self.pictures.asks_size,
+            Command::StopRendering => self.stop_rendering(),
             Command::Select(index) => {
                 self.selected = index.into_iter().collect();
                 self.materials.asset = None;
@@ -806,13 +867,47 @@ impl Editor {
             Command::Delete if self.deletes_from_mesh() => {
                 self.run_mesh_command(MeshCommand::Delete);
             }
+            Command::Pilot(Some(index)) => {
+                self.start_piloting(index);
+                if self.piloted() == Some(index) {
+                    self.selected = vec![index];
+                    self.tab = Tab::Inspector;
+                }
+            }
+            Command::TogglePilot => {
+                let selected = self.selected_camera();
+                match selected.filter(|index| self.piloted() != Some(*index)) {
+                    Some(index) => self.start_piloting(index),
+                    None if self.piloted().is_some() => self.stop_piloting(),
+                    None => self.say(Level::Info, "Select a camera first, then pilot it."),
+                }
+            }
+            Command::CameraToObject => {
+                if let Some(object) = self.selected_object().map(|object| self.shown(object)) {
+                    self.stop_piloting();
+                    self.camera = Camera::turned(object.position, object.turn()).upright();
+                    self.view = View::Perspective;
+                }
+            }
+            Command::ObjectToCamera => self.object_to_camera(),
+            Command::Pin(index) => {
+                let count = self.pinned.len();
+                self.pinned.retain(|&known| known != index);
+                if self.pinned.len() == count && self.camera_at(index).is_some() {
+                    self.pinned.push(index);
+                }
+            }
+            Command::ShowQueue(only) => self.show_queue(only),
+            Command::Render(cameras) => self.render(&cameras),
             Command::Undo => {
+                self.keep_steering();
                 if let Some(document) = self.undo.pop() {
                     self.redo.push(self.document.clone());
                     self.go_to(document);
                 }
             }
             Command::Redo => {
+                self.keep_steering();
                 if let Some(document) = self.redo.pop() {
                     self.undo.push(self.document.clone());
                     self.go_to(document);
@@ -824,6 +919,7 @@ impl Editor {
                 }
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::Add(Shape::Camera, point) => self.add_camera(point),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
                 object.position = self.free_place(&object, point);
@@ -896,6 +992,10 @@ impl Editor {
                     index += 1;
                     !gone.contains(&(index - 1))
                 });
+                self.follow_cameras(|index| {
+                    let before = gone.iter().filter(|&&other| other < index).count();
+                    (!gone.contains(&index)).then(|| index - before)
+                });
             }
         }
         None
@@ -906,13 +1006,18 @@ impl Editor {
         if self.focus_on_selection() {
             return;
         }
+        // The view can't look at itself.
+        if self.piloted().is_some_and(|index| self.selected == [index]) {
+            return;
+        }
         if self.selected.is_empty() && self.example.is_some() {
             return self.reset_view();
         }
         let objects: Vec<_> = if self.selected.is_empty() {
-            // Without the ground, which is usually much larger than what stands on it.
+            // Without cameras, and the ground, which is usually much larger than what stands on it.
             let objects = self.document.objects.iter();
-            let objects = objects.filter(|object| object.shape != Shape::Plane);
+            let objects =
+                objects.filter(|object| !matches!(object.shape, Shape::Plane | Shape::Camera));
             objects.map(|object| self.shown(object)).collect()
         } else {
             let objects = self.selected_objects();
@@ -930,6 +1035,7 @@ impl Editor {
         if self.play == Play::Stopped {
             self.end_drag(false);
             self.end_key_drag(false);
+            self.stop_piloting();
             self.timeline.playing = false;
             self.timeline.recording = false;
             self.timeline.select_nothing();
@@ -1005,6 +1111,7 @@ impl Editor {
     /// Turns the camera while flying.
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.camera.look(dx, dy);
+        self.flew = true;
         self.view = View::Perspective;
     }
 
@@ -1037,7 +1144,7 @@ impl Editor {
             let mut others = self.document.objects.iter();
             others.any(|other| {
                 let room = match other.shape {
-                    Shape::Plane => return false,
+                    Shape::Plane | Shape::Camera => return false,
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
@@ -1089,7 +1196,7 @@ impl Editor {
     }
 
     /// Adds objects to the scene and selects them.
-    fn add(&mut self, objects: Vec<Object>) {
+    pub fn add(&mut self, objects: Vec<Object>) {
         if objects.is_empty() {
             return;
         }
@@ -1111,7 +1218,8 @@ impl Editor {
         if old.objects.len() != new.objects.len() && name(old) != name(new) {
             self.editing = None;
         }
-        self.document = document;
+        let before = std::mem::replace(&mut self.document, document);
+        self.follow_cameras_from(&before);
         self.last = self.document.clone();
         self.drag = None;
         let count = self.document.objects.len();
@@ -1136,10 +1244,18 @@ impl Editor {
         self.redo.clear();
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
+        self.leave_cameras();
         self.go_to(document);
         self.selected.clear();
         self.reset_view();
         errors
+    }
+
+    /// Lets go of the cameras of a scene that is not shown any more.
+    fn leave_cameras(&mut self) {
+        self.stop_piloting();
+        self.pinned.clear();
+        self.pictures.forget_scene();
     }
 
     /// Shows a copy of the example as a new scene, seen from the same place.
@@ -1330,14 +1446,22 @@ impl Editor {
 
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
+        self.hit_along(self.viewport.ray(point), |_| true)
+    }
+
+    /// The first object from the camera along a line, and how many times its length away.
+    pub fn hit_along(
+        &self,
+        direction: Vec3,
+        counts: impl Fn(&Object) -> bool,
+    ) -> Option<(usize, f32)> {
         if self.example.is_some() {
             return None;
         }
-        let direction = self.viewport.ray(point);
         let objects = self.document.objects.iter().enumerate();
-        let hits = objects.filter(|(_, object)| !object.hidden);
+        let hits = objects.filter(|(index, object)| self.is_shown(*index) && counts(object));
         let hits = hits.filter_map(|(index, object)| {
-            let inverse = self.shown(object).transform_at(self.time).inverse();
+            let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
             hit_box(from, along, self.library.corners(object))?;
@@ -1349,14 +1473,11 @@ impl Editor {
     /// The objects whose middle is seen inside a part of the window.
     pub fn objects_in(&self, rect: Rect) -> Vec<usize> {
         let objects = self.document.objects.iter().enumerate();
-        let inside = objects.filter(|(_, object)| {
+        let inside = objects.filter(|(index, object)| {
             let [low, high] = self.library.corners(object);
-            let middle = self
-                .shown(object)
-                .transform_at(self.time)
-                .transform_point3((low + high) / 2.0);
-            let place = self.viewport.project(middle);
-            !object.hidden && place.is_some_and(|place| rect.contains(place))
+            let middle = self.shown_transform(object);
+            let place = (self.viewport).project(middle.transform_point3((low + high) / 2.0));
+            self.is_shown(*index) && place.is_some_and(|place| rect.contains(place))
         });
         inside.map(|(index, _)| index).collect()
     }
@@ -1364,7 +1485,7 @@ impl Editor {
     /// The line around an object, as seen in the window. `None` if a part of it is behind the
     /// camera.
     pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
-        let transform = self.shown(object).transform_at(self.time);
+        let transform = self.shown_transform(object);
         let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
@@ -1375,7 +1496,7 @@ impl Editor {
     /// The corners of the box around an object, each with the index of its corner.
     pub fn box_around(&self, object: &Object) -> [Vec3; 8] {
         let corners = self.library.corners(object);
-        let transform = self.shown(object).transform_at(self.time);
+        let transform = self.shown_transform(object);
         std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
             transform.transform_point3(Vec3::new(side(0), side(1), side(2)))
@@ -1398,10 +1519,22 @@ impl Editor {
         let on = self.tool != Tool::Select && self.can_edit();
         let is_mesh = self.editing.is_some();
         let points = self.stand_in().filter(|_| on);
-        self.selected_objects()
-            .filter(move |object| on && !is_mesh && !object.hidden)
-            .map(|object| self.shown(object))
+        let held = self
+            .selected
+            .iter()
+            .filter(|&&index| self.has_handles(index));
+        held.filter(move |_| on && !is_mesh)
+            .map(|&index| self.shown(&self.document.objects[index]))
             .chain(points)
+    }
+
+    /// A camera has no size, and what is piloted moves with the view.
+    fn has_handles(&self, index: usize) -> bool {
+        self.document.objects.get(index).is_some_and(|object| {
+            !object.hidden
+                && self.piloted() != Some(index)
+                && (self.tool != Tool::Scale || object.shape != Shape::Camera)
+        })
     }
 
     /// The middle and the end of each arrow of what is selected, always as long in the window.
@@ -1459,10 +1592,10 @@ impl Editor {
             return;
         };
         let objects = &self.document.objects;
-        let held = self.selected.iter().filter(|&&index| {
-            let object = objects.get(index);
-            object.is_some_and(|object| !object.hidden)
-        });
+        let held = self
+            .selected
+            .iter()
+            .filter(|&&index| self.has_handles(index));
         let held: Vec<usize> = held.copied().collect();
         let originals = held.iter().map(|&index| objects[index].clone()).collect();
         // Of a mesh, its selected points are moved instead.
@@ -1564,6 +1697,10 @@ impl Editor {
                     self.timeline.select_nothing();
                 } else if self.play != Play::Stopped {
                     self.commands.push(Command::Stop);
+                } else if self.pictures.is_drawing() {
+                    self.commands.push(Command::StopRendering);
+                } else if self.piloted().is_some() {
+                    self.commands.push(Command::Pilot(None));
                 } else {
                     self.commands.push(Command::Select(None));
                 }
@@ -1631,6 +1768,8 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::A) => Command::SelectAll,
         (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
+        (true, true, Key::P) => Command::TogglePilot,
+        (false, false, Key::F9) => Command::Screenshot(1),
         (false, false, Key::F2) => Command::Rename,
         (false, false, Key::F) => Command::Focus,
         (false, false, Key::F5) => Command::Play,

@@ -356,6 +356,38 @@ pub fn post(sides: u32) -> Mesh {
     mesh
 }
 
+/// A film camera about 1 long with two reels, which looks along -z from the front of its lens. The
+/// light parts, and the dark ones.
+pub fn camera() -> [Mesh; 2] {
+    let (mut light, mut dark) = (Mesh::default(), Mesh::default());
+    let (low, high) = (vec3(-0.17, -0.21, 0.32), vec3(0.17, 0.21, 0.92));
+    for normal in Vec3::AXES.into_iter().flat_map(|axis| [axis, -axis]) {
+        let u = normal.any_orthonormal_vector();
+        let v = normal.cross(u);
+        let [a, b, c, d] = [-u - v, u - v, u + v, -u + v].map(|corner| {
+            let place = (normal + corner + 1.0) / 2.0;
+            light.vertex(low + (high - low) * place, normal)
+        });
+        light.indices.extend([a, b, c, a, c, d]);
+    }
+    let cylinder = |mesh: &mut Mesh, from: Vec3, to: Vec3, radii: [f32; 2], sides| {
+        mesh.tube(from, to, radii, sides);
+        // Its ends, as very flat cones.
+        let out = (to - from).normalize() * 1e-3;
+        mesh.tube(to, to + out, [radii[1], 0.0], sides);
+        mesh.tube(from, from - out, [radii[0], 0.0], sides);
+    };
+    for (z, radius) in [(0.44, 0.2), (0.84, 0.24)] {
+        let place = |x: f32| vec3(x, 0.19 + radius, z);
+        cylinder(&mut light, place(-0.08), place(0.08), [radius; 2], 28);
+        cylinder(&mut dark, place(-0.09), place(0.09), [radius * 0.4; 2], 16);
+    }
+    let along = |z: f32| vec3(0.0, 0.0, z);
+    cylinder(&mut dark, along(0.32), along(0.15), [0.13; 2], 20);
+    cylinder(&mut dark, along(0.16), along(0.0), [0.14, 0.24], 4);
+    [light, dark]
+}
+
 /// The trunk and branches of a tree about 6 high, and a crown of loose leaves.
 pub fn tree(random: &mut Random, leaves: u32) -> (Mesh, Mesh) {
     let mut wood = Mesh::default();

@@ -43,9 +43,13 @@ Do these by hand:
 9. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
 10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, model it, make a
-   material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture and
+   material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-11. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+   Pin its preview and select something else. Press F9, also in the full window. Then render two
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
+   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide

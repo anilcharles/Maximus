@@ -9,7 +9,7 @@ use egui::{
 use glam::UVec2;
 
 use crate::{
-    document::{Object, Shape},
+    document::Object,
     editor::{Command, Editor, Play},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
@@ -326,7 +326,7 @@ impl Editor {
         let main = graph.main();
         let mut edits = Vec::new();
         section(ui, "Material", |ui| {
-            property_after(ui, NAMES, "Blend Mode", false, |ui| {
+            wide_property(ui, "Blend Mode", NAMES, false, |ui| {
                 let chosen = Some(usize::from(graph.masked));
                 if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
                     edits.push(Edit::Blend(clicked == 1, graph.clip));
@@ -335,7 +335,7 @@ impl Editor {
             if graph.masked {
                 let usual = Graph::default().clip;
                 let mut clip = graph.clip;
-                let reset = property_after(ui, NAMES, "Clip Value", clip != usual, |ui| {
+                let reset = wide_property(ui, "Clip Value", NAMES, clip != usual, |ui| {
                     slider(ui, &mut clip, 0.0..=1.0, false, "");
                 });
                 if reset {
@@ -413,7 +413,7 @@ impl Editor {
                     // Its corner changes these.
                     (Kind::Comment, "width" | "height") => {}
                     (Kind::Comment, "tint") => {
-                        property_after(ui, NAMES, "Color", false, |ui| {
+                        wide_property(ui, "Color", NAMES, false, |ui| {
                             let chosen = node.get("tint").number() as usize;
                             for (index, tint) in TINTS.into_iter().enumerate() {
                                 let (rect, response) =
@@ -433,7 +433,7 @@ impl Editor {
                         edits.extend(self.image_details(ui, node));
                     }
                     (Kind::TextureSample, "read_as") => {
-                        property_after(ui, NAMES, setting.name, false, |ui| {
+                        wide_property(ui, setting.name, NAMES, false, |ui| {
                             let known = node.get("read_as");
                             Popup::menu(&drop_button(ui, known.text())).show(|ui| {
                                 let uses = ["pictures", "one value each", "bumps"];
@@ -450,7 +450,7 @@ impl Editor {
                     (_, id @ ("name" | "group" | "text")) => {
                         let known = node.get(id);
                         let focus = std::mem::take(&mut focus);
-                        property_after(ui, NAMES, setting.name, false, |ui| {
+                        wide_property(ui, setting.name, NAMES, false, |ui| {
                             let field = Id::unique(("setting", node.id, id));
                             if let Some(text) = text_field(ui, field, known.text(), focus) {
                                 let value = Value::Text(text);
@@ -462,7 +462,7 @@ impl Editor {
                         let known = node.get("value").number();
                         let [least, most] = ["least", "most"].map(|id| node.get(id).number());
                         let mut value = known;
-                        property_after(ui, NAMES, setting.name, false, |ui| {
+                        wide_property(ui, setting.name, NAMES, false, |ui| {
                             slider(ui, &mut value, least..=most.max(least + 1e-3), false, "");
                         });
                         if value != known {
@@ -802,7 +802,7 @@ impl Editor {
             false => self.selected.clone(),
         };
         let objects = &self.document.objects;
-        let is_lamp = |index: &usize| objects.get(*index).is_none_or(|o| o.shape == Shape::Lamp);
+        let is_lamp = |index: &usize| objects.get(*index).is_none_or(|o| !o.shape.has_material());
         let users: Vec<_> = users.into_iter().filter(|index| !is_lamp(index)).collect();
         let new = Act::New(users.clone());
         act(self, ui, "New Material", "", editable, new);
@@ -983,7 +983,7 @@ impl Editor {
             let reset = inside(ui, place, |ui| {
                 ui.add_enabled_ui(parameter.is_own, |ui| {
                     let names = (place.width() * 0.38).clamp(60.0, 130.0);
-                    property_after(ui, names, &parameter.name, is_changed, |ui| match parameter
+                    wide_property(ui, &parameter.name, names, is_changed, |ui| match parameter
                         .value
                         .clone()
                     {
@@ -1304,7 +1304,7 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
     let settings = node.kind.info().settings;
     let setting = settings.iter().find(|setting| setting.id == id)?;
     if graph.wire_to(node.id, id).is_some() {
-        property_after(ui, NAMES, name, false, |ui| {
+        wide_property(ui, name, NAMES, false, |ui| {
             ui.label(soft("connected"));
         });
         return None;
@@ -1312,7 +1312,7 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
     let known = node.get(id);
     let usual = setting.usual.value();
     let mut value = known.clone();
-    let reset = property_after(ui, NAMES, name, known != usual, |ui| match &mut value {
+    let reset = wide_property(ui, name, NAMES, known != usual, |ui| match &mut value {
         Value::Flag(on) => {
             check(ui, on, "");
         }

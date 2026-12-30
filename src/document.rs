@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
+    cameras::{self, Filmback, USUAL_LENS},
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
@@ -23,10 +24,13 @@ use crate::{
 };
 
 /// Changes when older versions of the engine can't read the files any more.
-const VERSION: u32 = 3;
-/// What scenes with models or edited meshes but without materials are saved as, and those without
-/// any of these, so that older versions can still read them.
-const WITHOUT_MATERIALS: u32 = 2;
+const VERSION: u32 = 4;
+/// What scenes with cameras but without materials are saved as, so that older versions can still
+/// read them.
+const WITHOUT_MATERIALS: u32 = 3;
+/// What scenes with models or edited meshes but without either of these are saved as.
+const WITHOUT_CAMERAS: u32 = 2;
+/// What scenes without any of these are saved as.
 const SIMPLE: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -41,12 +45,14 @@ pub enum Shape {
     Tree,
     Grass,
     Lamp,
+    /// Takes pictures. It is only seen in the editor.
+    Camera,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 9] = [
+pub const SHAPES: [(&str, Shape); 10] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -56,9 +62,15 @@ pub const SHAPES: [(&str, Shape); 9] = [
     ("Tree", Shape::Tree),
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
+    ("Camera", Shape::Camera),
 ];
 
 impl Shape {
+    /// Lamps have a color, and cameras can't be seen.
+    pub fn has_material(self) -> bool {
+        !matches!(self, Self::Lamp | Self::Camera)
+    }
+
     pub fn name(self) -> &'static str {
         if self == Self::Model {
             return "Model";
@@ -69,7 +81,10 @@ impl Shape {
 
     /// False for what is made of many loose pieces, and for lamps.
     pub fn can_be_modelled(self) -> bool {
-        !matches!(self, Self::Tree | Self::Grass | Self::Lamp | Self::Model)
+        !matches!(
+            self,
+            Self::Tree | Self::Grass | Self::Lamp | Self::Model | Self::Camera
+        )
     }
 
     /// The meshes in `Library` that it is made of.
@@ -84,6 +99,8 @@ impl Shape {
             // The crown, which has the object's color, and the trunk.
             Self::Tree => &[7, 6],
             Self::Grass => &[8],
+            // Only the editor shows it.
+            Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
             Self::Model => &[],
         }
@@ -128,6 +145,10 @@ pub struct Object {
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
+    /// What a camera takes its picture with.
+    pub filmback: Filmback,
+    /// In millimeters.
+    pub focal_length: f32,
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
@@ -161,6 +182,8 @@ impl Default for Object {
             circle_start: 0.0,
             power: 8.0,
             reach: 15.0,
+            filmback: Filmback::default(),
+            focal_length: USUAL_LENS,
             tracks: Vec::new(),
         }
     }
@@ -175,7 +198,7 @@ impl Object {
         };
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
-            Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model => {}
+            Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
             Shape::Tree => object.color = [0.15, 0.26, 0.05],
@@ -209,6 +232,9 @@ impl Object {
         if self.scale.min_element() <= 0.0 {
             return Err(format!("{:?} has a scale of zero or less", self.name));
         }
+        if !cameras::LENSES.contains(&self.focal_length) {
+            return Err(format!("{:?} has a wrong focal length", self.name));
+        }
         Ok(())
     }
 
@@ -221,8 +247,10 @@ impl Object {
                 (&mut self.rotation, before.rotation, after.rotation),
                 (&mut self.scale, before.scale, after.scale),
             ];
-            for (own, before, after) in vectors {
-                if before[axis] != after[axis] {
+            for (index, (own, before, after)) in vectors.into_iter().enumerate() {
+                // The size of a camera doesn't change.
+                let fixed = index == 2 && self.shape == Shape::Camera;
+                if before[axis] != after[axis] && !fixed {
                     own[axis] = after[axis];
                 }
             }
@@ -234,9 +262,12 @@ impl Object {
                 }
             )*};
         }
-        take!(
-            hidden, material, color, roughness, metallic, glow, power, reach
-        );
+        take!(filmback, focal_length, hidden);
+        if self.shape == Shape::Camera {
+            // It stays a camera, and has no material or motion.
+            return;
+        }
+        take!(material, color, roughness, metallic, glow, power, reach);
         take!(turning, tumbling, circling, circle_start);
         if before.shape != after.shape || before.mesh != after.mesh {
             // Otherwise it would keep its mesh, or an imported model its file.
@@ -658,11 +689,13 @@ impl Document {
             }
         };
         for object in &mut document.objects {
-            if object.mesh.is_some() {
-                document.version = WITHOUT_MATERIALS;
-            }
+            let needed = match object.shape {
+                Shape::Camera => WITHOUT_MATERIALS,
+                _ if object.model.is_some() || object.mesh.is_some() => WITHOUT_CAMERAS,
+                _ => SIMPLE,
+            };
+            document.version = document.version.max(needed);
             if let Some(model) = &mut object.model {
-                document.version = WITHOUT_MATERIALS;
                 make_near(model);
             }
         }
@@ -808,6 +841,7 @@ impl Library {
         let rock = mesh::bumpy_sphere(24, |d| {
             1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
         });
+        let [body, dark_parts] = mesh::camera();
         let meshes: Vec<_> = [
             mesh::plane(),
             mesh::cube(),
@@ -818,6 +852,8 @@ impl Library {
             wood,
             crown,
             mesh::grass(random, 60),
+            body,
+            dark_parts,
         ]
         .into_iter()
         .map(|mesh| Arc::new(mesh.with_lods()))
@@ -1023,6 +1059,11 @@ impl Library {
         self.look(object).corners
     }
 
+    /// What the editor shows for a camera: the light parts, and the dark ones.
+    pub fn camera_body(&self) -> [&Mesh; 2] {
+        [9, 10].map(|mesh| &*self.meshes[mesh])
+    }
+
     /// How far a ray goes until it hits an object, in lengths of `along`. Before the object's own
     /// transform.
     pub fn hit(&self, object: &Object, from: Vec3, along: Vec3) -> Option<f32> {
@@ -1089,12 +1130,14 @@ impl Library {
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
-        for object in document.objects.iter().filter(|object| !object.hidden) {
+        let objects = document.objects.iter();
+        let seen = objects.filter(|object| !object.hidden && object.shape != Shape::Camera);
+        for object in seen {
             let animated = Animated::new(document, object, moves).map(Arc::new);
             let changes = |properties: &[Property]| {
                 animated.clone().filter(|known| known.changes(properties))
             };
-            let shared = object.material.filter(|_| object.shape != Shape::Lamp);
+            let shared = object.material.filter(|_| object.shape.has_material());
             let shared = shared.and_then(|id| maker.material(id));
             let material = scene.material(shared.unwrap_or_else(|| material(object)));
             if shared.is_none()
@@ -1251,7 +1294,7 @@ mod tests {
         // Versions that don't know edited meshes don't open it.
         assert_eq!(
             document.for_file(Path::new("scene.json")).version,
-            WITHOUT_MATERIALS
+            WITHOUT_CAMERAS
         );
         assert_eq!(
             Document::default()
@@ -1262,6 +1305,7 @@ mod tests {
         // Those that weren't modelled don't mention it.
         assert_eq!(text.matches("\"mesh\"").count(), 2);
         assert!(library.solid(Shape::Tree).is_none());
+        assert!(library.solid(Shape::Camera).is_none());
     }
 
     #[test]
@@ -1324,7 +1368,10 @@ mod tests {
         );
         library.load_all(&Document::default());
         let scene = library.scene(&Document::default(), Moves::Game);
-        assert_eq!((scene.images.len(), scene.meshes.len()), (0, 9));
+        assert_eq!(
+            (scene.images.len(), scene.meshes.len()),
+            (0, library.own_meshes)
+        );
 
         let mut library = Library::new();
         library.largest_buffer = 100;
@@ -1465,6 +1512,13 @@ mod tests {
         };
         other.take_changes(&before, &after);
         assert_eq!(other, expected);
+        let mut camera = Object::new(Shape::Camera);
+        let mut sphere = Object::new(Shape::Sphere);
+        sphere.position = after.position;
+        sphere.scale *= 2.0;
+        camera.take_changes(&before, &sphere);
+        assert_eq!((camera.shape, camera.scale), (Shape::Camera, Vec3::ONE));
+        assert_eq!(camera.position.y, 2.0);
         let mut model = Object {
             model: Some("tower.glb".into()),
             piece: 2,

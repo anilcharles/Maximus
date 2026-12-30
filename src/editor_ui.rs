@@ -10,6 +10,7 @@ use egui::{
 
 use crate::{
     animation::Property,
+    camera_ui::note_at,
     document::{Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
@@ -63,6 +64,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Camera => icons::CAMERA,
         Shape::Model => icons::CUBE,
     }
 }
@@ -71,6 +73,8 @@ impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
         self.check_editing();
+        self.previews.clear();
+        self.pictures.scale = ui.ctx().pixels_per_point();
         if self.full_window {
             CentralPanel::no_frame().show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -86,6 +90,8 @@ impl Editor {
             self.workspace(ui);
         }
         self.settings_window(ui.ctx());
+        self.queue_window(ui.ctx());
+        self.saved_screenshot(ui.ctx());
         self.dialogs(ui.ctx())
     }
 
@@ -256,12 +262,22 @@ impl Editor {
                         self.show_grid = !self.show_grid;
                     }
                 });
-                ui.menu_button("Object", |ui| self.shapes(ui, editable));
+                ui.menu_button("Object", |ui| {
+                    self.shapes(ui, editable);
+                    menu_line(ui);
+                    self.movement(ui);
+                });
                 ui.menu_button("Material", |ui| self.material_menu(ui));
                 ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Animation", |ui| self.animation_menu(ui));
                 ui.menu_button("Render", |ui| {
                     self.modes(ui);
+                    menu_line(ui);
+                    let queue = Command::ShowQueue(None);
+                    self.item(ui, "Render Queue…", "", editable, queue);
+                    let window = Command::ShowScreenshot;
+                    self.item(ui, "High Resolution Screenshot…", "", true, window);
+                    self.item(ui, "Take Screenshot", "F9", true, Command::Screenshot(1));
                     menu_line(ui);
                     presets(ui, &mut self.settings);
                     menu_line(ui);
@@ -340,17 +356,15 @@ impl Editor {
         }
     }
 
-    fn views(&mut self, ui: &mut Ui) {
-        for view in View::ALL {
-            if menu_item(ui, view.name(), "", self.view == view, true) {
-                self.commands.push(Command::Look(view));
-            }
-        }
-    }
-
     fn shapes(&mut self, ui: &mut Ui, enabled: bool) {
         for (name, shape) in SHAPES {
-            let name = format!("Add {name}");
+            let name = match shape {
+                Shape::Camera => {
+                    menu_line(ui);
+                    "Create Camera Here".into()
+                }
+                _ => format!("Add {name}"),
+            };
             self.item(ui, &name, "", enabled, Command::Add(shape, None));
         }
     }
@@ -421,6 +435,12 @@ impl Editor {
                 Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
                 ui.add_space(6.0);
                 ui.label(soft("Quality"));
+                ui.add_space(10.0);
+                let about = "Render pictures from the cameras in the scene";
+                let queue = wide_button(ui, icons::PICTURE, "Render Queue", false, 128.0);
+                if queue.on_hover_text(about).clicked() {
+                    self.commands.push(Command::ShowQueue(None));
+                }
             });
             whole
         });
@@ -585,14 +605,7 @@ impl Editor {
             self.commands.push(Command::ToggleHidden(index));
         }
         response.context_menu(|ui| {
-            self.item(ui, "Look at Selected", "F", true, Command::Focus);
-            menu_line(ui);
-            self.item(ui, "Rename", "F2", editable, Command::Rename);
-            let keys = format!("{COMMAND}D");
-            self.item(ui, "Duplicate", &keys, editable, Command::Duplicate);
-            self.item(ui, "Hide or Show", "H", editable, Command::HideSelected);
-            menu_line(ui);
-            self.item(ui, "Delete", "Delete", editable, Command::Delete);
+            self.object_menu(ui, editable);
         });
     }
 
@@ -601,7 +614,15 @@ impl Editor {
         self.document_tabs(ui, &self.scene_tab());
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let editable = self.can_edit();
+            // A camera has no size.
+            let camera = self.selected.len() == 1 && self.selected_camera().is_some();
             for (icon, hint, tool) in TOOLS {
+                let sizes_camera = camera && tool == Tool::Scale;
+                let hint = match sizes_camera {
+                    true => "A camera has no size",
+                    false => hint,
+                };
+                let editable = editable && !sizes_camera;
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -636,7 +657,7 @@ impl Editor {
                     self.mode_buttons(ui);
                 }
                 ui.add_space(6.0);
-                Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
+                self.view_button(ui);
             });
         });
         self.mesh_bar(ui);
@@ -645,6 +666,8 @@ impl Editor {
 
     fn viewport_area(&mut self, ui: &mut Ui) {
         let rect = ui.available_rect_before_wrap();
+        self.viewport.rect = rect;
+        self.follow_pilot();
         self.set_viewport(rect);
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         paint_scene(ui, rect);
@@ -654,11 +677,20 @@ impl Editor {
         }
         self.navigate(ui, &response);
         // The camera may have moved since.
+        self.follow_pilot();
         self.set_viewport(rect);
         if self.can_edit() {
+            self.paint_cameras(&ui.painter_at(rect));
             self.paint_selection(ui);
         }
-        self.paint_axes(ui, rect);
+        self.viewport_menu(ui, &response);
+        self.paint_pilot(ui);
+        if self.piloted().is_none() {
+            self.paint_axes(ui, rect);
+        }
+        self.show_previews(ui);
+        self.pilot_bar(ui);
+        self.screenshot_window(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, GO);
@@ -666,25 +698,29 @@ impl Editor {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, HALT);
         }
+        let (samples, enough) = self.pictures.progress;
         let note = if self.flying {
-            "W A S D to move, Q and E for down and up, Shift to go faster".into()
-        } else if let Some(progress) = self.path_progress() {
-            progress
+            Some("W A S D to move, Q and E for down and up, Shift to go faster".into())
+        } else if enough > 0 && self.pictures.screen.is_none() {
+            Some(format!(
+                "Screenshot: {samples} of {enough} samples. Esc stops it."
+            ))
         } else {
-            return;
+            let pilot = || self.pilot_note().map(String::from);
+            self.path_progress().or_else(pilot)
         };
-        label_at(
-            ui,
-            rect.left_bottom() + vec2(8.0, -8.0),
-            Align2::LEFT_BOTTOM,
-            &note,
-        );
+        if let Some(note) = note {
+            note_at(ui, rect, &note);
+        }
     }
 
     fn navigate(&mut self, ui: &Ui, response: &Response) {
         let moved = ui.input(|input| input.pointer.delta());
         if response.dragged_by(PointerButton::Middle) {
             self.pan(moved);
+        }
+        if ui.input(|input| input.pointer.button_pressed(PointerButton::Secondary)) {
+            self.flew = false;
         }
         // The window sees when it is let go: until then, all keys are for flying.
         if response.contains_pointer()
@@ -813,8 +849,8 @@ impl Editor {
         const MOST: usize = 100;
         let seen = self.selected.iter().rev();
         let seen = seen.filter(|_| self.editing.is_none());
-        let seen = seen.filter_map(|&index| self.document.objects.get(index));
-        let seen = seen.filter(|object| !object.hidden);
+        let seen = seen.filter(|&&index| self.is_shown(index));
+        let seen = seen.map(|&index| &self.document.objects[index]);
         for object in seen.take(MOST) {
             if let Some(outline) = self.outline(object) {
                 for (width, color) in edges {
@@ -1017,10 +1053,14 @@ impl Editor {
             vector(ui, "Location", &mut object.position, zero, &meters);
             self.mark(ui, Property::Rotation, &mut key);
             vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
-            self.mark(ui, Property::Scale, &mut key);
-            vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+            if object.shape != Shape::Camera {
+                self.mark(ui, Property::Scale, &mut key);
+                vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+            }
         });
-        if object.shape == Shape::Lamp {
+        if object.shape == Shape::Camera {
+            self.camera_section(ui, index, object);
+        } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
                 self.mark(ui, Property::Color, &mut key);
                 color(ui, "Color", &mut object.color, usual.color);
@@ -1074,10 +1114,13 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else {
+            } else if object.shape != Shape::Camera {
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
-                        for (name, shape) in SHAPES {
+                        let shapes = SHAPES.into_iter();
+                        // A camera is something else.
+                        let shapes = shapes.filter(|(_, shape)| *shape != Shape::Camera);
+                        for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
@@ -1090,12 +1133,17 @@ impl Editor {
             }
             property(ui, "Visible", false, |ui| {
                 let mut visible = !object.hidden;
-                check(ui, &mut visible, "");
+                let visible_box = check(ui, &mut visible, "");
+                if object.shape == Shape::Camera {
+                    let text = "Hides it in the viewport. It can still take pictures.";
+                    visible_box.on_hover_text(text);
+                }
                 object.hidden = !visible;
             });
         });
         // Seen while the scene plays.
-        section(ui, "Motion", |ui| {
+        let moves = object.shape != Shape::Camera;
+        let motion = |ui: &mut Ui| {
             let [width, depth] = &mut object.circle;
             for (name, value, limits) in [
                 ("Turning", &mut object.turning, -360.0..=360.0),
@@ -1107,7 +1155,10 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-        });
+        };
+        if moves {
+            section(ui, "Motion", motion);
+        }
         if new_shape {
             self.editing = None;
         }
@@ -1344,7 +1395,13 @@ impl Editor {
                             let square = Rect::from_center_size(point, Vec2::splat(28.0));
                             shape_icon(shape).paint(&painter, square, Color32::WHITE);
                         }
-                        response.on_hover_text("Click to add, or drag into the scene");
+                        response.on_hover_text(match shape {
+                            Shape::Camera => {
+                                "Click to create it where you are looking from, or drag it into \
+                                 the scene"
+                            }
+                            _ => "Click to add, or drag into the scene",
+                        });
                     }
                     self.material_tiles(ui, &found);
                     for (id, about, _) in SCENES {
@@ -1511,8 +1568,7 @@ pub fn empty(ui: &mut Ui, text: &str) {
 }
 
 fn paint_scene(ui: &Ui, rect: Rect) {
-    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-    ui.painter().image(VIEWPORT, rect, whole, Color32::WHITE);
+    ui.painter().image(VIEWPORT, rect, WHOLE, Color32::WHITE);
 }
 
 /// Text over the scene, on a dark background so that it can be read on any color.
@@ -1706,7 +1762,7 @@ pub fn capitalized(text: &str) -> String {
 }
 
 /// A number with commas, such as 1,234,567.
-fn grouped(number: impl ToString) -> String {
+pub fn grouped(number: impl ToString) -> String {
     let digits = number.to_string();
     let groups = digits.as_bytes().rchunks(3).rev();
     let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
