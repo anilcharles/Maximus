@@ -72,8 +72,9 @@ fn main() {
 
 ```bash
 cargo run --release -- new ../my_game   # make a game of your own
-cargo run --example hello_cube          # or try one of the three examples
+cargo run --example hello_cube          # or try one of the four examples
 cargo run --example shooter
+cargo run --example last_light          # a maze from the editor, with proven rules
 cargo run --example boss_fight
 ```
 
@@ -256,7 +257,7 @@ Which rendering techniques are being tested, and the results so far:
 | `scenes` | Scene files that come with Maximus |
 | `src/game` | What games are written with: prefabs, events, states and files that reload |
 | `macros` | `#[derive(Event)]` and `#[tuning]` |
-| `examples` | Three small games, with their numbers and sounds |
+| `examples` | Four small games, with their numbers and sounds |
 | `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |
 

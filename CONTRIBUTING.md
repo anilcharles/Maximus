@@ -15,8 +15,16 @@ cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt --all                              # format the code, also in macros
 ```
 
-The three games in `examples` start with `cargo run --example shooter` and the like. What games use from the
+The four games in `examples` start with `cargo run --example shooter` and the like. What games use from the
 engine is in `src/game`, and its derives are in `macros`.
+
+The rules of `last_light` have contracts, which [Kani](https://github.com/model-checking/kani) proves on Linux
+and macOS. After a change to them:
+
+```sh
+cargo install --locked kani-verifier && cargo kani setup    # once
+kani examples/last_light/rules.rs -Z function-contracts --target-dir target/kani    # a few minutes
+```
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 

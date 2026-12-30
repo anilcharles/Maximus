@@ -3,7 +3,7 @@ name: CI
 # Every pull request, and every push to main:
 #   Secret scan; Checks: rustfmt, clippy and tests; Dependency vulnerabilities:
 #   cargo audit; It runs: the engine and a game start on Linux and keep drawing;
-#   Build: macOS and Windows.
+#   Build: macOS and Windows; Proofs: the rules of a game, for every value.
 # The downloads of a release are built by release.yml.
 #
 # Jobs from pull requests opened from forks are skipped, so outside code never
@@ -78,9 +78,9 @@ jobs:
         with: { toolchain: stable }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --locked --bins --examples
-      - name: The start screen, a scene, the demo room, a scene with sound and a game are still running after 10 seconds
+      - name: The start screen, a scene, the demo room, a scene with sound and two games are still running after 10 seconds
         run: |
-          for start in maximus "maximus --scene demo" "maximus --demo" "maximus --demo --open scenes/sound.json" examples/shooter; do
+          for start in maximus "maximus --scene demo" "maximus --demo" "maximus --demo --open scenes/sound.json" examples/shooter examples/last_light; do
             code=0
             xvfb-run -a timeout 10 target/debug/$start || code=$?
             # timeout exits with 124 when it had to stop the program itself.
@@ -88,6 +88,17 @@ jobs:
           done
         env:
           RUST_LOG: maximus=info,warn
+
+  proofs:
+    name: Proofs
+    timeout-minutes: 20
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Kani, which brings its own compiler
+        run: cargo install --locked kani-verifier@0.69.0 && cargo kani setup
+      - run: kani examples/last_light/rules.rs -Z function-contracts --target-dir target/kani
 
   build:
     name: Build (${{ matrix.name }})

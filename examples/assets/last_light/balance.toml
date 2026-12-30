@@ -1,0 +1,23 @@
+# The values of examples/last_light. Change them while the game runs: it reads them again.
+
+[light]
+# What burns away in a second, of 100.
+burn = 3.5
+# What an ember brings.
+ember = 20.0
+
+[player]
+speed = 4.5
+
+[flare]
+cost = 12.0
+# Shades this close are driven away, for so many seconds.
+reach = 6.0
+seconds = 3.0
+
+[shades]
+speed = 2.4
+# How far away they notice the player.
+sight = 8.0
+# What one takes from the light in a second, when it is next to the player.
+drain = 20.0
