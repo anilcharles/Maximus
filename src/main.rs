@@ -373,7 +373,8 @@ Options:
                        doesn't accept demo
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
-                       --bench measures several, separated by commas
+                       --bench measures several, separated by commas.
+                       --gpu-test always uses high
   --out DIR            where --bench and --gpu-test save their results
                        (default: target/bench and target/gpu-test)
   --pictures-only      let --bench skip the timing

@@ -1,8 +1,8 @@
 //! One test of the whole engine on a real graphics card, for the script `gpu-test`.
 //!
 //! It draws a scene to pictures and measures it, then opens the same scene in the editor's window
-//! and closes it again. The processor standing in for a graphics card always fails the test, so
-//! a pass can only come from a real one.
+//! and closes it again. The processor or a virtual graphics card always fails the test, for the
+//! pictures and for the window, so a pass can only come from a real one.
 
 use std::{
     error::Error,
@@ -68,7 +68,7 @@ impl Report {
             None => self.check(
                 false,
                 &format!(
-                    "the editor showed only {} of {} frames in {:?}. It may have been closed, hidden or slow, or the screen was off or locked",
+                    "the editor showed only {} of {} frames within the limit of {:?}. It may have been closed, hidden or slow, or the screen was off or locked",
                     window.shown,
                     WindowTest::FRAMES,
                     WindowTest::PATIENCE

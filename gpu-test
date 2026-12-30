@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds Maximus and tests it on this computer's graphics card: ./gpu-test
-# Options go to the engine, such as: ./gpu-test --scene outdoor
+# Test scenes can be chosen, separated by commas: ./gpu-test --scene outdoor,night
 #
 # Everything is saved in target/gpu-test, which is emptied first. The last line, also in result.txt,
 # is PASS or FAIL. The exit code is 0 only for PASS.
