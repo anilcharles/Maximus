@@ -214,6 +214,7 @@ impl Editor {
                         right: "",
                         selected: false,
                         dim: false,
+                        indent: 0.0,
                     };
                     if row.show(ui, 26.0, 0.0).clicked() {
                         self.commands.push(command);
@@ -379,6 +380,7 @@ impl Editor {
                             right: "",
                             selected: page == other,
                             dim: false,
+                            indent: 0.0,
                         };
                         if row.show(ui, 26.0, 4.0).clicked() {
                             self.settings_page = Some(other);

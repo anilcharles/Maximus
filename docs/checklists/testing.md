@@ -49,23 +49,25 @@ Do these by hand:
    apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
-9. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
+   material into them and out, delete the folders, undo, then save and open the scene again.
+10. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-10. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+11. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-11. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+12. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-12. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+13. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
    folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-13. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+14. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-14. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+15. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide

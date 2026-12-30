@@ -18,6 +18,8 @@ use crate::{
     cameras::{FILMBACKS, Filmback, LENSES},
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
+    folders::{FolderAct, Kind as FolderKind},
+    material_editor::Asset,
     material_tools::*,
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
@@ -252,6 +254,16 @@ const TOOLS: &[Tool] = &[
          step can go on with what the step before it made. The numbers of points and faces change, so \
          look at get_mesh again before you use them in another call. If anything is wrong, nothing is \
          changed."
+    ),
+    tool!(
+        "change_folders",
+        "Change folders",
+        Changes,
+        ChangeFolders,
+        change_folders,
+        "Sorts the hierarchy, or the materials and images, into folders: adds, renames and deletes \
+         folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
+         is in it."
     ),
     tool!(
         "duplicate_objects",
@@ -1192,6 +1204,39 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "array", "items": new_object_schema(generator), "maxItems": MOST })
 }
 
+/// Which list the folders sort.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum FolderList {
+    Objects,
+    /// Materials and images.
+    Assets,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum FolderChange {
+    Add,
+    Rename,
+    Delete,
+    Move,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChangeFolders {
+    list: FolderList,
+    action: FolderChange,
+    /// The folder to add, rename or delete, or to move into. Without it, move takes the items out
+    /// of their folder.
+    folder: Option<String>,
+    /// For rename.
+    new_name: Option<String>,
+    /// For move: names of objects, or of materials and images.
+    #[serde(default)]
+    items: Vec<String>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
@@ -1696,6 +1741,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         });
         answer["clips"] = clips.collect();
         [answer["materials"], answer["images"]] = overview(&editor.document);
+        answer["folders"] = folders_of(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
         answer["selected"] = selected.map(|object| object.name.clone()).collect();
         answer["selected_count"] = editor.selected.len().into();
@@ -1706,6 +1752,75 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         }
     }
     Ok(Outcome::Tell(answer))
+}
+
+/// What is in each folder.
+fn folders_of(document: &Document) -> Value {
+    let objects = document.object_folders.iter().map(|folder| {
+        let inside = (document.objects.iter())
+            .filter(|object| object.folder.as_ref() == Some(folder))
+            .map(|object| object.name.as_str());
+        (folder.clone(), json!(inside.collect::<Vec<_>>()))
+    });
+    let assets = document.asset_folders.iter().map(|folder| {
+        let materials = (document.materials.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let images = (document.images.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let inside: Vec<_> = materials.chain(images).collect();
+        (folder.clone(), json!(inside))
+    });
+    json!({
+        "objects": objects.collect::<JsonObject>(),
+        "assets": assets.collect::<JsonObject>(),
+    })
+}
+
+fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let kind = match given.list {
+        FolderList::Objects => FolderKind::Objects,
+        FolderList::Assets => FolderKind::Assets,
+    };
+    let folder = given.folder;
+    let named = || folder.clone().ok_or("This needs a folder.");
+    let mut document = editor.document.clone();
+    match given.action {
+        FolderChange::Add => {
+            document.change_folders(&FolderAct::Add(kind, named()?))?;
+        }
+        FolderChange::Rename => {
+            let new = given.new_name.ok_or("This needs a new_name.")?;
+            document.change_folders(&FolderAct::Rename(kind, named()?, new))?;
+        }
+        FolderChange::Delete => {
+            document.change_folders(&FolderAct::Delete(kind, named()?))?;
+        }
+        FolderChange::Move => {
+            for name in &given.items {
+                let act = match kind {
+                    FolderKind::Objects => {
+                        FolderAct::MoveObjects(vec![find(editor, name)?], folder.clone())
+                    }
+                    FolderKind::Assets => {
+                        let asset = find_material(&document, name).map(Asset::Material);
+                        let asset = asset.or_else(|error| {
+                            let mut images = document.images.iter();
+                            let image = images.find(|image| image.name == *name);
+                            image.map(|image| Asset::Image(image.id)).ok_or(error)
+                        })?;
+                        FolderAct::MoveAsset(asset, folder.clone())
+                    }
+                };
+                document.change_folders(&act)?;
+            }
+        }
+    }
+    editor.document = document;
+    let answer = folders_of(&editor.document);
+    Ok(Outcome::Done("Changed folders".into(), answer))
 }
 
 fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
@@ -2786,6 +2901,7 @@ pub mod tests {
         Command::Mesh(MeshCommand::Merge | MeshCommand::Fill) => "edit_mesh",
         Command::Mesh(MeshCommand::Dissolve | MeshCommand::Flip) => "edit_mesh",
         Command::Mesh(MeshCommand::Delete) => "edit_mesh",
+        Command::Folder(_) => "change_folders",
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
@@ -2862,6 +2978,8 @@ pub mod tests {
             piece: _,
             // For the tools in mesh_tools.rs.
             mesh: _,
+            // change_folders puts objects into them.
+            folder: _,
             position: _,
             rotation: _,
             scale: _,
@@ -3508,6 +3626,33 @@ pub mod tests {
             json!({ "objects": ["Shot"] }),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn folders_can_be_changed() {
+        let mut editor = editor();
+        call(&mut editor, "add_material", json!({ "name": "Paint" })).unwrap();
+        let mut folders = |given| call(&mut editor, "change_folders", given);
+        for list in ["objects", "assets"] {
+            let given = json!({ "list": list, "action": "add", "folder": "Props" });
+            folders(given).unwrap();
+        }
+        let given = json!({ "list": "objects", "action": "move", "folder": "Props",
+            "items": ["Cube"] });
+        folders(given).unwrap();
+        let given = json!({ "list": "assets", "action": "move", "folder": "Props",
+            "items": ["Paint"] });
+        folders(given).unwrap();
+        let given = json!({ "list": "objects", "action": "rename", "folder": "Props",
+            "new_name": "Boxes" });
+        let answer = folders(given).unwrap();
+        assert_eq!(answer["objects"], json!({ "Boxes": ["Cube"] }));
+        assert_eq!(answer["assets"], json!({ "Props": ["Paint"] }));
+        let given = json!({ "list": "objects", "action": "move", "folder": "Nowhere",
+            "items": ["Cube"] });
+        assert!(folders(given).is_err());
+        let given = json!({ "list": "assets", "action": "delete", "folder": "Props" });
+        assert_eq!(folders(given).unwrap()["assets"], json!({}));
     }
 
     #[test]

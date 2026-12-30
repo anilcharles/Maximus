@@ -21,6 +21,8 @@ use crate::{
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
+    folder_ui::Renaming,
+    folders::{FolderAct, Kind as FolderKind},
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     mcp::AiTools,
@@ -118,6 +120,7 @@ pub enum Command {
     Mesh(MeshCommand),
     Animate(Action),
     Material(Act),
+    Folder(FolderAct),
     /// Puts the selected nodes into the clipboard.
     CopyNodes,
 }
@@ -409,6 +412,11 @@ pub struct Editor {
     pub searches: [String; 3],
     /// Which folder of the assets is open.
     pub folder: usize,
+    /// The folders of the hierarchy that are shut.
+    pub closed_folders: HashSet<String>,
+    pub renaming: Option<Renaming>,
+    /// A folder was made, and its name is to be typed.
+    pub name_new_folder: Option<FolderKind>,
     /// Which levels the console shows.
     pub levels: [bool; 3],
     /// The setting that is explained in the settings window.
@@ -506,6 +514,9 @@ impl Editor {
             rename: false,
             searches: Default::default(),
             folder: 1,
+            closed_folders: HashSet::new(),
+            renaming: None,
+            name_new_folder: None,
             levels: [true; 3],
             explained: 1,
             waiting: None,
@@ -1000,6 +1011,11 @@ impl Editor {
                 self.animate(Action::DeleteKeys);
             }
             Command::Material(act) => self.run_act(act),
+            Command::Folder(act) => {
+                if let Err(error) = self.document.change_folders(&act) {
+                    self.fail(error);
+                }
+            }
             Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
             Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
             Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),

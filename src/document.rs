@@ -190,6 +190,9 @@ pub struct Object {
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    /// Which of `Document::object_folders` the hierarchy shows it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 fn is_first(piece: &usize) -> bool {
@@ -227,6 +230,7 @@ impl Default for Object {
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             tracks: Vec::new(),
+            folder: None,
         }
     }
 }
@@ -477,6 +481,11 @@ pub struct Document {
     pub materials: Vec<Arc<MaterialAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Arc<ImageAsset>>,
+    /// The folders that sort the hierarchy, and those of the materials and images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_folders: Vec<String>,
 }
 
 impl Default for Document {
@@ -508,6 +517,8 @@ impl Default for Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            object_folders: Vec::new(),
+            asset_folders: Vec::new(),
         }
     }
 }
@@ -593,6 +604,8 @@ impl Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            object_folders: Vec::new(),
+            asset_folders: Vec::new(),
         }
     }
 
@@ -1799,6 +1812,7 @@ mod tests {
         let mut document = Document::default();
         document.images.push(Arc::new(ImageAsset {
             id: 7,
+            folder: None,
             name: "Bricks".into(),
             file: folder.join("textures").join("bricks.png"),
         }));
@@ -1821,7 +1835,12 @@ mod tests {
             ),
         ] {
             let name = format!("Material {id}");
-            (document.materials).push(Arc::new(MaterialAsset { id, name, source }));
+            (document.materials).push(Arc::new(MaterialAsset {
+                id,
+                name,
+                source,
+                folder: None,
+            }));
         }
         document.objects[1].material = Some(4);
         let written = document.for_file(&folder.join("scene.json"));
@@ -1851,6 +1870,9 @@ mod tests {
             clips: _,
             materials: _,
             images: _,
+            // For change_folders.
+            object_folders: _,
+            asset_folders: _,
         } = Document::default();
     }
 }

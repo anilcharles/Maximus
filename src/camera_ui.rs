@@ -126,6 +126,8 @@ impl Editor {
         self.item(ui, "Duplicate", &keys, editable, Command::Duplicate);
         self.item(ui, "Hide or Show", "H", editable, Command::HideSelected);
         menu_line(ui);
+        self.object_folder_menu(ui, editable);
+        menu_line(ui);
         self.item(ui, "Delete", "Delete", editable, Command::Delete);
     }
 

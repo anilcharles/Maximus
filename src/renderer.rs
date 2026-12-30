@@ -1324,6 +1324,7 @@ mod tests {
             id: 1,
             name,
             source,
+            folder: None,
         };
         document.materials.push(Arc::new(material));
         document.objects[1].material = Some(1);
@@ -1530,6 +1531,7 @@ mod tests {
             id: 1,
             name,
             file: image,
+            folder: None,
         };
         with_nodes.images.push(Arc::new(image));
         // The same mesh with holes, without them, and with the holes of the model filled.

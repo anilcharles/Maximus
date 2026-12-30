@@ -147,6 +147,7 @@ impl Editor {
             right: &right,
             selected: notice.new,
             dim: false,
+            indent: 0.0,
         };
         let response = row.show(ui, 26.0, 8.0);
         self.open_from(ui, &response, &notice.text);
