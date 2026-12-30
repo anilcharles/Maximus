@@ -922,7 +922,7 @@ impl Editor {
         }
         let center = self.camera.position + self.camera.forward() * self.distance;
         let mut place = Vec3::new(center.x.round(), above, center.z.round());
-        // Where the others are seen now, which their keys and motions can change.
+        // Where the others are seen now, which their keys can change.
         let others = self.document.objects.iter();
         let others = others.filter(|other| other.shape != Shape::Plane);
         let others: Vec<_> = others
