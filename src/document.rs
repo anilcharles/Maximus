@@ -17,6 +17,7 @@ use crate::{
     cameras::{self, Filmback, USUAL_LENS},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
+    physics::Physics,
     random::Random,
     scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
     solid::{SharedSolid, Solid},
@@ -103,6 +104,18 @@ impl Shape {
     }
 }
 
+/// What an object does when others hit it, while the scene plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    /// Others go through it.
+    None,
+    /// It stays where it is, or follows its own motion.
+    Fixed,
+    /// It falls, and others push it.
+    Moving,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Object {
@@ -126,7 +139,8 @@ pub struct Object {
     pub metallic: bool,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
-    /// Degrees per second around the upright axis, while the scene plays.
+    /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
+    /// with a moving body instead, so this and the next ones don't count for it.
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
@@ -135,6 +149,11 @@ pub struct Object {
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
     pub circling: f32,
     pub circle_start: f32,
+    pub body: Body,
+    /// In kilograms.
+    pub mass: f32,
+    /// How much of its speed is left after it hits something, from 0 to 1.
+    pub bounce: f32,
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
@@ -172,6 +191,9 @@ impl Default for Object {
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
+            body: Body::Fixed,
+            mass: 1.0,
+            bounce: 0.0,
             power: 8.0,
             reach: 15.0,
             filmback: Filmback::default(),
@@ -224,6 +246,9 @@ impl Object {
         if self.scale.min_element() <= 0.0 {
             return Err(format!("{:?} has a scale of zero or less", self.name));
         }
+        if !(0.001..=1e6).contains(&self.mass) || !(0.0..=1.0).contains(&self.bounce) {
+            return Err(format!("{:?} has an impossible mass or bounce", self.name));
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -260,7 +285,15 @@ impl Object {
             return;
         }
         take!(color, roughness, metallic, glow, power, reach);
-        take!(turning, tumbling, circling, circle_start);
+        take!(
+            turning,
+            tumbling,
+            circling,
+            circle_start,
+            body,
+            mass,
+            bounce
+        );
         if before.shape != after.shape || before.mesh != after.mesh {
             // Otherwise it would keep its mesh, or an imported model its file.
             self.shape = after.shape;
@@ -299,7 +332,7 @@ impl Object {
         Mat4::from_scale_rotation_translation(self.scale, turn, place)
     }
 
-    fn motion(&self) -> Option<Motion> {
+    pub fn motion(&self) -> Option<Motion> {
         let circles = self.circling != 0.0 && self.circle != [0.0; 2];
         (self.turning != 0.0 || self.tumbling != 0.0 || circles).then(|| Motion::Edited {
             turning: self.turning.to_radians(),
@@ -332,7 +365,7 @@ impl Object {
                 self.position += vec3(phase.cos() * radii[0], 0.0, phase.sin() * radii[1]);
             }
             // Only made from a document.
-            Motion::Edited { .. } | Motion::Keys(_) => {}
+            Motion::Edited { .. } | Motion::Keys(_) | Motion::Placed(_) => {}
         }
     }
 }
@@ -973,6 +1006,35 @@ impl Library {
         &self.look(object).outer_points
     }
 
+    /// Points and triangles, before its own transform. As simple as they can be without moving
+    /// the surface further than `error`.
+    pub fn surface(&self, object: &Object, error: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        let meshes = match &object.mesh {
+            Some(edited) => vec![&edited.drawn().mesh],
+            None => {
+                let meshes = self.look(object).meshes.iter();
+                meshes.map(|(mesh, _)| &self.meshes[*mesh]).collect()
+            }
+        };
+        for mesh in meshes {
+            let simple = mesh.lods.iter().rev().find(|lod| lod.error <= error);
+            let indices = simple.map_or(&mesh.indices, |lod| &lod.indices);
+            // Only the points that are left.
+            let mut places = vec![None; mesh.vertices.len()];
+            for triangle in indices.as_chunks::<3>().0 {
+                triangles.push(triangle.map(|index| {
+                    let index = index as usize;
+                    *places[index].get_or_insert_with(|| {
+                        points.push(Vec3::from(mesh.vertices[index].position));
+                        points.len() as u32 - 1
+                    })
+                }));
+            }
+        }
+        (points, triangles)
+    }
+
     /// The box around an object, before its own transform.
     pub fn corners(&self, object: &Object) -> [Vec3; 2] {
         if let Some(mesh) = &object.mesh {
@@ -999,15 +1061,28 @@ impl Library {
 
     /// Before anything moves. `moves` says what does when time passes.
     pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
+        self.scene_in_play(document, moves, None)
+    }
+
+    /// The scene while it plays, with what falls in it.
+    pub fn scene_in_play(
+        &self,
+        document: &Document,
+        moves: Moves,
+        physics: Option<&Physics>,
+    ) -> Scene {
         let world = document.world.clone();
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
-        let objects = document.objects.iter();
-        let seen = objects.filter(|object| !object.hidden && object.shape != Shape::Camera);
-        for object in seen {
+        let objects = document.objects.iter().enumerate();
+        for (place, object) in
+            objects.filter(|(_, object)| !object.hidden && object.shape != Shape::Camera)
+        {
+            // Physics decides where something is that falls, whatever its keys say.
+            let falls = physics.and_then(|physics| physics.placed(place));
             let animated = Animated::new(document, object, moves).map(Arc::new);
             let changes = |properties: &[Property]| {
                 animated.clone().filter(|known| known.changes(properties))
@@ -1020,6 +1095,7 @@ impl Library {
             let is_game = moves == Moves::Game;
             let own_motion = object.motion().filter(|_| is_game);
             let motion = match changes(&[Property::Location, Property::Rotation, Property::Scale]) {
+                _ if falls.is_some() => falls.clone().map(Motion::Placed),
                 Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
                     let playing = if is_game { time } else { 0.0 };
                     animated.at(time).transform_at(playing)
@@ -1044,9 +1120,15 @@ impl Library {
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
-                lamp.motion = own_motion;
-                lamp.keys = animated
-                    .map(|animated| Arc::new(move |time| light(&animated.at(time))) as LightKeys);
+                let start = falls.as_ref().map(|placed| placed.start);
+                lamp.motion = falls.map(Motion::Placed).or(own_motion);
+                lamp.keys = animated.map(|animated| {
+                    Arc::new(move |time| {
+                        let light = light(&animated.at(time));
+                        let position = start.unwrap_or(light.position);
+                        Light { position, ..light }
+                    }) as LightKeys
+                });
                 scene.lights.push(lamp);
             }
         }
@@ -1291,6 +1373,7 @@ mod tests {
         assert!(Document::parse("{").is_err());
         assert!(Document::parse(r#"{"version": 99}"#).is_err());
         assert!(Document::parse(r#"{"version": 1, "objects": [{"scale": [1, 0, 1]}]}"#).is_err());
+        assert!(Document::parse(r#"{"version": 1, "objects": [{"mass": 0}]}"#).is_err());
         let with = |length: &str, keys: &str| {
             Document::parse(&format!(
                 r#"{{"version": 1, "clips": [{{"id": 1, "length": {length}}}], "objects": [
