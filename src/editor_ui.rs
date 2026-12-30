@@ -91,6 +91,10 @@ impl Editor {
             self.workspace(ui);
         }
         self.settings_window(ui.ctx());
+        if !self.full_window {
+            self.update_window(ui.ctx());
+            self.update_message(ui.ctx());
+        }
         self.queue_window(ui.ctx());
         self.saved_screenshot(ui.ctx());
         self.dialogs(ui.ctx())
@@ -331,12 +335,16 @@ impl Editor {
                 ui.menu_button("Help", |ui| {
                     let command = Command::ShowSettings(Page::Controls);
                     self.item(ui, "Keys and Mouse", "", true, command);
+                    if menu_item(ui, "Check for Updates…", "", false, true) {
+                        self.updates.check(false);
+                    }
                     if menu_item(ui, "About Maximus", "", false, true) {
                         self.show_about = true;
                     }
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.update_notice(ui);
                 ui.add_space(4.0);
                 ui.label(soft(self.name()));
             });

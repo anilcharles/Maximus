@@ -27,7 +27,12 @@ how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
 
-Install [Rust](https://rustup.rs) and a C++ compiler, then:
+Downloads for macOS (Apple silicon), Windows and Linux are on the
+[releases page](https://github.com/anilcharles/Maximus/releases), starting with version 0.1.0. macOS
+blocks the app the first time, because Apple hasn't checked it. Try to open it, then choose **Open Anyway**
+in **System Settings > Privacy & Security**.
+
+To build it yourself, install [Rust](https://rustup.rs) and a C++ compiler, then:
 
 ```bash
 cargo run --release
@@ -203,6 +208,18 @@ key can connect. They can open and save scenes and save pictures in the folder o
 scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf`, `.glb`,
 `.png` and `.jpg` files from anywhere.
 
+## Updates
+
+Once a day, Maximus asks GitHub for the newest version, and sends nothing about you or your scenes. When
+there is one, a small notice shows in the menu bar and on the start screen. A copy from a
+[release](https://github.com/anilcharles/Maximus/releases) downloads it when you choose **Update**, checks
+that it is genuine, and installs it when you restart or quit. If the new version doesn't start, the one
+before comes back. You can also go back yourself in **Settings > Updates**, where the daily check can be
+turned off. A copy that you built from the source code only tells you, and you build the new one.
+
+When a newer version saves a scene in a new format, it keeps the original next to it, such as
+`Clearing (0.1.0).json`, for the version before.
+
 ## Presets
 
 High is the default. Change it in the **Render** menu, which is remembered for next time. To try
@@ -241,7 +258,7 @@ cargo run --release --features flip -- --reference  # make the path-traced pictu
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
-The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
+`--version` prints the version. The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
 and technique.
 
 Which rendering techniques are being tested, and the results so far:
@@ -259,6 +276,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/update.rs` | Finding, downloading and checking a new version |
+| `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
+| `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/materials.rs` | Materials and images that objects share |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |

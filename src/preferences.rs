@@ -24,6 +24,12 @@ pub struct Preferences {
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
     pub ai_tools: bool,
     pub ai_port: Option<u16>,
+    /// Don't look for a new version of Maximus once a day.
+    pub no_update_checks: bool,
+    /// The version that the person doesn't want.
+    pub skipped_version: Option<String>,
+    /// In seconds since 1970.
+    pub last_update_check: Option<u64>,
     /// How pictures from cameras and screenshots are saved.
     pub output: Output,
 }

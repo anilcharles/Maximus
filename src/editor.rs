@@ -5,6 +5,7 @@
 use std::{
     collections::HashSet,
     f32::consts::TAU,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -20,6 +21,7 @@ use crate::{
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
+    install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
@@ -33,6 +35,7 @@ use crate::{
     solid::MOST_POINTS,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
+    update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -102,6 +105,10 @@ pub enum Command {
     Stop,
     ShowSettings(Page),
     ToggleFullscreen,
+    /// Closes the window, puts the new version in place and starts it.
+    InstallUpdate,
+    /// The same with the version before this one.
+    GoBack,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
@@ -149,6 +156,7 @@ pub enum Page {
     PathTracing,
     Controls,
     AiTools,
+    Updates,
 }
 
 /// How the scene is drawn.
@@ -419,6 +427,8 @@ pub struct Editor {
     remember_settings: bool,
     /// Whether AI tools can connect, and how.
     pub ai_tools: AiTools,
+    /// New versions of Maximus.
+    pub updates: Updates,
 }
 
 impl Editor {
@@ -502,6 +512,7 @@ impl Editor {
             changed: false,
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
+            updates: Updates::new(&preferences, preferences_file.as_deref()),
             preferences,
             preferences_file,
         };
@@ -547,6 +558,9 @@ impl Editor {
         known.snapping = self.snapping;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
+        known.no_update_checks = !self.updates.automatic;
+        known.skipped_version = self.updates.skipped.clone();
+        known.last_update_check = self.updates.last_check;
         known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
@@ -575,6 +589,11 @@ impl Editor {
         if let Err(error) = self.preferences.save(file) {
             log::warn!("could not remember the scene: {error}");
         }
+    }
+
+    /// Whether it is an example or was saved before.
+    pub fn has_name(&self) -> bool {
+        self.example.is_some() || self.path.is_some()
     }
 
     /// The name of the scene, without its folder and ending.
@@ -715,6 +734,8 @@ impl Editor {
                 | Command::OpenExample(_)
                 | Command::ShowStart
                 | Command::Quit
+                | Command::InstallUpdate
+                | Command::GoBack
         );
         let works_anywhere = matches!(
             command,
@@ -822,7 +843,17 @@ impl Editor {
                 self.apply_before_saving();
                 self.save(true);
             }
-            Command::Quit => return Some(Request::Quit),
+            Command::Quit => {
+                return Some(Request::Quit);
+            }
+            Command::InstallUpdate => {
+                self.updates.prepare(Plan::Restart, self.arguments());
+                return Some(Request::Quit);
+            }
+            Command::GoBack => {
+                self.updates.prepare(Plan::GoBack, self.arguments());
+                return Some(Request::Quit);
+            }
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
             Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
@@ -1342,7 +1373,22 @@ impl Editor {
         match self.open_file(path) {
             Ok(missing) if missing.is_empty() => {}
             Ok(missing) => self.fail(missing.join("\n")),
+            Err(error) if error.ends_with(document::NEWER) => {
+                self.say(Level::Error, error);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                self.updates.window = Some(UpdateWindow::NewerScene(name.into()));
+            }
             Err(error) => self.fail(error),
+        }
+    }
+
+    /// Opens what is open now, on the command line.
+    fn arguments(&self) -> Vec<OsString> {
+        match (self.example, &self.path) {
+            _ if self.show_start => Vec::new(),
+            (Some(name), _) => vec!["--scene".into(), name.into()],
+            (None, Some(path)) => vec!["--open".into(), path.into()],
+            (None, None) => Vec::new(),
         }
     }
 
@@ -1382,22 +1428,30 @@ impl Editor {
     /// Returns false if it can't be saved.
     pub fn save_or_say(&mut self, path: PathBuf) -> bool {
         self.save_file(path)
+            .map(|_| ())
             .inspect_err(|error| self.fail(error.clone()))
             .is_ok()
     }
 
-    pub fn save_file(&mut self, path: PathBuf) -> Result<(), String> {
+    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
             to: self.looks_at(),
         });
-        file.save(&path)?;
+        let kept = file.save(&path)?;
         self.saved = self.document.clone();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
+        if let Some(copy) = kept.clone() {
+            let text = format!("Kept the file from before as {}", copy.display());
+            self.say(Level::Info, text);
+            let scene = path.file_stem().unwrap_or_default().to_string_lossy();
+            let scene = scene.into();
+            self.updates.message = Some(UpdateMessage::Kept { scene, copy });
+        }
         self.path = Some(path);
-        Ok(())
+        Ok(kept)
     }
 
     /// The radius of a ball around an object.

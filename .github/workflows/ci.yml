@@ -3,7 +3,7 @@ name: CI
 # Every pull request, and every push to main:
 #   Secret scan; Checks: rustfmt, clippy and tests; Dependency vulnerabilities:
 #   cargo audit; It runs: the engine starts on Linux and keeps drawing;
-#   Build: macOS and Windows.
+#   Build: macOS and Windows, with the tests of updates.
 # The downloads of a release are built by release.yml.
 #
 # Jobs from pull requests opened from forks are skipped, so outside code never
@@ -121,3 +121,9 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           codesign --verify --verbose "$program" target/oidn/lib/*.dylib
+          .github/mac_app.sh "$program" 0.0.0 "$RUNNER_TEMP"
+      # Each system has its own rules about replacing a program. For the Mac's own processor,
+      # because it can't start what is built for Apple silicon.
+      - name: An update replaces the program
+        run: |
+          cargo test --locked -- install:: update::
