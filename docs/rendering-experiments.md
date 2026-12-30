@@ -274,9 +274,10 @@ Its textures take about 340 MiB more graphics memory at 2560×1440, by calculati
 The reference still has noise of its own, which is part of every number. The M1 Max gives the same
 numbers, to within 0.1.
 
-**On the M1 Max it takes 11.7 ms** of graphics card time for each frame at 2560×1440, in five runs from
-11.72 to 11.77 ms on 30 December 2026. That is without following paths, which may take another 12 ms while
-something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+**On the M1 Max it takes 5.4 ms** of graphics card time for each frame at 2560×1440, the middle of five
+runs from 5.29 to 5.45 ms on 30 December 2026. With the blur at full size it took 11.9 ms (11.82 to
+12.10 ms). Firefox and a virtual machine were running. That is without following paths, which may take
+another 12 ms while something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
 To measure it again:
 
 ```sh
