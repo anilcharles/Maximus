@@ -9,7 +9,7 @@ const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down an
 
   <section class="wrap block split"><div><h2 id="build">Build and start it</h2></div>
     <div class="prose">
-      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows.</p>
+      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows. On Linux, opening and saving scenes also needs <code>zenity</code> or <code>xdg-desktop-portal</code>, which most desktops come with.</p>
       <pre tabindex="0"><code>git clone {REPO}.git
 cd Maximus
 cargo run --release</code></pre>
