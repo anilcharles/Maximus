@@ -21,11 +21,13 @@ use crate::{
     denoiser::{self, Denoiser, Work},
     gfx::{self, view},
     gpu::Gpu,
+    materials::Graphs,
     mesh::Mesh,
     path_settings::{PathSettings, PathUniform},
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
     scene_data::{self, Edit},
+    still_denoiser::{self, StillDenoiser},
 };
 
 /// What rays can hit. Must match the masks in path_trace.wgsl.
@@ -56,6 +58,8 @@ impl Part {
 
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
+    /// The code of the materials that `pipeline` knows.
+    graphs: String,
     meshes: wgpu::Buffer,
     part: wgpu::Buffer,
     /// The light of every pixel, from all samples so far.
@@ -65,6 +69,8 @@ pub struct Reference {
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
+    /// The same, for objects that start or stop to glow.
+    glow: wgpu::TextureView,
     blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
     tlas: wgpu::Tlas,
 }
@@ -83,12 +89,7 @@ impl Reference {
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = create_tlas(device, &renderer.scene);
 
-        let module = gfx::shader(
-            device,
-            "path trace",
-            include_str!("shaders/path_trace.wgsl"),
-        );
-        let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
+        let pipeline = create_pipeline(device, &renderer.scene.graphs);
         let meshes = create_starts(device, renderer);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
@@ -110,7 +111,9 @@ impl Reference {
             total,
             for_denoiser,
             hdr: renderer.hdr().clone(),
+            glow: renderer.glow().clone(),
             pipeline,
+            graphs: renderer.scene.graphs.shader_code(),
             meshes,
             part,
             blases,
@@ -120,6 +123,11 @@ impl Reference {
 
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        let graphs = &renderer.scene.graphs;
+        if self.graphs != graphs.shader_code() {
+            self.graphs = graphs.shader_code();
+            self.pipeline = create_pipeline(device, graphs);
+        }
         self.bindings = bind(
             device,
             renderer,
@@ -146,7 +154,14 @@ impl Reference {
             if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
                 continue;
             }
-            let glows = materials[object.material].emission > 0.0;
+            let material = &materials[object.material];
+            let glows = material.emission > 0.0;
+            // The mesh was prepared for its own material, but the object can have another.
+            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
+                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
+                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
+            };
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].1,
@@ -154,7 +169,7 @@ impl Reference {
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
                 0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
+                flags,
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
@@ -202,6 +217,12 @@ impl Reference {
         gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/path_trace.wgsl");
+    let module = gfx::shader_with(device, "path trace", &graphs.shader_code(), source);
+    gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
 /// Room for all objects of a scene, which still have to be placed.
@@ -254,6 +275,7 @@ fn bind(
             (12, view(&data.colors)),
             (13, view(&data.values)),
             (14, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (17, data.parameters.as_entire_binding()),
             (15, view(matte)),
             (16, view(glossy)),
         ],
@@ -306,6 +328,10 @@ pub struct Live {
     denoiser: Option<Denoiser>,
     /// The denoiser was there for all of the picture. It can't start in the middle.
     is_denoiser_ready: bool,
+    /// Cleans the picture up now and then, if it is a static one and that is turned on.
+    still: Option<StillDenoiser>,
+    /// What went wrong, for the person to know.
+    pub problem: Option<String>,
     /// How many whole pictures the denoiser got, to follow other paths in each.
     previews: u32,
     /// How many of them since something changed.
@@ -337,6 +363,8 @@ impl Live {
             paths: PathSettings::default(),
             denoiser: None,
             is_denoiser_ready: false,
+            still: None,
+            problem: None,
             previews: 0,
             settled: 0,
             preview_block: 1,
@@ -380,6 +408,12 @@ impl Live {
         (self.samples, self.paths.samples)
     }
 
+    /// True if a static picture has all of its samples, but they are still being denoised.
+    pub fn is_cleaning(&self) -> bool {
+        let is_done = |still: &StillDenoiser| still.is_done(self.samples);
+        self.samples >= self.paths.samples && !self.still.as_ref().is_none_or(is_done)
+    }
+
     /// Does the next part of the picture, and shows it in `output`, which must still have what
     /// the last call left there.
     pub fn draw(
@@ -406,10 +440,13 @@ impl Live {
             ..*frame
         };
         renderer.fit(frame.settings);
-        let resized = self.reference.hdr != *renderer.hdr();
+        let known = &self.reference;
+        // Objects that start or stop to glow change what the denoiser reads.
+        let resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();
         if resized {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
+            known.glow = renderer.glow().clone();
             known.total = create_total(&gpu.device, renderer);
         }
         if resized || paths.denoise != self.denoiser.is_some() {
@@ -438,6 +475,7 @@ impl Live {
                 *cost *= change;
             }
         }
+        self.update_still(gpu, renderer, output, paths);
         // Work must not pile up, and `output` still has a whole picture, unless it is new.
         if self.timer.is_busy() && !resized {
             return;
@@ -463,6 +501,16 @@ impl Live {
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
         let moved = known.is_none();
+        if let Some(still) = &mut self.still {
+            if moved {
+                still.restart();
+            } else if (self.part.first_row == 0 || self.samples >= paths.samples)
+                && self.part.block == 1
+                && still.is_due(self.samples, paths.samples)
+            {
+                still.send(gpu, renderer, &self.reference.total, self.samples);
+            }
+        }
         let (uniform, rows) = match known {
             Some(_) if self.samples >= paths.samples => return,
             Some((_, uniform)) => {
@@ -550,7 +598,14 @@ impl Live {
             };
             denoiser.draw(&gpu.queue, &mut encoder, renderer, work, &mut None);
         }
-        renderer.tonemap(&mut encoder, output, &mut None);
+        // The denoised picture stays until there is a better one.
+        if self
+            .still
+            .as_ref()
+            .is_none_or(|still| still.shown().is_none())
+        {
+            renderer.tonemap(&mut encoder, output, &mut None);
+        }
         if timed {
             self.timer.finish(&mut encoder);
         }
@@ -576,6 +631,48 @@ impl Live {
                 self.samples += 1;
             } else {
                 self.part.block /= 2;
+            }
+        }
+    }
+
+    /// Turns the denoiser for static pictures on or off, and shows what it has done.
+    fn update_still(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        output: &wgpu::TextureView,
+        paths: PathSettings,
+    ) {
+        if !paths.denoise_static {
+            let was_shown = self
+                .still
+                .take()
+                .is_some_and(|still| still.shown().is_some());
+            if was_shown && self.shown.is_some() {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap(&mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
+            }
+            return;
+        }
+        if self.still.is_none() && still_denoiser::library().is_some() {
+            self.still = Some(StillDenoiser::new(gpu));
+        }
+        let Some(still) = &mut self.still else { return };
+        match still.receive(gpu, renderer) {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Some(picture) = still.shown() {
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    renderer.tonemap_from(picture, &mut encoder, output, &mut None);
+                    gpu.queue.submit([encoder.finish()]);
+                }
+            }
+            Err(error) => {
+                self.problem = Some(format!("Static pictures can't be denoised: {error}"));
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap(&mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
             }
         }
     }
@@ -822,6 +919,14 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(320, 180);
 
+    /// Without the denoiser for static pictures, as the editor does it outside of Static.
+    fn usual() -> PathSettings {
+        PathSettings {
+            denoise_static: false,
+            ..PathSettings::default()
+        }
+    }
+
     /// As if the graphics card were as slow as it takes for blocks of this size.
     fn set_block(gpu: &Gpu, live: &mut Live, block: u32, budget: f32) {
         live.timer.read(gpu);
@@ -835,10 +940,7 @@ mod tests {
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
         let mut live = Live::new(gpu, &renderer).unwrap();
         let canvas = Canvas::new(gpu, SIZE);
-        let paths = PathSettings {
-            denoise,
-            ..PathSettings::default()
-        };
+        let paths = PathSettings { denoise, ..usual() };
         for number in frames {
             let frame = frame(&renderer, number);
             let budget = if denoise { MOVING_BUDGET } else { BUDGET };
@@ -920,10 +1022,7 @@ mod tests {
                 let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
                 let mut live = Live::new(&gpu, &renderer).unwrap();
                 let canvas = Canvas::new(&gpu, size);
-                let mut paths = PathSettings {
-                    samples,
-                    ..PathSettings::default()
-                };
+                let mut paths = PathSettings { samples, ..usual() };
                 let frame = frame(&renderer, 0);
                 for _ in 0..10_000 {
                     // Sometimes it is turned off half way, as when changing to Static.
@@ -961,7 +1060,7 @@ mod tests {
             let paths = PathSettings {
                 samples: 64,
                 denoise,
-                ..PathSettings::default()
+                ..usual()
             };
             for _ in 0..10_000 {
                 live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
@@ -1010,13 +1109,7 @@ mod tests {
             for number in 45..125 {
                 set_block(&gpu, &mut live, block, MOVING_BUDGET);
                 let frame = frame(&renderer, number.min(59));
-                live.draw(
-                    &gpu,
-                    &mut renderer,
-                    &canvas.view,
-                    &frame,
-                    PathSettings::default(),
-                );
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, usual());
                 (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
                 if number >= 59 {
                     let picture = canvas.read(&gpu).unwrap();
@@ -1051,7 +1144,7 @@ mod tests {
             let paths = PathSettings {
                 samples,
                 denoise,
-                ..PathSettings::default()
+                ..usual()
             };
             for _ in 0..10_000 {
                 live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
@@ -1107,13 +1200,7 @@ mod tests {
         for number in 30..56 {
             let frame = frame(&renderer, number);
             set_block(gpu, &mut live, block, MOVING_BUDGET);
-            live.draw(
-                gpu,
-                &mut renderer,
-                &canvas.view,
-                &frame,
-                PathSettings::default(),
-            );
+            live.draw(gpu, &mut renderer, &canvas.view, &frame, usual());
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
             if number < 48 {
                 continue;
@@ -1131,6 +1218,69 @@ mod tests {
         });
         let count = (errors.len() - 1) * errors[0].len();
         (changes.sum::<f32>() / count as f32).sqrt()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_static_picture_is_cleaned_up() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) || still_denoiser::library().is_none() {
+            return;
+        }
+        for name in ["indoor", "night"] {
+            let expected = expected(&gpu, name);
+            let scene = scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, SIZE);
+            let frame = frame(&renderer, 59);
+            let mut draw = |samples, denoise_static| {
+                let paths = PathSettings {
+                    samples,
+                    denoise: false,
+                    denoise_static,
+                    ..usual()
+                };
+                for _ in 0..10_000 {
+                    live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                    (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                    assert_eq!(live.problem, None);
+                    let is_clean = (live.still.as_ref())
+                        .is_none_or(|still| still.is_done(samples) && still.shown().is_some());
+                    if live.samples().0 >= samples && is_clean {
+                        return canvas.read(&gpu).unwrap();
+                    }
+                    if live.samples().0 >= samples {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                panic!("the picture was never finished");
+            };
+            let exact = draw(16, false);
+            let clean = draw(16, true);
+            let [before, after] = [&exact, &clean].map(|picture| picture.difference(&expected));
+            println!("{name}: {before:.1} without, {after:.1} with");
+            assert!(after < before * 0.7, "{name}");
+            assert!(
+                draw(16, false) == exact,
+                "turning it off shows the exact picture"
+            );
+            // More samples go on from there.
+            assert!(draw(24, true).difference(&expected) < before);
+            // As if the samples were lowered while a part of the next one is drawn.
+            (live.samples, live.part.first_row) = (25, 8);
+            let fewer = PathSettings {
+                samples: 20,
+                denoise_static: true,
+                ..usual()
+            };
+            let is_done = (0..1000).any(|_| {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, fewer);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                !live.is_cleaning()
+            });
+            assert!(is_done, "it stays unfinished");
+        }
     }
 
     fn frame(renderer: &Renderer, number: u32) -> Frame {

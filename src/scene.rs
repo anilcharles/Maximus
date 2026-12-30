@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh, model::Image};
+use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -46,7 +46,16 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    /// How much of the light that isn't mirrored shines through to the other side, as in a leaf.
+    /// From 0 to 1.
+    pub translucent: f32,
+    /// How much weaker it mirrors than most things, if it isn't metal. From 0 to 1.
+    pub dull: f32,
     pub images: Images,
+    /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
+    /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
+    pub graph: u32,
+    pub parameters: u32,
 }
 
 impl Material {
@@ -57,8 +66,17 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            translucent: 0.0,
+            dull: 0.0,
             images: Images::NONE,
+            graph: 0,
+            parameters: 0,
         }
+    }
+
+    /// Parts of it are not there.
+    pub fn is_cut_out(&self) -> bool {
+        self.images.cutoff > 0.0
     }
 
     pub const fn metal(color: [f32; 3], roughness: f32) -> Self {
@@ -70,11 +88,8 @@ impl Material {
 
     pub fn glowing(color: Vec3, emission: f32) -> Self {
         Self {
-            color,
-            roughness: 1.0,
-            metallic: 0.0,
             emission,
-            images: Images::NONE,
+            ..Self::plain(color.to_array(), 1.0)
         }
     }
 }
@@ -277,6 +292,8 @@ pub struct Sky {
     pub sun_color: Vec3,
     pub zenith: Vec3,
     pub horizon: Vec3,
+    /// How much of the sun's light the air spreads around it, which also brightens the fog there.
+    pub haze: f32,
     /// How quickly distant things fade into the sky. 0 is never.
     pub fog: f32,
     /// Everything is multiplied by this before it is shown.
@@ -284,12 +301,13 @@ pub struct Sky {
 }
 
 impl Sky {
-    /// The sky's brightness in a direction. Must match `sky` in common.wgsl.
+    /// The sky's brightness in a direction. Must match `sky` in common.wgsl, which
+    /// also adds the haze around the sun.
     fn color(&self, up: f32) -> Vec3 {
         self.horizon.lerp(self.zenith, up.max(0.0).sqrt())
     }
 
-    /// The light from the whole sky on surfaces facing down, sideways and up.
+    /// The light from the whole sky, without the haze, on surfaces facing down, sideways and up.
     ///
     /// The sky only changes with height, so a curve through these three gives the rest.
     pub fn irradiance(&self) -> [Vec3; 3] {
@@ -319,9 +337,11 @@ pub struct Scene {
     pub materials: Vec<Material>,
     /// These are shared too.
     pub images: Vec<Arc<Image>>,
+    pub graphs: Graphs,
     /// The materials that are different at other times, each only once.
     pub changing_materials: Vec<(usize, MaterialKeys)>,
-    /// In order of mesh, so that all objects with one mesh are drawn together.
+    /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
+    /// cut out come last.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky>,
@@ -348,6 +368,7 @@ impl Scene {
         a == b
             || self.objects.iter().all(same_object)
                 && self.lights.iter().all(same_light)
+                && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
     }
@@ -371,6 +392,7 @@ impl Scene {
             meshes: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
@@ -401,7 +423,9 @@ impl Scene {
 
     /// Call once everything has been added.
     pub fn finish(mut self) -> Self {
-        self.objects.sort_by_key(|object| object.mesh);
+        let materials = &self.materials;
+        self.objects
+            .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
         self
     }
 
@@ -426,6 +450,7 @@ mod tests {
             zenith: Vec3::ONE,
             horizon: Vec3::ONE,
             fog: 0.0,
+            haze: 0.0,
             exposure: 1.0,
         };
         for light in sky.irradiance() {

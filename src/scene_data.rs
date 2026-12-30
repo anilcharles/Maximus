@@ -10,7 +10,7 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::{Image, decompress},
-    scene::{Images, Light, Scene},
+    scene::{Light, Material, Object, Scene},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -21,7 +21,8 @@ struct ObjectData {
     previous_model: [Vec4; 3],
     material: u32,
     mesh: u32,
-    padding: [u32; 2],
+    batch: u32,
+    tiled: u32,
 }
 
 /// Must match `Material` in common.wgsl.
@@ -33,6 +34,10 @@ struct MaterialData {
     metallic: f32,
     emission: f32,
     images: [u32; 2],
+    dull: f32,
+    graph: u32,
+    parameters: u32,
+    padding: u32,
 }
 
 /// Must match `Light` in common.wgsl.
@@ -57,6 +62,7 @@ pub struct MeshRange {
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
+#[derive(PartialEq)]
 pub struct Batch {
     pub mesh: usize,
     pub objects: Range<u32>,
@@ -69,10 +75,10 @@ pub struct Batch {
 pub enum Edit {
     /// All buffers are still the same ones.
     Kept,
-    /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
-    /// are new buffers, so whatever was bound to them has to be bound again.
+    /// Something was added or removed, or has another mesh. The buffers of objects, materials and
+    /// lights are new ones, and the images can be, so whatever was bound to them has to be bound again.
     Replaced,
-    /// A mesh was changed, added or removed. All buffers are new ones.
+    /// A mesh or an image was changed, added or removed. All buffers are new ones.
     ReplacedMeshes,
 }
 
@@ -87,12 +93,15 @@ pub struct SceneData {
     pub image_sampler: wgpu::Sampler,
     pub objects: wgpu::Buffer,
     pub materials: wgpu::Buffer,
+    /// The settings of materials with nodes.
+    pub parameters: wgpu::Buffer,
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
     material_count: usize,
+    parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
     sources: Vec<Arc<Mesh>>,
     image_sources: Vec<Arc<Image>>,
@@ -108,14 +117,21 @@ pub fn rows(transform: Mat4) -> [Vec4; 3] {
     [transform.row(0), transform.row(1), transform.row(2)]
 }
 
-fn object_data(scene: &Scene, index: usize, time: f32, previous_time: f32) -> ObjectData {
+fn object_data(
+    scene: &Scene,
+    batches: &[Batch],
+    index: usize,
+    time: f32,
+    previous_time: f32,
+) -> ObjectData {
     let object = &scene.objects[index];
     ObjectData {
         model: rows(object.transform_at(time)),
         previous_model: rows(object.transform_at(previous_time)),
         material: object.material as u32,
         mesh: object.mesh as u32,
-        padding: [0; 2],
+        batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
+        tiled: u32::from(scene.meshes[object.mesh].tiled),
     }
 }
 
@@ -133,12 +149,14 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .collect()
 }
 
-fn image_numbers(images: &Images) -> [u32; 2] {
+fn image_numbers(material: &Material) -> [u32; 2] {
+    let images = &material.images;
     let number = |image: Option<usize>| image.map_or(0, |image| image as u32 + 1);
-    let cutoff = (images.cutoff.clamp(0.0, 1.0) * 255.0) as u32;
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0) as u32;
+    let (cutoff, translucent) = (byte(images.cutoff), byte(material.translucent));
     [
         number(images.color) | number(images.normal) << 16,
-        number(images.surface) | cutoff << 16,
+        number(images.surface) | cutoff << 16 | translucent << 24,
     ]
 }
 
@@ -151,7 +169,12 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             roughness: material.roughness,
             metallic: material.metallic,
             emission: material.emission,
-            images: image_numbers(&material.images),
+            images: image_numbers(material),
+            // In the steps of `pack_leaf` in common.wgsl, so that the denoiser finds the same.
+            dull: (material.dull * 15.0).round() / 15.0,
+            graph: material.graph,
+            parameters: material.parameters,
+            padding: 0,
         })
         .collect()
 }
@@ -164,13 +187,15 @@ fn moving(scene: &Scene) -> Vec<usize> {
 
 fn batches(scene: &Scene) -> Vec<Batch> {
     let mut batches = Vec::new();
-    for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
+    let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
+    let same = |a: &Object, b: &Object| a.mesh == b.mesh && cutout(a) == cutout(b);
+    for group in scene.objects.chunk_by(same) {
         let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
         batches.push(Batch {
             mesh: group[0].mesh,
             objects: first..first + group.len() as u32,
             two_sided: scene.meshes[group[0].mesh].two_sided,
-            cutout: scene.meshes[group[0].mesh].cutout,
+            cutout: cutout(&group[0]),
         });
     }
     batches
@@ -180,19 +205,21 @@ fn batches(scene: &Scene) -> Vec<Batch> {
 struct Changing {
     objects: wgpu::Buffer,
     materials: wgpu::Buffer,
+    parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
     object_copy: Vec<ObjectData>,
 }
 
 impl Changing {
-    fn new(device: &wgpu::Device, scene: &Scene, time: f32) -> Self {
+    fn new(device: &wgpu::Device, scene: &Scene, batches: &[Batch], time: f32) -> Self {
         let usage = Usage::STORAGE | Usage::COPY_DST;
         let object_copy: Vec<_> = (0..scene.objects.len())
-            .map(|index| object_data(scene, index, time, time))
+            .map(|index| object_data(scene, batches, index, time, time))
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
+            parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
             object_copy,
         }
@@ -260,12 +287,14 @@ impl SceneData {
             meshes,
         } = Geometry::new(device, scene);
         let [colors, values] = upload_images(device, queue, &scene.images);
+        let batches = batches(scene);
         let Changing {
             objects,
             materials,
+            parameters,
             lights,
             object_copy,
-        } = Changing::new(device, scene, 0.0);
+        } = Changing::new(device, scene, &batches, 0.0);
         Self {
             vertices,
             indices,
@@ -284,13 +313,15 @@ impl SceneData {
             }),
             objects,
             materials,
+            parameters,
             lights,
             meshes,
-            batches: batches(scene),
+            batches,
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
             material_count: scene.materials.len(),
+            parameter_count: scene.graphs.parameters.len(),
             sources: scene.meshes.clone(),
             image_sources: scene.images.clone(),
             object_copy,
@@ -336,6 +367,7 @@ impl SceneData {
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
+        let batches = batches(scene);
         let new_images = !self.has_images_of(scene);
         if new_images {
             [self.colors, self.values] = upload_images(device, queue, &scene.images);
@@ -344,29 +376,35 @@ impl SceneData {
         if !same_meshes
             || new_images
             || !same_objects
+            || self.batches != batches
+            || self.parameter_count != scene.graphs.parameters.len()
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {
-            let new = Changing::new(device, scene, time);
+            let new = Changing::new(device, scene, &batches, time);
             self.objects = new.objects;
             self.materials = new.materials;
+            self.parameters = new.parameters;
             self.lights = new.lights;
             self.object_copy = new.object_copy;
-            self.batches = batches(scene);
+            self.batches = batches;
             self.object_count = scene.objects.len() as u32;
             self.light_count = scene.lights.len() as u32;
             self.material_count = scene.materials.len();
+            self.parameter_count = scene.graphs.parameters.len();
             return match same_meshes {
                 true => Edit::Replaced,
                 false => Edit::ReplacedMeshes,
             };
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
-            *data = object_data(scene, index, time, time);
+            *data = object_data(scene, &self.batches, index, time, time);
         }
         queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
         let materials = material_data(scene, time);
         queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+        let parameters = bytemuck::cast_slice(&scene.graphs.parameters);
+        queue.write_buffer(&self.parameters, 0, parameters);
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
         Edit::Kept
@@ -375,7 +413,7 @@ impl SceneData {
     /// Moves everything that moves to where it is at `time`.
     pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
         for &index in &self.moving {
-            self.object_copy[index] = object_data(scene, index, time, previous_time);
+            self.object_copy[index] = object_data(scene, &self.batches, index, time, previous_time);
         }
         // One large write is much faster than many small ones, even with unchanged objects
         // in between.

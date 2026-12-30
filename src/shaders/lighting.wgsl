@@ -12,6 +12,8 @@
 @group(0) @binding(10) var shadow_sampler: sampler_comparison;
 @group(0) @binding(11) var<storage, read> clusters: array<u32>;
 @group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
+// Light that materials give off, or a single black pixel if none does.
+@group(0) @binding(13) var glow_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -79,7 +81,10 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     if uses(USE_SUN) {
         var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
         if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
-            sun *= sun_visibility(surface.position, surface.normal);
+            // The sun can shine through from the other side.
+            let is_behind = dot(surface.normal, frame.sun_direction.xyz) < 0.0;
+            let lit_side = select(surface.normal, -surface.normal, is_behind);
+            sun *= sun_visibility(surface.position, lit_side);
         }
         light += sun;
     }
@@ -112,7 +117,7 @@ fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f) -> vec3f {
     let n_v = saturate(dot(surface.normal, surface.view));
     let table = textureSampleLevel(
         reflection_table, linear_sampler, vec2f(n_v, surface.roughness), 0.0).xy;
-    let specular = reflectance(surface) * table.x + table.y;
+    let specular = reflectance(surface) * table.x + grazing_reflectance(surface) * table.y;
     let matte = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
     return matte * diffuse + specular * reflected;
 }
@@ -145,6 +150,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let distance = length(to_camera);
     let view = to_camera / distance;
     if depth == 0.0 {
+        // Previews show only the thing itself.
+        if frame.jitter.w > 0.0 {
+            textureStore(output, pixel, vec4f(0.0));
+            return;
+        }
         textureStore(output, pixel, vec4f(sky(-view), 1.0));
         return;
     }
@@ -152,7 +162,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let color = textureLoad(color_texture, pixel, 0);
     let normal = textureLoad(normal_texture, pixel, 0);
     var light = color.rgb * normal.w;
-    if normal.w == 0.0 {
+    if normal.w <= 0.0 {
         var surface: Surface;
         surface.position = position;
         surface.normal = decode_direction(normal.xy);
@@ -160,11 +170,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.color = color.rgb;
         surface.roughness = normal.z;
         surface.metallic = color.a;
+        let leaf = unpack_leaf(normal.w);
+        surface.translucent = leaf.x;
+        surface.dull = leaf.y;
         light = direct_light(surface, uv, depth);
         if uses(USE_SKY) {
-            var diffuse = sky_irradiance(surface.normal);
+            let front = sky_irradiance(surface.normal);
+            var diffuse = front;
+            if surface.translucent > 0.0 {
+                diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
+            }
             let mirrored = sky(reflect(-view, surface.normal));
-            var reflected = mix(mirrored, diffuse / PI, surface.roughness * surface.roughness);
+            var reflected = mix(mirrored, front / PI, surface.roughness * surface.roughness);
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);
@@ -172,6 +189,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                     visible, saturate(dot(surface.normal, view)), surface.roughness);
             }
             light += ambient_light(surface, diffuse, reflected);
+        }
+        if all(pixel < textureDimensions(glow_texture)) {
+            light += textureLoad(glow_texture, pixel, 0).rgb;
         }
     }
     textureStore(output, pixel, vec4f(fog(light, -view, distance), 1.0));

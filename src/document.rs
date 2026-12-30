@@ -15,19 +15,26 @@ use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
+    materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     physics::Physics,
     random::Random,
-    scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
+    scene::{Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
     solid::{SharedSolid, Solid},
     texture_cache::TextureCache,
 };
 
-/// Changes when older versions of the engine can't read the files any more.
-const VERSION: u32 = 3;
-/// What scenes with models or edited meshes but without cameras are saved as, so that older
-/// versions can still read them.
+/// Why a file from a newer version can't be opened.
+pub const NEWER: &str = "it was saved by a newer version of Maximus";
+
+/// Changes when older versions of the engine can't read the files any more. The releases say it
+/// too: see .github/update_list.py.
+pub const VERSION: u32 = 4;
+/// What scenes with cameras but without materials are saved as, so that older versions can still
+/// read them.
+const WITHOUT_MATERIALS: u32 = 3;
+/// What scenes with models or edited meshes but without either of these are saved as.
 const WITHOUT_CAMERAS: u32 = 2;
 /// What scenes without any of these are saved as.
 const SIMPLE: u32 = 1;
@@ -65,6 +72,11 @@ pub const SHAPES: [(&str, Shape); 10] = [
 ];
 
 impl Shape {
+    /// Lamps have a color, and cameras can't be seen.
+    pub fn has_material(self) -> bool {
+        !matches!(self, Self::Lamp | Self::Camera)
+    }
+
     pub fn name(self) -> &'static str {
         if self == Self::Model {
             return "Model";
@@ -131,6 +143,9 @@ pub struct Object {
     pub rotation: Vec3,
     pub scale: Vec3,
     pub hidden: bool,
+    /// One of `Document::materials`, instead of the color and so on that follow here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<u32>,
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: bool,
@@ -179,6 +194,7 @@ impl Default for Object {
             rotation: Vec3::ZERO,
             scale: Vec3::ONE,
             hidden: false,
+            material: None,
             color: [0.6; 3],
             roughness: 0.6,
             metallic: false,
@@ -281,7 +297,7 @@ impl Object {
             // It stays a camera, and has no material or motion.
             return;
         }
-        take!(color, roughness, metallic, glow, power, reach);
+        take!(material, color, roughness, metallic, glow, power, reach);
         take!(
             turning,
             tumbling,
@@ -374,10 +390,14 @@ pub struct World {
     /// Above the horizon and around it, in degrees.
     pub sun_height: f32,
     pub sun_direction: f32,
+    /// The next five come from how high the sun is, as on a clear day, instead of from here.
+    pub physical_sky: bool,
     pub sun_strength: f32,
     pub sun_color: [f32; 3],
     pub zenith: [f32; 3],
     pub horizon: [f32; 3],
+    /// How much of the sun's light the air spreads around it.
+    pub haze: f32,
     pub fog: f32,
     pub exposure: f32,
 }
@@ -387,11 +407,13 @@ impl Default for World {
         Self {
             sun_height: 45.0,
             sun_direction: 40.0,
+            physical_sky: false,
             sun_strength: 0.45,
             sun_color: [1.0; 3],
             // A neutral gray, so that it doesn't tint what is built in it.
             zenith: [0.1, 0.103, 0.108],
             horizon: [0.13, 0.133, 0.138],
+            haze: 0.0,
             fog: 0.005,
             exposure: 1.0,
         }
@@ -406,10 +428,12 @@ impl World {
         Self {
             sun_height: sun.y.asin().to_degrees(),
             sun_direction: sun.x.atan2(sun.z).to_degrees().rem_euclid(360.0),
+            physical_sky: false,
             sun_strength: strength / PI,
             sun_color: (sky.sun_color / strength.max(f32::MIN_POSITIVE)).to_array(),
             zenith: sky.zenith.to_array(),
             horizon: sky.horizon.to_array(),
+            haze: sky.haze,
             fog: sky.fog,
             exposure: sky.exposure,
         }
@@ -418,14 +442,60 @@ impl World {
     fn sky(&self) -> Sky {
         let (up, level) = self.sun_height.to_radians().sin_cos();
         let (x, z) = self.sun_direction.to_radians().sin_cos();
+        let sun_direction = vec3(level * x, up, level * z);
+        if self.physical_sky {
+            return Sky {
+                sun_direction,
+                fog: self.fog,
+                exposure: self.exposure,
+                ..clear_sky(self.sun_height)
+            };
+        }
         Sky {
-            sun_direction: vec3(level * x, up, level * z),
+            sun_direction,
             sun_color: Vec3::from_array(self.sun_color) * self.sun_strength * PI,
             zenith: self.zenith.into(),
             horizon: self.horizon.into(),
+            haze: self.haze,
             fog: self.fog,
             exposure: self.exposure,
         }
+    }
+}
+
+/// The sun and the sky of a clear day with a little dust in the air. Each row has how high the sun is
+/// in degrees, the light on a surface that faces it, divided by pi, the sky above and at the horizon,
+/// and the haze. They were fitted to the sky of Blender 5.3, "multiple scattering" with twice its usual
+/// aerosols. A level surface gets the same light from them, to within 7%. The evening is brighter than
+/// it really is, as for eyes that got used to it.
+#[rustfmt::skip]
+const CLEAR_SKY: [(f32, Vec3, Vec3, Vec3, f32); 10] = [
+    (-10.0, Vec3::new(0.000, 0.000, 0.000), Vec3::new(0.000, 0.023, 0.159), Vec3::new(0.050, 0.226, 0.738), 0.000),
+    (-5.0, Vec3::new(0.000, 0.000, 0.000), Vec3::new(0.003, 0.048, 0.282), Vec3::new(0.194, 0.440, 1.275), 0.000),
+    (0.0, Vec3::new(0.399, 0.042, 0.000), Vec3::new(0.134, 0.268, 0.518), Vec3::new(1.601, 1.221, 1.349), 0.300),
+    (3.0, Vec3::new(6.732, 2.515, 0.176), Vec3::new(0.000, 0.209, 0.569), Vec3::new(0.962, 1.623, 1.845), 0.300),
+    (8.0, Vec3::new(7.565, 4.606, 1.682), Vec3::new(0.000, 0.124, 0.490), Vec3::new(0.621, 1.513, 2.061), 0.200),
+    (15.0, Vec3::new(6.348, 4.644, 2.580), Vec3::new(0.000, 0.105, 0.415), Vec3::new(0.682, 1.375, 1.958), 0.130),
+    (24.0, Vec3::new(5.254, 4.171, 2.773), Vec3::new(0.000, 0.106, 0.373), Vec3::new(0.743, 1.249, 1.759), 0.085),
+    (40.0, Vec3::new(4.204, 3.519, 2.626), Vec3::new(0.000, 0.109, 0.358), Vec3::new(0.692, 1.065, 1.472), 0.060),
+    (60.0, Vec3::new(3.595, 3.082, 2.421), Vec3::new(0.000, 0.114, 0.379), Vec3::new(0.634, 0.940, 1.216), 0.050),
+    (90.0, Vec3::new(3.334, 2.884, 2.312), Vec3::new(0.000, 0.128, 0.430), Vec3::new(0.618, 0.852, 0.971), 0.045),
+];
+
+/// Without the sun's direction, and with no fog.
+fn clear_sky(sun_height: f32) -> Sky {
+    let next = CLEAR_SKY.partition_point(|row| row.0 < sun_height);
+    let next = next.clamp(1, CLEAR_SKY.len() - 1);
+    let (a, b) = (CLEAR_SKY[next - 1], CLEAR_SKY[next]);
+    let t = ((sun_height - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    Sky {
+        sun_direction: Vec3::Y,
+        sun_color: a.1.lerp(b.1, t) * PI,
+        zenith: a.2.lerp(b.2, t),
+        horizon: a.3.lerp(b.3, t),
+        haze: a.4 + (b.4 - a.4) * t,
+        fog: 0.0,
+        exposure: 1.0,
     }
 }
 
@@ -445,6 +515,9 @@ impl View {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Document {
     version: u32,
+    /// Only in files: the oldest version of Maximus that is known to open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<String>,
     /// Only in files. While editing, looking around is not a change to the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
@@ -454,6 +527,11 @@ pub struct Document {
     pub objects: Vec<Object>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<Clip>,
+    /// Shared by all objects. In an `Arc`, because every step that can be undone has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<Arc<MaterialAsset>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Arc<ImageAsset>>,
 }
 
 impl Default for Document {
@@ -471,11 +549,42 @@ impl Default for Document {
         lamp.power = 2.0;
         Self {
             version: VERSION,
+            engine: None,
             view: None,
             world: World::default(),
             objects: vec![ground, cube, lamp],
             clips: Vec::new(),
+            materials: Vec::new(),
+            images: Vec::new(),
         }
+    }
+}
+
+/// What a file says about the versions that can open it.
+#[derive(Deserialize)]
+struct Written {
+    version: u32,
+    #[serde(default)]
+    engine: Option<String>,
+}
+
+impl Written {
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    /// Copies the file next to itself, such as to `Clearing (0.1.0).json`.
+    fn keep(self, path: &Path) -> std::io::Result<PathBuf> {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let engine = self.engine.as_deref().unwrap_or("old");
+        let mut names = std::iter::once(format!("{name} ({engine}).json"))
+            .chain((2..).map(|number| format!("{name} ({engine}) {number}.json")))
+            .map(|name| path.with_file_name(name));
+        let copy = names
+            .find(|copy| !copy.exists())
+            .expect("there are more numbers than files");
+        std::fs::copy(path, &copy)?;
+        Ok(copy)
     }
 }
 
@@ -523,10 +632,13 @@ impl Document {
         }
         Self {
             version: VERSION,
+            engine: None,
             view: None,
             world: World::from_sky(&(scene.sky)(0.0)),
             objects,
             clips: Vec::new(),
+            materials: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -551,22 +663,28 @@ impl Document {
         for model in models.filter_map(|object| object.model.as_mut()) {
             *model = folder_of(path).join(&model);
         }
+        for image in &mut document.images {
+            let image = Arc::make_mut(image);
+            image.file = folder_of(path).join(&image.file);
+        }
         Ok(document)
     }
 
     fn parse(text: &str) -> Result<Self, String> {
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
-            return Err("it was saved by a newer version of Maximus".into());
+            return Err(NEWER.into());
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
+        document.engine = None;
         if let Some(View { from, to }) = document.view
             && !(from.is_finite() && to.is_finite() && from.distance(to) > 0.01)
         {
             document.view = None;
         }
         document.check_clips()?;
+        document.check_materials()?;
         Ok(document)
     }
 
@@ -597,6 +715,34 @@ impl Document {
                 track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
                 track.keys.dedup_by(|a, b| a.time == b.time);
             }
+        }
+        Ok(())
+    }
+
+    fn check_materials(&mut self) -> Result<(), String> {
+        let mut ids = HashSet::from([0]);
+        for material in &mut self.materials {
+            let material = Arc::make_mut(material);
+            let name = &material.name;
+            if !ids.insert(material.id) {
+                return Err(format!("the material {name:?} has the id of another"));
+            }
+            if let Source::Nodes { graph, draft } = &mut material.source {
+                for graph in std::iter::once(graph).chain(draft) {
+                    let fixed = graph.repair();
+                    fixed.map_err(|error| format!("the material {name:?} is wrong: {error}"))?;
+                }
+            }
+        }
+        for material in &self.materials {
+            if material.resolve(&self.materials).is_none() {
+                let name = &material.name;
+                return Err(format!("the material instance {name:?} has no parent"));
+            }
+        }
+        let mut ids = HashSet::from([0]);
+        if let Some(image) = self.images.iter().find(|image| !ids.insert(image.id)) {
+            return Err(format!("the image {:?} has the id of another", image.name));
         }
         Ok(())
     }
@@ -646,37 +792,80 @@ impl Document {
         posed
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// If an older Maximus wrote the file and could not read the new one, a copy of it is kept.
+    /// Returns where.
+    pub fn save(&self, path: &Path) -> Result<Option<PathBuf>, String> {
         let failed = |error: String| format!("Could not save {}: {error}", path.display());
-        let text = serde_json::to_string_pretty(&self.for_file(path))
-            .map_err(|error| failed(error.to_string()))?;
+        let mut document = self.for_file(path);
+        let old = Written::read(path);
+        let is_new = old
+            .as_ref()
+            .is_none_or(|old| old.version < document.version);
+        if let Some(old) = &old
+            && !is_new
+        {
+            document.engine = old.engine.clone();
+        }
+        let text =
+            serde_json::to_string_pretty(&document).map_err(|error| failed(error.to_string()))?;
+        let kept = old
+            .filter(|old| is_new && old.engine != document.engine)
+            .map(|old| old.keep(path))
+            .transpose()
+            .map_err(|error| {
+                failed(format!("the file from before could not be copied: {error}"))
+            })?;
         // Never leaves half a file behind.
         let part = path.with_extension("json.part");
         std::fs::write(&part, text + "\n")
             .and_then(|()| std::fs::rename(&part, path))
-            .map_err(|error| failed(error.to_string()))
+            .map_err(|error| failed(error.to_string()))?;
+        Ok(kept)
     }
 
-    /// How it is written to a file. Models near the file are named relative to it, so that a
+    /// How it is written to a file. Models and images near the file are named relative to it, so that a
     /// folder with both can be moved.
     fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.version = SIMPLE;
+        document.engine = Some(env!("CARGO_PKG_VERSION").into());
+        let make_near = |file: &mut PathBuf| {
+            if let Ok(near) = file.strip_prefix(&folder) {
+                *file = near.to_string_lossy().replace('\\', "/").into();
+            }
+        };
         for object in &mut document.objects {
             let needed = match object.shape {
-                Shape::Camera => VERSION,
+                Shape::Camera => WITHOUT_MATERIALS,
                 _ if object.model.is_some() || object.mesh.is_some() => WITHOUT_CAMERAS,
                 _ => SIMPLE,
             };
             document.version = document.version.max(needed);
-            if let Some(model) = &mut object.model
-                && let Ok(near) = model.strip_prefix(&folder)
-            {
-                *model = near.to_string_lossy().replace('\\', "/").into();
+            if let Some(model) = &mut object.model {
+                make_near(model);
             }
         }
+        if !document.materials.is_empty() || !document.images.is_empty() {
+            document.version = VERSION;
+        }
+        for image in &mut document.images {
+            make_near(&mut Arc::make_mut(image).file);
+        }
         document
+    }
+
+    /// True if the scene looks the same. Changes to materials only count once they are applied.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
+            Arc::ptr_eq(a, b) || a.looks_like(b)
+        };
+        self.world == other.world
+            && self.objects == other.objects
+            && self.clips == other.clips
+            && self.images == other.images
+            && self.materials.len() == other.materials.len()
+            && self.materials.iter().zip(&other.materials).all(same)
     }
 
     /// A name that no object has yet, such as `Cube.001`.
@@ -746,11 +935,23 @@ impl Look {
                 let corners = mesh.corners();
                 [low.min(corners[0]), high.max(corners[1])]
             }),
-            outer_points: outer_points(parts().flat_map(|mesh| &mesh.vertices)),
+            outer_points: outer_points(parts().flat_map(|mesh| mesh.own_vertices())),
             meshes,
         }
     }
 }
+
+/// An image of `Document::images` that was read, or could not be.
+struct Picture {
+    path: PathBuf,
+    changed: Option<SystemTime>,
+    image: Option<Arc<Image>>,
+    /// The same, but small, for pictures of materials.
+    small: Option<Arc<Image>>,
+}
+
+/// How large images are at most in pictures of materials.
+const SMALL_IMAGE: u32 = 512;
 
 /// A file that was read.
 struct Loaded {
@@ -773,6 +974,7 @@ pub struct Library {
     shapes: Vec<Look>,
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
+    pictures: Vec<Picture>,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
     /// Where compressed textures are kept from one start to the next, if anywhere.
@@ -816,6 +1018,7 @@ impl Library {
             models: Vec::new(),
             own_meshes: meshes.len(),
             images: Vec::new(),
+            pictures: Vec::new(),
             // What every graphics card has.
             largest_buffer: 128 << 20,
             cache: None,
@@ -853,7 +1056,7 @@ impl Library {
         }
         let model = Model::open(path, self.cache.as_ref())?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
-        if first_image + model.images.len() > MOST_IMAGES {
+        if first_image + self.pictures.len() + model.images.len() > MOST_IMAGES {
             return Err(format!(
                 "{} has too many images: a scene can have {MOST_IMAGES}",
                 path.display()
@@ -870,9 +1073,18 @@ impl Library {
             let look = Look::new(meshes, &self.meshes);
             pieces.push((piece.name, piece.position, look));
         }
-        let bytes = self.meshes.iter().map(|mesh| mesh.bytes());
-        let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
-        if bytes.iter().any(|&bytes| bytes > self.largest_buffer) {
+        let too_large = |meshes: &[Arc<Mesh>]| {
+            let bytes = meshes.iter().map(|mesh| mesh.bytes());
+            let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
+            bytes.iter().any(|&bytes| bytes > self.largest_buffer)
+        };
+        if too_large(&self.meshes) {
+            // Better slow to draw than not at all. Counts for every model, because they share the room.
+            for mesh in &mut self.meshes[self.own_meshes..] {
+                *mesh = Arc::new(Mesh::clone(mesh).without_lods());
+            }
+        }
+        if too_large(&self.meshes) {
             self.meshes.truncate(first_mesh);
             return Err(format!(
                 "{} has too much detail for this graphics card",
@@ -892,7 +1104,49 @@ impl Library {
         Ok(model.notes)
     }
 
-    /// Reads the models of a scene, and forgets all others. Returns what went wrong.
+    /// Reads an image for materials, unless it is known and still the same.
+    pub fn load_image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
+        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let known = self.pictures.iter().position(|known| known.path == path);
+        if let Some(known) = known.map(|known| &self.pictures[known])
+            && known.changed == changed
+            && let Some(image) = &known.image
+        {
+            return Ok(image.clone());
+        }
+        if known.is_none() && self.images.len() + self.pictures.len() >= MOST_IMAGES {
+            return Err(format!(
+                "{} is one image too many: a scene can have {MOST_IMAGES}",
+                path.display()
+            ));
+        }
+        let image = Image::open(path).map(Arc::new);
+        let picture = Picture {
+            path: path.into(),
+            changed,
+            image: image.as_ref().ok().cloned(),
+            small: (image.as_ref().ok()).map(|image| Arc::new(image.at_most(SMALL_IMAGE))),
+        };
+        match known {
+            Some(known) => self.pictures[known] = picture,
+            None => self.pictures.push(picture),
+        }
+        image
+    }
+
+    /// A small version of the image in a file, if it was read.
+    pub fn small_image(&self, path: &Path) -> Option<&Arc<Image>> {
+        let mut pictures = self.pictures.iter();
+        pictures.find(|known| known.path == path)?.small.as_ref()
+    }
+
+    /// The image in a file, if it was read.
+    pub fn image(&self, path: &Path) -> Option<&Arc<Image>> {
+        let mut pictures = self.pictures.iter();
+        pictures.find(|known| known.path == path)?.image.as_ref()
+    }
+
+    /// Reads the models and images of a scene, and forgets all others. Returns what went wrong.
     pub fn load_all(&mut self, document: &Document) -> Vec<String> {
         if !self.models.is_empty() {
             self.models.clear();
@@ -906,8 +1160,13 @@ impl Library {
             .collect();
         paths.sort();
         paths.dedup();
-        let results = paths.into_iter().map(|path| self.load(path));
-        results.filter_map(Result::err).collect()
+        self.pictures.clear();
+        let results = paths.into_iter().map(|path| self.load(path).map(|_| ()));
+        let mut errors: Vec<_> = results.filter_map(Result::err).collect();
+        for image in &document.images {
+            errors.extend(self.load_image(&image.file).err());
+        }
+        errors
     }
 
     /// Reads a model. Returns an object for each of its pieces, placed as in the file, and what
@@ -1004,6 +1263,44 @@ impl Library {
         hits.min_by(f32::total_cmp)
     }
 
+    /// Shapes with materials, only to look at those, in even light. `images` are the ids of those
+    /// that the materials need.
+    pub fn stage(
+        &self,
+        document: &Document,
+        images: impl Iterator<Item = u32>,
+        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4)>,
+    ) -> Scene {
+        let world = World {
+            sun_height: 42.0,
+            sun_direction: -38.0,
+            fog: 0.0,
+            ..World::default()
+        };
+        let path = |_| Camera::new(Vec3::Z, Vec3::ZERO);
+        let mut scene = Scene::new("stage", move |_| world.sky(), path);
+        scene.meshes = self.meshes[..3].to_vec();
+        let mut places = HashMap::new();
+        for id in images {
+            let file = document.image(id).map(|image| &image.file);
+            let known = self.pictures.iter().find(|known| Some(&known.path) == file);
+            if let Some(small) = known.and_then(|known| known.small.as_ref())
+                && !places.contains_key(&id)
+            {
+                places.insert(id, scene.images.len());
+                scene.images.push(small.clone());
+            }
+        }
+        let place = |id| places.get(&id).copied();
+        let mut maker = Maker::new(&document.materials, &place);
+        for (shape, material, transform) in make(&mut maker) {
+            let material = scene.material(material);
+            scene.add(shape.meshes()[0], material, transform);
+        }
+        scene.graphs = maker.graphs;
+        scene.finish()
+    }
+
     /// Before anything moves. `moves` says what does when time passes.
     pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
         self.scene_in_play(document, moves, None)
@@ -1021,6 +1318,15 @@ impl Library {
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
+        let mut places = HashMap::new();
+        for image in &document.images {
+            if let Some(found) = self.image(&image.file) {
+                places.insert(image.id, scene.images.len());
+                scene.images.push(found.clone());
+            }
+        }
+        let place = |id| places.get(&id).copied();
+        let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         let objects = document.objects.iter().enumerate();
         for (place, object) in
@@ -1032,8 +1338,12 @@ impl Library {
             let changes = |properties: &[Property]| {
                 animated.clone().filter(|known| known.changes(properties))
             };
-            let material = scene.material(material(object));
-            if let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow]) {
+            let shared = object.material.filter(|_| object.shape.has_material());
+            let shared = shared.and_then(|id| maker.material(id));
+            let material = scene.material(shared.unwrap_or_else(|| material(object)));
+            if shared.is_none()
+                && let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow])
+            {
                 let change = move |time| self::material(&animated.at(time));
                 scene.changing_materials.push((material, Box::new(change)));
             }
@@ -1057,6 +1367,7 @@ impl Library {
             };
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
+                    Some(_) if shared.is_some() => material,
                     Some(own) => scene.material(*own),
                     None if index == 0 => material,
                     None => bark,
@@ -1077,6 +1388,7 @@ impl Library {
                 scene.lights.push(lamp);
             }
         }
+        scene.graphs = maker.graphs;
         scene.finish()
     }
 }
@@ -1104,7 +1416,7 @@ fn material(object: &Object) -> Material {
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
-        images: Images::NONE,
+        ..Material::plain([0.0; 3], 0.0)
     }
 }
 
@@ -1145,6 +1457,38 @@ mod tests {
     use super::*;
     use crate::animation::{Easing, Key};
     use crate::{scene, scenes};
+
+    #[test]
+    fn a_file_from_an_older_version_is_kept_when_its_format_changes() {
+        let folder = std::env::temp_dir().join(format!("maximus-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Clearing.json");
+        let old = r#"{"version": 1, "engine": "0.0.9", "objects": []}"#;
+        std::fs::write(&path, old).unwrap();
+        // It can still be read by the version that wrote it, which has to be remembered.
+        let mut document = Document::default();
+        assert_eq!(document.save(&path), Ok(None));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""engine": "0.0.9""#));
+
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        document.objects[1].mesh = Some(SharedSolid::new(solid));
+        let kept = document.save(&path).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
+        std::fs::remove_file(kept).unwrap();
+        // This version wrote it a moment ago.
+        assert_eq!(document.save(&path), Ok(None));
+        for name in ["Clearing (0.0.9).json", "Clearing (0.0.9) 2.json"] {
+            std::fs::write(&path, old).unwrap();
+            let kept = folder.join(name);
+            assert_eq!(document.save(&path), Ok(Some(kept.clone())));
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+        }
+        std::fs::write(&path, r#"{"version": 1}"#).unwrap();
+        let kept = document.save(&path).unwrap().unwrap();
+        assert!(kept.ends_with("Clearing (old).json"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_saved_scene_opens_the_same() {
@@ -1389,6 +1733,28 @@ mod tests {
     }
 
     #[test]
+    fn a_physical_sky_follows_the_sun() {
+        let level = |sun_height: f32| {
+            let world = World {
+                sun_height,
+                physical_sky: true,
+                ..World::default()
+            };
+            let sky = world.sky();
+            let sun = sky.sun_color * sky.sun_direction.y.max(0.0);
+            (sun, sky.irradiance()[2] + sun * sky.haze)
+        };
+        let ((day, day_sky), (evening, evening_sky)) = (level(50.0), level(4.0));
+        // By day the sun gives far more light than the sky, and in the evening less, and redder.
+        assert!(day.y > 4.0 * day_sky.y && evening.y < evening_sky.y);
+        assert!(evening.x / evening.z > 2.0 * day.x / day.z);
+        assert_eq!(level(-10.0).0, Vec3::ZERO);
+        // Beyond the first and last row it stays the same.
+        assert_eq!(clear_sky(-20.0).zenith, clear_sky(-10.0).zenith);
+        assert_eq!(clear_sky(95.0).zenith, clear_sky(90.0).zenith);
+    }
+
+    #[test]
     fn only_what_changed_is_taken_over() {
         let before = Object::new(Shape::Cube);
         let after = Object {
@@ -1436,17 +1802,68 @@ mod tests {
         assert!(object.turn().angle_between(turn) < 1e-3);
     }
 
+    #[test]
+    fn materials_and_images_are_saved_with_the_scene() {
+        use crate::{
+            material_graph::tests::everything,
+            materials::{ImageAsset, MaterialAsset, Source},
+        };
+        let folder = std::env::temp_dir().join("scenes");
+        let mut document = Document::default();
+        document.images.push(Arc::new(ImageAsset {
+            id: 7,
+            name: "Bricks".into(),
+            file: folder.join("textures").join("bricks.png"),
+        }));
+        let mut changed = everything(7);
+        changed.masked = false;
+        for (id, source) in [
+            (
+                3,
+                Source::Nodes {
+                    graph: everything(7),
+                    draft: Some(changed),
+                },
+            ),
+            (
+                4,
+                Source::Instance {
+                    parent: 3,
+                    values: Default::default(),
+                },
+            ),
+        ] {
+            let name = format!("Material {id}");
+            (document.materials).push(Arc::new(MaterialAsset { id, name, source }));
+        }
+        document.objects[1].material = Some(4);
+        let written = document.for_file(&folder.join("scene.json"));
+        assert_eq!(written.version, VERSION);
+        assert_eq!(written.images[0].file, Path::new("textures/bricks.png"));
+        let text = serde_json::to_string(&written).unwrap();
+        let read = Document::parse(&text).unwrap();
+        assert!(read.materials == document.materials);
+        assert_eq!(read.objects[1].material, Some(4));
+        // Scenes without any can still be opened by older versions.
+        let simple = Document::default().for_file(&folder.join("scene.json"));
+        let text = serde_json::to_string(&simple).unwrap();
+        assert!(simple.version == SIMPLE && !text.contains("material"));
+    }
+
     /// Only so that this stops working when a scene gets a new part. AI tools have to be able to
     /// change that too: add tools for it in tools.rs, and show it in get_scene.
     #[test]
     fn ai_tools_know_every_part_of_a_scene() {
         let Document {
             version: _,
+            engine: _,
             // The place of the editor's camera, for move_camera.
             view: _,
             world: _,
             objects: _,
             clips: _,
+            materials: _,
+            images: _,
         } = Document::default();
     }
 }

@@ -12,6 +12,7 @@ use crate::{
     camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
+    materials::Graphs,
     mesh::Vertex,
     profiler::Profiler,
     scene::{Scene, Sky},
@@ -24,7 +25,8 @@ use crate::{
 
 const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
-/// Color, normal and motion. Must match `FragmentOutput` in gbuffer.wgsl.
+/// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
+/// `FragmentOutput` in gbuffer.wgsl.
 const GBUFFER_FORMATS: [Format; 3] = [
     Format::Rgba8UnormSrgb,
     Format::Rgba16Float,
@@ -85,6 +87,8 @@ struct Targets {
     upscaler: Option<(Upscaler, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
+    /// The light that materials give off. Only a single pixel if none does.
+    glow: wgpu::TextureView,
     hdr: wgpu::TextureView,
     occlusion: wgpu::TextureView,
     gtao: wgpu::BindGroup,
@@ -137,11 +141,32 @@ pub struct Renderer {
     output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
+    /// Nothing is drawn where the sky would be.
+    hides_sky: bool,
 }
 
 impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self::with_shadows(gpu, scene, format, size, shadows::SIZE)
+    }
+
+    /// For small pictures of single things: takes little memory, has no shadows, and leaves the
+    /// picture transparent where nothing is.
+    pub fn for_previews(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
+        Self {
+            hides_sky: true,
+            ..Self::with_shadows(gpu, scene, format, size, 1)
+        }
+    }
+
+    fn with_shadows(
+        gpu: &Gpu,
+        scene: Scene,
+        format: Format,
+        size: UVec2,
+        shadow_size: u32,
+    ) -> Self {
         let device = &gpu.device;
         let data = SceneData::new(device, &gpu.queue, &scene);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -157,14 +182,15 @@ impl Renderer {
             ..Default::default()
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
-        let shadows = Shadows::new(device, &data, &visibility);
-        let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
-        let gbuffer_pipelines = [
-            (Some(wgpu::Face::Back), "fs_main"),
-            (None, "fs_main"),
-            (None, "fs_cutout"),
-        ]
-        .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
+        let shadows = Shadows::new(
+            device,
+            &frame_buffer,
+            &data,
+            &visibility,
+            &scene.graphs,
+            shadow_size,
+        );
+        let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs);
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
@@ -201,6 +227,7 @@ impl Renderer {
             visibility,
             shadows,
         };
+        let glow = scene.graphs.glow;
         Self {
             device: device.clone(),
             queue: gpu.queue.clone(),
@@ -208,11 +235,12 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             gbuffer_pipelines,
-            targets: Targets::new(device, size, Settings::NONE, &shared),
+            targets: Targets::new(device, size, Settings::NONE, &shared, glow),
             output_size: size,
             shared,
             previous: None,
             number: 0,
+            hides_sky: false,
         }
     }
 
@@ -223,12 +251,23 @@ impl Renderer {
         if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
-        let edit = shared.data.edit(device, &self.queue, &scene, time);
-        self.scene = scene;
+        let mut edit = shared.data.edit(device, &self.queue, &scene, time);
+        let old = std::mem::replace(&mut self.scene, scene).graphs;
+        let graphs = &self.scene.graphs;
+        if old.glow != graphs.glow || old.shader_code() != graphs.shader_code() {
+            self.gbuffer_pipelines = create_gbuffer_pipelines(device, graphs);
+            shared.shadows.graphs_replaced(device, graphs);
+            if edit == Edit::Kept {
+                edit = Edit::Replaced;
+            }
+        }
+        if old.glow != graphs.glow {
+            self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
+        }
         if edit != Edit::Kept {
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
-            (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            (shared.shadows).objects_replaced(device, frame_buffer, data, &shared.visibility);
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -243,7 +282,13 @@ impl Renderer {
     /// anything else than `Edit::Kept`.
     pub fn side(&self, size: UVec2, settings: Settings) -> Side {
         Side {
-            targets: Targets::new(&self.device, size, settings, &self.shared),
+            targets: Targets::new(
+                &self.device,
+                size,
+                settings,
+                &self.shared,
+                self.scene.graphs.glow,
+            ),
             output_size: size,
             previous: None,
             number: 0,
@@ -261,7 +306,8 @@ impl Renderer {
     pub fn resize(&mut self, size: UVec2) {
         let settings = self.targets.settings;
         self.output_size = size;
-        self.targets = Targets::new(&self.device, size, settings, &self.shared);
+        let glow = self.scene.graphs.glow;
+        self.targets = Targets::new(&self.device, size, settings, &self.shared, glow);
         self.previous = None;
     }
 
@@ -269,7 +315,9 @@ impl Renderer {
     pub fn fit(&mut self, settings: Settings) {
         let known = self.targets.settings;
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
-            self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
+            let glow = self.scene.graphs.glow;
+            let size = self.output_size;
+            self.targets = Targets::new(&self.device, size, settings, &self.shared, glow);
             self.previous = None;
         }
     }
@@ -290,6 +338,11 @@ impl Renderer {
     /// The color, normal and motion of what each pixel shows, and its depth.
     pub fn surfaces(&self) -> ([&wgpu::TextureView; 3], &wgpu::TextureView) {
         (self.targets.gbuffer.each_ref(), &self.targets.depth)
+    }
+
+    /// The light that surfaces give off. A single pixel if none does.
+    pub fn glow(&self) -> &wgpu::TextureView {
+        &self.targets.glow
     }
 
     /// Only finds out what each pixel shows, also of surfaces seen from behind, because rays hit
@@ -331,10 +384,10 @@ impl Renderer {
                 .slopes(size.x / size.y)
                 .extend(NEAR)
                 .extend(0.0),
-            jitter: jitter.extend(0.0).extend(0.0),
+            jitter: (jitter.extend(frame.time)).extend(f32::from(self.hides_sky)),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
-            sun_color: sky.sun_color.extend(0.0),
+            sun_color: sky.sun_color.extend(sky.haze),
             zenith: sky.zenith.extend(sky.exposure),
             horizon: sky.horizon.extend(sky.fog),
             sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),
@@ -473,7 +526,9 @@ impl Renderer {
         profiler: &mut Option<&mut Profiler>,
         from_behind: bool,
     ) {
-        let color_attachments = self.targets.gbuffer.each_ref().map(|view| {
+        let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
+        let views = self.targets.gbuffer.iter().chain(glow);
+        let color_attachments = views.map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
@@ -484,6 +539,7 @@ impl Renderer {
                 },
             })
         });
+        let color_attachments: Vec<_> = color_attachments.collect();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gbuffer"),
             color_attachments: &color_attachments,
@@ -524,6 +580,21 @@ impl Renderer {
         output: &wgpu::TextureView,
         profiler: &mut Option<&mut Profiler>,
     ) {
+        self.tonemap_from(&self.targets.tonemap, encoder, output, profiler);
+    }
+
+    /// Prepares `tonemap_from` for another picture than its own.
+    pub fn bind_tonemap(&self, device: &wgpu::Device, hdr: &wgpu::TextureView) -> wgpu::BindGroup {
+        bind_tonemap(device, &self.shared, hdr)
+    }
+
+    pub fn tonemap_from(
+        &self,
+        picture: &wgpu::BindGroup,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -539,7 +610,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_pipeline(&self.shared.tonemap_pipeline);
-        pass.set_bind_group(0, &self.targets.tonemap, &[]);
+        pass.set_bind_group(0, picture, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -564,7 +635,13 @@ impl Renderer {
 }
 
 impl Targets {
-    fn new(device: &wgpu::Device, output: UVec2, settings: Settings, shared: &Shared) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        output: UVec2,
+        settings: Settings,
+        shared: &Shared,
+        has_glow: bool,
+    ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
         let upscaler = settings
             .has("upscaling")
@@ -588,7 +665,6 @@ impl Targets {
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
             .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
-        let sampler = wgpu::BindingResource::Sampler(&shared.linear_sampler);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -610,19 +686,10 @@ impl Targets {
                 (3, view(&occlusion)),
             ],
         );
-        let lighting = bind_lighting(device, shared, &gbuffer, &depth, &occlusion, &hdr);
-        let tonemap = gfx::bind(
-            device,
-            &shared.tonemap_pipeline.get_bind_group_layout(0),
-            &[
-                (0, frame_buffer.as_entire_binding()),
-                (
-                    1,
-                    view(upscaler.as_ref().map_or(&hdr, |(_, output)| output)),
-                ),
-                (2, sampler),
-            ],
-        );
+        let glow = create_glow(device, size, has_glow);
+        let lighting = bind_lighting(device, shared, &gbuffer, &glow, &depth, &occlusion, &hdr);
+        let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
+        let tonemap = bind_tonemap(device, shared, shown);
         let grid = gfx::bind(
             device,
             &shared.grid_pipeline.get_bind_group_layout(0),
@@ -633,6 +700,7 @@ impl Targets {
             settings,
             upscaler,
             gbuffer,
+            glow,
             depth,
             hdr,
             occlusion,
@@ -650,6 +718,7 @@ impl Targets {
             device,
             shared,
             &self.gbuffer,
+            &self.glow,
             &self.depth,
             &self.occlusion,
             &self.hdr,
@@ -661,6 +730,7 @@ fn bind_lighting(
     device: &wgpu::Device,
     shared: &Shared,
     gbuffer: &[wgpu::TextureView; 3],
+    glow: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     occlusion: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
@@ -683,6 +753,7 @@ fn bind_lighting(
             (10, sampler(&shared.shadows.sampler)),
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
+            (13, view(glow)),
         ],
     )
 }
@@ -708,9 +779,37 @@ fn bind_gbuffer(
                     7,
                     wgpu::BindingResource::Sampler(&shared.data.image_sampler),
                 ),
+                (8, shared.data.parameters.as_entire_binding()),
             ],
         )
     })
+}
+
+fn create_glow(device: &wgpu::Device, size: UVec2, has_glow: bool) -> wgpu::TextureView {
+    let size = if has_glow { size } else { UVec2::ONE };
+    let usage = Usage::RENDER_ATTACHMENT;
+    gfx::texture(device, "glow", size.into(), HDR_FORMAT, usage)
+}
+
+/// See `Renderer::gbuffer_pipelines`.
+fn create_gbuffer_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+    let source = include_str!("shaders/gbuffer.wgsl");
+    let source = if graphs.glow {
+        source.replace("//#glow ", "")
+    } else {
+        source.into()
+    };
+    let module = gfx::shader_with(device, "gbuffer", &graphs.shader_code(), &source);
+    let mut formats = GBUFFER_FORMATS.to_vec();
+    if graphs.glow {
+        formats.push(HDR_FORMAT);
+    }
+    [
+        (Some(wgpu::Face::Back), "fs_main"),
+        (None, "fs_main"),
+        (None, "fs_cutout"),
+    ]
+    .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &module, cull_mode, entry, &formats))
 }
 
 /// The lamps that reach each block of the view.
@@ -744,7 +843,12 @@ fn create_gbuffer_pipeline(
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
     entry_point: &str,
+    formats: &[Format],
 ) -> wgpu::RenderPipeline {
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|format| Some((*format).into()))
+        .collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("gbuffer"),
         layout: None,
@@ -774,7 +878,7 @@ fn create_gbuffer_pipeline(
             module,
             entry_point: Some(entry_point),
             compilation_options: Default::default(),
-            targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -812,6 +916,22 @@ fn create_picture_pipeline(
     })
 }
 
+fn bind_tonemap(
+    device: &wgpu::Device,
+    shared: &Shared,
+    hdr: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    gfx::bind(
+        device,
+        &shared.tonemap_pipeline.get_bind_group_layout(0),
+        &[
+            (0, shared.frame_buffer.as_entire_binding()),
+            (1, view(hdr)),
+            (2, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+        ],
+    )
+}
+
 /// Calculates once how glossy surfaces reflect their surroundings.
 fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::TextureView {
     let size = (64, 64);
@@ -840,11 +960,15 @@ fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::Text
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
+        material_graph::{Graph, Kind, Value, tests::everything},
+        materials::{ImageAsset, MaterialAsset, Source},
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
@@ -900,6 +1024,21 @@ mod tests {
         }
     }
 
+    /// A scene whose cube has the material.
+    fn with_graph(graph: Graph) -> Document {
+        let mut document = Document::default();
+        let source = Source::Nodes { graph, draft: None };
+        let name = String::new();
+        let material = MaterialAsset {
+            id: 1,
+            name,
+            source,
+        };
+        document.materials.push(Arc::new(material));
+        document.objects[1].material = Some(1);
+        document
+    }
+
     /// Different numbers of objects, lamps, materials and meshes in use, one after the other.
     fn edits() -> Vec<Document> {
         let mut documents = vec![Document::default()];
@@ -942,6 +1081,32 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_stay_where_they_are_when_a_cube_is_modelled() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        // The color shows the place on the image.
+        let mut graph = Graph::default();
+        let place = graph.add(Kind::TextureCoordinate, [0.0; 2]).unwrap();
+        let blue = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        let color = graph.add(Kind::Append, [0.0; 2]).unwrap();
+        graph.connect(place, "out", color, "a").unwrap();
+        graph.connect(blue, "out", color, "b").unwrap();
+        graph.connect(color, "out", 1, "base_color").unwrap();
+        let mut plain = with_graph(graph);
+        plain.objects[1].scale = Vec3::new(1.5, 1.0, 0.7);
+        let mut modelled = plain.clone();
+        let cube = library.solid(Shape::Cube).unwrap();
+        modelled.objects[1].mesh = Some(SharedSolid::new(cube));
+        let [expected, found] = [plain, modelled].map(|document| {
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            draw(&gpu, &mut renderer, 0.0)
+        });
+        assert!(found.largest_difference(&expected) <= 2);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn simpler_meshes_cast_no_shadows_on_themselves() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         let size = UVec2::new(640, 360);
@@ -980,7 +1145,10 @@ mod tests {
         let mut library = Library::new();
         let file = crate::model::tests::write_square("edits", [0, 1, 2, 0, 2, 3]);
         let (models, _) = library.import(&file).unwrap();
+        let image = file.with_file_name("a.png");
+        library.load_image(&image).unwrap();
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let library = library;
         let new = |document| {
             Renderer::new(
                 &gpu,
@@ -998,7 +1166,27 @@ mod tests {
         }
         documents.push(with_model.clone());
         with_model.objects.remove(1);
-        documents.push(with_model);
+        documents.push(with_model.clone());
+        // Materials with nodes: without an image, then with one, holes and light of its own.
+        documents.push(with_graph(Graph::default()));
+        let mut with_nodes = with_graph(everything(1));
+        let name = String::new();
+        let image = ImageAsset {
+            id: 1,
+            name,
+            file: image,
+        };
+        with_nodes.images.push(Arc::new(image));
+        // The same mesh with holes, without them, and with the holes of the model filled.
+        with_nodes.objects.push(Object::new(Shape::Cube));
+        documents.push(with_nodes.clone());
+        let mut solid = with_graph(Graph::default());
+        let mut model = with_model.objects.pop().unwrap();
+        documents.push(solid.clone());
+        model.material = Some(1);
+        solid.objects.push(model);
+        documents.push(solid);
+        documents.push(with_nodes);
         let mut edited = new(&documents[0]);
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
         let mut last = draw(&gpu, &mut edited, 0.0);
@@ -1025,6 +1213,53 @@ mod tests {
         // Another library has meshes of its own.
         let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    /// Nodes that only say what a plain object can say, too.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn nodes_look_like_the_same_plain_material() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let color = [0.8, 0.3, 0.1];
+        let mut graph = Graph::default();
+        let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
+        graph.set(node, "value", Value::Color(color)).unwrap();
+        graph.connect(node, "out", 1, "base_color").unwrap();
+        graph.set(1, "roughness", Value::Number(0.3)).unwrap();
+        graph.set(1, "metallic", Value::Number(1.0)).unwrap();
+        let mut plain = Document::default();
+        plain.objects[1] = Object {
+            color,
+            roughness: 0.3,
+            metallic: true,
+            ..plain.objects[1].clone()
+        };
+        // It cuts nothing out, but is drawn as if it could.
+        let masked = Graph {
+            masked: true,
+            ..graph.clone()
+        };
+        let [mut plain, mut nodes, mut masked] = [plain, with_graph(graph), with_graph(masked)]
+            .map(|document| {
+                let scene = library.scene(&document, Moves::Game);
+                Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+            });
+        let expected = draw(&gpu, &mut plain, 0.0);
+        for renderer in [&mut nodes, &mut masked] {
+            let found = draw(&gpu, renderer, 0.0);
+            assert!(found.largest_difference(&expected) <= 2);
+        }
+        if Live::is_possible(&gpu) {
+            let traced = |renderer: &mut Renderer| {
+                let mut live = Live::new(&gpu, renderer).unwrap();
+                trace(&gpu, renderer, &mut live, 0.0)
+            };
+            let expected = traced(&mut plain);
+            for renderer in [&mut nodes, &mut masked] {
+                assert!(traced(renderer).largest_difference(&expected) <= 2);
+            }
+        }
     }
 
     #[test]

@@ -202,6 +202,13 @@ impl Picture {
         Ok(())
     }
 
+    /// The largest difference of any color, from 0 to 255.
+    #[cfg(test)]
+    pub fn largest_difference(&self, other: &Self) -> u8 {
+        let pairs = self.rgb.iter().zip(&other.rgb);
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;

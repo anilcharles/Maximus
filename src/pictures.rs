@@ -323,6 +323,10 @@ impl Editor {
 
     /// What the cameras see that are shown in the window now, and how many pixels each gets.
     pub fn preview_frames(&self, pixels_per_point: f32) -> Vec<(Frame, UVec2)> {
+        // The nodes of a material can be in their place.
+        if !self.is_scene_seen() {
+            return Vec::new();
+        }
         let shown = self.previews.iter().filter_map(|&(index, place)| {
             let camera = self.camera_at(index)?;
             let size = place.size() * pixels_per_point;

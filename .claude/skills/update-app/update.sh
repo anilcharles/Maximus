@@ -11,11 +11,21 @@ if pgrep -f "^$app/Contents/MacOS/" >/dev/null; then
 fi
 
 cargo build --locked --release
+./get-denoiser.sh || echo "Going on without a new denoiser for static pictures." >&2
+
+# The app of a release has another name for it.
+engine="$app/Contents/MacOS/engine"
+[ -f "$engine" ] || engine="$app/Contents/MacOS/maximus"
 
 # Moved into place, because macOS can refuse a signed program that was written over.
-cp target/release/maximus "$app/Contents/MacOS/engine.new"
-mv -f "$app/Contents/MacOS/engine.new" "$app/Contents/MacOS/engine"
-codesign --force --sign - "$app/Contents/MacOS/engine"
+cp target/release/maximus "$engine.new"
+mv -f "$engine.new" "$engine"
+if [ -d target/oidn ]; then
+    mkdir -p "$app/Contents/Resources"
+    rm -rf "$app/Contents/Resources/oidn"
+    cp -R target/oidn "$app/Contents/Resources/"
+fi
+codesign --force --sign - "$engine"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 echo "Updated $app"

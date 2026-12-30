@@ -173,8 +173,9 @@ impl Denoiser {
                     (11, view(&known[2])),
                     (12, view(renderer.hdr())),
                     (15, total.as_entire_binding()),
-                    (16, view(&known[0])),
-                    (17, view(&known[1])),
+                    (16, view(renderer.glow())),
+                    (17, view(&known[0])),
+                    (18, view(&known[1])),
                 ],
             )
         });
