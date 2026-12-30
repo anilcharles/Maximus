@@ -627,7 +627,6 @@ pub fn slider(
         .range(limits)
         // Only showing a number must not change it.
         .clamp_existing_to_range(false)
-        .clamp_existing_to_range(false)
         .custom_formatter(|number, _| short_number(number))
         .suffix(unit);
     response | number_field(ui, None, 52.0, field)
