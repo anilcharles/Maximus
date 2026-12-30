@@ -39,6 +39,11 @@ cargo run --release -- --shooter             # W A S D walk, Shift runs, mouse o
                                              # click or Space fires, R reloads, Esc quits
 ```
 
+To play with your own Mixamo character, put a character (FBX), the unzipped "Pistol/Handgun
+Locomotion Pack" and, if you like, "Reloading.fbx" and "Death.fbx" into `~/Downloads/mixamo`
+before `shooter_game.py`, which then bakes the poses with Blender (`docs/mixamo_hero.py`). Never
+commit these files or anything made from them.
+
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 ## Code
@@ -116,6 +121,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `docs/shooter_game.py` | Building the forest that the shooter is played in |
 | `docs/hero.py` | Building its character |
+| `docs/mixamo_hero.py` | Building it from Mixamo downloads instead |
+| `src/shooter/rig.rs` | Which pose of the character is shown |
 | `site` | The website |
 
 ## The website

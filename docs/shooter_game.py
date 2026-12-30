@@ -5,7 +5,7 @@ target/shooter/level.json, what stands in the way there.
     cargo run --release -- --shooter
 
 The firs, grass, ferns, rocks, the pistol and what the drones are built from are downloaded from
-https://polyhaven.com, which are CC0. docs/hero.py builds the character. Needs Pillow.
+https://polyhaven.com, which are CC0. The character comes from docs/mixamo_hero.py, or from docs/hero.py. Needs Pillow.
 """
 
 import json
@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import forest  # noqa: E402
 import hero  # noqa: E402
+import mixamo_hero  # noqa: E402
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "shooter"
 forest.OUT = OUT
@@ -205,11 +206,14 @@ def main():
         objects.append({"name": f"{group}|glow {len(objects)}", "shape": "cube", "mesh": mesh,
                         "position": list(position), "color": color, "glow": strength, "roughness": 1})
 
-    grip = hero.build(OUT)
-    for frame in range(1 + hero.WALK_FRAMES):
+    # Your own Mixamo character where its files are there, else the built-in one.
+    rig = mixamo_hero.build(OUT)
+    grip = [0.0, 0.0, 0.0] if rig else hero.build(OUT)
+    for frame in range(len(rig["hands"]) if rig else 1 + hero.WALK_FRAMES):
         # The character looks towards +z.
         objects.append({"name": f"hero {frame}|{frame}", "shape": "model", "model": "hero/hero.gltf",
                         "piece": frame, "position": [0, 0, 0]})
+
     def metal(group, mesh, position=(0, 0, 0)):
         objects.append({"name": f"{group}|metal {len(objects)}", "shape": "cube", "mesh": mesh,
                         "position": list(position), "color": [0.09, 0.09, 0.1], "metallic": True,
@@ -250,7 +254,7 @@ def main():
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
-    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks, "grip": grip}))
+    (OUT / "level.json").write_text(json.dumps({"arena": ARENA, "blocks": blocks, "grip": grip, "rig": rig}))
     print(len(objects), "objects in", OUT / "game.json")
 
 

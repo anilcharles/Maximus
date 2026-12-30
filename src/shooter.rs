@@ -1,6 +1,7 @@
 //! A third-person shooter in the fir forest that docs/shooter_game.py builds: hostile drones
 //! come through the trees, and you have a pistol.
 
+mod rig;
 mod rules;
 
 use std::{collections::HashSet, error::Error, path::Path, sync::Arc, time::Instant};
@@ -29,6 +30,7 @@ use crate::{
     ui_painter::Picture,
     window_target::{VIEWPORT, WindowTarget},
 };
+use rig::{Gait, Pose, Rig};
 use rules::{Block, DRONE_HITS, HEALTH, MAGAZINE, height};
 
 const SCENE: &str = "target/shooter/game.json";
@@ -38,10 +40,6 @@ const LEVEL: &str = "target/shooter/level.json";
 const PIVOT: f32 = 1.55;
 const SHOULDER: f32 = 0.55;
 const BEHIND: f32 = 2.3;
-/// Pieces of the character for walking, after the one for standing. As in docs/hero.py.
-const WALK_FRAMES: usize = 16;
-/// How far one round of them takes it.
-const STRIDE: f32 = 1.5;
 const RADIUS: f32 = 0.35;
 const WALK: f32 = 3.6;
 const RUN: f32 = 6.0;
@@ -106,9 +104,12 @@ struct Game {
     blocks: Vec<Block>,
     camera: Camera,
     at: Vec2,
-    /// Where the character holds the pistol, from between its feet.
-    grip: Vec3,
-    moving: bool,
+    /// The character's poses, and where it holds the pistol in them.
+    rig: Rig,
+    /// How the character goes, while it does.
+    gait: Option<Gait>,
+    /// How long ago the game ended.
+    over: f32,
     health: f32,
     since_hit: f32,
     loaded: u32,
@@ -129,7 +130,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(arena: f32, blocks: Vec<Block>, grip: Vec3) -> Self {
+    fn new(arena: f32, blocks: Vec<Block>, rig: Rig) -> Self {
         let at = vec2(0.0, 8.0);
         let drone = |n: usize| Drone {
             at: Vec3::ZERO,
@@ -147,8 +148,9 @@ impl Game {
             blocks,
             camera: Camera::new(eyes, eyes + Vec3::NEG_Z),
             at,
-            grip,
-            moving: false,
+            rig,
+            gait: None,
+            over: 0.0,
             health: HEALTH,
             since_hit: 0.0,
             loaded: MAGAZINE,
@@ -203,13 +205,15 @@ impl Game {
             * Mat4::from_rotation_y(forward.x.atan2(forward.z))
     }
 
-    /// Which piece of the character is shown.
+    /// Which pose of the character is shown.
     fn step_shown(&self) -> usize {
-        if self.moving {
-            1 + (self.walked / STRIDE * WALK_FRAMES as f32) as usize % WALK_FRAMES
-        } else {
-            0
-        }
+        self.rig.shown(&Pose {
+            dead: (self.phase == Phase::Lost).then_some(self.over),
+            gait: self.gait,
+            walked: self.walked,
+            reloaded: (self.reload > 0.0).then(|| 1.0 - self.reload / RELOAD),
+            time: self.time,
+        })
     }
 
     fn load() -> Result<Self, Box<dyn Error>> {
@@ -222,17 +226,18 @@ impl Game {
             at: vec2(x, z),
             radius,
         };
-        let grip = serde_json::from_value(level["grip"].clone())?;
+        let rig = Rig::read(&level)?;
         Ok(Self::new(
             arena,
             blocks.into_iter().map(block).collect(),
-            grip,
+            rig,
         ))
     }
 
     fn restart(&mut self) {
         let time = self.time;
-        *self = Self::new(self.arena, std::mem::take(&mut self.blocks), self.grip);
+        let rig = std::mem::take(&mut self.rig);
+        *self = Self::new(self.arena, std::mem::take(&mut self.blocks), rig);
         // Time only goes on, for what moves.
         self.time = time;
     }
@@ -260,6 +265,7 @@ impl Game {
         }
         self.since_hit += seconds;
         if self.phase != Phase::Playing {
+            self.over += seconds;
             return;
         }
         self.walk(seconds, wish);
@@ -271,9 +277,10 @@ impl Game {
             self.health = (self.health + 8.0 * seconds).min(HEALTH);
         }
         if self.health <= 0.0 {
-            (self.health, self.reload, self.moving) = (0.0, 0.0, false);
+            (self.health, self.reload, self.gait) = (0.0, 0.0, None);
             self.phase = Phase::Lost;
         } else if self.destroyed >= TO_DESTROY {
+            self.gait = None;
             self.phase = Phase::Won;
         }
     }
@@ -285,7 +292,7 @@ impl Game {
         let speed = if wish.run { RUN } else { WALK };
         let to = self.at + way.normalize_or_zero() * speed * seconds;
         let to = rules::step(to, RADIUS, self.arena, &self.blocks);
-        self.moving = to.distance(self.at) > seconds * 0.5;
+        self.gait = (to.distance(self.at) > seconds * 0.5).then(|| Gait::of(wish.walk, wish.run));
         self.walked += to.distance(self.at);
         self.at = to;
     }
@@ -410,10 +417,13 @@ impl Game {
         }
     }
 
-    /// Where the pistol is: in the character's hands.
+    /// Where the pistol is: in the character's hand.
     fn gun(&self) -> Mat4 {
+        if let Some(hand) = self.rig.hand(self.step_shown()) {
+            return self.body() * Mat4::from_translation(vec3(0.0, 0.0, -self.kick * 0.3)) * hand;
+        }
         let reload = (self.reload / RELOAD * std::f32::consts::PI).sin();
-        let place = self.grip + vec3(0.0, -0.1 * reload, -self.kick * 0.3);
+        let place = self.rig.grip + vec3(0.0, -0.1 * reload, -self.kick * 0.3);
         self.body()
             * Mat4::from_translation(place)
             * Mat4::from_rotation_x(-self.kick * 1.8 + reload * 0.7)
@@ -904,7 +914,7 @@ mod tests {
 
     #[test]
     fn shooting_every_drone_wins_and_standing_still_loses() {
-        let mut game = Game::new(24.0, Vec::new(), vec3(0.0, 1.4, 0.45));
+        let mut game = Game::new(24.0, Vec::new(), Rig::default());
         play_aimed(&mut game, 120.0);
         assert_eq!((game.phase, game.destroyed), (Phase::Won, TO_DESTROY));
         game.restart();
