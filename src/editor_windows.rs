@@ -42,6 +42,24 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Editing a mesh",
+        &[
+            ("Tab, or double click an object", "Start and stop"),
+            ("1 / 2 / 3", "Points / edges / faces"),
+            ("⇧ click", "Select more, or less"),
+            ("Double click an edge", "Select the whole line of edges"),
+            ("⌘ A", "Select everything"),
+            ("Drag with Q", "Select with a box"),
+            ("⇧ and drag an arrow", "Pull new faces out"),
+            (
+                "⇧ E / I / B",
+                "Extrude / inset / bevel, then move and click",
+            ),
+            ("C", "Cut around the mesh, at the edge you click"),
+            ("J / M", "Connect / merge points"),
+        ],
+    ),
+    (
         "Looking around",
         &[
             (

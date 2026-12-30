@@ -202,15 +202,15 @@ impl Renderer {
     }
 
     /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
-    /// because it is made of other meshes.
+    /// because it has nothing in common with the last one.
     pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
         let (device, shared) = (&self.device, &mut self.shared);
-        if !shared.data.has_meshes_of(&scene) {
+        if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
         let edit = shared.data.edit(device, &self.queue, &scene, time);
         self.scene = scene;
-        if edit == Edit::Replaced {
+        if edit != Edit::Kept {
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
             (shared.shadows).objects_replaced(device, data, &shared.visibility);
@@ -783,6 +783,7 @@ mod tests {
         document::{Document, Library, Object, SHAPES, Shape},
         picture::{self, Canvas, Picture},
         reference::Live,
+        solid::SharedSolid,
     };
 
     const SIZE: UVec2 = UVec2::new(160, 90);
@@ -845,6 +846,13 @@ mod tests {
         edit(&|document| drop(document.objects.remove(1)));
         // As many objects as before, but one has another mesh.
         edit(&|document| document.objects[1].shape = Shape::Torus);
+        // A mesh of its own, which changes and goes away again.
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        for amount in [0.5, 1.0] {
+            let longer = SharedSolid::new(solid.extrude(&[2].into()).unwrap().at(amount));
+            edit(&|document| document.objects[1].mesh = Some(longer.clone()));
+        }
+        edit(&|document| document.objects[1].mesh = None);
         edit(&|document| document.objects.truncate(1));
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
@@ -865,7 +873,7 @@ mod tests {
             let Ok(edit) = edited.edit(library.scene(document), 0.0) else {
                 panic!("edit {index} needed a new renderer");
             };
-            assert_eq!(edit, Edit::Replaced);
+            assert!(edit != Edit::Kept);
             let mut fresh = new(document);
             if let Some(live) = &mut live {
                 live.scene_changed(&gpu, &edited, edit);

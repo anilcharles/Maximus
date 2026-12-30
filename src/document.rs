@@ -10,6 +10,7 @@ use crate::{
     mesh::{self, Mesh, Vertex},
     random::Random,
     scene::{Light, Material, Motion, Scene, Sky},
+    solid::{SharedSolid, Solid},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
@@ -48,6 +49,11 @@ impl Shape {
         known.map_or("", |(name, _)| name)
     }
 
+    /// False for what is made of many loose pieces, and for lamps.
+    pub fn can_be_modelled(self) -> bool {
+        !matches!(self, Self::Tree | Self::Grass | Self::Lamp)
+    }
+
     /// The meshes in `Library` that it is made of.
     fn meshes(self) -> &'static [usize] {
         match self {
@@ -69,6 +75,9 @@ impl Shape {
 pub struct Object {
     pub name: String,
     pub shape: Shape,
+    /// What `shape` was made into in the editor. It is drawn instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<SharedSolid>,
     pub position: Vec3,
     /// Around x, y and z, in degrees.
     pub rotation: Vec3,
@@ -91,6 +100,7 @@ impl Default for Object {
         Self {
             name: "Object".into(),
             shape: Shape::Cube,
+            mesh: None,
             position: Vec3::ZERO,
             rotation: Vec3::ZERO,
             scale: Vec3::ONE,
@@ -126,6 +136,14 @@ impl Object {
             }
         }
         object
+    }
+
+    /// What it is, for people.
+    pub fn kind(&self) -> &'static str {
+        match self.mesh {
+            Some(_) => "Mesh",
+            None => self.shape.name(),
+        }
     }
 
     pub fn turn(&self) -> Quat {
@@ -319,41 +337,54 @@ impl Library {
         }
     }
 
+    /// A shape as a mesh that can be modelled.
+    pub fn solid(&self, shape: Shape) -> Option<Solid> {
+        let mesh = shape.can_be_modelled().then(|| shape.meshes()[0])?;
+        let solid = Solid::from_mesh(&self.meshes[mesh]);
+        // A post has no ends, which are only missed once it is taken apart.
+        match shape {
+            Shape::Post => {
+                let all = (0..solid.points.len() as u32).collect();
+                Some(solid.fill(&all).map_or(solid, |(closed, _)| closed))
+            }
+            _ => Some(solid),
+        }
+    }
+
     /// Before the object's own transform.
-    pub fn outer_points(&self, shape: Shape) -> &[Vec3] {
-        let index = SHAPES.iter().position(|(_, known)| *known == shape);
+    pub fn outer_points<'a>(&'a self, object: &'a Object) -> &'a [Vec3] {
+        if let Some(mesh) = &object.mesh {
+            return &mesh.drawn().outer_points;
+        }
+        let index = SHAPES.iter().position(|(_, known)| *known == object.shape);
         &self.outer_points[index.expect("every shape has a name")]
     }
 
-    /// The box around a shape, before the object's own transform.
-    pub fn corners(&self, shape: Shape) -> [Vec3; 2] {
+    /// The box around an object, before its own transform.
+    pub fn corners(&self, object: &Object) -> [Vec3; 2] {
+        if let Some(mesh) = &object.mesh {
+            return mesh.drawn().corners;
+        }
         let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        shape.meshes().iter().fold(start, |[low, high], &mesh| {
-            let corners = self.corners[mesh];
-            [low.min(corners[0]), high.max(corners[1])]
-        })
+        object
+            .shape
+            .meshes()
+            .iter()
+            .fold(start, |[low, high], &mesh| {
+                let corners = self.corners[mesh];
+                [low.min(corners[0]), high.max(corners[1])]
+            })
     }
 
-    /// How far a ray goes until it hits a shape, in lengths of `along`. From "Fast, Minimum Storage
-    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
-    pub fn hit(&self, shape: Shape, from: Vec3, along: Vec3) -> Option<f32> {
-        let mut nearest = None;
-        for mesh in shape.meshes().iter().map(|&mesh| &self.meshes[mesh]) {
-            for triangle in mesh.indices.as_chunks::<3>().0 {
-                let corner = |i: usize| Vec3::from(mesh.vertices[triangle[i] as usize].position);
-                let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
-                let across = along.cross(ac);
-                let scale = 1.0 / ab.dot(across);
-                let u = (from - a).dot(across) * scale;
-                let turned = (from - a).cross(ab);
-                let v = along.dot(turned) * scale;
-                let distance = ac.dot(turned) * scale;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0 {
-                    nearest = Some(distance.min(nearest.unwrap_or(f32::INFINITY)));
-                }
-            }
+    /// How far a ray goes until it hits an object, in lengths of `along`. Before the object's own
+    /// transform.
+    pub fn hit(&self, object: &Object, from: Vec3, along: Vec3) -> Option<f32> {
+        if let Some(mesh) = &object.mesh {
+            return mesh.drawn().mesh.hit(from, along);
         }
-        nearest
+        let meshes = object.shape.meshes().iter();
+        let hits = meshes.filter_map(|&mesh| self.meshes[mesh].hit(from, along));
+        hits.min_by(f32::total_cmp)
     }
 
     pub fn scene(&self, document: &Document) -> Scene {
@@ -374,6 +405,24 @@ impl Library {
             let motion = (object.turning != 0.0).then(|| Motion::Turn {
                 speed: object.turning.to_radians(),
             });
+            if let Some(solid) = &object.mesh {
+                let mesh = &solid.drawn().mesh;
+                // One that lost all its faces.
+                if mesh.indices.is_empty() {
+                    continue;
+                }
+                // Copies of an object share their mesh, so they are drawn together.
+                let known = scene
+                    .meshes
+                    .iter()
+                    .position(|known| Arc::ptr_eq(known, mesh));
+                let index = known.unwrap_or_else(|| {
+                    scene.meshes.push(mesh.clone());
+                    scene.meshes.len() - 1
+                });
+                scene.add(index, material, object.transform()).motion = motion;
+                continue;
+            }
             for (index, &mesh) in object.shape.meshes().iter().enumerate() {
                 let material = if index == 0 { material } else { bark };
                 scene.add(mesh, material, object.transform()).motion = motion;
@@ -392,7 +441,7 @@ impl Library {
 }
 
 /// The vertices that are furthest away in many directions. Enough to draw a line around them all.
-fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
+pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
     const DIRECTIONS: usize = 400;
     let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
     let mut points: Vec<Vec3> = Vec::new();
@@ -427,6 +476,26 @@ mod tests {
         // Whatever a file leaves out has its usual value.
         let short = Document::parse(r#"{"version": 1, "objects": [{"shape": "tree"}]}"#).unwrap();
         assert_eq!(short.objects[0].scale, Vec3::ONE);
+    }
+
+    #[test]
+    fn a_modelled_object_is_saved_and_drawn() {
+        let library = Library::new();
+        let mut document = Document::default();
+        let solid = library.solid(Shape::Cube).unwrap();
+        let taller = solid.extrude(&[0].into()).unwrap().at(1.0);
+        document.objects[1].mesh = Some(SharedSolid::new(taller));
+        document.objects.push(document.objects[1].clone());
+        let text = serde_json::to_string(&document).unwrap();
+        assert_eq!(Document::parse(&text).unwrap(), document);
+        let shapes = Library::new().scene(&Document::default()).meshes.len();
+        let scene = library.scene(&document);
+        assert_eq!(scene.meshes.len(), shapes + 1);
+        let drawn = scene.objects.iter().filter(|object| object.mesh == shapes);
+        assert_eq!(drawn.count(), 2);
+        // Those that weren't modelled don't mention it.
+        assert_eq!(text.matches("\"mesh\"").count(), 2);
+        assert!(library.solid(Shape::Tree).is_none());
     }
 
     #[test]

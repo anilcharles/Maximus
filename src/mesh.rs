@@ -165,6 +165,32 @@ impl Mesh {
         corners.iter().map(distance).fold(0.0, f32::max)
     }
 
+    /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
+    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
+    pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
+        self.hit_triangle(from, along).map(|(_, distance)| distance)
+    }
+
+    /// Also which triangle that is.
+    pub fn hit_triangle(&self, from: Vec3, along: Vec3) -> Option<(usize, f32)> {
+        let mut nearest: Option<(usize, f32)> = None;
+        for (index, triangle) in self.indices.as_chunks::<3>().0.iter().enumerate() {
+            let corner = |i: usize| Vec3::from(self.vertices[triangle[i] as usize].position);
+            let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
+            let across = along.cross(ac);
+            let scale = 1.0 / ab.dot(across);
+            let u = (from - a).dot(across) * scale;
+            let turned = (from - a).cross(ab);
+            let v = along.dot(turned) * scale;
+            let distance = ac.dot(turned) * scale;
+            let is_hit = u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0;
+            if is_hit && nearest.is_none_or(|(_, nearest)| distance < nearest) {
+                nearest = Some((index, distance));
+            }
+        }
+        nearest
+    }
+
     /// The lowest and highest corner of a box around the mesh.
     pub fn corners(&self) -> [Vec3; 2] {
         let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];

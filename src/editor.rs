@@ -14,6 +14,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use crate::{
     camera::{Camera, NEAR},
     document::{Document, Library, Object, Shape},
+    mesh_edit::{Held, MeshCommand, MeshEdit},
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -51,6 +52,8 @@ pub enum Command {
     Stop,
     ShowSettings(Page),
     ToggleFullscreen,
+    /// Something for the mesh of the selected object.
+    Mesh(MeshCommand),
 }
 
 /// What only the window can do.
@@ -153,6 +156,8 @@ pub struct Drag {
     start: Pos2,
     /// How far the mouse moves in the window for each radian around the axis.
     along_ring: Vec2,
+    /// The points that move instead of the object.
+    pub held: Option<Held>,
 }
 
 /// The steps of snapping: meters, degrees, and parts of the size.
@@ -202,7 +207,7 @@ impl Viewport {
     }
 
     /// The direction from the camera to a point in the window.
-    fn ray(&self, point: Pos2) -> Vec3 {
+    pub fn ray(&self, point: Pos2) -> Vec3 {
         let slopes = self.camera.slopes(self.aspect());
         let [right, up] = self.camera.sides();
         let place = (point - self.rect.center()) / (self.rect.size() / 2.0);
@@ -210,7 +215,7 @@ impl Viewport {
     }
 
     /// How large one point of the window is, at the depth of `place`.
-    fn point_size(&self, place: Vec3) -> f32 {
+    pub fn point_size(&self, place: Vec3) -> f32 {
         let depth = (place - self.camera.position).dot(self.camera.forward());
         2.0 * self.camera.slopes(1.0).y * depth.max(NEAR) / self.rect.height()
     }
@@ -248,6 +253,8 @@ pub struct Editor {
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
+    /// The mesh of the selected object, while it is modelled.
+    pub editing: Option<MeshEdit>,
     pub play: Play,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
@@ -326,6 +333,7 @@ impl Editor {
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
+            editing: None,
             play: Play::Stopped,
             flying: false,
             full_window: false,
@@ -472,7 +480,7 @@ impl Editor {
         if self.document == self.last {
             return;
         }
-        if !busy && self.drag.is_none() {
+        if !busy && self.drag.is_none() && !self.is_following() {
             let before = std::mem::replace(&mut self.last, self.document.clone());
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
@@ -524,6 +532,20 @@ impl Editor {
     }
 
     fn run_now(&mut self, command: Command) -> Option<Request> {
+        let request = self.run_checked(command);
+        self.check_editing();
+        request
+    }
+
+    fn run_checked(&mut self, command: Command) -> Option<Request> {
+        if self.is_following() && !matches!(command, Command::Look(_) | Command::Focus) {
+            // Undo takes back what is still going on. Everything else comes after it.
+            let undo = command == Command::Undo;
+            self.end_step(!undo);
+            if undo {
+                return None;
+            }
+        }
         match command {
             Command::New => {
                 self.show_document(Document::default(), None);
@@ -591,6 +613,10 @@ impl Editor {
             _ if self.play != Play::Stopped => {
                 self.say(Level::Warning, "Stop playing to edit the scene.");
             }
+            Command::Mesh(command) => self.run_mesh_command(command),
+            Command::Delete if self.editing.is_some() => {
+                self.run_mesh_command(MeshCommand::Delete);
+            }
             Command::Undo => {
                 if let Some(document) = self.undo.pop() {
                     self.redo.push(self.document.clone());
@@ -643,6 +669,9 @@ impl Editor {
 
     /// Looks at the selected object. If there is none, at all of them.
     fn focus(&mut self) {
+        if self.focus_on_selection() {
+            return;
+        }
         if let Some(object) = self.selected_object() {
             let size = self.size_of(object);
             self.look_at(object.position, size);
@@ -702,7 +731,7 @@ impl Editor {
     /// the middle of the view, next to what is there.
     fn free_place(&self, shape: Shape, point: Option<Pos2>) -> Vec3 {
         let object = Object::new(shape);
-        let [low, _] = self.library.corners(shape);
+        let [low, _] = self.library.corners(&object);
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
@@ -743,16 +772,19 @@ impl Editor {
     }
 
     fn go_to(&mut self, document: Document) {
+        self.remember_selection();
         self.document = document;
         self.last = self.document.clone();
         self.drag = None;
         self.selected = self
             .selected
             .filter(|index| *index < self.document.objects.len());
+        self.recall_selection();
         self.changed = true;
     }
 
     fn show_document(&mut self, document: Document, path: Option<PathBuf>) {
+        self.editing = None;
         self.stop();
         self.show_start = false;
         self.example = None;
@@ -812,14 +844,14 @@ impl Editor {
 
     /// The radius of a ball around an object.
     fn size_of(&self, object: &Object) -> f32 {
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         corners
             .map(|corner| (corner * object.scale).length())
             .into_iter()
             .fold(0.1, f32::max)
     }
 
-    fn look_at(&mut self, center: Vec3, size: f32) {
+    pub fn look_at(&mut self, center: Vec3, size: f32) {
         self.distance = size * 2.6;
         self.camera.position = center - self.camera.forward() * self.distance;
     }
@@ -868,8 +900,8 @@ impl Editor {
             let inverse = object.transform_at(self.time).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
-            hit_box(from, along, self.library.corners(object.shape))?;
-            Some((index, self.library.hit(object.shape, from, along)?))
+            hit_box(from, along, self.library.corners(object))?;
+            Some((index, self.library.hit(object, from, along)?))
         });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -879,7 +911,7 @@ impl Editor {
     pub fn outline(&self) -> Option<Vec<Pos2>> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
         let transform = object.transform_at(self.time);
-        let points = self.library.outer_points(object.shape).iter();
+        let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
             .collect();
@@ -889,7 +921,7 @@ impl Editor {
     /// The corners of the box around the selected object, each with the index of its corner.
     pub fn selected_box(&self) -> Option<[Vec3; 8]> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         let transform = object.transform_at(self.time);
         Some(std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
@@ -906,17 +938,24 @@ impl Editor {
         }
     }
 
-    /// The selected object, if the tool has handles for it.
-    fn handled(&self) -> Option<&Object> {
+    /// The selected object, if the tool has handles for it. While it is modelled, something that
+    /// stands in for the selected points.
+    fn handled(&self) -> Option<Object> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
-        (self.tool != Tool::Select && self.can_edit()).then_some(object)
+        if self.tool == Tool::Select || !self.can_edit() {
+            return None;
+        }
+        match self.editing {
+            Some(_) => self.stand_in(),
+            None => Some(object.clone()),
+        }
     }
 
     /// The middle and the end of each arrow of the selected object, always as long in the window.
     pub fn arrows(&self) -> Option<(Vec3, [Vec3; 3])> {
         let object = self.handled().filter(|_| self.tool != Tool::Rotate)?;
         let length = ARROW * self.viewport.point_size(object.position);
-        let axes = self.handle_axes(object);
+        let axes = self.handle_axes(&object);
         let ends = axes.map(|axis| object.position + axis * length);
         Some((object.position, ends))
     }
@@ -962,8 +1001,9 @@ impl Editor {
         (nearest.1 < 9.0).then_some(Handle::Axis(nearest.0))
     }
 
-    pub fn start_drag(&mut self, handle: Handle, start: Pos2) {
-        let (Some(index), Some(before)) = (self.selected, self.handled().cloned()) else {
+    /// With `extrude`, selected faces stay where they are and new ones follow the mouse.
+    pub fn start_drag(&mut self, handle: Handle, start: Pos2, extrude: bool) {
+        let (Some(index), Some(before)) = (self.selected, self.handled()) else {
             return;
         };
         let along_ring = match handle {
@@ -980,6 +1020,7 @@ impl Editor {
             }),
             Handle::Middle => Vec2::ZERO,
         };
+        let held = self.hold_points(extrude);
         self.drag = Some(Drag {
             handle,
             tool: self.tool,
@@ -987,23 +1028,28 @@ impl Editor {
             before,
             start,
             along_ring,
+            held,
         });
     }
 
     /// Lets the held object follow the mouse.
     pub fn drag_to(&mut self, pointer: Pos2, snap: bool) {
-        if let Some(drag) = &self.drag {
-            let object = drag.apply(&self.viewport, pointer - drag.start, snap);
-            self.document.objects[drag.index] = object;
+        let Some(drag) = self.drag.take() else { return };
+        let object = drag.apply(&self.viewport, pointer - drag.start, snap);
+        match &drag.held {
+            Some(held) => self.move_points(held, &drag.before, &object),
+            None => self.document.objects[drag.index] = object,
         }
+        self.drag = Some(drag);
     }
 
     /// Lets go of the held object, or puts it back.
     pub fn end_drag(&mut self, keep: bool) {
-        if let Some(drag) = self.drag.take()
-            && !keep
-        {
-            self.document.objects[drag.index] = drag.before;
+        let Some(drag) = self.drag.take() else { return };
+        match drag.held {
+            Some(held) => self.let_go_of_points(held, keep),
+            None if !keep => self.document.objects[drag.index] = drag.before,
+            None => {}
         }
     }
 
@@ -1020,6 +1066,9 @@ impl Editor {
             else {
                 continue;
             };
+            if self.mesh_key(*key, *modifiers, input.pointer.latest_pos()) {
+                continue;
+            }
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
@@ -1229,7 +1278,7 @@ mod tests {
     fn an_object_can_be_deleted_while_it_is_held() {
         let mut editor = editor();
         editor.selected = Some(editor.document.objects.len() - 1);
-        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        editor.start_drag(Handle::Middle, Pos2::ZERO, false);
         run(&mut editor, Command::Delete);
         let left = editor.document.clone();
         editor.drag_to(pos2(50.0, 0.0), false);
@@ -1267,7 +1316,7 @@ mod tests {
             }
         };
         assert_eq!(editor.handle_at(from), Some(handle));
-        editor.start_drag(handle, from);
+        editor.start_drag(handle, from, false);
         editor.drag_to(from + by, snap);
         editor.finish_frame(true);
         editor.document.objects[1].clone()

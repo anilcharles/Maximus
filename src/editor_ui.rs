@@ -11,6 +11,7 @@ use crate::{
     document::{Object, SHAPES, Shape, World},
     editor::{Command, Editor, Handle, Level, Page, Play, Request, Tab, Tool, View, axes_in_view},
     icons::{self, Icon},
+    mesh_edit::MeshCommand,
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
     widgets::*,
@@ -53,6 +54,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        self.check_editing();
         if self.full_window {
             CentralPanel::no_frame().show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -118,7 +120,7 @@ impl Editor {
             .show(ui, |ui| self.middle(ui));
     }
 
-    fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, enabled: bool, command: Command) {
+    pub fn item(&mut self, ui: &mut Ui, name: &str, keys: &str, enabled: bool, command: Command) {
         if menu_item(ui, name, keys, false, enabled) {
             self.commands.push(command);
         }
@@ -181,6 +183,7 @@ impl Editor {
                     }
                 });
                 ui.menu_button("Object", |ui| self.shapes(ui, editable));
+                ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Render", |ui| {
                     self.modes(ui);
                     menu_line(ui);
@@ -435,7 +438,7 @@ impl Editor {
         let row = Row {
             icon: Some(shape_icon(object.shape)),
             text: &object.name,
-            right: object.shape.name(),
+            right: object.kind(),
             selected,
             dim: hidden,
         };
@@ -514,6 +517,7 @@ impl Editor {
                 Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
             });
         });
+        self.mesh_bar(ui);
         self.viewport_area(ui);
     }
 
@@ -566,6 +570,7 @@ impl Editor {
         }
         // The window sees when it is let go: until then, all keys are for flying.
         if response.contains_pointer()
+            && !self.is_following()
             && ui.input(|input| {
                 // After a quick click, the button is up again already.
                 input.pointer.button_pressed(PointerButton::Secondary)
@@ -574,7 +579,11 @@ impl Editor {
         {
             self.flying = true;
         }
-        if response.dragged_by(PointerButton::Primary) && self.drag.is_none() {
+        if response.dragged_by(PointerButton::Primary)
+            && self.drag.is_none()
+            && !self.is_following()
+            && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
+        {
             self.orbit(moved);
         }
         if !response.contains_pointer() {
@@ -604,18 +613,26 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
+        if self.model_with_mouse(ui, response) {
+            return;
+        }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
+            && self.editing.is_none()
             && let Some(point) = pointer.interact_pos()
         {
-            self.commands.push(Command::Select(self.pick(point)));
+            let picked = self.pick(point);
+            self.commands.push(Command::Select(picked));
+            if response.double_clicked() && picked.is_some() {
+                self.commands.push(Command::Mesh(MeshCommand::Toggle));
+            }
         }
         if response.drag_started_by(PointerButton::Primary)
             && !modifiers.alt
             && let Some(point) = pointer.press_origin()
             && let Some(handle) = self.handle_at(point)
         {
-            self.start_drag(handle, point);
+            self.start_drag(handle, point, modifiers.shift);
         }
         if self.drag.is_some() {
             if let Some(point) = pointer.latest_pos() {
@@ -640,7 +657,9 @@ impl Editor {
     fn paint_selection(&self, ui: &Ui) {
         let painter = ui.painter_at(self.viewport.rect);
         let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
-        if let Some(outline) = self.outline() {
+        if self.editing.is_some() {
+            self.paint_mesh(ui);
+        } else if let Some(outline) = self.outline() {
             for (width, color) in edges {
                 let stroke = Stroke::new(width, color);
                 painter.add(egui::Shape::closed_line(outline.clone(), stroke));
@@ -764,12 +783,13 @@ impl Editor {
             );
         };
         let usual = Object::new(object.shape);
+        let kind = object.kind();
         bar(ui, 36.0, PANEL, 10.0, |ui| {
             let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             shape_icon(object.shape).paint(ui.painter(), square, TEXT);
             ui.add_space(5.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(soft(object.shape.name()).size(SMALL));
+                ui.label(soft(kind).size(SMALL));
                 ui.add_space(5.0);
                 let field = TextEdit::singleline(&mut object.name)
                     .font(bold(13.0))
@@ -785,6 +805,10 @@ impl Editor {
                 }
             });
         });
+        self.mesh_section(ui);
+        let Some(object) = self.selected.and_then(|i| self.document.objects.get_mut(i)) else {
+            return;
+        };
         let meters = Range {
             limits: -1e5..=1e5,
             speed: 0.02,
@@ -845,10 +869,12 @@ impl Editor {
         }
         section(ui, "Object", |ui| {
             property(ui, "Shape", false, |ui| {
-                Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
+                Popup::menu(&drop_button(ui, kind)).show(|ui| {
                     for (name, shape) in SHAPES {
-                        if menu_item(ui, name, "", object.shape == shape, true) {
+                        let chosen = object.mesh.is_none() && object.shape == shape;
+                        if menu_item(ui, name, "", chosen, true) {
                             object.shape = shape;
+                            object.mesh = None;
                         }
                     }
                 });
@@ -1200,7 +1226,7 @@ fn paint_scene(ui: &Ui, rect: Rect) {
 }
 
 /// Text over the scene, on a dark background so that it can be read on any color.
-fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
+pub fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.into(), font(13.0), TEXT);
     let rect = align.anchor_size(place, galley.size() + vec2(16.0, 6.0));
     let fill = FIELD.gamma_multiply(0.9);
@@ -1371,7 +1397,7 @@ fn grouped(number: impl ToString) -> String {
     groups.join(",")
 }
 
-fn count(number: usize, name: &str) -> String {
+pub fn count(number: usize, name: &str) -> String {
     let end = if number == 1 { "" } else { "s" };
     format!("{} {name}{end}", grouped(number))
 }
