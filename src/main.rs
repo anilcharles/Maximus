@@ -3,6 +3,8 @@
 mod animation;
 mod bench;
 mod camera;
+mod camera_ui;
+mod cameras;
 mod denoiser;
 mod document;
 mod editor;
@@ -19,6 +21,8 @@ mod mesh_ui;
 mod model;
 mod path_settings;
 mod picture;
+mod picture_ui;
+mod pictures;
 mod preferences;
 mod profiler;
 mod random;
@@ -227,6 +231,7 @@ impl App {
                 .iter()
                 .any(|key| self.keys.contains(key));
             self.editor.camera.fly(input, fast, dt);
+            self.editor.flew |= input != Vec3::ZERO;
         }
 
         let Some(picture) = self.draw_interface(event_loop) else {
@@ -242,9 +247,26 @@ impl App {
         let Some(target) = &mut self.target else {
             return;
         };
-        if let Some(scene) = self.editor.take_changed_scene() {
+        if target.is_making_still() && self.editor.pictures.current().is_none() {
+            target.stop_still();
+        }
+        if !target.is_tracing_still()
+            && let Some(scene) = self.editor.take_changed_scene()
+        {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(result) = target.continue_still() {
+            self.editor.finish_still(result);
+        }
+        if let Some(still) = self.editor.pictures.next()
+            && let Err(error) = target.start_still(still)
+        {
+            self.editor.finish_still(Err(error));
+        }
+        self.editor.pictures.progress = target.still_samples();
+        if !target.is_tracing_still() {
+            target.show_previews(&self.editor.preview_frames(picture.pixels_per_point));
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
@@ -317,6 +339,8 @@ impl App {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
             self.stop_flying();
+        } else if key == KeyCode::F9 {
+            self.editor.commands.push(Command::Screenshot(1));
         } else if !self.editor.full_window {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
@@ -359,6 +383,7 @@ impl ApplicationHandler for App {
         self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
+        self.editor.pictures.largest = target.largest_texture();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);

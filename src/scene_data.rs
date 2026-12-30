@@ -307,7 +307,10 @@ impl SceneData {
     fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
-            && self.image_sources.len() == scene.images.len()
+    }
+
+    fn has_images_of(&self, scene: &Scene) -> bool {
+        self.image_sources.len() == scene.images.len()
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
@@ -333,7 +336,13 @@ impl SceneData {
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
+        let new_images = !self.has_images_of(scene);
+        if new_images {
+            [self.colors, self.values] = upload_images(device, queue, &scene.images);
+            self.image_sources = scene.images.clone();
+        }
         if !same_meshes
+            || new_images
             || !same_objects
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()

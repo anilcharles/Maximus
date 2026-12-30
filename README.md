@@ -19,10 +19,10 @@
 </div>
 
 Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
-animate it with keyframes, save it and play it. It imports 3D models with their textures, and draws
-shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
-stays only after it is measured: how long it takes, and how close it brings the picture to a
-path-traced one.
+animate it with keyframes, take pictures of it with cameras, save it and play it. It imports 3D models
+with their textures, and draws shadows, ambient occlusion and many lights, with automatic detail and
+upscaling. A rendering technique stays only after it is measured: how long it takes, and how close it
+brings the picture to a path-traced one.
 
 ## Run it
 
@@ -35,8 +35,8 @@ cargo run --release
 This opens a start screen with your recent scenes and the examples. The examples are written in code
 and stay as they are. To change one, open it and choose **File > Edit a Copy**.
 
-On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`. Most desktops come
-with one of them.
+On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or
+`xdg-desktop-portal`. Most desktops come with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
@@ -56,7 +56,8 @@ remembers where the file is, so keep the two together. It also remembers where y
 - Textures are compressed when a model is read (BC7), so they take a quarter of the graphics memory
   and look about the same. That takes a moment for each, but only the first time: the result is kept in
   `~/Library/Caches/Maximus` on macOS, `%LOCALAPPDATA%\Maximus\cache` on Windows and `~/.cache/maximus`
-  on Linux. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
+  on Linux (or in `$XDG_CACHE_HOME`).
+  That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
@@ -69,6 +70,7 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Input | Action |
 |---|---|
 | Right mouse button, held | Fly: W A S D, Q and E for down and up, Shift for faster |
+| Right click | A menu for what is under the mouse |
 | Drag, or two fingers | Turn around the scene |
 | Middle mouse, or Shift and two fingers | Move the view |
 | Mouse wheel, or pinch | Closer or further away |
@@ -82,6 +84,8 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Tab, or double click an object | Edit its mesh: points, edges and faces |
 | K | Add a key for the selected object, in the **Animation** tab |
 | Space | Preview the animation, while that tab is open |
+| Shift Cmd or Ctrl P | Look through the selected camera and steer it, or stop |
+| F9 | Save a screenshot of the viewport |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | Drop a file on the window | Import a glTF model, or open a scene |
@@ -93,7 +97,7 @@ The full list is in **Help > Keys and Mouse**. Y is up.
 ## Modelling
 
 Select an object and press Tab, with the mouse over the viewport, to edit its points, edges and faces.
-Tab again, or **Done**, goes back. Trees, grass, lamps and imported models can't be edited
+Tab again, or **Done**, goes back. Trees, grass, lamps, cameras and imported models can't be edited
 this way.
 
 | Input | Action |
@@ -121,19 +125,38 @@ change its size, but keeps its colors.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
+## Cameras and pictures
+
+Drag a **Camera** from **Assets** into the scene, or choose **Create Camera Here** in the menu that says
+**Perspective**. While it is selected, a preview shows what it sees. The pin keeps the preview open.
+
+**Pilot** looks through the camera, and flying or turning then moves it. The orange frame is the edge
+of its picture. In the Inspector, **Filmback** sets the shape of the picture and **Current Focal Length**
+how much fits in it. A camera's location and rotation can have keys in the **Animation** tab.
+
+- **F9** saves what the viewport shows, without the grid, handles and cameras. While you pilot, it saves
+  what is inside the frame. **Render > High Resolution Screenshot** makes it up to 8 times larger, and
+  as far as the graphics card allows, up to 67 million pixels.
+- **Render Queue** in the toolbar saves a picture from each checked camera, in realtime or path
+  traced, in the size you choose.
+
+Pictures are PNG files in `Pictures/Maximus`, and never replace one that is there. The names and the way
+it works follow Unreal Engine. Movies, depth of field and choosing a part of the viewport are left out for now.
+
 ## AI tools
 
 An AI tool such as Claude Code can use the editor through the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
-them, change the sky and animations, import 3D models, play, take pictures, change how the scene is
-drawn, and open and save scenes. You see what it changes, and can undo changes to the scene. How the
-scene is drawn is remembered like your own choice, and undo doesn't change it back.
+them, change the sky and animations, import 3D models, play, take pictures, place cameras and render from
+them, change how the scene is drawn, and open and save scenes. You see what it changes, and can undo
+changes to the scene. How the scene is drawn is remembered like your own choice, and undo doesn't change
+it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the
-key can connect. They can open and save scenes in the folder of the open or last used scene, or in
-`Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and `.glb` files from
-anywhere.
+key can connect. They can open and save scenes and save pictures in the folder of the open or last used
+scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and
+`.glb` files from anywhere.
 
 ## Presets
 
@@ -194,6 +217,10 @@ Which rendering techniques are being tested, and the results so far:
 | `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
+| `src/cameras.rs` | Cameras in a scene: lens, piloting, previews |
+| `src/camera_ui.rs` | The camera's menu, frame, previews and properties |
+| `src/pictures.rs` | Screenshots and the Render Queue |
+| `src/picture_ui.rs` | The windows for them |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
@@ -212,7 +239,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
-| `src/window_target.rs` | Showing the editor and the scene in the window, and pictures for AI tools |
+| `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |

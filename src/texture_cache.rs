@@ -116,7 +116,14 @@ impl TextureCache {
         let mut files: Vec<_> = files
             .flatten()
             .map(|file| file.path())
-            .filter(|path| path.extension().is_some_and(|known| known == EXTENSION))
+            .filter(|path| {
+                let known = path.extension();
+                // Left behind if Maximus stopped while writing. A recent one may still be written.
+                if known.is_some_and(|known| known == "part") && is_old(path) {
+                    let _ = fs::remove_file(path);
+                }
+                known.is_some_and(|known| known == EXTENSION)
+            })
             .filter_map(|path| {
                 let data = path.metadata().ok()?;
                 Some((data.modified().ok()?, data.len(), path))
@@ -133,6 +140,12 @@ impl TextureCache {
             }
         }
     }
+}
+
+fn is_old(path: &Path) -> bool {
+    let changed = path.metadata().and_then(|data| data.modified());
+    let age = changed.ok().and_then(|changed| changed.elapsed().ok());
+    age.is_some_and(|age| age.as_secs() > 3600)
 }
 
 #[cfg(test)]
@@ -176,8 +189,16 @@ mod tests {
             places.each_ref().map(|place| place.exists()),
             [true, true, false]
         );
+        let [old, new] = ["a.1.part", "b.2.part"].map(|name| folder.join(name));
+        for path in [&old, &new] {
+            fs::write(path, "half").unwrap();
+        }
+        let time = SystemTime::now() - Duration::from_secs(2 * 3600);
+        let file = File::options().append(true).open(&old).unwrap();
+        file.set_modified(time).unwrap();
         cache.keep_at_most(0);
         assert!(!places[0].exists() && other.exists());
+        assert!(!old.exists() && new.exists());
         fs::remove_dir_all(folder).unwrap();
     }
 }
