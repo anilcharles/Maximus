@@ -58,6 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
+| Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
 | Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
@@ -71,6 +72,8 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
+| `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
+| `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
@@ -277,6 +280,30 @@ still has noise of its own, which is part of every number.
 - The library is about 50 MB. Only its parts for the processor and for Apple's graphics cards come along.
 - **What it costs on the M1 Max is not measured yet.**
 
+### Block compression of textures
+
+Textures of imported models are stored as BC7, which graphics cards read directly. Measured with five
+models from [Poly Haven](https://polyhaven.com), with 15 textures of 2048×2048, on a software graphics card:
+
+| | Before | With BC7 |
+|---|---|---|
+| Graphics memory of the textures | 320 MiB, by calculation | 80 MiB, by calculation |
+| Growth of the graphics memory when they were added | 314 MiB | 74 MiB |
+| Memory of the whole program | 843 MiB | 356 MiB |
+| Reading the five models, with 4 processor cores | 0.8 s | 3.9 s |
+
+The usual difference between the two pictures in Realtime was 0.6 of 255. The compressed
+textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
+compressor took 3 to 4 times as long and gained less than 1 dB.
+
+All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
+that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
+graphics memory are as before.
+
+Compressing takes about 0.2 s for each texture with 4 cores. The result is kept in a file, so that only
+happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
+
 ### Rejected or not tested
 
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
@@ -318,7 +345,7 @@ still has noise of its own, which is part of every number.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass let no light through, in the reference too.
-- The test scenes have no textures. Imported glTF models do, but none was measured.
+- The test scenes have no textures. Imported glTF models do, but their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
 - The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.
