@@ -1033,6 +1033,15 @@ impl Editor {
 
     fn go_to(&mut self, document: Document) {
         self.remember_selection();
+        // Another object can come to this place in the list. Then it isn't the one being modelled.
+        let name = |document: &Document| {
+            let object = document.objects.get(*self.selected.last()?)?;
+            Some(object.name.clone())
+        };
+        let (old, new) = (&self.document, &document);
+        if old.objects.len() != new.objects.len() && name(old) != name(new) {
+            self.editing = None;
+        }
         self.document = document;
         self.last = self.document.clone();
         self.drag = None;
