@@ -435,6 +435,7 @@ impl Editor {
             editing.known = mesh;
             editing.selection = Selection::nothing(editing.selection.kind);
             editing.step = None;
+            editing.note = None;
         }
     }
 
@@ -519,6 +520,7 @@ impl Editor {
                 editing.selection = selection.clone();
             }
             editing.step = None;
+            editing.note = None;
         }
     }
 
@@ -528,6 +530,7 @@ impl Editor {
         if let Some(editing) = &mut self.editing {
             editing.selection = selection;
             editing.step = None;
+            editing.note = None;
         }
     }
 
@@ -1024,6 +1027,7 @@ impl Editor {
         }
         if let Some(editing) = &mut self.editing {
             editing.selection = selection;
+            editing.note = None;
         }
     }
 
@@ -1062,6 +1066,7 @@ impl Editor {
             Key::Escape if editing.cutting => editing.cutting = false,
             Key::Escape if !editing.selection.is_empty() => {
                 editing.selection = Selection::nothing(editing.selection.kind);
+                editing.note = None;
             }
             Key::Escape => self.editing = None,
             _ => {

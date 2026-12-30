@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use crate::{
     editor::{Command, Editor},
-    editor_ui::{COMMAND, SHIFT, count, label_at},
+    editor_ui::{COMMAND, SHIFT, count, label_at, warning_at},
     mesh_edit::{Element, Kind, MeshCommand, Shaper},
     solid::{Edge, SMOOTH},
     widgets::*,
@@ -359,15 +359,36 @@ impl Editor {
         self.paint_hint(ui);
     }
 
-    /// What the mouse does right now, or why a tool did nothing.
+    /// Why the last tool did nothing: under the buttons of the tools, in the middle, where it is
+    /// seen. Drawn after everything else over the scene, so that nothing covers it.
+    pub fn paint_mesh_warning(&self, ui: &Ui) {
+        let Some(note) = self.modelling().and_then(|editing| editing.note) else {
+            return;
+        };
+        let rect = self.viewport.rect;
+        // Below the bar of a piloted camera, and clear of the axes.
+        let down = if self.piloted().is_some() { 46.0 } else { 10.0 };
+        let top = pos2(rect.center().x, rect.top() + down);
+        warning_at(ui, top, (rect.width() - 180.0).max(160.0), note);
+    }
+
+    /// What the mouse does right now.
     fn paint_hint(&self, ui: &Ui) {
         let Some(editing) = self.modelling() else {
             return;
         };
+        // The warning says what to select, which the hint may not agree with.
+        if editing.note.is_some() {
+            return;
+        }
         let step = editing.step.as_ref().filter(|_| self.is_following());
-        let hint = match (editing.note, step) {
-            (Some(note), _) => note.into(),
-            (None, Some(step)) => {
+        let part = match editing.selection.kind {
+            Kind::Points => "a point",
+            Kind::Edges => "an edge",
+            Kind::Faces => "a face",
+        };
+        let hint = match step {
+            Some(step) => {
                 let (name, how) = match step.shaper {
                     Shaper::Extrude => ("Extrude", "Move the mouse"),
                     Shaper::Inset => ("Inset", "Move the mouse to the right"),
@@ -378,14 +399,14 @@ impl Editor {
                     step.amount
                 )
             }
-            _ if editing.cutting => "Click an edge to cut around the mesh, Esc to stop".into(),
-            _ if editing.selection.is_empty() && self.selects_with_box(false, None) => {
-                "Click or drag a box to select, Alt and drag to turn around".into()
+            None if editing.cutting => "Click an edge to cut around the mesh, Esc to stop".into(),
+            None if editing.selection.is_empty() && self.selects_with_box(false, None) => {
+                format!("Click {part} to select it, or drag a box. Alt and drag to turn around")
             }
-            _ if editing.selection.is_empty() => {
-                "Click to select, Shift and click to select more".into()
+            None if editing.selection.is_empty() => {
+                format!("Click {part} to select it, Shift and click to select more")
             }
-            _ => return,
+            None => return,
         };
         // Above what path tracing says.
         let up = if self.path_samples.is_some() {
