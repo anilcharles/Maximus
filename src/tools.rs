@@ -38,9 +38,12 @@ high) stand on their position. Without a scale, a new object gets a useful one. 
 the real size of any object. Objects are called by their name. Models from glTF files come in with \
 import_model, and keep their own materials.
 
-Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
-Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
-say what a property is at a time. A property with keys follows them instead of its own value.
+Things move in three ways. The simple motions of an object, such as turning, are properties of it. \
+Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
+at a time. A property with keys follows them instead of its own value. Physics: while the scene \
+plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
+for location, rotation and scale say. get_scene and get_objects always give the places from before \
+playing, so take a picture to see where things fell.
 
 Every call that changes the scene is one step to undo. Nothing is saved until save_scene. The \
 examples can't be changed, only copies of them.";
@@ -494,8 +497,9 @@ const OBJECT: &[Field] = &[
     field(
         "body",
         Kind::Body,
-        "While playing, moving lets it fall and collide, fixed holds others up, and none lets them \
-         through. Everything goes through grass.",
+        "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
+         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         grass. A model that falls has no dents or holes.",
     ),
     field(
         "mass",
@@ -815,7 +819,7 @@ struct TakePicture {
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
-    /// the editor shows now if left out.
+    /// the editor shows now if left out. Up to 60 for the game if something falls.
     time: Option<f32>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,

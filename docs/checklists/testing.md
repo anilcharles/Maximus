@@ -37,7 +37,7 @@ Do these by hand:
    Save the scene and open it again.
 8. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-9. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, import a model, choose
+9. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that falls, import a model, choose
    Static, set fewer bounces, take a path-traced picture and save. Undo what it did, then turn it off: the tool should lose its connection.
 10. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
     scale them down:
