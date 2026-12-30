@@ -1,7 +1,11 @@
-//! Shows the editor in a window, with the scene in its viewport. Also draws pictures of a scene for
-//! AI tools, without the window.
+//! Shows the editor in a window, with the scene in its viewport. Also draws previews and pictures of
+//! cameras, and pictures for AI tools.
 
-use std::{error::Error, sync::Arc};
+use std::{
+    error::Error,
+    sync::{Arc, mpsc},
+    thread,
+};
 
 use glam::UVec2;
 use wgpu::CurrentSurfaceTexture as Current;
@@ -11,9 +15,12 @@ use crate::{
     gpu::Gpu,
     path_settings::PathSettings,
     picture::{self, Canvas},
+    pictures::{Saved, Source, Still},
     reference::{Live, Reference},
-    renderer::{Frame, Renderer},
+    renderer::{Frame, Renderer, Side},
     scene::Scene,
+    scene_data::Edit,
+    settings::Settings,
     ui_painter::{Picture, UiPainter},
 };
 
@@ -28,9 +35,47 @@ pub struct WindowTarget {
     painter: UiPainter,
     /// What the renderer draws to, and the interface shows as `VIEWPORT`.
     viewport: wgpu::TextureView,
+    /// What the cameras see, in the corner of the viewport.
+    previews: Vec<Option<Preview>>,
+    /// The picture that is being made to be saved.
+    still: Option<Job>,
+}
+
+/// A small picture next to the main one.
+struct Preview {
+    side: Side,
+    view: wgpu::TextureView,
+    size: UVec2,
+    /// What it shows, or nothing if the scene changed.
+    shown: Option<Frame>,
+}
+
+struct Tracing {
+    still: Still,
+    paths: PathSettings,
+    side: Side,
+    view: wgpu::TextureView,
+}
+
+enum Job {
+    Tracing(Box<Tracing>),
+    /// Another thread writes the file.
+    Saving(mpsc::Receiver<Result<Saved, String>>),
 }
 
 pub const VIEWPORT: egui::TextureId = egui::TextureId::User(0);
+/// The picture that is being made.
+pub const STILL: egui::TextureId = egui::TextureId::User(1);
+
+/// What the interface shows a preview as.
+pub const fn preview(index: usize) -> egui::TextureId {
+    egui::TextureId::User(2 + index as u64)
+}
+
+/// The most pixels that a picture is drawn with. The textures for them take several gigabytes.
+pub const MOST_PIXELS: u64 = 8192 * 8192;
+/// The most pixels that are drawn with four times as many, for smooth edges.
+const MOST_SMOOTH: u64 = 9_000_000;
 
 impl WindowTarget {
     pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
@@ -61,7 +106,9 @@ impl WindowTarget {
         let mut painter = UiPainter::new(&gpu.device, config.format);
         Self {
             renderer: Renderer::new(&gpu, scene, config.format, size),
-            viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
+            viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
+            previews: Vec::new(),
+            still: None,
             path_tracer: None,
             painter,
             window,
@@ -95,6 +142,12 @@ impl WindowTarget {
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
         match self.renderer.edit(scene, time) {
             Ok(edit) => {
+                if edit != Edit::Kept {
+                    self.previews.clear();
+                }
+                for preview in self.previews.iter_mut().flatten() {
+                    preview.shown = None;
+                }
                 if let Some(path_tracer) = &mut self.path_tracer {
                     path_tracer.scene_changed(&self.gpu, &self.renderer, edit);
                 }
@@ -103,8 +156,187 @@ impl WindowTarget {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
                 self.path_tracer = None;
+                self.previews.clear();
             }
         }
+    }
+
+    /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
+    /// looks the same.
+    pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
+        self.previews.resize_with(wanted.len(), || None);
+        for (index, (frame, size)) in wanted.iter().enumerate() {
+            let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
+            // So few pixels need smooth edges. Simpler meshes than this would also get wrong shadows.
+            let settings = plain(frame.settings, 200);
+            let frame = Frame { settings, ..*frame };
+            let known = self.previews[index].take_if(|known| known.size == size);
+            let mut known = known.unwrap_or_else(|| Preview {
+                side: self.renderer.side(size, settings),
+                view: create_shown(
+                    &self.gpu.device,
+                    &mut self.painter,
+                    preview(index),
+                    self.config.format,
+                    size,
+                ),
+                size,
+                shown: None,
+            });
+            if known.shown != Some(frame) {
+                self.renderer.swap(&mut known.side);
+                self.renderer.draw(&known.view, &frame, None);
+                self.renderer.swap(&mut known.side);
+                known.shown = Some(frame);
+            }
+            self.previews[index] = Some(known);
+        }
+    }
+
+    /// Starts to make a picture that is saved. Until it is done, the viewport stays as it is, and
+    /// the scene must not change.
+    pub fn start_still(&mut self, still: Still) -> Result<(), String> {
+        if let Source::Viewport(corner) = still.source {
+            let whole = self.viewport_size();
+            let corner = corner.min(whole - 1);
+            let size = still.size.min(whole - corner);
+            let texture = self.viewport.texture().clone();
+            return self.save_still(&still, &texture, corner, size);
+        }
+        let Still { size, .. } = still;
+        let too_large =
+            |reason: &str| format!("a picture of {} x {} pixels {reason}", size.x, size.y);
+        let pixels = u64::from(size.x) * u64::from(size.y);
+        if size.max_element() > self.largest_texture() || pixels > MOST_PIXELS {
+            return Err(too_large("is too large. Choose a smaller size"));
+        }
+        let traced = matches!(still.source, Source::PathTraced(_));
+        if traced && pixels * 16 > self.largest_buffer() {
+            let reason =
+                "is too large to be path traced on this graphics card. Choose a smaller size";
+            return Err(too_large(reason));
+        }
+        let format = self.config.format;
+        let view = create_shown(&self.gpu.device, &mut self.painter, STILL, format, size);
+        let Source::PathTraced(paths) = still.source else {
+            // Four pixels become one, which smooths the edges.
+            let smooth = pixels <= MOST_SMOOTH && size.max_element() * 2 <= self.largest_texture();
+            let settings = plain(still.frame.settings, if smooth { 200 } else { 100 });
+            let mut side = self.renderer.side(size, settings);
+            let frame = Frame {
+                settings,
+                ..still.frame
+            };
+            self.renderer.swap(&mut side);
+            self.renderer.draw(&view, &frame, None);
+            self.renderer.swap(&mut side);
+            return self.save_still(&still, view.texture(), UVec2::ZERO, size);
+        };
+        let mut path_tracer = match self.path_tracer.take() {
+            Some(path_tracer) => path_tracer,
+            None => Live::new(&self.gpu, &self.renderer).map_err(|error| error.to_string())?,
+        };
+        path_tracer.start_still();
+        self.path_tracer = Some(path_tracer);
+        let settings = still.frame.settings.path_traced();
+        let side = self.renderer.side(size, settings);
+        self.still = Some(Job::Tracing(Box::new(Tracing {
+            still,
+            paths,
+            side,
+            view,
+        })));
+        Ok(())
+    }
+
+    /// Reads what was drawn, and lets another thread write it to a file.
+    fn save_still(
+        &mut self,
+        still: &Still,
+        texture: &wgpu::Texture,
+        corner: UVec2,
+        size: UVec2,
+    ) -> Result<(), String> {
+        let picture = picture::Picture::read(&self.gpu, texture, corner, size);
+        let picture = picture.map_err(|error| error.to_string())?;
+        let (sender, receiver) = mpsc::channel();
+        let (folder, name) = (still.folder.clone(), still.name.clone());
+        thread::spawn(move || {
+            let path = picture.save_new(&folder, &name);
+            let saved = path.map(|path| Saved {
+                path,
+                size,
+                small: picture.small(1024),
+            });
+            let _ = sender.send(saved.map_err(|error| error.to_string()));
+        });
+        self.still = Some(Job::Saving(receiver));
+        Ok(())
+    }
+
+    /// Does the next part of the picture. Returns something once it is saved, or if that failed.
+    pub fn continue_still(&mut self) -> Option<Result<Saved, String>> {
+        match self.still.take()? {
+            Job::Saving(receiver) => match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.still = Some(Job::Saving(receiver));
+                    None
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("the program that saves it stopped".into()))
+                }
+            },
+            Job::Tracing(mut job) => {
+                let Tracing {
+                    still,
+                    paths,
+                    side,
+                    view,
+                } = &mut *job;
+                let path_tracer = self.path_tracer.as_mut()?;
+                self.renderer.swap(side);
+                path_tracer.draw(&self.gpu, &mut self.renderer, view, &still.frame, *paths);
+                self.renderer.swap(side);
+                let (samples, enough) = path_tracer.samples();
+                if samples < enough {
+                    self.still = Some(Job::Tracing(job));
+                    return None;
+                }
+                path_tracer.end_still();
+                let texture = view.texture().clone();
+                self.save_still(&job.still, &texture, UVec2::ZERO, job.still.size)
+                    .err()
+                    .map(Err)
+            }
+        }
+    }
+
+    /// Forgets the picture that is being made.
+    pub fn stop_still(&mut self) {
+        if let Some(Job::Tracing(_)) = self.still.take()
+            && let Some(path_tracer) = &mut self.path_tracer
+        {
+            path_tracer.end_still();
+        }
+    }
+
+    /// If the graphics card is busy with it. A finished picture still has to be written to a file.
+    pub fn is_tracing_still(&self) -> bool {
+        matches!(self.still, Some(Job::Tracing(_)))
+    }
+
+    pub fn is_making_still(&self) -> bool {
+        self.still.is_some()
+    }
+
+    /// The samples of the picture that is being made, and how many it will get.
+    pub fn still_samples(&self) -> (u32, u32) {
+        let samples = self
+            .path_tracer
+            .as_ref()
+            .filter(|_| self.is_tracing_still());
+        samples.map_or((0, 0), Live::samples)
     }
 
     /// False if this computer can't trace rays, or can't time how long that takes.
@@ -114,7 +346,10 @@ impl WindowTarget {
 
     /// How many samples the picture has, and how many it will get. `None` if not path tracing.
     pub fn path_samples(&self) -> Option<(u32, u32)> {
-        self.path_tracer.as_ref().map(Live::samples)
+        let path_tracer = self.path_tracer.as_ref();
+        path_tracer
+            .filter(|_| !self.is_tracing_still())
+            .map(Live::samples)
     }
 
     /// Draws a scene to a picture instead of the window, and waits until it is done. With
@@ -166,16 +401,23 @@ impl WindowTarget {
     ) -> bool {
         let device = &self.gpu.device;
         let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
-        if size != self.viewport_size() {
-            self.viewport = create_viewport(device, &mut self.painter, self.config.format, size);
+        let tracing = self.is_tracing_still();
+        if size != self.viewport_size() && !tracing {
+            let format = self.config.format;
+            self.viewport = create_shown(device, &mut self.painter, VIEWPORT, format, size);
             self.renderer.resize(size);
         }
-        if path_trace.is_none() || !self.can_path_trace() {
+        if tracing {
+            // It needs the path tracer.
+        } else if path_trace.is_none() || !self.can_path_trace() {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
             self.path_tracer = Live::new(&self.gpu, &self.renderer)
                 .inspect_err(|error| log::warn!("could not start path tracing: {error}"))
                 .ok();
+        }
+        if self.still.is_none() {
+            self.painter.forget(STILL);
         }
         let device = &self.gpu.device;
         let textures = &mut interface.textures;
@@ -208,6 +450,8 @@ impl WindowTarget {
 
         let view = output.texture.create_view(&Default::default());
         match &mut self.path_tracer {
+            // The graphics card has enough to do.
+            _ if matches!(self.still, Some(Job::Tracing(_))) => {}
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
@@ -226,11 +470,19 @@ impl WindowTarget {
     }
 }
 
-/// The renderer writes linear colors to it, and the interface reads it as sRGB, like its own
-/// pictures.
-fn create_viewport(
+/// The same techniques at a size in percent, without help from earlier frames.
+fn plain(mut settings: Settings, scale: u32) -> Settings {
+    settings.switch("upscaling", false);
+    settings.scale = scale;
+    settings
+}
+
+/// A texture that the interface shows as `id`. The renderer writes linear colors to it, and the
+/// interface reads it as sRGB, like its own pictures.
+fn create_shown(
     device: &wgpu::Device,
     painter: &mut UiPainter,
+    id: egui::TextureId,
     format: wgpu::TextureFormat,
     size: UVec2,
 ) -> wgpu::TextureView {
@@ -246,7 +498,9 @@ fn create_viewport(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[plain],
         texture_binding_view_dimension: None,
     });
@@ -255,6 +509,6 @@ fn create_viewport(
         usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
         ..Default::default()
     });
-    painter.show_texture(device, VIEWPORT, &shown);
+    painter.show_texture(device, id, &shown);
     texture.create_view(&Default::default())
 }
