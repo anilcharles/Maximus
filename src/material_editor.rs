@@ -738,6 +738,8 @@ impl Editor {
         if self.materials.quiet {
             return;
         }
+        // From now on, the keys are for the nodes.
+        self.editing = None;
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);

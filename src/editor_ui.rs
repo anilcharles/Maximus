@@ -18,6 +18,7 @@ use crate::{
     icons::{self, Icon},
     material_editor::{Act, Asset},
     mcp::State,
+    mesh_edit::MeshCommand,
     path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
@@ -69,6 +70,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        self.check_editing();
         if self.full_window {
             CentralPanel::no_frame().show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -256,6 +258,7 @@ impl Editor {
                 });
                 ui.menu_button("Object", |ui| self.shapes(ui, editable));
                 ui.menu_button("Material", |ui| self.material_menu(ui));
+                ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Animation", |ui| self.animation_menu(ui));
                 ui.menu_button("Render", |ui| {
                     self.modes(ui);
@@ -531,7 +534,7 @@ impl Editor {
         let row = Row {
             icon: Some(shape_icon(object.shape)),
             text: &object.name,
-            right: object.shape.name(),
+            right: object.kind(),
             selected,
             dim: hidden,
         };
@@ -636,6 +639,7 @@ impl Editor {
                 Popup::menu(&drop_button(ui, self.view.name())).show(|ui| self.views(ui));
             });
         });
+        self.mesh_bar(ui);
         self.viewport_area(ui);
     }
 
@@ -684,6 +688,7 @@ impl Editor {
         }
         // The window sees when it is let go: until then, all keys are for flying.
         if response.contains_pointer()
+            && !self.is_following()
             && ui.input(|input| {
                 // After a quick click, the button is up again already.
                 input.pointer.button_pressed(PointerButton::Secondary)
@@ -695,6 +700,8 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.is_following()
+            && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
             self.orbit(moved);
         }
@@ -725,19 +732,32 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
+        if self.model_with_mouse(ui, response) {
+            return;
+        }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
+            && self.editing.is_none()
             && let Some(point) = pointer.interact_pos()
         {
             let adds = modifiers.shift || modifiers.command;
-            match self.pick(point) {
+            let picked = self.pick(point);
+            match picked {
                 Some(index) if adds => self.commands.push(Command::ToggleSelected(index)),
                 // Missing an object doesn't lose the others.
                 None if adds => {}
                 index => self.commands.push(Command::Select(index)),
             }
+            let object = picked.and_then(|index| self.document.objects.get(index));
+            let can_start = !adds && object.is_some_and(Object::can_be_modelled);
+            if response.double_clicked() && can_start {
+                self.commands.push(Command::Mesh(MeshCommand::Toggle));
+            }
         }
-        if response.drag_started_by(PointerButton::Primary) && modifiers.shift {
+        if response.drag_started_by(PointerButton::Primary)
+            && modifiers.shift
+            && self.editing.is_none()
+        {
             self.select_box = pointer.press_origin();
         }
         if let (Some(from), Some(to)) = (self.select_box, pointer.latest_pos()) {
@@ -757,7 +777,7 @@ impl Editor {
             && let Some(point) = pointer.press_origin()
             && let Some(handle) = self.handle_at(point)
         {
-            self.start_drag(handle, point);
+            self.start_drag(handle, point, modifiers.shift);
         }
         if self.drag.is_some() {
             if let Some(point) = pointer.latest_pos() {
@@ -786,9 +806,13 @@ impl Editor {
             }
         }
         let edges = [(3.5, Color32::from_rgb(7, 9, 12)), (1.8, OUTLINE)];
+        if self.editing.is_some() {
+            self.paint_mesh(ui);
+        }
         // More lines than this can't be told apart, and would take long to draw.
         const MOST: usize = 100;
         let seen = self.selected.iter().rev();
+        let seen = seen.filter(|_| self.editing.is_none());
         let seen = seen.filter_map(|&index| self.document.objects.get(index));
         let seen = seen.filter(|object| !object.hidden);
         for object in seen.take(MOST) {
@@ -930,16 +954,16 @@ impl Editor {
                 "Nothing is selected. Click an object to see and change it here.",
             );
         };
-        let shown = self.shown(object);
+        let mut shown = self.shown(object);
         let object = &mut shown.clone();
-        let mut key = None;
         let usual = Object::new(object.shape);
+        let kind = object.kind();
         bar(ui, 36.0, PANEL, 10.0, |ui| {
             let (square, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             shape_icon(object.shape).paint(ui.painter(), square, TEXT);
             ui.add_space(5.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(soft(object.shape.name()).size(SMALL));
+                ui.label(soft(kind).size(SMALL));
                 ui.add_space(5.0);
                 let field = TextEdit::singleline(&mut object.name)
                     .font(bold(13.0))
@@ -966,6 +990,12 @@ impl Editor {
                     ui.label(soft(text));
                 });
         }
+        self.mesh_section(ui);
+        // It can have changed the mesh already.
+        shown.mesh.clone_from(&self.document.objects[index].mesh);
+        object.mesh.clone_from(&shown.mesh);
+        let mut key = None;
+        let mut new_shape = false;
         let meters = Range {
             limits: -1e5..=1e5,
             speed: 0.02,
@@ -1046,10 +1076,13 @@ impl Editor {
                 });
             } else {
                 property(ui, "Shape", false, |ui| {
-                    Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
+                    Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         for (name, shape) in SHAPES {
-                            if menu_item(ui, name, "", object.shape == shape, true) {
+                            let chosen = object.mesh.is_none() && object.shape == shape;
+                            if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.mesh = None;
+                                new_shape = true;
                             }
                         }
                     });
@@ -1075,6 +1108,9 @@ impl Editor {
                 number(ui, name, value, 0.0, limits, false);
             }
         });
+        if new_shape {
+            self.editing = None;
+        }
         if *object != shown {
             for &other in &self.selected.clone() {
                 let Some(known) = self.document.objects.get(other).filter(|_| other != index)

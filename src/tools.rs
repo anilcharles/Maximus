@@ -1397,7 +1397,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
     let places = find_all(editor, &given.objects)?;
     let objects = places.into_iter().map(|place| {
         let object = &editor.document.objects[place];
-        let mut value = shown(object);
+        let mut value = shown(&Object {
+            mesh: None,
+            ..object.clone()
+        });
+        // All of its points would be far too much to read.
+        if let Some(mesh) = &object.mesh {
+            value["mesh"] = json!({ "points": mesh.points.len(), "faces": mesh.faces.len() });
+        }
         value["keys"] = keys_of(editor, object);
         let material = object.material;
         value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
@@ -1613,7 +1620,12 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
         let object = set
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| has_no_lamp_material(&object).map(|()| object));
-        let object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        // An edited mesh stays the same one, until another shape takes its place.
+        object.mesh = match change.set.contains_key("shape") {
+            true => None,
+            false => old.mesh.clone(),
+        };
         if change.set.contains_key("name") {
             let mut others = document.objects.iter().enumerate();
             if others.any(|(index, other)| index != place && other.name == object.name) {
@@ -1677,6 +1689,8 @@ fn delete_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String
     editor.selected = places;
     // Else it would delete the keys that the person selected.
     editor.timeline.select_nothing();
+    // Or a part of the mesh that is being edited.
+    editor.editing = None;
     editor.run_for_tool(Command::Delete);
     editor.selected = selected;
     Ok(Outcome::Done(
@@ -1946,8 +1960,11 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
             let place = object.map(|name| find(editor, &name)).transpose()?;
             let place = place.into_iter().collect();
             let selected = std::mem::replace(&mut editor.selected, place);
+            // Else it would look at the selected part of a mesh.
+            let editing = editor.editing.take();
             editor.run_for_tool(Command::Focus);
             editor.selected = selected;
+            editor.editing = editing;
         }
         _ => return Err("Give only one of: position with target, side, object.".into()),
     }
@@ -2232,6 +2249,8 @@ pub mod tests {
         Command::Material(Act::RenameImage(..)) => "rename_image",
         Command::Material(Act::Open(_) | Act::ShowScene) => "show_material",
         Command::Material(Act::Close(_)) | Command::CopyNodes => "",
+        // The tools for modelling follow.
+        Command::Mesh(_) => "",
         Command::Animate(Action::NewClip) => "add_clip",
         Command::Animate(Action::RemoveClip) => "delete_clip",
         Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
@@ -2276,6 +2295,8 @@ pub mod tests {
             // Only import_model says what these are.
             model: _,
             piece: _,
+            // The tools for modelling follow.
+            mesh: _,
             position: _,
             rotation: _,
             scale: _,
@@ -2550,6 +2571,36 @@ pub mod tests {
         )
         .unwrap();
         assert!(editor.selected.is_empty() && editor.document.objects.is_empty());
+    }
+
+    #[test]
+    fn an_edited_mesh_is_kept_until_another_shape_is_chosen() {
+        use crate::mesh_edit::MeshCommand;
+        let mut editor = editor();
+        editor.selected = vec![1];
+        for command in [
+            MeshCommand::Toggle,
+            MeshCommand::SelectAll,
+            MeshCommand::Subdivide,
+        ] {
+            editor.run_for_tool(Command::Mesh(command));
+        }
+        let mesh = editor.document.objects[1].mesh.clone().unwrap();
+        let cube = json!({ "objects": ["Cube"] });
+        let known = call(&mut editor, "get_objects", cube.clone()).unwrap();
+        assert_eq!(known[0]["mesh"], json!({ "points": 26, "faces": 24 }));
+        let mut set = |set: Value| {
+            let changes = json!({ "changes": [{ "object": "Cube", "set": set }] });
+            call(&mut editor, "change_objects", changes).unwrap();
+            editor.document.objects[1].mesh.clone()
+        };
+        assert!(set(json!({ "color": [1, 0, 0] })).unwrap().is(&mesh));
+        assert!(set(json!({ "shape": "cube" })).is_none());
+
+        // While its mesh is edited, all of the object is deleted.
+        editor.run_for_tool(Command::Mesh(MeshCommand::SelectAll));
+        call(&mut editor, "delete_objects", cube).unwrap();
+        assert!(editor.document.objects.len() == 2 && editor.editing.is_none());
     }
 
     #[test]
