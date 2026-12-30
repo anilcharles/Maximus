@@ -17,10 +17,11 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, model
-its objects, light it, save it and play it. It draws shadows, ambient occlusion and many lights, with automatic
-detail and upscaling. A rendering technique stays only after it is
-measured: how long it takes, and how close it brings the picture to a path-traced one.
+Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
+animate it with keyframes, save it and play it. It imports 3D models with their textures, and draws
+shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
+stays only after it is measured: how long it takes, and how close it brings the picture to a
+path-traced one.
 
 ## Run it
 
@@ -38,6 +39,26 @@ with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
 
+![Fir trees around a clearing with tall grass and rocks, path traced by Maximus](docs/images/forest.jpg)
+
+This forest is path traced by Maximus. Its plants, rocks and ground are free models from
+[Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
+which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/forest.json`.
+
+## 3D models
+
+**File > Import 3D Model** adds a `.gltf` or `.glb` file to the scene, and so does dropping it on the
+window. A file with several objects, such as a set of plants, becomes several objects. A saved scene
+remembers where the file is, so keep the two together. It also remembers where you looked from.
+
+- Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
+- Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
+  Glass is drawn solid, or cut out where its color image is mostly clear.
+- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
+
+Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
+`docs/forest.py` shows how to add it.
+
 ## Controls
 
 | Input | Action |
@@ -49,11 +70,14 @@ with one of them.
 | Left click | Select |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
 | F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete |
+| Cmd or Ctrl D / Delete | Duplicate / delete the object, or the selected keys |
 | F2 / H | Rename / hide or show |
 | Tab, or double click an object | Edit its mesh: points, edges and faces |
+| K | Add a key for the selected object, in the **Animation** tab |
+| Space | Preview the animation, while that tab is open |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
+| Drop a file on the window | Import a glTF model, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
@@ -61,20 +85,33 @@ The full list is in **Help > Keys and Mouse**. Y is up.
 ## Modelling
 
 Select an object and press Tab, with the mouse over the viewport, to edit its points, edges and faces.
-Tab again, or **Done**, goes back. Trees, grass and lamps can't be edited this way.
+Tab again, or **Done**, goes back. Trees, grass, lamps and imported models can't be edited
+this way.
 
 | Input | Action |
 |---|---|
 | 1 / 2 / 3 | Points / edges / faces |
-| Shift and click, or drag a box with Q | Select more |
+| Shift and click | Select more, or less |
+| Drag with Q | Select with a box. Hold Shift to select more, or Alt to turn around the scene |
 | Double click an edge | Select the whole line of edges |
 | W / E / R | Move / rotate / scale what is selected. Hold Shift while dragging to extrude it |
 | Shift E / I / B | Extrude / inset / bevel: move the mouse, then click |
 | C | Cut around the mesh |
 | J / M | Connect / merge points |
+| Delete | Delete the selected faces, or those at the selected points and edges |
 
 The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
 **Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
+
+## Animation
+
+Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
+on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
+scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
+right-click them to choose how a value goes on to the next key. An imported model can move, turn and
+change its size, but keeps its colors.
+
+A scene can have several clips. Those with **In game** checked start when you play.
 
 ## Presets
 
@@ -101,6 +138,7 @@ a second in `outdoor`.
 cargo run --release -- --gpu-info   # what the graphics card supports
 cargo run --release -- --scene night  # open an example
 cargo run --release -- --open my.json # open a scene you saved
+cargo run --release -- --reference --open my.json   # path trace a scene you saved
 cargo run --release --features flip -- --reference  # make the path-traced pictures
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
@@ -123,11 +161,14 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/animation.rs` | Clips, keys, and the values between them |
+| `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
+| `src/model.rs` | Reading glTF models and their textures |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
@@ -146,6 +187,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
+| `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |
 
 ## Contributing
@@ -155,7 +197,7 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Next steps
 
 - [ ] Light that bounces, and shadows for lamps, without path tracing
-- [ ] Textures
-- [ ] Loading 3D models
+- [x] Loading 3D models with their textures
+- [ ] Textures on the built-in shapes
 - [ ] Physics and sound
 - [ ] A small trench level to walk through

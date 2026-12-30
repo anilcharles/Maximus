@@ -4,9 +4,41 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh};
+use crate::{camera::Camera, mesh::Mesh, model::Image};
 
-#[derive(Clone, Copy)]
+/// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Images {
+    pub color: Option<usize>,
+    /// Small bumps, as the direction the surface faces.
+    pub normal: Option<usize>,
+    /// Green is how rough it is, and blue how metallic.
+    pub surface: Option<usize>,
+    /// Where the color has less alpha than this, there is nothing. 0 if it is solid.
+    pub cutoff: f32,
+}
+
+impl Images {
+    pub const NONE: Self = Self {
+        color: None,
+        normal: None,
+        surface: None,
+        cutoff: 0.0,
+    };
+
+    /// The same images in a list where they start at `first`.
+    pub fn moved(self, first: usize) -> Self {
+        let place = |image: Option<usize>| image.map(|image| image + first);
+        Self {
+            color: place(self.color),
+            normal: place(self.normal),
+            surface: place(self.surface),
+            cutoff: self.cutoff,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub struct Material {
     pub color: Vec3,
     pub roughness: f32,
@@ -14,6 +46,7 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    pub images: Images,
 }
 
 impl Material {
@@ -24,6 +57,7 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            images: Images::NONE,
         }
     }
 
@@ -40,12 +74,16 @@ impl Material {
             roughness: 1.0,
             metallic: 0.0,
             emission,
+            images: Images::NONE,
         }
     }
 }
 
+/// What a material is like at a time.
+pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
+
 /// How something moves around the place it was put.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
     Spin { vertical: f32, horizontal: f32 },
@@ -68,11 +106,13 @@ pub enum Motion {
         speed: f32,
         phase: f32,
     },
+    /// Is where the function says at each time, wherever it was put.
+    Keys(Arc<dyn Fn(f32) -> Mat4>),
 }
 
 impl Motion {
-    fn at(self, time: f32) -> Mat4 {
-        match self {
+    fn at(&self, time: f32) -> Mat4 {
+        match *self {
             Self::Spin {
                 vertical,
                 horizontal,
@@ -92,6 +132,7 @@ impl Motion {
                 let (sin, cos) = (time * speed + phase).sin_cos();
                 Mat4::from_translation(Vec3::new(cos * x, 0.0, sin * z))
             }
+            Self::Keys(ref place) => place(time),
         }
     }
 }
@@ -102,7 +143,7 @@ pub fn around_ellipse([x, z]: [f32; 2], speed: f32, phase: f32, time: f32) -> Ve
     at(time * speed + phase) - at(phase)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Object {
     pub mesh: usize,
     pub material: usize,
@@ -112,7 +153,7 @@ pub struct Object {
 
 impl Object {
     pub fn transform_at(&self, time: f32) -> Mat4 {
-        match self.motion {
+        match &self.motion {
             None => self.transform,
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
@@ -124,6 +165,7 @@ impl Object {
                     ..
                 },
             ) => {
+                let (turning, tumbling, scale) = (*turning, *tumbling, *scale);
                 let place = Mat4::from_translation(self.transform.w_axis.truncate());
                 let turn = place * Mat4::from_rotation_y(time * turning) * place.inverse();
                 let tumble = Mat4::from_scale(scale.recip())
@@ -132,12 +174,16 @@ impl Object {
                 motion.at(time) * turn * self.transform * tumble
             }
             Some(motion @ Motion::Circle { .. }) => motion.at(time) * self.transform,
+            Some(motion @ Motion::Keys(_)) => motion.at(time),
         }
     }
 }
 
+/// What a light is like at a time.
+pub type LightKeys = Arc<dyn Fn(f32) -> Light>;
+
 /// A lamp that shines in every direction.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Light {
     pub position: Vec3,
     /// Radiant intensity, so the light at distance d is `color / d²`.
@@ -145,14 +191,24 @@ pub struct Light {
     /// Beyond this distance it lights nothing.
     pub range: f32,
     pub motion: Option<Motion>,
+    /// Also its color and range can change. Then nothing else of it counts.
+    pub keys: Option<LightKeys>,
 }
 
 impl Light {
-    pub fn position_at(&self, time: f32) -> Vec3 {
-        match self.motion {
-            None => self.position,
-            Some(motion) => motion.at(time).transform_point3(Vec3::ZERO) + self.position,
+    pub fn at(&self, time: f32) -> Self {
+        let mut light = match &self.keys {
+            Some(keys) => keys(time),
+            None => self.clone(),
+        };
+        if let Some(motion) = &self.motion {
+            light.position += motion.at(time).transform_point3(Vec3::ZERO);
         }
+        light
+    }
+
+    pub fn changes(&self) -> bool {
+        self.motion.is_some() || self.keys.is_some()
     }
 }
 
@@ -201,9 +257,13 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    /// Edited versions of a scene share these, which is how to tell that they are the same.
+    /// Edited versions of a scene share those that didn't change, which is how to tell that they are the same.
     pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
+    /// These are shared too.
+    pub images: Vec<Arc<Image>>,
+    /// The materials that are different at other times, each only once.
+    pub changing_materials: Vec<(usize, MaterialKeys)>,
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
@@ -215,10 +275,27 @@ pub struct Scene {
 impl Scene {
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        let same_object = |object: &Object| {
+            object.motion.is_none() || object.transform_at(a) == object.transform_at(b)
+        };
+        let same_light = |light: &Light| {
+            let [a, b] = [a, b].map(|time| light.at(time));
+            (a.position, a.color, a.range) == (b.position, b.color, b.range)
+        };
         a == b
-            || self.objects.iter().all(|object| object.motion.is_none())
-                && self.lights.iter().all(|light| light.motion.is_none())
+            || self.objects.iter().all(same_object)
+                && self.lights.iter().all(same_light)
+                && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
+    }
+
+    /// The materials as they are at a time.
+    pub fn materials_at(&self, time: f32) -> Vec<Material> {
+        let mut materials = self.materials.clone();
+        for (index, keys) in &self.changing_materials {
+            materials[*index] = keys(time);
+        }
+        materials
     }
 
     pub fn new(
@@ -230,6 +307,8 @@ impl Scene {
             name,
             meshes: Vec::new(),
             materials: Vec::new(),
+            images: Vec::new(),
+            changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),

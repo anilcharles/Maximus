@@ -162,6 +162,12 @@ impl Editor {
         }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         let snap = self.snapping != modifiers.command;
+        if let Some(editing) = &mut self.editing
+            && editing.ending_click
+        {
+            editing.ending_click = pointer.any_down();
+            return true;
+        }
         if self.is_following() {
             if let Some(point) = pointer.latest_pos() {
                 self.follow_mouse(point, snap);
@@ -171,6 +177,11 @@ impl Editor {
                 self.end_step(true);
             } else if pointer.button_pressed(PointerButton::Secondary) {
                 self.end_step(false);
+            }
+            if !self.is_following()
+                && let Some(editing) = &mut self.editing
+            {
+                editing.ending_click = pointer.any_down();
             }
             return true;
         }

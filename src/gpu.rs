@@ -175,6 +175,14 @@ impl Gpu {
         Some(report.total_reserved_bytes)
     }
 
+    /// The most bytes that shaders can read from one buffer.
+    pub fn largest_buffer(&self) -> u64 {
+        let limits = self.device.limits();
+        limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size)
+    }
+
     /// Describes the graphics card and what it supports, as Markdown.
     pub fn report(&self) -> String {
         let info = self.adapter.get_info();

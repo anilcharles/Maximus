@@ -119,9 +119,10 @@ pub struct Renderer {
     /// The last sky and its light, which takes a while to add up.
     sky_irradiance: Option<([Vec3; 2], [Vec3; 3])>,
     shared: Shared,
-    /// For meshes seen from the front only, and for those seen from both sides.
-    gbuffer_pipelines: [wgpu::RenderPipeline; 2],
-    gbuffer_bindings: [wgpu::BindGroup; 2],
+    /// For meshes seen from the front only, for those seen from both sides, and for those with
+    /// holes, which are also seen from both sides.
+    gbuffer_pipelines: [wgpu::RenderPipeline; 3],
+    gbuffer_bindings: [wgpu::BindGroup; 3],
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
@@ -132,7 +133,7 @@ impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
         let device = &gpu.device;
-        let data = SceneData::new(device, &scene);
+        let data = SceneData::new(device, &gpu.queue, &scene);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -148,8 +149,12 @@ impl Renderer {
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
-        let gbuffer_pipelines = [Some(wgpu::Face::Back), None]
-            .map(|cull_mode| create_gbuffer_pipeline(device, &gbuffer, cull_mode));
+        let gbuffer_pipelines = [
+            (Some(wgpu::Face::Back), "fs_main"),
+            (None, "fs_main"),
+            (None, "fs_cutout"),
+        ]
+        .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
@@ -451,14 +456,18 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        for two_sided in [false, true] {
-            pass.set_pipeline(&self.gbuffer_pipelines[usize::from(two_sided)]);
-            pass.set_bind_group(0, &self.gbuffer_bindings[usize::from(two_sided)], &[]);
+        for (kind, pipeline) in self.gbuffer_pipelines.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.gbuffer_bindings[kind], &[]);
             let shared = &self.shared;
             shared
                 .visibility
                 .draw(&mut pass, &shared.data, visibility::CAMERA, |batch| {
-                    batch.two_sided == two_sided
+                    let batch_kind = match (batch.cutout, batch.two_sided) {
+                        (true, _) => 2,
+                        (false, two_sided) => usize::from(two_sided),
+                    };
+                    batch_kind == kind
                 });
         }
     }
@@ -635,9 +644,9 @@ fn bind_lighting(
 
 fn bind_gbuffer(
     device: &wgpu::Device,
-    pipelines: &[wgpu::RenderPipeline; 2],
+    pipelines: &[wgpu::RenderPipeline; 3],
     shared: &Shared,
-) -> [wgpu::BindGroup; 2] {
+) -> [wgpu::BindGroup; 3] {
     pipelines.each_ref().map(|pipeline| {
         gfx::bind(
             device,
@@ -647,6 +656,13 @@ fn bind_gbuffer(
                 (1, shared.data.objects.as_entire_binding()),
                 (2, shared.data.materials.as_entire_binding()),
                 (3, shared.visibility.visible()),
+                (4, shared.data.uvs.as_entire_binding()),
+                (5, view(&shared.data.colors)),
+                (6, view(&shared.data.values)),
+                (
+                    7,
+                    wgpu::BindingResource::Sampler(&shared.data.image_sampler),
+                ),
             ],
         )
     })
@@ -682,6 +698,7 @@ fn create_gbuffer_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
+    entry_point: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("gbuffer"),
@@ -710,7 +727,7 @@ fn create_gbuffer_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry_point),
             compilation_options: Default::default(),
             targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
         }),
@@ -780,6 +797,7 @@ fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::Text
 mod tests {
     use super::*;
     use crate::{
+        animation::{Clip, Easing, Key, Moves, Property, Track},
         document::{Document, Library, Object, SHAPES, Shape},
         picture::{self, Canvas, Picture},
         reference::Live,
@@ -788,18 +806,18 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(160, 90);
 
-    fn draw(gpu: &Gpu, renderer: &mut Renderer) -> Picture {
+    fn draw(gpu: &Gpu, renderer: &mut Renderer, time: f32) -> Picture {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        renderer.draw(&canvas.view, &frame(renderer), None);
+        renderer.draw(&canvas.view, &frame(renderer, time), None);
         canvas.read(gpu).unwrap()
     }
 
-    fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live) -> Picture {
+    fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        let frame = frame(renderer);
+        let frame = frame(renderer, time);
         for _ in 0..10_000 {
             live.draw(gpu, renderer, &canvas.view, &frame);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
@@ -810,10 +828,10 @@ mod tests {
         panic!("the picture was never finished");
     }
 
-    fn frame(renderer: &Renderer) -> Frame {
+    fn frame(renderer: &Renderer, time: f32) -> Frame {
         Frame {
             camera: (renderer.scene.path)(0.0),
-            time: 0.0,
+            time,
             settings: Settings::parse("high").unwrap(),
             grid: false,
         }
@@ -863,14 +881,33 @@ mod tests {
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn an_edited_scene_looks_like_a_new_one() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-        let library = Library::new();
-        let new = |document| Renderer::new(&gpu, library.scene(document), picture::FORMAT, SIZE);
-        let documents = edits();
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("edits", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let new = |document| {
+            Renderer::new(
+                &gpu,
+                library.scene(document, Moves::Game),
+                picture::FORMAT,
+                SIZE,
+            )
+        };
+        let mut documents = edits();
+        // A model with an image and holes, then without the cube next to it.
+        let mut with_model = Document::default();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            with_model.objects.push(model);
+        }
+        documents.push(with_model.clone());
+        with_model.objects.remove(1);
+        documents.push(with_model);
         let mut edited = new(&documents[0]);
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
-        let mut last = draw(&gpu, &mut edited);
+        let mut last = draw(&gpu, &mut edited, 0.0);
         for (index, document) in documents.iter().enumerate().skip(1) {
-            let Ok(edit) = edited.edit(library.scene(document), 0.0) else {
+            let Ok(edit) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
                 panic!("edit {index} needed a new renderer");
             };
             assert!(edit != Edit::Kept);
@@ -878,19 +915,74 @@ mod tests {
             if let Some(live) = &mut live {
                 live.scene_changed(&gpu, &edited, edit);
                 let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
-                let expected = trace(&gpu, &mut fresh, &mut fresh_live);
+                let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
                 assert!(
-                    trace(&gpu, &mut edited, live) == expected,
+                    trace(&gpu, &mut edited, live, 0.0) == expected,
                     "path traced edit {index}"
                 );
             }
-            let picture = draw(&gpu, &mut edited);
-            assert!(picture == draw(&gpu, &mut fresh), "edit {index}");
+            let picture = draw(&gpu, &mut edited, 0.0);
+            assert!(picture == draw(&gpu, &mut fresh, 0.0), "edit {index}");
             assert!(picture != last, "edit {index} changed nothing");
             last = picture;
         }
         // Another library has meshes of its own.
-        let other = Library::new().scene(&documents[0]);
+        let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    /// A scene that moved for a while, next to one that was made the way it is then.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn keys_look_like_an_object_that_was_changed() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let mut moving = Document::default();
+        moving.clips.push(Clip::default());
+        for (object, property, value) in [
+            (1, Property::Location, Vec3::new(1.0, 1.0, 0.5)),
+            (1, Property::Color, Vec3::new(0.8, 0.1, 0.1)),
+            (1, Property::Glow, Vec3::splat(2.0)),
+            (2, Property::Location, Vec3::new(1.0, 2.0, 1.0)),
+            (2, Property::Power, Vec3::splat(9.0)),
+        ] {
+            let object = &mut moving.objects[object];
+            let key = |time, value| Key {
+                time,
+                value,
+                easing: Easing::Linear,
+            };
+            object.tracks.push(Track {
+                clip: 0,
+                property,
+                keys: vec![key(0.0, property.of(object)), key(1.0, value)],
+            });
+        }
+        let mut still = moving.clone();
+        for object in &mut still.objects {
+            *object = moving.posed(object, Moves::Game, 1.0);
+            object.tracks.clear();
+        }
+        let new = |document| {
+            Renderer::new(
+                &gpu,
+                library.scene(document, Moves::Game),
+                picture::FORMAT,
+                SIZE,
+            )
+        };
+        let [mut moving, mut still] = [&moving, &still].map(new);
+        let start = draw(&gpu, &mut moving, 0.0);
+        let expected = draw(&gpu, &mut still, 1.0);
+        assert!(start != expected);
+        assert!(draw(&gpu, &mut moving, 1.0) == expected);
+        if Live::is_possible(&gpu) {
+            let [mut live, mut still_live] =
+                [&moving, &still].map(|known| Live::new(&gpu, known).unwrap());
+            let start = trace(&gpu, &mut moving, &mut live, 0.0);
+            let expected = trace(&gpu, &mut still, &mut still_live, 1.0);
+            assert!(start != expected);
+            assert!(trace(&gpu, &mut moving, &mut live, 1.0) == expected);
+        }
     }
 }

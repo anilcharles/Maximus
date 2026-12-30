@@ -15,6 +15,10 @@ enable wgpu_ray_query;
 @group(0) @binding(8) var<storage, read_write> total: array<vec4f>;
 @group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> part: Part;
+@group(0) @binding(11) var<storage, read> uvs: array<vec2f>;
+@group(0) @binding(12) var colors: texture_2d_array<f32>;
+@group(0) @binding(13) var values: texture_2d_array<f32>;
+@group(0) @binding(14) var image_sampler: sampler;
 
 // Must match `Part` in reference.rs.
 struct Part {
@@ -42,10 +46,34 @@ fn load_vertex(index: u32, offset: u32) -> vec3f {
     return vec3f(vertices[i], vertices[i + 1u], vertices[i + 2u]);
 }
 
+// The places of a triangle's corners in `vertices` and `uvs`.
+fn corners(mesh: vec2u, triangle: u32) -> vec3u {
+    let first = mesh.x + triangle * 3u;
+    return vec3u(indices[first], indices[first + 1u], indices[first + 2u]) + mesh.y;
+}
+
+// Rays go through the parts of a triangle that are cut out. Only things with such parts ask.
+fn is_solid(found: RayIntersection) -> bool {
+    let object = objects[found.instance_custom_data];
+    let material = materials[object.material];
+    let image = material.images.x & 0xffffu;
+    if image == 0u {
+        return true;
+    }
+    let corner = corners(meshes[object.mesh], found.primitive_index);
+    let w = found.barycentrics;
+    let uv = uvs[corner.x] * (1.0 - w.x - w.y) + uvs[corner.y] * w.x + uvs[corner.z] * w.y;
+    return textureSampleLevel(colors, image_sampler, uv, image - 1u, 0.0).a >= cutoff(material);
+}
+
 fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
     var query: ray_query;
     rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
-    while rayQueryProceed(&query) {}
+    while rayQueryProceed(&query) {
+        if is_solid(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     let found = rayQueryGetCommittedIntersection(&query);
     if found.kind == RAY_QUERY_INTERSECTION_NONE {
         return false;
@@ -53,11 +81,10 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     let object = objects[found.instance_custom_data];
     let material = materials[object.material];
     // x: the first index, y: the first vertex
-    let mesh = meshes[object.mesh];
-    let first = mesh.x + found.primitive_index * 3u;
-    let a = mesh.y + indices[first];
-    let b = mesh.y + indices[first + 1u];
-    let c = mesh.y + indices[first + 2u];
+    let corner = corners(meshes[object.mesh], found.primitive_index);
+    let a = corner.x;
+    let b = corner.y;
+    let c = corner.z;
     let pa = transform_point(object.model, load_vertex(a, 0u));
     let pb = transform_point(object.model, load_vertex(b, 0u));
     let pc = transform_point(object.model, load_vertex(c, 0u));
@@ -76,6 +103,14 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
+    if any(material.images != vec2u(0u)) {
+        let uv_x = uvs[b] - uvs[a];
+        let uv_y = uvs[c] - uvs[a];
+        let place = Place(uvs[a] + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        // Many samples of the largest images look better than smaller ones.
+        (*hit).surface = add_images(
+            (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);
+    }
     return true;
 }
 
@@ -83,7 +118,11 @@ fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
     var query: ray_query;
     let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT;
     rayQueryInitialize(&query, world, RayDesc(flags, NOT_GLOWING, 0.0, distance, origin, direction));
-    while rayQueryProceed(&query) {}
+    while rayQueryProceed(&query) {
+        if is_solid(rayQueryGetCandidateIntersection(&query)) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 

@@ -1,4 +1,4 @@
-//! Vertex data for the built-in shapes.
+//! Vertex data: the built-in shapes, and what imported models are made of.
 
 use std::f32::consts::{PI, TAU};
 
@@ -18,8 +18,12 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Where each vertex is on the images of its material. Empty if there are none.
+    pub uvs: Vec<[f32; 2]>,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
+    /// The color of its material has holes, such as the space between needles.
+    pub cutout: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
     /// Simpler versions, each simpler than the one before it.
@@ -40,6 +44,23 @@ pub const MAX_LODS: usize = 5;
 const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
+    /// From points and the directions they face.
+    pub fn new(
+        points: impl IntoIterator<Item = (Vec3, Vec3)>,
+        indices: Vec<u32>,
+        uvs: Option<Vec<[f32; 2]>>,
+    ) -> Self {
+        let mut mesh = Self {
+            indices,
+            uvs: uvs.unwrap_or_default(),
+            ..Self::default()
+        };
+        for (position, normal) in points {
+            mesh.vertex(position, normal);
+        }
+        mesh
+    }
+
     fn vertex(&mut self, position: Vec3, normal: Vec3) -> u32 {
         self.vertices.push(Vertex {
             position: position.to_array(),
@@ -89,6 +110,8 @@ impl Mesh {
     pub fn with_lods(mut self) -> Self {
         match self.piece {
             Some(piece) => self.thin_out(piece),
+            // Its leaves are loose, and simplifying them would make most of them vanish.
+            None if self.cutout => {}
             None => self.simplify(),
         }
         self
@@ -189,6 +212,15 @@ impl Mesh {
             }
         }
         nearest
+    }
+
+    /// How many bytes its vertices, and all its indices, take on the graphics card.
+    pub fn bytes(&self) -> [u64; 2] {
+        let indices = self.lods.iter().map(|lod| lod.indices.len()).sum::<usize>();
+        [
+            size_of_val(&self.vertices[..]) as u64,
+            ((self.indices.len() + indices) * size_of::<u32>()) as u64,
+        ]
     }
 
     /// The lowest and highest corner of a box around the mesh.

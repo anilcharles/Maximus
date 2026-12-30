@@ -111,6 +111,42 @@ fn neighbours(face: &[u32], point: u32) -> Option<(u32, u32)> {
     Some((face[(at + count - 1) % count], face[(at + 1) % count]))
 }
 
+/// Takes out what goes there and back again: a line, not a part of the surface.
+fn without_lines(mut face: Vec<u32>) -> Vec<u32> {
+    face.dedup();
+    while face.len() > 1 && face.first() == face.last() {
+        face.pop();
+    }
+    while let Some(at) =
+        (0..face.len()).find(|&at| face.len() > 2 && face[at] == face[(at + 2) % face.len()])
+    {
+        let (a, b) = ((at + 1) % face.len(), (at + 2) % face.len());
+        face.remove(a.max(b));
+        face.remove(a.min(b));
+    }
+    face
+}
+
+/// The first two places in a face with the same point.
+fn repeated(face: &[u32]) -> Option<(usize, usize)> {
+    let mut known = HashMap::new();
+    let mut places = face.iter().enumerate();
+    places.find_map(|(at, point)| known.insert(point, at).map(|first| (first, at)))
+}
+
+/// Makes a face that touches itself at a point into one on each side of it, and drops what has
+/// no size.
+fn split(face: Vec<u32>, faces: &mut Vec<Vec<u32>>) {
+    let mut face = without_lines(face);
+    if let Some((from, to)) = repeated(&face) {
+        let other = face.drain(from..to).collect();
+        split(face, faces);
+        split(other, faces);
+    } else if face.len() >= 3 {
+        faces.push(face);
+    }
+}
+
 impl Solid {
     /// Joins the vertices that are at the same place, and pairs of triangles that were made as
     /// one square.
@@ -224,24 +260,10 @@ impl Solid {
     /// Drops the faces that have no size any more, and the points that no face uses. Returns
     /// where each point went.
     fn tidy(&mut self) -> Vec<Option<u32>> {
-        for face in &mut self.faces {
-            face.dedup();
-            while face.len() > 1 && face.first() == face.last() {
-                face.pop();
-            }
-            // There and back again: a line, not a part of the surface.
-            while let Some(at) = (0..face.len())
-                .find(|&at| face.len() > 2 && face[at] == face[(at + 2) % face.len()])
-            {
-                let (a, b) = ((at + 1) % face.len(), (at + 2) % face.len());
-                face.remove(a.max(b));
-                face.remove(a.min(b));
-            }
+        let faces = std::mem::take(&mut self.faces);
+        for face in faces {
+            split(face, &mut self.faces);
         }
-        self.faces.retain(|face| {
-            let unique: BTreeSet<_> = face.iter().collect();
-            face.len() >= 3 && unique.len() == face.len()
-        });
         let mut used = vec![false; self.points.len()];
         for &point in self.faces.iter().flatten() {
             used[point as usize] = true;
@@ -432,14 +454,21 @@ impl Solid {
         let directed: HashMap<(u32, u32), u32> = (self.faces.iter().enumerate())
             .flat_map(|(index, face)| sides(face).map(move |side| (side, index as u32)))
             .collect();
-        // Both faces have to go around it in opposite directions.
-        let is_sound = |&[a, b]: &Edge| {
-            links
-                .edges
-                .get(&[a, b])
-                .is_some_and(|faces| faces.len() == 2)
-                && directed.contains_key(&(a, b))
-                && directed.contains_key(&(b, a))
+        // Where more than two faces meet, or two that don't look the same way, there is no telling
+        // what is inside.
+        let is_clear = |&[a, b]: &Edge, faces: &[u32]| {
+            faces.len() == 1
+                || faces.len() == 2
+                    && directed.contains_key(&(a, b))
+                    && directed.contains_key(&(b, a))
+        };
+        let unclear: BTreeSet<u32> = (links.edges.iter())
+            .filter(|(edge, faces)| !is_clear(edge, faces))
+            .flat_map(|(edge, _)| *edge)
+            .collect();
+        let is_sound = |edge: &Edge| {
+            links.edges.get(edge).is_some_and(|faces| faces.len() == 2)
+                && !edge.iter().any(|point| unclear.contains(point))
         };
         let edges: BTreeSet<Edge> = edges.iter().copied().filter(is_sound).collect();
         if edges.is_empty() {
@@ -706,12 +735,23 @@ impl Solid {
 
     /// Takes edges away without leaving a hole, by joining the faces beside them.
     pub fn dissolve(&self, edges: &BTreeSet<Edge>) -> Result<Self, &'static str> {
+        /// The face that this one is a part of by now.
+        fn now(joined: &[u32], mut face: u32) -> usize {
+            while joined[face as usize] != face {
+                face = joined[face as usize];
+            }
+            face as usize
+        }
+        let links = self.links();
         let mut solid = self.clone();
-        let mut joined_any = false;
-        for &[a, b] in edges {
+        let mut joined: Vec<u32> = (0..self.faces.len() as u32).collect();
+        for edge in edges {
+            let &[a, b] = edge;
+            let near = links.edges.get(edge).into_iter().flatten();
+            let near: BTreeSet<usize> = near.map(|&face| now(&joined, face)).collect();
             let with = |from, to| {
-                let has = |face: &Vec<u32>| sides(face).any(|side| side == (from, to));
-                solid.faces.iter().position(has)
+                let has = |face: &usize| sides(&solid.faces[*face]).any(|side| side == (from, to));
+                near.iter().copied().find(has)
             };
             let (Some(first), Some(second)) = (with(a, b), with(b, a)) else {
                 continue;
@@ -727,25 +767,32 @@ impl Solid {
             let mut whole = from(&solid.faces[first], b);
             let other = from(&solid.faces[second], a);
             whole.extend(&other[1..other.len() - 1]);
+            let whole = without_lines(whole);
+            // A face can't have a hole in it, or lie on its own back.
+            if whole.len() < 3 || repeated(&whole).is_some() {
+                continue;
+            }
             solid.faces[first] = whole;
             // Its place is kept, so that the other numbers stay the same.
             solid.faces[second].clear();
-            joined_any = true;
+            joined[second] = first as u32;
         }
-        if !joined_any {
+        if solid.faces == self.faces {
             return Err("Select one or more edges between two faces to dissolve.");
         }
         // Points in the middle of a line that was left over.
-        let mut near: HashMap<u32, BTreeSet<u32>> = HashMap::new();
-        for (a, b) in solid.faces.iter().flat_map(|face| sides(face)) {
-            near.entry(a).or_default().insert(b);
-            near.entry(b).or_default().insert(a);
-        }
-        let ends: BTreeSet<u32> = edges.iter().flatten().copied().collect();
-        let is_left_over = |point: &u32| ends.contains(point) && near[point].len() == 2;
-        for face in &mut solid.faces {
-            if face.iter().filter(|point| !is_left_over(point)).count() >= 3 {
-                face.retain(|point| !is_left_over(point));
+        for &point in edges.iter().flatten().collect::<BTreeSet<_>>() {
+            let near = links.around[point as usize].iter();
+            let faces: BTreeSet<usize> = near.map(|&face| now(&joined, face)).collect();
+            let corners = || {
+                let faces = faces.iter().map(|&face| &solid.faces[face]);
+                faces.filter_map(|face| Some((face.len(), neighbours(face, point)?)))
+            };
+            let ends: BTreeSet<u32> = corners().flat_map(|(_, (a, b))| [a, b]).collect();
+            if ends.len() == 2 && corners().all(|(count, _)| count > 3) {
+                for face in faces {
+                    solid.faces[face].retain(|&corner| corner != point);
+                }
             }
         }
         solid.tidy();
@@ -1205,6 +1252,10 @@ impl Bevel<'_> {
     }
 }
 
+/// How large all the earlier versions of meshes together may be, in points. Each takes about half a
+/// kilobyte.
+pub const MOST_POINTS: usize = 1_000_000;
+
 /// What the editor and the renderer need to know about a mesh. Found out once, when it is needed.
 struct Known {
     solid: Solid,
@@ -1612,5 +1663,51 @@ mod tests {
                 "{broken}"
             );
         }
+    }
+
+    #[test]
+    fn dissolving_leaves_no_holes() {
+        let cube = cube();
+        let top = face_towards(&cube, Vec3::Y);
+        let inset = cube.inset(&BTreeSet::from([top])).unwrap().at(0.2);
+        let inner = &inset.faces[top as usize];
+        // The short edges between the old and the new corners.
+        let all: BTreeSet<Edge> = inset.links().edges.keys().copied().collect();
+        let short = |edge: &&Edge| inner.contains(&edge[0]) != inner.contains(&edge[1]);
+        let short: BTreeSet<Edge> = all.iter().filter(short).copied().collect();
+        assert_eq!(short.len(), 4);
+        for edges in [short, all] {
+            let solid = inset.dissolve(&edges).unwrap();
+            assert_closed(&solid);
+            assert!((volume(&solid) - 1.0).abs() < 1e-4 || solid.faces.len() == 2);
+        }
+    }
+
+    #[test]
+    fn a_face_can_be_pinched_together() {
+        let solid = Solid {
+            points: (0..6)
+                .map(|i| Vec3::new((i as f32).cos(), 0.0, -(i as f32).sin()))
+                .collect(),
+            faces: vec![(0..6).collect()],
+            smooth: SMOOTH,
+        };
+        let (solid, point) = solid.merge(&BTreeSet::from([0, 3])).unwrap();
+        assert!(point.is_some() && solid.points.len() == 5);
+        assert_eq!(solid.faces.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3]);
+    }
+
+    #[test]
+    fn a_bevel_leaves_out_edges_that_are_unclear() {
+        let mut solid = cube();
+        // A flap at one edge of the cube, which has three faces then.
+        let [a, b] = edge(solid.faces[0][0], solid.faces[0][1]);
+        solid.points.push(Vec3::splat(3.0));
+        solid.faces.push(vec![a, b, 8]);
+        let links = solid.links();
+        let all: BTreeSet<Edge> = links.edges.keys().copied().collect();
+        let faces = solid.bevel(&all, 3).unwrap().at(0.1).faces.len();
+        assert!(faces > solid.faces.len());
+        assert!(solid.bevel(&BTreeSet::from([[a, b]]), 1).is_err());
     }
 }

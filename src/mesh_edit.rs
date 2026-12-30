@@ -11,7 +11,7 @@ use crate::{
     camera::Camera,
     document::{Object, Shape},
     editor::{Command, Editor, Level, Play, Tool},
-    solid::{Change, Edge, SharedSolid, Solid},
+    solid::{Change, Edge, MOST_POINTS, SharedSolid, Solid},
 };
 
 /// What a click selects.
@@ -193,6 +193,8 @@ pub struct Step {
     before: SharedSolid,
     selected_before: Selection,
     after: SharedSolid,
+    /// Of the object, when the step started. Amounts are in meters because of it.
+    scale: Vec3,
     /// Nothing for a cut, which has an edge instead.
     change: Option<Change>,
     edge: Edge,
@@ -238,10 +240,14 @@ pub struct MeshEdit {
     shape: Shape,
     /// The object's shape as a mesh. The object only gets a mesh of its own when that changes.
     converted: Option<SharedSolid>,
+    /// The version of the mesh that everything else here is about.
+    known: SharedSolid,
     pub selection: Selection,
     pub step: Option<Step>,
     /// Waiting for a click on an edge to cut.
     pub cutting: bool,
+    /// True from the click that ended a step until the button is let go.
+    pub ending_click: bool,
     /// Where a box around the parts to select was started.
     pub box_from: Option<Pos2>,
     /// Why the last tool did nothing.
@@ -265,16 +271,30 @@ impl Editor {
         self.editing.as_ref().filter(|_| self.can_edit())
     }
 
-    /// The mesh that is being modelled.
+    /// The mesh that is being modelled. Nothing if it was changed from somewhere else and
+    /// `check_editing` doesn't know that yet, because what is selected may not be there any more.
     pub fn mesh(&self) -> Option<SharedSolid> {
         let editing = self.modelling()?;
+        self.current_mesh().filter(|mesh| mesh.is(&editing.known))
+    }
+
+    fn current_mesh(&self) -> Option<SharedSolid> {
+        let editing = self.editing.as_ref()?;
         let object = self.document.objects.get(editing.index)?;
         object.mesh.clone().or_else(|| editing.converted.clone())
     }
 
+    /// True if Delete takes away a part of the mesh, and not an object or keys.
+    pub fn deletes_from_mesh(&self) -> bool {
+        self.editing.as_ref().is_some_and(|editing| {
+            !editing.selection.is_empty() || !self.timeline.has_selected_keys()
+        })
+    }
+
     /// The object that is being modelled.
-    fn modelled(&self) -> Option<&Object> {
-        self.document.objects.get(self.modelling()?.index)
+    fn modelled(&self) -> Option<Object> {
+        let object = self.document.objects.get(self.modelling()?.index)?;
+        Some(self.shown(object))
     }
 
     /// From the mesh to the world.
@@ -284,10 +304,7 @@ impl Editor {
     }
 
     pub fn can_model(&self) -> bool {
-        self.can_edit()
-            && self
-                .selected_object()
-                .is_some_and(|object| object.mesh.is_some() || object.shape.can_be_modelled())
+        self.can_edit() && self.selected_object().is_some_and(Object::can_be_modelled)
     }
 
     /// True while a click or a movement of the mouse belongs to a tool.
@@ -299,14 +316,25 @@ impl Editor {
         step.is_some_and(|step| step.following.is_some())
     }
 
-    /// Stops modelling if the object is not there or not selected any more.
+    /// Stops modelling if the object is not there or not selected any more, and starts with an
+    /// empty selection if something else changed its mesh.
     pub fn check_editing(&mut self) {
         let Some(editing) = &self.editing else { return };
         let object = self.document.objects.get(editing.index);
         let is_same =
             object.is_some_and(|object| object.mesh.is_some() || object.shape == editing.shape);
-        if !is_same || self.selected != Some(editing.index) || self.example.is_some() {
+        let mesh = self.current_mesh().filter(|_| is_same);
+        let is_here = self.selected == Some(editing.index) && self.example.is_none();
+        let Some(mesh) = mesh.filter(|_| is_here) else {
             self.editing = None;
+            return;
+        };
+        if let Some(editing) = &mut self.editing
+            && !editing.known.is(&mesh)
+        {
+            editing.known = mesh;
+            editing.selection = Selection::nothing(editing.selection.kind);
+            editing.step = None;
         }
     }
 
@@ -318,12 +346,16 @@ impl Editor {
             return;
         };
         let shape = object.shape;
-        let converted = match object.mesh {
-            Some(_) => None,
+        let (converted, known) = match &object.mesh {
+            Some(mesh) => (None, mesh.clone()),
             None => match self.library.solid(shape) {
-                Some(solid) => Some(SharedSolid::new(solid)),
+                Some(solid) => {
+                    let mesh = SharedSolid::new(solid);
+                    (Some(mesh.clone()), mesh)
+                }
                 None => {
-                    let text = "Trees, grass and lamps can't be modelled. Choose another shape.";
+                    let text = "Trees, grass, lamps and imported models can't be edited. Choose another \
+                                shape.";
                     self.say(Level::Warning, text);
                     self.alert = Some(text.into());
                     return;
@@ -334,9 +366,11 @@ impl Editor {
             index,
             shape,
             converted,
+            known,
             selection: Selection::nothing(Kind::Faces),
             step: None,
             cutting: false,
+            ending_click: false,
             box_from: None,
             note: None,
             earlier: Vec::new(),
@@ -346,8 +380,11 @@ impl Editor {
 
     /// Changes the mesh, without remembering anything.
     fn put(&mut self, mesh: SharedSolid) {
-        let Some(editing) = &self.editing else { return };
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
         if let Some(object) = self.document.objects.get_mut(editing.index) {
+            editing.known = mesh.clone();
             let is_shape = editing
                 .converted
                 .as_ref()
@@ -361,7 +398,11 @@ impl Editor {
         if let (Some(mesh), Some(editing)) = (self.mesh(), &mut self.editing) {
             editing.earlier.retain(|(known, _)| !known.is(&mesh));
             editing.earlier.push((mesh, editing.selection.clone()));
-            if editing.earlier.len() > 200 {
+            let points = |(mesh, _): &(SharedSolid, _)| mesh.points.len();
+            while editing.earlier.len() > 200
+                || editing.earlier.len() > 10
+                    && editing.earlier.iter().map(points).sum::<usize>() > MOST_POINTS
+            {
                 editing.earlier.remove(0);
             }
         }
@@ -373,10 +414,9 @@ impl Editor {
         let mesh = self.mesh();
         if let (Some(mesh), Some(editing)) = (mesh, &mut self.editing) {
             let known = editing.earlier.iter().find(|(known, _)| known.is(&mesh));
-            editing.selection = match known {
-                Some((_, selection)) => selection.clone(),
-                None => Selection::nothing(editing.selection.kind),
-            };
+            if let Some((_, selection)) = known {
+                editing.selection = selection.clone();
+            }
             editing.step = None;
         }
     }
@@ -499,14 +539,14 @@ impl Editor {
     }
 
     /// What a tool does to the mesh, in meters.
-    fn change(
+    fn use_tool(
         &self,
         shaper: Shaper,
         mesh: &SharedSolid,
         selection: &Selection,
         segments: u32,
+        scale: Vec3,
     ) -> Result<Change, &'static str> {
-        let scale = self.modelled().map_or(Vec3::ONE, |object| object.scale);
         let solid = Solid::clone(mesh).scaled(scale);
         match shaper {
             Shaper::Extrude if selection.kind == Kind::Edges => {
@@ -524,9 +564,10 @@ impl Editor {
             return;
         };
         let selection = editing.selection.clone();
+        let scale = self.modelled().map_or(Vec3::ONE, |object| object.scale);
         let change = match shaper {
             Shaper::Cut => None,
-            _ => match self.change(shaper, &mesh, &selection, 1) {
+            _ => match self.use_tool(shaper, &mesh, &selection, 1, scale) {
                 Ok(change) => Some(change),
                 Err(note) => {
                     if let Some(editing) = &mut self.editing {
@@ -545,6 +586,7 @@ impl Editor {
             before: mesh.clone(),
             selected_before: selection,
             after: mesh,
+            scale,
             change,
             edge,
             following,
@@ -573,7 +615,9 @@ impl Editor {
             return vec2(size, -size) / 2.0_f32.sqrt();
         }
         // Along the way that the first face goes, as it is seen in the window.
-        let turn = self.modelled().map_or(glam::Quat::IDENTITY, Object::turn);
+        let turn = self
+            .modelled()
+            .map_or(glam::Quat::IDENTITY, |object| object.turn());
         let direction = turn * change.map_or(Vec3::Y, Change::direction);
         let length = 100.0 * size;
         let ends = [Vec3::ZERO, direction * length].map(|by| self.viewport.project(place + by));
@@ -600,9 +644,9 @@ impl Editor {
             return;
         }
         if step.shaper == Shaper::Bevel && segments != step.segments {
-            step.change = (self.change(step.shaper, &step.before, &step.selected_before, segments))
-                .ok()
-                .or(step.change);
+            let (before, selected) = (&step.before, &step.selected_before);
+            let change = self.use_tool(step.shaper, before, selected, segments, step.scale);
+            step.change = change.ok().or(step.change);
         }
         step.segments = segments;
         let limits = step.limits();
@@ -610,7 +654,6 @@ impl Editor {
         let kind = step.selected_before.kind;
         let (solid, selection) = match &step.change {
             Some(change) => {
-                let scale = self.modelled().map_or(Vec3::ONE, |object| object.scale);
                 let selection = match (step.shaper, kind) {
                     (Shaper::Extrude, Kind::Edges) => Selection::of_edges(change.edges.clone()),
                     (Shaper::Bevel, Kind::Points | Kind::Edges) => {
@@ -618,7 +661,7 @@ impl Editor {
                     }
                     _ => Selection::of_faces(change.faces.clone()),
                 };
-                (change.at(step.amount).scaled(1.0 / scale), selection)
+                (change.at(step.amount).scaled(1.0 / step.scale), selection)
             }
             None => {
                 let (solid, new) = step.before.cut(step.edge, step.amount, segments);
@@ -729,8 +772,10 @@ impl Editor {
         let selected_before = self.modelling()?.selection.clone();
         self.remember_selection();
         let mut start = before.clone();
-        if extrude && let Ok(change) = self.change(Shaper::Extrude, &before, &selected_before, 1) {
-            let scale = self.modelled()?.scale;
+        let scale = self.modelled()?.scale;
+        if extrude
+            && let Ok(change) = self.use_tool(Shaper::Extrude, &before, &selected_before, 1, scale)
+        {
             start = SharedSolid::new(change.at(0.0).scaled(1.0 / scale));
             let editing = self.editing.as_mut()?;
             editing.selection = match selected_before.kind {
@@ -738,6 +783,7 @@ impl Editor {
                 _ => Selection::of_faces(change.faces),
             };
         }
+        self.put(start.clone());
         let editing = self.editing.as_mut()?;
         editing.step = None;
         editing.note = None;
@@ -752,7 +798,7 @@ impl Editor {
     /// Moves held points like the object that stands in for them.
     pub fn move_points(&mut self, held: &Held, from: &Object, to: &Object) {
         if from == to {
-            return self.put(held.before.clone());
+            return self.put(held.start.clone());
         }
         let mesh = self.mesh_transform();
         let by = to.transform() * from.transform().inverse();
@@ -764,7 +810,7 @@ impl Editor {
 
     /// Call when the held points are let go. Without `keep` they go back.
     pub fn let_go_of_points(&mut self, held: Held, keep: bool) {
-        let moved = self.mesh().is_some_and(|mesh| !mesh.is(&held.before));
+        let moved = self.mesh().is_some_and(|mesh| !mesh.is(&held.start));
         if keep && moved {
             return;
         }
@@ -1218,5 +1264,190 @@ mod tests {
         assert_eq!(edges.to(Kind::Faces, &mesh), face);
         let [a, b] = *edges.edges.first().unwrap();
         assert_eq!(edge(b, a), [a, b]);
+    }
+
+    /// One frame of the real window.
+    fn frame(context: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 860.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            editor.show(ui);
+        });
+        output.textures_delta.clear();
+        editor.run_commands();
+        editor.finish_frame(context.input(|input| input.pointer.any_down()));
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        let button = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(pos), button]
+    }
+
+    /// The same as `editor`, in a window.
+    fn window_with_editor() -> (egui::Context, Editor) {
+        let mut editor = editor();
+        editor.show_start = false;
+        let context = egui::Context::default();
+        crate::widgets::apply_style(&context);
+        for _ in 0..3 {
+            frame(&context, &mut editor, vec![]);
+        }
+        (context, editor)
+    }
+
+    #[test]
+    fn the_click_that_ends_a_tool_selects_nothing_else() {
+        let (context, mut editor) = window_with_editor();
+        let from = window(&editor, TOP);
+        editor.click_mesh(from, false);
+        let command = MeshCommand::Start(Shaper::Extrude, Some(from));
+        run(&mut editor, command);
+        let to = from + vec2(150.0, -120.0);
+        frame(&context, &mut editor, vec![egui::Event::PointerMoved(to)]);
+        assert!(editor.is_following());
+        for pressed in [true, false] {
+            frame(&context, &mut editor, button(to, pressed));
+            assert!(!editor.is_following() && selected(&editor).faces.len() == 1);
+        }
+        // The next one does.
+        for pressed in [true, false] {
+            frame(&context, &mut editor, button(to, pressed));
+        }
+        assert!(selected(&editor).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_changed_from_elsewhere_has_nothing_selected() {
+        let (context, mut editor) = window_with_editor();
+        editor.click_mesh(window(&editor, TOP), false);
+        run(&mut editor, MeshCommand::Start(Shaper::Bevel, None));
+        assert_eq!(selected(&editor).faces.len(), 4);
+        editor.document.objects[1].mesh = None;
+        assert!(editor.mesh().is_none());
+        for _ in 0..2 {
+            frame(&context, &mut editor, vec![]);
+        }
+        assert!(selected(&editor).is_empty() && editor.mesh().unwrap().faces.len() == 6);
+        editor.document.objects[1].shape = Shape::Sphere;
+        frame(&context, &mut editor, vec![]);
+        assert!(editor.editing.is_none());
+    }
+
+    #[test]
+    fn a_border_that_was_not_pulled_far_goes_back() {
+        let mut editor = editor();
+        editor.document.objects[1] = Object::new(Shape::Plane);
+        editor.editing = None;
+        editor.finish_frame(false);
+        run(&mut editor, MeshCommand::Toggle);
+        run(&mut editor, MeshCommand::Choose(Kind::Edges));
+        let edge = *editor.mesh().unwrap().links().edges.keys().next().unwrap();
+        editor
+            .editing
+            .as_mut()
+            .unwrap()
+            .selection
+            .edges
+            .insert(edge);
+        let (_, ends) = editor.arrows().unwrap();
+        let from = window(&editor, ends[1]);
+        editor.start_drag(Handle::Axis(1), from, true);
+        editor.drag_to(from + vec2(0.0, -3.0), true);
+        assert_eq!(editor.mesh().unwrap().faces.len(), 2);
+        assert!(editor.arrows().is_some());
+        editor.end_drag(true);
+        assert_eq!(selected(&editor).edges, BTreeSet::from([edge]));
+        assert!(editor.document.objects[1].mesh.is_none());
+    }
+
+    #[test]
+    fn scaling_the_object_keeps_the_size_of_its_last_step() {
+        let mut editor = editor();
+        editor.click_mesh(window(&editor, TOP), false);
+        run(&mut editor, MeshCommand::Start(Shaper::Extrude, None));
+        editor.document.objects[1].scale = Vec3::splat(2.0);
+        editor.finish_frame(false);
+        editor.adjust_step(0.5, 1);
+        let [low, high] = editor.mesh().unwrap().drawn().corners;
+        assert!((high - low).distance(Vec3::new(1.0, 1.5, 1.0)) < 1e-4);
+    }
+
+    #[test]
+    fn large_meshes_have_fewer_earlier_versions() {
+        let mut editor = editor();
+        let mut solid = Solid::clone(&editor.mesh().unwrap());
+        solid.points.resize(MOST_POINTS / 20, Vec3::ZERO);
+        for step in 0..60 {
+            solid.points[0].x = step as f32;
+            editor.change_mesh(solid.clone(), Selection::nothing(Kind::Faces));
+            editor.finish_frame(false);
+        }
+        let mut steps = 0;
+        while editor.can_undo() {
+            run_any(&mut editor, Command::Undo);
+            steps += 1;
+        }
+        assert!((10..=22).contains(&steps), "{steps}");
+        assert!(editor.editing.unwrap().earlier.len() <= 22);
+    }
+
+    /// Whatever the tools are used on, the mesh can still be drawn and opened again.
+    #[test]
+    fn any_order_of_tools_works() {
+        let mut random = crate::random::Random::new(3);
+        let mut next = |count: usize| random.below(count);
+        let mut editor = editor();
+        for _ in 0..400 {
+            editor.document.objects[1].mesh = None;
+            editor.finish_frame(false);
+            for _ in 0..4 {
+                let mesh = editor.mesh().unwrap();
+                if mesh.faces.is_empty() || mesh.faces.len() > 400 {
+                    break;
+                }
+                let edges: Vec<Edge> = mesh.links().edges.keys().copied().collect();
+                let mut selection = Selection::nothing(Kind::ALL[next(3)].0);
+                for _ in 0..=next(5) {
+                    selection.add(match selection.kind {
+                        Kind::Points => Element::Point(next(mesh.points.len()) as u32),
+                        Kind::Edges => Element::Edge(edges[next(edges.len())]),
+                        Kind::Faces => Element::Face(next(mesh.faces.len()) as u32),
+                    });
+                }
+                editor.editing.as_mut().unwrap().selection = selection;
+                let edge = edges[next(edges.len())];
+                let commands = [
+                    MeshCommand::Start(Shaper::Extrude, None),
+                    MeshCommand::Start(Shaper::Inset, None),
+                    MeshCommand::Start(Shaper::Bevel, None),
+                    MeshCommand::Cut(edge, 0.3),
+                    MeshCommand::Subdivide,
+                    MeshCommand::Connect,
+                    MeshCommand::Merge,
+                    MeshCommand::Fill,
+                    MeshCommand::Dissolve,
+                    MeshCommand::Flip,
+                    MeshCommand::Delete,
+                ];
+                run(&mut editor, commands[next(commands.len())]);
+                if let Some(amount) = editor.last_step().map(|step| step.amount) {
+                    editor.adjust_step(amount, 3);
+                }
+                editor.seen();
+                editor.arrows();
+                let mesh = editor.mesh().unwrap();
+                let text = serde_json::to_string(&mesh).unwrap();
+                let again: Result<SharedSolid, _> = serde_json::from_str(&text);
+                assert!(again.is_ok(), "{:?}", again.err());
+            }
+        }
     }
 }
