@@ -275,8 +275,9 @@ impl Editor {
         let (size, camera) = self.screenshot_frame(times);
         let source = match self.path_samples.filter(|_| self.is_path_tracing()) {
             None => Source::Realtime,
-            // It is there already, with all the samples so far.
-            Some((1.., _)) if times == 1 => {
+            // It is there already, with all the samples so far. Behind a material, it is not
+            // drawn, and may show what was applied since.
+            Some((1.., _)) if times == 1 && !self.is_material_open() => {
                 let frame = self.picture_frame().unwrap_or(self.viewport.rect);
                 let corner = (frame.min - self.viewport.rect.min) * self.pictures.scale;
                 Source::Viewport(UVec2::new(corner.x.round() as u32, corner.y.round() as u32))
@@ -479,6 +480,7 @@ mod tests {
         cameras::Filmback,
         document::Shape,
         editor::{Command, Play},
+        material_editor::Act,
     };
 
     fn editor() -> Editor {
@@ -521,6 +523,28 @@ mod tests {
         };
         let name = output.name_for("My {camera} scene", &camera);
         assert_eq!(name, "My {camera} scene_Front {width}_1920x1920{other}");
+    }
+
+    #[test]
+    fn a_screenshot_behind_a_material_is_path_traced_anew() {
+        let mut editor = editor();
+        run(&mut editor, Command::New);
+        editor.can_path_trace = true;
+        editor.path_tracing = true;
+        editor.path_samples = Some((10, 1024));
+        let taken = |editor: &mut Editor| {
+            editor.take_screenshot(1);
+            let (_, still) = editor
+                .pictures
+                .waiting
+                .pop_front()
+                .expect("it was asked for");
+            still.source
+        };
+        assert!(matches!(taken(&mut editor), Source::Viewport(_)));
+        run(&mut editor, Command::Material(Act::New(Vec::new())));
+        assert!(editor.is_material_open());
+        assert!(matches!(taken(&mut editor), Source::PathTraced(_)));
     }
 
     #[test]
