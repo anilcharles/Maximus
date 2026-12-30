@@ -487,8 +487,8 @@ impl Editor {
             ui.spacing_mut().button_padding = vec2(12.0, 5.0);
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
-                "An AI tool such as Claude Code can then look at the open scene, change it, play \
-                 it, import models, take pictures, change how the scene is drawn, and open and save \
+                "An AI tool such as Claude Code can then look at the open scene, change it, model \
+                 objects, play it, import models, take pictures, change how the scene is drawn, and open and save \
                  scenes. You see what it changes, \
                  and can undo its changes to the scene. Only programs on this computer that have the key can connect.",
             ));

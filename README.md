@@ -120,10 +120,10 @@ A scene can have several clips. Those with **In game** checked start when you pl
 ## AI tools
 
 An AI tool such as Claude Code can use the editor through the
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, the
-sky and animations, import 3D models, play, take pictures, change how the scene is drawn, and open and
-save scenes. You see what it changes, and can undo changes to the scene. How the scene is drawn is
-remembered like your own choice, and undo doesn't change it back.
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
+them, change the sky and animations, import 3D models, play, take pictures, change how the scene is
+drawn, and open and save scenes. You see what it changes, and can undo changes to the scene. How the
+scene is drawn is remembered like your own choice, and undo doesn't change it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the
@@ -190,6 +190,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
+| `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
