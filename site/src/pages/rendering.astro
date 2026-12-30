@@ -26,7 +26,7 @@ const versions = [['before', 'Before'], ...PRESETS.map((p) => [p.name, title(p.n
           <thead><tr><th>Preset</th><th>FLIP</th><th>GPU ms</th><th>Slowest 1%</th><th>CPU ms</th></tr></thead>
           <tbody>{versions.map(([name, label]) => { const r = result(s.name, name); return <tr><th>{label}</th><td>{r.flip.toFixed(3)}</td><td>{r.gpu.toFixed(2)}</td><td>{r.gpu99.toFixed(2)}</td><td>{r.cpu.toFixed(2)}</td></tr>; })}</tbody>
         </table></div></div>))}</div>
-    <p>Indoors, FLIP stays high in every preset. Light from the sky reaches the whole room as if it had no roof, because nothing blocks it and it does not bounce. Two ways to fix that can be switched on, and are still being measured.</p>
+    <p>Indoors, FLIP stays high in every preset. Light from the sky reaches the whole room as if it had no roof, because nothing blocks it and it does not bounce. There are two ways to fix that, and the editor always uses one of them. Both are still being measured.</p>
   </section>
 
   <section class="wrap block split"><div><h2>How it is measured</h2></div>

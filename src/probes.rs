@@ -112,8 +112,35 @@ impl Volume {
     /// True if probes could be much closer together, because the scene got smaller. The spare room
     /// that `update` leaves is not enough for that.
     fn is_wasteful(&self, bounds: Bounds) -> bool {
+        // Around the camera, the scene would soon leave a volume without spare room, and the light
+        // would start again and again while something is dragged.
+        let bounds = if self.follows {
+            with_spare_room(bounds)
+        } else {
+            bounds
+        };
         let new = Self::new(bounds, Vec3::ZERO);
         self.follows != new.follows || new.spacing.cmplt(self.spacing * 0.6).any()
+    }
+
+    /// Where the probes have to be instead, for a scene that changed. `None` if they can stay.
+    fn replaced(&self, bounds: Bounds, camera: Vec3, edited: bool) -> Option<Self> {
+        if edited && self.is_wasteful(bounds) {
+            Some(Self::new(bounds, camera))
+        } else if !self.fits(bounds) {
+            // Something moved out. With room to spare, this doesn't happen again soon.
+            Some(Self::new(with_spare_room(bounds), camera))
+        } else {
+            None
+        }
+    }
+}
+
+fn with_spare_room(bounds: Bounds) -> Bounds {
+    let spare = (bounds.high - bounds.low) * 0.25;
+    Bounds {
+        low: bounds.low - spare,
+        high: bounds.high + spare,
     }
 }
 
@@ -236,17 +263,10 @@ impl BouncedLight for Probes {
         let bounds = self.scene.bounds();
         let camera = moment.camera.position;
         let edited = self.layout_step != layout;
-        if self.age == 0 || edited && self.volume.is_wasteful(bounds) {
+        if self.age == 0 {
             self.volume = Volume::new(bounds, camera);
-            self.age = 0;
-        } else if !self.volume.fits(bounds) {
-            // Something moved out. With room to spare, this doesn't happen again soon.
-            let spare = (bounds.high - bounds.low) * 0.25;
-            let roomy = Bounds {
-                low: bounds.low - spare,
-                high: bounds.high + spare,
-            };
-            self.volume = Volume::new(roomy, camera);
+        } else if let Some(volume) = self.volume.replaced(bounds, camera, edited) {
+            self.volume = volume;
             self.age = 0;
         }
         self.layout_step = layout;
@@ -414,6 +434,24 @@ mod tests {
         let last = volume.corner + volume.spacing * (volume.counts.as_vec3() - 1.0);
         assert!(volume.corner.cmpgt(Vec3::splat(-3.0)).all());
         assert!(last.cmplt(Vec3::splat(3.0)).all());
+    }
+
+    #[test]
+    fn dragging_something_away_rarely_starts_the_light_again() {
+        for (from, to) in [(4.0, 14.0), (15.0, 25.0), (22.0, 40.0)] {
+            let scene = |width| Bounds::around([Vec3::ZERO, Vec3::new(width, 3.0, 6.0)]);
+            let mut volume = Volume::new(scene(from), Vec3::ZERO);
+            let mut starts = 0;
+            let mut width = from;
+            while width < to {
+                width += 0.05;
+                if let Some(new) = volume.replaced(scene(width), Vec3::ZERO, true) {
+                    volume = new;
+                    starts += 1;
+                }
+            }
+            assert!(starts <= 5, "{starts} times from {from} m to {to} m");
+        }
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub struct Editor {
     pub library: Library,
     pub settings: Settings,
     /// Follows light through the scene instead of using the techniques. Slow, but it shows light
-    /// that bounces.
+    /// as it really bounces.
     pub path_tracing: bool,
     /// The same while the game is paused. Playing on ends it.
     path_tracing_pause: bool,
@@ -809,7 +809,17 @@ impl Editor {
     /// scene looks the same while it is edited and played: from probes, unless another way to find
     /// it is on.
     pub fn drawn_settings(&self) -> Settings {
-        let mut settings = self.settings;
+        Self::with_bounced_light(self.settings)
+    }
+
+    /// True if a technique is on, whatever is chosen for it.
+    pub fn is_needed(&self, name: &str) -> bool {
+        let mut without = self.settings;
+        without.switch(name, false);
+        Self::with_bounced_light(without).has(name)
+    }
+
+    fn with_bounced_light(mut settings: Settings) -> Settings {
         if bounced_light::method(settings).is_none() {
             settings.switch("probes", true);
         }
@@ -1579,6 +1589,11 @@ mod tests {
         assert_eq!(editor.settings, chosen, "it is not remembered");
         editor.settings.switch("screengi", true);
         assert!(!editor.drawn_settings().has("probes"));
+        // Somebody who chose probes too can still go over to the other kind.
+        editor.settings.switch("probes", true);
+        assert!(!editor.is_needed("probes"));
+        editor.settings.switch("screengi", false);
+        assert!(editor.is_needed("probes") && !editor.is_needed("gtao"));
     }
 
     #[test]

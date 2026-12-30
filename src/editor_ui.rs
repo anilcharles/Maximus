@@ -1065,9 +1065,8 @@ impl Editor {
     /// Switches a technique on or off. What the editor needs can't be switched off.
     pub fn technique_check(&mut self, ui: &mut Ui, name: &str, title: &str) -> Response {
         let mut on = self.drawn_settings().has(name);
-        let is_free = on == self.settings.has(name);
         let response = ui
-            .add_enabled_ui(is_free, |ui| check(ui, &mut on, title))
+            .add_enabled_ui(!self.is_needed(name), |ui| check(ui, &mut on, title))
             .inner
             .on_disabled_hover_text("Always on in the editor, unless bounced light: screen is on.");
         if response.changed() {
