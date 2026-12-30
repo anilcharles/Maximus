@@ -72,6 +72,8 @@ pub enum Edit {
     /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
     /// are new buffers, so whatever was bound to them has to be bound again.
     Replaced,
+    /// A mesh was changed, added or removed. All buffers are new ones.
+    ReplacedMeshes,
 }
 
 pub struct SceneData {
@@ -199,8 +201,16 @@ impl Changing {
     }
 }
 
-impl SceneData {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
+/// The buffers with every mesh.
+struct Geometry {
+    vertices: wgpu::Buffer,
+    uvs: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    meshes: Vec<MeshRange>,
+}
+
+impl Geometry {
+    fn new(device: &wgpu::Device, scene: &Scene) -> Self {
         let mut vertices = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         let mut indices = Vec::new();
@@ -227,13 +237,30 @@ impl SceneData {
             });
         }
 
-        let mut geometry = Usage::STORAGE;
+        let mut usage = Usage::STORAGE;
         if device
             .features()
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
-            geometry |= Usage::BLAS_INPUT;
+            usage |= Usage::BLAS_INPUT;
         }
+        Self {
+            vertices: gfx::buffer(device, "vertices", &vertices, usage | Usage::VERTEX),
+            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
+            indices: gfx::buffer(device, "indices", &indices, usage | Usage::INDEX),
+            meshes,
+        }
+    }
+}
+
+impl SceneData {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
+        let Geometry {
+            vertices,
+            uvs,
+            indices,
+            meshes,
+        } = Geometry::new(device, scene);
         let [colors, values] = upload_images(device, queue, &scene.images);
         let Changing {
             objects,
@@ -242,9 +269,9 @@ impl SceneData {
             object_copy,
         } = Changing::new(device, scene, 0.0);
         Self {
-            vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
-            indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
-            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
+            vertices,
+            indices,
+            uvs,
             colors,
             values,
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -273,16 +300,20 @@ impl SceneData {
         }
     }
 
+    /// True if the scene is a version of the one that is already here, and not another one.
+    pub fn shares_meshes_with(&self, scene: &Scene) -> bool {
+        (self.sources.iter()).any(|known| scene.meshes.iter().any(|mesh| Arc::ptr_eq(known, mesh)))
+    }
+
     /// True if the scene is made of the meshes that are already here.
-    pub fn has_meshes_of(&self, scene: &Scene) -> bool {
+    fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
             && self.image_sources.len() == scene.images.len()
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
-    /// Changes to an edited version of the scene, which must have the same meshes: see
-    /// `has_meshes_of`. The meshes stay where they are.
+    /// Changes to an edited version of the scene. Meshes that didn't change stay where they are.
     pub fn edit(
         &mut self,
         device: &wgpu::Device,
@@ -295,7 +326,17 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        if !same_objects
+        let same_meshes = self.has_meshes_of(scene);
+        if !same_meshes {
+            let new = Geometry::new(device, scene);
+            self.vertices = new.vertices;
+            self.uvs = new.uvs;
+            self.indices = new.indices;
+            self.meshes = new.meshes;
+            self.sources = scene.meshes.clone();
+        }
+        if !same_meshes
+            || !same_objects
             || self.light_count as usize != scene.lights.len()
             || self.material_count != scene.materials.len()
         {
@@ -308,7 +349,10 @@ impl SceneData {
             self.object_count = scene.objects.len() as u32;
             self.light_count = scene.lights.len() as u32;
             self.material_count = scene.materials.len();
-            return Edit::Replaced;
+            return match same_meshes {
+                true => Edit::Replaced,
+                false => Edit::ReplacedMeshes,
+            };
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
             *data = object_data(scene, index, time, time);
