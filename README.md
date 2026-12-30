@@ -225,12 +225,12 @@ When a newer version saves a scene in a new format, it keeps the original next t
 High is the default. Change it in the **Render** menu, which is remembered for next time. To try
 another one without changing what is remembered: `cargo run --release -- --with ultra`.
 
-| Preset | Drawn at | Ambient occlusion | Slowest scene on an M1 Max, at 2560×1440 |
-|---|---|---|---|
-| Low | 50% | no | 7.3 ms |
-| Medium | 50% | yes | 8.3 ms |
-| High | 67% | yes | 9.9 ms |
-| Ultra | 100% | yes | 14.7 ms |
+| Preset | Drawn at | Ambient occlusion | Bounced light and lamp shadows | Slowest scene on an M1 Max, at 2560×1440 |
+|---|---|---|---|---|
+| Low | 50% | no | no | 7.5 ms |
+| Medium | 50% | yes | no | 8.4 ms |
+| High | 67% | yes | yes | 13.3 ms |
+| Ultra | 80% | yes | yes | 15.4 ms |
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 

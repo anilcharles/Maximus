@@ -6,6 +6,7 @@ import { REPO, SCENES, result, url } from '../engine';
 const slowest = Math.max(...SCENES.map((s) => result(s.name, 'high').gpu));
 const kept = [
   ['Bounced light', 'Probes around the camera follow light from surface to surface, and keep up with changes. Needs ray queries.', 'Largest gain in quality in every scene'],
+  ['Lamp shadows', 'The two lamps that light most of what is near cast shadows.', 'Better picture at night, for 2.1 ms'],
   ['Cascaded shadows', 'Sun shadows that stay sharp up close and reach 120 m away.', 'Large gain in quality outdoors'],
   ['Ambient occlusion', 'GTAO darkens corners and the ground under objects.', 'Large gain in quality outdoors, for corners and grass'],
   ['Automatic detail', 'Distant objects are drawn with fewer triangles, chosen by the graphics card.', 'Saves 15.7 ms in the stress scene'],

@@ -2,8 +2,8 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, and step 5 apart
-from many-light sampling. Next is global illumination (step 8).**
+**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
+many-light sampling, and DDGI from step 8. Next are screen-space reflections (step 9).**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models and materials made of nodes |
 
@@ -95,7 +95,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
-8. **Baked probes**, then a **shared distance field**, then **DDGI**, **SDFGI** and **hybrid GI** on it.
+8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
+   SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
@@ -175,68 +176,76 @@ Ghosting, flicker and light leaking have not been measured yet.
 
 ### Presets
 
-Everything that was kept, together. Full runs on 29 December 2026. "Before" has no shadows, culling,
-LOD, clusters, ambient occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames
-reach or exceed.
+Everything that was kept, together. Full runs on 30 December 2026, except "before", which is from 29
+December. They were made before simpler versions of imported plants and materials made of nodes were
+added, which the test scenes don't use. "Before" has no shadows, culling, LOD, clusters, ambient
+occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach or exceed.
 
-| Preset | Drawn at | GTAO | GPU memory in `outdoor` |
-|---|---|---|---|
-| Before | 100%, no antialiasing | no | 218 MiB |
-| Low | 50% | no | 302 MiB |
-| Medium | 50% | yes | 302 MiB |
-| High (default) | 67% | yes | 345 MiB |
-| Ultra | 100%, MetalFX as antialiasing | yes | 456 MiB |
+| Preset | Drawn at | GTAO | Bounced light | Lamp shadows |
+|---|---|---|---|---|
+| Before | 100%, no antialiasing | no | no | no |
+| Low | 50% | no | no | no |
+| Medium | 50% | yes | no | no |
+| High (default) | 67% | yes | yes | yes |
+| Ultra | 80% | yes | yes | yes |
 
 The rest is on in every preset. Change it with `--with ultra` or in the Render menu. Without
-MetalFX, as on Windows and Linux, every preset draws at 100%, so only GTAO differs.
+MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
+the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
 |---|---|---|---|---|---|
 | indoor | before | 0.878 | 0.72 | 1.20 | 0.14 |
-| indoor | low | 0.847 | 2.85 | 3.31 | 0.39 |
-| indoor | medium | 0.838 | 3.62 | 4.09 | 0.44 |
-| indoor | high | 0.838 | 4.80 | 6.05 | 0.45 |
-| indoor | ultra | 0.839 | 8.52 | 9.18 | 0.48 |
+| indoor | low | 0.847 | 2.88 | 3.03 | 0.39 |
+| indoor | medium | 0.838 | 3.65 | 3.82 | 0.41 |
+| indoor | high | 0.184 | 7.45 | 8.55 | 0.95 |
+| indoor | ultra | 0.179 | 9.23 | 10.29 | 0.96 |
 | outdoor | before | 0.646 | 3.16 | 3.57 | 0.19 |
-| outdoor | low | 0.550 | 7.26 | 8.92 | 0.47 |
-| outdoor | medium | 0.363 | 8.25 | 9.37 | 0.52 |
-| outdoor | high | 0.365 | 9.89 | 11.28 | 0.52 |
-| outdoor | ultra | 0.362 | 14.66 | 15.77 | 0.54 |
+| outdoor | low | 0.550 | 7.48 | 8.76 | 0.55 |
+| outdoor | medium | 0.363 | 8.39 | 9.44 | 0.60 |
+| outdoor | high | 0.201 | 13.26 | 14.69 | 0.80 |
+| outdoor | ultra | 0.197 | 15.39 | 16.99 | 0.82 |
 | night | before | 0.219 | 5.40 | 5.82 | 0.20 |
-| night | low | 0.220 | 3.15 | 3.60 | 0.39 |
-| night | medium | 0.220 | 3.87 | 4.31 | 0.44 |
-| night | high | 0.220 | 5.18 | 6.66 | 0.46 |
-| night | ultra | 0.220 | 9.56 | 10.31 | 0.48 |
+| night | low | 0.220 | 3.28 | 3.46 | 0.41 |
+| night | medium | 0.220 | 4.01 | 4.25 | 0.45 |
+| night | high | 0.101 | 8.88 | 10.09 | 1.28 |
+| night | ultra | 0.102 | 10.92 | 11.86 | 1.29 |
 | stress | before | 0.266 | 9.11 | 9.51 | 0.44 |
-| stress | low | 0.236 | 3.57 | 4.04 | 0.69 |
-| stress | medium | 0.212 | 4.27 | 5.48 | 0.72 |
-| stress | high | 0.211 | 5.28 | 6.62 | 0.73 |
-| stress | ultra | 0.211 | 8.31 | 9.14 | 0.76 |
+| stress | low | 0.236 | 3.65 | 3.91 | 0.68 |
+| stress | medium | 0.212 | 4.36 | 5.70 | 0.70 |
+| stress | high | 0.088 | 7.03 | 8.13 | 1.46 |
+| stress | ultra | 0.087 | 8.07 | 9.34 | 1.49 |
 
-Every preset stays within 16.6 ms in every scene. High leaves at least 5 ms, enough for the 4 ms
-planned for GI and reflections. Ultra leaves about 2 ms outdoors, so it can't take them as it is.
+Every preset takes less than 16.6 ms on average in every scene. In `outdoor`, the slowest 1% of
+frames of Ultra are just over it.
 
-The numbers for `night` and `stress` are from a second run. In the first, High was unsteady in
-`night`, and its GPU 99% was 17.1 ms in `stress`. Neither happened again, so another program was
-probably using the graphics card.
+### Bounced light and lamp shadows
 
-FLIP in `outdoor` was measured again after a fix to the sun's shadow, which put false shadows on
-some ground and trunks in the distance. The times were not. FLIP got up to 0.002 worse, because the
-false shadows hid some of the light that is too bright. In the places that changed, the shadows now
-match the reference.
+DDGI (Majercik et al., 2019): three grids of 16 × 8 × 16 probes around the camera, 0.6, 1.8 and 5.4 m
+apart. Each frame lights 512 of the 6,144 probes with 64 rays each. The two lamps that light most of
+what is around the camera cast shadows, from six maps of 1024×1024 each.
 
-FLIP can't tell Medium, High and Ultra apart, because the wrong lighting outweighs everything else.
-They differ in how sharp fine detail is.
+Each was switched off in High, to see what it adds:
 
-Each picture shows, from left to right: before, now, and the reference.
+| Technique | Scene | FLIP off → on | GPU ms off → on | Cost | Verdict |
+|---|---|---|---|---|---|
+| Bounced light | indoor | 0.838 → 0.185 | 6.01 → 7.45 | +1.44 ms | Keep |
+| | outdoor | 0.365 → 0.201 | 10.27 → 13.26 | +2.99 ms | |
+| | night | 0.214 → 0.101 | 7.58 → 8.88 | +1.30 ms | |
+| | stress | 0.212 → 0.088 | 5.46 → 7.03 | +1.57 ms | |
+| Lamp shadows | night | 0.117 → 0.101 | 6.81 → 8.88 | +2.07 ms | Keep |
+| | indoor, one lamp | 0.182 → 0.185 | 6.39 → 7.45 | +1.06 ms | Little use with one lamp |
+
+Bounced light stays within the 4 ms planned for GI and reflections. Without it, lamp shadows change
+little indoors, because the sky lights everything far too much.
+
+Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
+reference. They were not taken again since those were added.
 
 ![indoor](images/indoor.jpg)
 ![outdoor](images/outdoor.jpg)
 ![night](images/night.jpg)
 ![stress](images/stress.jpg)
-
-The indoor scene is still far too bright. The sky lights every surface as if there were no roof,
-and ambient occlusion only sees what is close by. That is what GI has to solve.
 
 ### Denoiser for path tracing
 
@@ -324,7 +333,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **GI, reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
   virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
@@ -355,7 +364,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
   until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
-- Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
+- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing.
+- Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
+  It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
@@ -364,14 +375,12 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
-- The presets differ only in the drawing size and GTAO. Off macOS that is only GTAO.
+- Low and Medium differ only in GTAO off macOS, and High and Ultra not at all.
 
 ## Next steps
 
-1. GI: baked probes first, then a distance field with DDGI on it, measured in `indoor`. At most 4 ms
-   together with reflections. The sky light then has to come from the GI instead of everywhere.
-2. Shadows for lamps, through many-light sampling, measured in `night`.
-3. Screen-space reflections that fall back to the probes.
+1. Screen-space reflections that fall back to the probes.
+2. Shadows for more lamps, through many-light sampling, measured in `night`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
