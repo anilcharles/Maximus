@@ -87,6 +87,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/shadows.rs` | The sun's shadow |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |

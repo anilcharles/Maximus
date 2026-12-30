@@ -110,8 +110,11 @@ impl WindowTarget {
         // The interface decides how large it really is.
         let size = UVec2::new(config.width, config.height);
         let mut painter = UiPainter::new(&gpu.device, config.format);
+        let mut renderer = Renderer::new(&gpu, scene, config.format, size);
+        // The window goes on drawing while clusters are made.
+        renderer.builds_in_background = true;
         Self {
-            renderer: Renderer::new(&gpu, scene, config.format, size),
+            renderer,
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
             materials: Previews::default(),
             previews: Vec::new(),
@@ -170,6 +173,7 @@ impl WindowTarget {
             Err(scene) => {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
+                self.renderer.builds_in_background = true;
                 self.path_tracer = None;
                 self.previews.clear();
             }

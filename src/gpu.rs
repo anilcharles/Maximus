@@ -53,7 +53,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::EXPERIMENTAL_MESH_SHADER,
         "mesh shaders",
-        "virtualized geometry",
+        "not used yet",
     ),
     (
         Features::EXPERIMENTAL_RAY_QUERY,
@@ -102,6 +102,9 @@ impl Gpu {
         // Screenshots can be much larger than a window.
         let limits = wgpu::Limits {
             max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
+            // The clusters of a large scene take more than usual.
+            max_buffer_size: adapter.limits().max_buffer_size,
+            max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
             ..wgpu::Limits::default()
         };
         let plain = wgpu::DeviceDescriptor {
@@ -119,11 +122,6 @@ impl Gpu {
             let tracing = wgpu::DeviceDescriptor {
                 required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
                 required_limits: wgpu::Limits {
-                    // The light of every pixel of a very large window needs more than usual.
-                    max_buffer_size: adapter.limits().max_buffer_size,
-                    max_storage_buffer_binding_size: adapter
-                        .limits()
-                        .max_storage_buffer_binding_size,
                     // Following rays for bounced light reads this many.
                     max_storage_buffers_per_shader_stage: 10,
                     ..limits

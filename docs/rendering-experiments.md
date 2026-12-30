@@ -59,7 +59,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
 | Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
-| Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
+| Mesh shaders | Reported | Of little use for virtualized geometry: no indirect draws of them before M3. It uses ordinary draws, see [virtualized geometry](virtualized-geometry.md) |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
 | Variable rate shading | wgpu 31's Metal backend has no support | Needs Metal calls outside wgpu, or lower-resolution passes instead |
@@ -103,8 +103,9 @@ Foundations first, then techniques that others depend on, then the most complex.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
-12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
-    a design without 64-bit atomics on the M1 Max.
+12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
+    [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
+    default. It was not faster than whole meshes on the M1 Max.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -353,8 +354,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
-  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtualized geometry:** built, off in every preset. Not faster: see
+  [virtualized geometry](virtualized-geometry.md#speed).
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 

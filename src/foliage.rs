@@ -18,7 +18,7 @@ const LARGEST_AVERAGE: usize = 64;
 /// Single pieces are hard to tell apart once they are only a few pixels large.
 pub const THINNING_ERROR: f32 = 0.3;
 /// Pieces this many times larger than the average, such as branches, are never left out or enlarged.
-const LARGE: f32 = 3.0;
+pub const LARGE: f32 = 3.0;
 /// Growing less than this isn't worth the memory, and more in one step would look like other leaves.
 const LEAST_GROWTH: f32 = 1.1;
 const MOST_GROWTH: f32 = 2.0;

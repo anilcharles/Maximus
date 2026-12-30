@@ -17,6 +17,8 @@ struct VertexOutput {
     @location(2) now: vec3f,
     @location(3) before: vec3f,
     @location(4) uv: vec2f,
+    // Not 0 to show which cluster of virtualized geometry this is.
+    @location(5) @interpolate(flat) tint: u32,
 }
 
 @vertex
@@ -82,6 +84,14 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(
             surface, material, place, sizes, colors, values, image_sampler);
+    }
+    if in.tint != 0u {
+        let number = in.tint * 0x9e3779b9u;
+        let shade = vec3u(number >> 8u, number >> 16u, number >> 24u) & vec3u(0xffu);
+        surface.color = vec3f(0.1) + 0.8 * vec3f(shade) / 255.0;
+        surface.metallic = 0.0;
+        glow = vec3f(0.0);
+        emission = 0.0;
     }
     var out: FragmentOutput;
     out.color = vec4f(surface.color, surface.metallic);
