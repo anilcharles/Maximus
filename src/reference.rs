@@ -7,7 +7,10 @@
 use std::{
     error::Error,
     ops::Range,
-    sync::mpsc::{self, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, TryRecvError},
+    },
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -18,6 +21,7 @@ use crate::{
     denoiser::{self, Denoiser, Work},
     gfx::{self, view},
     gpu::Gpu,
+    mesh::Mesh,
     path_settings::{PathSettings, PathUniform},
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
@@ -61,7 +65,7 @@ pub struct Reference {
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
-    blases: Vec<wgpu::Blas>,
+    blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
     tlas: wgpu::Tlas,
 }
 
@@ -74,8 +78,7 @@ impl Reference {
         {
             return Err("path tracing needs a graphics card with ray queries".into());
         }
-        let data = renderer.data();
-        let blases = create_blases(gpu, renderer);
+        let blases = create_blases(gpu, renderer, &[]);
         // Without this wait, the first picture of a large scene came out empty on Metal.
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = create_tlas(device, &renderer.scene);
@@ -86,12 +89,7 @@ impl Reference {
             include_str!("shaders/path_trace.wgsl"),
         );
         let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
-        let starts: Vec<[u32; 2]> = data
-            .meshes
-            .iter()
-            .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
-            .collect();
-        let meshes = gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE);
+        let meshes = create_starts(device, renderer);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(PathSettings::default());
@@ -151,7 +149,7 @@ impl Reference {
             let glows = materials[object.material].emission > 0.0;
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
-                &self.blases[object.mesh],
+                &self.blases[object.mesh].1,
                 bytemuck::cast(transform),
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
@@ -266,6 +264,8 @@ fn bind(
 const BUDGET: f32 = 20.0;
 /// The same while something moves and there is a denoiser, which needs time too.
 const MOVING_BUDGET: f32 = 12.0;
+/// The same while a picture is made to be saved, which should not take longer than needed.
+const STILL_BUDGET: f32 = 45.0;
 /// How long a path is expected to take before any have been timed. Rather too long.
 const FIRST_COST: f32 = 0.0005;
 /// The parts of the picture, from top to bottom, whose speed is known separately.
@@ -315,6 +315,8 @@ pub struct Live {
     /// What to draw next.
     part: Part,
     samples: u32,
+    /// How long one frame may take the graphics card, in milliseconds.
+    budget: f32,
 }
 
 impl Live {
@@ -340,17 +342,37 @@ impl Live {
             preview_block: 1,
             part: Part::everything(PathSettings::default()),
             samples: 0,
+            budget: BUDGET,
         })
     }
 
     /// Call when the renderer has an edited version of the scene.
     pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
-        if edit == Edit::Replaced {
+        if edit == Edit::ReplacedMeshes {
+            let known = std::mem::take(&mut self.reference.blases);
+            self.reference.blases = create_blases(gpu, renderer, &known);
+            // As in `Reference::new`. A lost device is noticed when the next frame is drawn.
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            self.reference.meshes = create_starts(&gpu.device, renderer);
+        }
+        if edit != Edit::Kept {
             self.reference.tlas = create_tlas(&gpu.device, &renderer.scene);
             self.reference.bind(&gpu.device, renderer);
         }
         self.shown = None;
         self.placed = None;
+    }
+
+    /// Starts a new picture, which is saved once it has all of its samples.
+    pub fn start_still(&mut self) {
+        self.shown = None;
+        self.budget = STILL_BUDGET;
+    }
+
+    /// Goes back to what the viewport shows.
+    pub fn end_still(&mut self) {
+        self.shown = None;
+        self.budget = BUDGET;
     }
 
     /// The samples in the picture, and how many it will get.
@@ -602,7 +624,7 @@ impl Live {
             let next = (end + group).min(size.y);
             time += self.expected_time(size, end..next);
             // At least one group, or there would be no end to it.
-            if end > self.part.first_row && time > BUDGET || end == size.y {
+            if end > self.part.first_row && time > self.budget || end == size.y {
                 return end - self.part.first_row;
             }
             end = next;
@@ -614,7 +636,7 @@ impl Live {
         let average = self.costs.iter().sum::<f32>() / STRIPS as f32;
         let budget = match self.denoiser {
             Some(_) => MOVING_BUDGET,
-            None => BUDGET,
+            None => self.budget,
         };
         let paths = (budget / average).max(1.0);
         let block = (size.as_vec2().element_product() / paths).sqrt().ceil();
@@ -715,14 +737,31 @@ impl Timer {
     }
 }
 
-/// Prepares every mesh for tracing rays.
-fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
+/// Where the triangles and the vertices of each mesh start.
+fn create_starts(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
+    let meshes = renderer.data().meshes.iter();
+    let starts: Vec<[u32; 2]> = meshes
+        .map(|mesh| [mesh.lods[0].0.start, mesh.vertices.start])
+        .collect();
+    gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE)
+}
+
+/// Prepares every mesh for tracing rays, except for those that are `known` already.
+fn create_blases(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    known: &[(Arc<Mesh>, wgpu::Blas)],
+) -> Vec<(Arc<Mesh>, wgpu::Blas)> {
     let data = renderer.data();
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let blases = data
         .meshes
         .iter()
-        .map(|mesh| {
+        .zip(&renderer.scene.meshes)
+        .map(|(mesh, source)| {
+            if let Some(known) = known.iter().find(|(known, _)| Arc::ptr_eq(known, source)) {
+                return known.clone();
+            }
             let indices = &mesh.lods[0].0;
             let size = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
@@ -764,7 +803,7 @@ fn create_blases(gpu: &Gpu, renderer: &Renderer) -> Vec<wgpu::Blas> {
                 }],
                 [],
             );
-            blas
+            (source.clone(), blas)
         })
         .collect();
     gpu.queue.submit([encoder.finish()]);

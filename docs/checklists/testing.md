@@ -9,8 +9,8 @@ screen too.
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
-different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+different settings. One draws textures with and without block compression. Others check the denoiser:
+that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -30,16 +30,25 @@ Do these by hand:
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
    open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
-6. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
+6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
+   viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
+7. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
    In the World tab, turn on Physical and move the sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Turn it off: the colors from before should be back.
-7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+8. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-8. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, import a model, choose
-   Static, set fewer bounces, take a path-traced picture and save. Undo what it did, then turn it off: the tool should lose its connection.
-9. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+9. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+   the floor and comes back. Do it once with Path Traced too.
+10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+   falls, model it, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
+   save. Undo what it did, then turn it off: the tool should lose its connection.
+11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+   Pin its preview and select something else. Press F9, also in the full window. Then render two
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
+   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no

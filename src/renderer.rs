@@ -94,6 +94,16 @@ struct Targets {
     grid: wgpu::BindGroup,
 }
 
+/// Everything for another picture of the same scene, drawn next to the main one. Changing places
+/// with it takes no time.
+pub struct Side {
+    targets: Targets,
+    output_size: UVec2,
+    previous: Option<Previous>,
+    /// Each picture needs its own, because the places of its samples depend on it.
+    number: u32,
+}
+
 /// What stays the same when the size of the picture changes.
 struct Shared {
     data: SceneData,
@@ -207,15 +217,15 @@ impl Renderer {
     }
 
     /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
-    /// because it is made of other meshes.
+    /// because it has nothing in common with the last one.
     pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
         let (device, shared) = (&self.device, &mut self.shared);
-        if !shared.data.has_meshes_of(&scene) {
+        if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
         let edit = shared.data.edit(device, &self.queue, &scene, time);
         self.scene = scene;
-        if edit == Edit::Replaced {
+        if edit != Edit::Kept {
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
             (shared.shadows).objects_replaced(device, data, &shared.visibility);
@@ -227,6 +237,25 @@ impl Renderer {
             self.previous = None;
         }
         Ok(edit)
+    }
+
+    /// Prepares for another picture. It has to be thrown away after `edit` returned
+    /// anything else than `Edit::Kept`.
+    pub fn side(&self, size: UVec2, settings: Settings) -> Side {
+        Side {
+            targets: Targets::new(&self.device, size, settings, &self.shared),
+            output_size: size,
+            previous: None,
+            number: 0,
+        }
+    }
+
+    /// Draws the other picture from now on. The same call goes back to this one.
+    pub fn swap(&mut self, side: &mut Side) {
+        std::mem::swap(&mut self.targets, &mut side.targets);
+        std::mem::swap(&mut self.output_size, &mut side.output_size);
+        std::mem::swap(&mut self.previous, &mut side.previous);
+        std::mem::swap(&mut self.number, &mut side.number);
     }
 
     pub fn resize(&mut self, size: UVec2) {
@@ -317,8 +346,9 @@ impl Renderer {
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
-        // shadow, can't be seen.
-        let half_pixel = frame.camera.slopes(size.x / size.y).y / self.output_size.y as f32;
+        // shadow, can't be seen. When more pixels are drawn than that, those count.
+        let pixels = size.y.max(self.output_size.y as f32);
+        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
@@ -817,6 +847,7 @@ mod tests {
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
+        solid::SharedSolid,
     };
 
     const SIZE: UVec2 = UVec2::new(160, 90);
@@ -895,6 +926,13 @@ mod tests {
         edit(&|document| drop(document.objects.remove(1)));
         // As many objects as before, but one has another mesh.
         edit(&|document| document.objects[1].shape = Shape::Torus);
+        // A mesh of its own, which changes and goes away again.
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        for amount in [0.5, 1.0] {
+            let longer = SharedSolid::new(solid.extrude(&[2].into()).unwrap().at(amount));
+            edit(&|document| document.objects[1].mesh = Some(longer.clone()));
+        }
+        edit(&|document| document.objects[1].mesh = None);
         edit(&|document| document.objects.truncate(1));
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
@@ -934,7 +972,7 @@ mod tests {
             let Ok(edit) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
                 panic!("edit {index} needed a new renderer");
             };
-            assert_eq!(edit, Edit::Replaced);
+            assert!(edit != Edit::Kept);
             let mut fresh = new(document);
             if let Some(live) = &mut live {
                 live.scene_changed(&gpu, &edited, edit);
@@ -1008,6 +1046,79 @@ mod tests {
         };
         assert!(trace(few) != expected);
         assert!(trace(usual) == expected);
+    }
+
+    /// As in the editor, where models are imported into a scene that is already being drawn.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_model_imported_later_has_its_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let new = |scene| Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut document = Document::default();
+        let mut edited = new(library.scene(&document, Moves::Game));
+        let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
+        draw(&gpu, &mut edited, 0.0);
+        let file = crate::model::tests::write_square("later", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let Ok(edit) = edited.edit(library.scene(&document, Moves::Game), 0.0) else {
+            panic!("the import needed a new renderer");
+        };
+        let mut fresh = new(library.scene(&document, Moves::Game));
+        let expected = draw(&gpu, &mut fresh, 0.0);
+        assert!(draw(&gpu, &mut edited, 0.0).difference(&expected) < 0.1);
+        if let Some(live) = &mut live {
+            live.scene_changed(&gpu, &edited, edit);
+            let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
+            let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
+            assert!(trace(&gpu, &mut edited, live, 0.0).difference(&expected) < 0.1);
+        }
+    }
+
+    /// Turns block compression off, for graphics cards that can't read compressed images.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_look_the_same_without_block_compression() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let features = gpu.device.features();
+        let compression = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        assert!(features.contains(compression));
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("plain", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let mut document = Document::default();
+        let without = document.clone();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let picture = |gpu: &Gpu, document| {
+            let scene = library.scene(document, Moves::Game);
+            draw(
+                gpu,
+                &mut Renderer::new(gpu, scene, picture::FORMAT, SIZE),
+                0.0,
+            )
+        };
+        let expected = picture(&gpu, &document);
+        assert!(picture(&gpu, &without).difference(&expected) > 1.0);
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: features - compression,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(gpu.adapter.request_device(&descriptor)).unwrap();
+        let plain = Gpu {
+            device,
+            queue,
+            ..gpu
+        };
+        assert!(picture(&plain, &document).difference(&expected) < 0.1);
     }
 
     /// A scene that moved for a while, next to one that was made the way it is then.

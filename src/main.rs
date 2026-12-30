@@ -3,6 +3,8 @@
 mod animation;
 mod bench;
 mod camera;
+mod camera_ui;
+mod cameras;
 mod denoiser;
 mod document;
 mod editor;
@@ -13,9 +15,15 @@ mod gpu;
 mod icons;
 mod mcp;
 mod mesh;
+mod mesh_edit;
+mod mesh_tools;
+mod mesh_ui;
 mod model;
 mod path_settings;
+mod physics;
 mod picture;
+mod picture_ui;
+mod pictures;
 mod preferences;
 mod profiler;
 mod random;
@@ -26,6 +34,8 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod solid;
+mod texture_cache;
 mod timeline;
 mod tools;
 mod ui_painter;
@@ -135,6 +145,7 @@ impl App {
         let context = &self.interface;
         if self.editor.drag.is_some()
             || self.editor.timeline.is_dragging()
+            || self.editor.is_following()
             || context.input(|input| input.pointer.any_down())
             || context.text_edit_focused()
         {
@@ -221,6 +232,7 @@ impl App {
                 .iter()
                 .any(|key| self.keys.contains(key));
             self.editor.camera.fly(input, fast, dt);
+            self.editor.flew |= input != Vec3::ZERO;
         }
 
         let Some(picture) = self.draw_interface(event_loop) else {
@@ -236,9 +248,33 @@ impl App {
         let Some(target) = &mut self.target else {
             return;
         };
-        if let Some(scene) = self.editor.take_changed_scene() {
+        if target.is_making_still() && self.editor.pictures.current().is_none() {
+            target.stop_still();
+        }
+        if !target.is_tracing_still()
+            && let Some(scene) = self.editor.take_changed_scene()
+        {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            // Nothing may move in a picture while it gets clearer.
+            if !target.is_tracing_still() {
+                physics.place(&mut target.renderer.scene, self.editor.time);
+            }
+        }
+        if let Some(result) = target.continue_still() {
+            self.editor.finish_still(result);
+        }
+        if let Some(still) = self.editor.pictures.next()
+            && let Err(error) = target.start_still(still)
+        {
+            self.editor.finish_still(Err(error));
+        }
+        self.editor.pictures.progress = target.still_samples();
+        if !target.is_tracing_still() {
+            target.show_previews(&self.editor.preview_frames(picture.pixels_per_point));
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
@@ -268,7 +304,9 @@ impl App {
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;
-        let output = context.run_ui(input.take_egui_input(&window), |ui| {
+        let mut events = input.take_egui_input(&window);
+        editor.take_tab(&context, &mut events);
+        let output = context.run_ui(events, |ui| {
             // A menu closes with Esc, which should do nothing else then.
             let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
@@ -309,6 +347,8 @@ impl App {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
             self.stop_flying();
+        } else if key == KeyCode::F9 {
+            self.editor.commands.push(Command::Screenshot(1));
         } else if !self.editor.full_window {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
@@ -351,6 +391,7 @@ impl ApplicationHandler for App {
         self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
+        self.editor.pictures.largest = target.largest_texture();
         if !self.editor.can_path_trace {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);
@@ -601,6 +642,7 @@ impl Arguments {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));

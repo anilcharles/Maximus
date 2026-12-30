@@ -1,23 +1,38 @@
 # Maximus
 
-A 3D game engine in Rust. How to build, test and release it:
-[CONTRIBUTING.md](CONTRIBUTING.md). Follow the checklists listed there that fit the change.
+A 3D game engine in Rust. The website is in `site`.
 
-## How work is done
+## Workflow
 
-Follow [.claude/skills/how-we-work/SKILL.md](.claude/skills/how-we-work/SKILL.md): the size of the
-process, the steps to a merge, and who does what. Merge finished pull requests once every check has
-passed. Release pull requests (`chore: release ...`) are only merged by the owner.
+One agent does everything: this session. Never start subagents. For every change, do these steps in
+order. Questions and read-only work skip this.
 
-## Before a change is done
+1. **Plan, shown visually.** Before writing code, show the plan as a picture: a mockup for anything
+   a person sees, a simple diagram for everything else. Wait for the owner's OK.
+2. **Issue.** Look for an open one with `gh issue list --search "words"`. If there is none, create it
+   with `gh issue create`: what is wrong or wanted, and how to tell that it is done. The repository
+   is public, so leave out names, emails, local paths and keys.
+3. **Implement** on a branch from `main`. Run the checks below, and look at visible changes in the
+   running app.
+4. **Pull request** to `main`. The title starts with `feat:`, `fix:`, `docs:`, `ci:`, `test:`,
+   `refactor:` or `chore:`, because it decides the next version. Put `Closes #<issue>` in the text.
+5. **Watch CI** with `gh pr checks <number> --watch`, in the background.
+   - **Passed:** squash and merge to `main`.
+   - **Failed:** read the log with `gh run view <run> --log-failed`, fix the cause, push and watch
+     again. Never skip or weaken a check to make it pass. If the same check still fails after three
+     fixes, stop and tell the owner.
+6. **Shut down.** Stop everything this session started, give the pull request link in one or two
+   lines, and end. Start nothing new.
 
-Every change to a feature or to behaviour is checked by the `match-checker` subagent
-([.claude/agents/match-checker.md](.claude/agents/match-checker.md)) before it is called
-done. This is an explicit request to use that subagent.
+Only the owner merges release pull requests (`chore: release ...`, `chore(main): release ...`).
 
-- Run it once the change is complete, on the diff (commit range or PR). Don't tell it which
-  places you think are affected.
-- Fix what it reports, or say why it is right as it is. Run it again only on what you fixed.
-- Put what it could not check in your final answer, in plain words.
+## Checks
 
-Not needed for changes nobody can notice: dependency bumps, CI, tests only, refactors.
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cd site && npm ci && npm test    # only if the website changed
+```
+
+Start the engine with `cargo run --release`.
