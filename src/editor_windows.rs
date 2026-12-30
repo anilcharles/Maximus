@@ -48,6 +48,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
             ("H", "Hide or show"),
+            (
+                "Drop a file on the window",
+                "Import a glTF model, or open a scene",
+            ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],
     ),

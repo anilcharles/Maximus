@@ -119,9 +119,10 @@ pub struct Renderer {
     /// The last sky and its light, which takes a while to add up.
     sky_irradiance: Option<([Vec3; 2], [Vec3; 3])>,
     shared: Shared,
-    /// For meshes seen from the front only, and for those seen from both sides.
-    gbuffer_pipelines: [wgpu::RenderPipeline; 2],
-    gbuffer_bindings: [wgpu::BindGroup; 2],
+    /// For meshes seen from the front only, for those seen from both sides, and for those with
+    /// holes, which are also seen from both sides.
+    gbuffer_pipelines: [wgpu::RenderPipeline; 3],
+    gbuffer_bindings: [wgpu::BindGroup; 3],
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
@@ -132,7 +133,7 @@ impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
         let device = &gpu.device;
-        let data = SceneData::new(device, &scene);
+        let data = SceneData::new(device, &gpu.queue, &scene);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -148,8 +149,12 @@ impl Renderer {
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
-        let gbuffer_pipelines = [Some(wgpu::Face::Back), None]
-            .map(|cull_mode| create_gbuffer_pipeline(device, &gbuffer, cull_mode));
+        let gbuffer_pipelines = [
+            (Some(wgpu::Face::Back), "fs_main"),
+            (None, "fs_main"),
+            (None, "fs_cutout"),
+        ]
+        .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
@@ -451,14 +456,18 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        for two_sided in [false, true] {
-            pass.set_pipeline(&self.gbuffer_pipelines[usize::from(two_sided)]);
-            pass.set_bind_group(0, &self.gbuffer_bindings[usize::from(two_sided)], &[]);
+        for (kind, pipeline) in self.gbuffer_pipelines.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.gbuffer_bindings[kind], &[]);
             let shared = &self.shared;
             shared
                 .visibility
                 .draw(&mut pass, &shared.data, visibility::CAMERA, |batch| {
-                    batch.two_sided == two_sided
+                    let batch_kind = match (batch.cutout, batch.two_sided) {
+                        (true, _) => 2,
+                        (false, two_sided) => usize::from(two_sided),
+                    };
+                    batch_kind == kind
                 });
         }
     }
@@ -635,9 +644,9 @@ fn bind_lighting(
 
 fn bind_gbuffer(
     device: &wgpu::Device,
-    pipelines: &[wgpu::RenderPipeline; 2],
+    pipelines: &[wgpu::RenderPipeline; 3],
     shared: &Shared,
-) -> [wgpu::BindGroup; 2] {
+) -> [wgpu::BindGroup; 3] {
     pipelines.each_ref().map(|pipeline| {
         gfx::bind(
             device,
@@ -647,6 +656,13 @@ fn bind_gbuffer(
                 (1, shared.data.objects.as_entire_binding()),
                 (2, shared.data.materials.as_entire_binding()),
                 (3, shared.visibility.visible()),
+                (4, shared.data.uvs.as_entire_binding()),
+                (5, view(&shared.data.colors)),
+                (6, view(&shared.data.values)),
+                (
+                    7,
+                    wgpu::BindingResource::Sampler(&shared.data.image_sampler),
+                ),
             ],
         )
     })
@@ -682,6 +698,7 @@ fn create_gbuffer_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
+    entry_point: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("gbuffer"),
@@ -710,7 +727,7 @@ fn create_gbuffer_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry_point),
             compilation_options: Default::default(),
             targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
         }),
@@ -856,7 +873,10 @@ mod tests {
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn an_edited_scene_looks_like_a_new_one() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-        let library = Library::new();
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("edits", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let new = |document| {
             Renderer::new(
                 &gpu,
@@ -865,7 +885,16 @@ mod tests {
                 SIZE,
             )
         };
-        let documents = edits();
+        let mut documents = edits();
+        // A model with an image and holes, then without the cube next to it.
+        let mut with_model = Document::default();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            with_model.objects.push(model);
+        }
+        documents.push(with_model.clone());
+        with_model.objects.remove(1);
+        documents.push(with_model);
         let mut edited = new(&documents[0]);
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
         let mut last = draw(&gpu, &mut edited, 0.0);
