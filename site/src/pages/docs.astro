@@ -1,7 +1,7 @@
 ---
 import Site from '../layouts/Site.astro';
 import { PRESETS, REPO, TECHNIQUES } from '../engine';
-const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down and up, Shift for faster'],['Drag, or two fingers','Turn around the scene'],['Middle mouse, or Shift and two fingers','Move the view'],['Mouse wheel, or pinch','Closer or further away'],['Left click','Select'],['Q / W / E / R','Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap'],['F','Look at the selected object, or at everything'],['Cmd or Ctrl D / Delete','Duplicate / delete'],['F2 / H','Rename / hide or show'],['F5','Play in the viewport. Esc stops it and puts everything back'],['Shift F5','Play in the full window'],['P, 1 to 9','In the full window: next preset, switch a technique on or off']];
+const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down and up, Shift for faster'],['Drag, or two fingers','Turn around the scene'],['Middle mouse, or Shift and two fingers','Move the view'],['Mouse wheel, or pinch','Closer or further away'],['Left click','Select'],['Q / W / E / R','Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap'],['F','Look at the selected object, or at everything'],['Cmd or Ctrl D / Delete','Duplicate / delete'],['F2 / H','Rename / hide or show'],['K','Add a key for the selected object, in the Animation tab'],['Space','Preview the animation, while that tab is open'],['F5','Play in the viewport. Esc stops it and puts everything back'],['Shift F5','Play in the full window'],['P, 1 to 9','In the full window: next preset, switch a technique on or off']];
 ---
 <Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, choose a preset and measure your graphics card.">
   <section class="hero wrap"><h1>Run Maximus</h1>
@@ -14,6 +14,7 @@ const controls = [['Right mouse button, held','Fly: W A S D, Q and E for down an
 cd Maximus
 cargo run --release</code></pre>
       <p>This opens a start screen, where you make a new scene, open a recent one or look at an example. In the editor, drag shapes from <code>Assets</code> into the scene and change them in the <code>Inspector</code>. Y is up.</p>
+      <p>To animate an object, open the <code>Animation</code> tab, select the object and press the red button. Choose a time on the ruler and move the object: every change becomes a key. Clips with <code>In game</code> checked start when you play.</p>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 

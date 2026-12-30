@@ -17,8 +17,8 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, save it and play
-it. It draws shadows, ambient occlusion and many lights, with automatic
+Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
+with keyframes, save it and play it. It draws shadows, ambient occlusion and many lights, with automatic
 detail and upscaling. A rendering technique stays only after it is
 measured: how long it takes, and how close it brings the picture to a path-traced one.
 
@@ -51,11 +51,22 @@ with one of them.
 | F | Look at the selected object, or at everything |
 | Cmd or Ctrl D / Delete | Duplicate / delete |
 | F2 / H | Rename / hide or show |
+| K | Add a key for the selected object, in the **Animation** tab |
+| Space | Preview the animation, while that tab is open |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
+
+## Animation
+
+Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
+on the ruler, and move, turn or change the object: every change becomes a key. Location, rotation,
+scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
+right-click them to choose how a value goes on to the next key.
+
+A scene can have several clips. Those with **In game** checked start when you play.
 
 ## Presets
 
@@ -104,6 +115,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/animation.rs` | Clips, keys, and the values between them |
+| `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/random.rs` | Repeatable random numbers |
