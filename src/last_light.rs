@@ -151,10 +151,13 @@ impl Game {
         let mut library = Library::new();
         library.largest_buffer = gpu_largest;
         library.cache = TextureCache::of_this_computer();
+        if let Some(error) = library.load_all(&document).into_iter().next() {
+            return Err(error.into());
+        }
         let mut scene = library.scene(&document, Moves::Nothing);
         self.groups.clear();
         let mut lamps = 0;
-        let mut custom = HashSet::new();
+        let mut bulbs = Vec::new();
         for object in &document.objects {
             let group = object.name.split('|').next().unwrap_or_default();
             let index = self.groups.iter().position(|known| known.name == group);
@@ -170,13 +173,13 @@ impl Game {
                 let drawn = &mesh.drawn().mesh;
                 for (at, instance) in scene.objects.iter().enumerate() {
                     if Arc::ptr_eq(&scene.meshes[instance.mesh], drawn) {
-                        custom.insert(at);
                         if !group.is_empty() {
                             self.groups[index].objects.push(at);
                         }
                     }
                 }
             } else if object.shape == crate::document::Shape::Lamp {
+                bulbs.push(object.position);
                 if !group.is_empty() {
                     let lamp = scene.lights[lamps].clone();
                     self.groups[index].lamps.push((lamps, lamp));
@@ -185,8 +188,9 @@ impl Game {
             }
         }
         // Lamps would be drawn as glowing balls. The flames that are modelled stand for them.
-        for (at, instance) in scene.objects.iter_mut().enumerate() {
-            if !custom.contains(&at) {
+        for instance in &mut scene.objects {
+            let place = instance.transform.w_axis.truncate();
+            if bulbs.iter().any(|bulb| bulb.distance_squared(place) < 1e-6) {
                 instance.transform = Mat4::from_scale(Vec3::ZERO);
             }
         }

@@ -19,6 +19,14 @@ large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Wi
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.
 
+Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
+surfaces, rocks and fire pits from [Poly Haven](https://polyhaven.com). The script needs Pillow.
+
+```sh
+python3 docs/last_light_game.py
+cargo run --release -- --last-light          # W A S D to walk, Space throws a flare
+```
+
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 ## Code
@@ -78,6 +86,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
+| `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |
+| `src/last_light/rules.rs` | Its rules, which Kani can prove |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
@@ -87,6 +97,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
 
 ## The website
