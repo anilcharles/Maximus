@@ -54,12 +54,20 @@ remembers where the file is, so keep the two together. It also remembers where y
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
 - Leaf translucency: light shines through materials that have the glTF extension
   `KHR_materials_diffuse_transmission`. Its strength is used, but not its image or its own color.
+- Dull surfaces: `KHR_materials_specular` makes a material mirror less, as needles and dry leaves do.
+  Its images aren't used, and of its color only the brightness.
 - Left out for now: the file's own animations, glow, and see-through glass. Glass is drawn solid, or
   cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
-`docs/forest.py` shows how to add it.
+They also don't say that light shines through the leaves. `docs/forest.py` shows how to add both.
+
+## Sun and sky
+
+**World > Sky > Physical** gives a scene the light of a clear day. Only the height of the sun decides how
+bright and how warm it is, from noon to dusk. Turn it off to choose the sun and the colors of the sky
+yourself.
 
 ## Controls
 

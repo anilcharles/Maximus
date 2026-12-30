@@ -33,6 +33,8 @@ Do these by hand:
 6. Import a `.gltf` or `.glb` file with textures, from the File menu and by dropping it on the window.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
+   In the World tab, turn on Physical and move the sun from 90 to -10 degrees: the light should change
+   smoothly, to orange and then dark. Turn it off: the colors from before should be back.
 7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
 8. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, import a model, choose
