@@ -1,16 +1,18 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
+audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen, a scene and the demo room. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
-animated scene with one that was built the way it looks at that time, and path-traced pictures with
-different settings, and a scene in which objects come and go. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+animated scene with one that was built the way it looks at that time, path-traced pictures with
+different settings, a scene in which objects come and go, buffers that grow with those of a new renderer,
+and both kinds of bounced light with none. Others check the denoiser: that it comes closer to the
+reference, doesn't jump when the game is paused, shows surfaces from behind and ends at the exact
+picture. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -26,6 +28,8 @@ Do these by hand:
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
    path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
    Play should go on in the mode from before. Try M in the full window.
+   Also switch lamp shadows and both kinds of bounced light on and off in the Render tab, in a scene
+   with a moving lamp. Light should not flicker, and no light should come through walls.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.

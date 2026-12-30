@@ -3,7 +3,8 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, and step 5 apart
-from many-light sampling. Next is global illumination (step 8).**
+from many-light sampling. Global illumination (step 8) is being worked on:
+two methods run, and are not measured on the M1 Max yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -16,9 +17,9 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Lighting | One sun with cascaded shadows, lamps, an even sky light with ambient occlusion, and fog. Switched off until they are measured on the M1 Max: shadows for two lamps, and bounced light from probes or from the picture |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
+| Scenes | A demo and four test scenes built in code, a room in a scene file, and scenes made in the editor, which can have glTF models |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.
@@ -29,6 +30,7 @@ What the experiments need:
 |---|---|
 | Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass | `maximus --bench` |
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
+| Every single frame: average, slowest 1% and worst, and whether pipelines are compiled while it runs | `maximus --long-run`, or `--frame-log` in the window |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
 | Hardware feature report | `maximus --gpu-info` |
@@ -90,9 +92,11 @@ Foundations first, then techniques that others depend on, then the most complex.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
-8. **Baked probes**, then a **shared distance field**, then **DDGI**, **SDFGI** and **hybrid GI** on it.
+8. **DDGI** with rays through a tree of boxes in a compute shader, and **screen-space GI**. Both are built,
+   and compared in [RESULTS.md](RESULTS.md). To be measured on the M1 Max. A **shared distance field** and
+   **SDFGI** only if tracing turns out too slow.
 9. **Screen-space reflections**, falling back to the probes.
-10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
+10. **Shader precompilation, ECS.** Done. **World streaming, virtual texturing** need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
@@ -249,8 +253,8 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **GI, reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
-  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
+  virtual texturing, streaming, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -280,7 +284,9 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser, shadows and reflections that move leave a short trail, and edges are not smoothed
   until the exact picture takes over.
-- Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
+- With bounced light on, shiny things show the average light around them instead of the sky.
+- Lamps cast no shadows in the presets. The technique `lampshadows` gives them to the two strongest lamps,
+  which is too few for the night scene.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
@@ -292,9 +298,9 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 
 ## Next steps
 
-1. GI: baked probes first, then a distance field with DDGI on it, measured in `indoor`. At most 4 ms
-   together with reflections. The sky light then has to come from the GI instead of everywhere.
-2. Shadows for lamps, through many-light sampling, measured in `night`.
+1. Measure both kinds of GI on the M1 Max, and put the better one into the presets. At most 4 ms
+   together with reflections.
+2. Shadows for all lamps, through many-light sampling, measured in `night`.
 3. Screen-space reflections that fall back to the probes.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:

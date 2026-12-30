@@ -34,7 +34,7 @@ cargo run</code></pre>
 
   <section class="wrap block split"><div><h2 id="scenes">Scenes and presets</h2></div>
     <div class="prose">
-      <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from the start screen or <code>Assets</code>, or by name. To change one, choose <code>File</code> &gt; <code>Edit a Copy</code>. A scene you saved opens with <code>--open</code>.</p>
+      <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from the start screen or <code>Assets</code>, or by name. To change one, choose <code>File</code> &gt; <code>Edit a Copy</code>. A scene you saved opens with <code>--open</code>. The demo room is a scene file, <code>scenes/room.json</code>: <code>--demo</code> plays it.</p>
       <pre tabindex="0"><code>cargo run --release -- --scene night
 cargo run --release -- --open my-scene.json
 cargo run --release -- --reference --open my-scene.json
@@ -43,8 +43,9 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>After <code>--with</code> comes a preset, and then techniques to add with <code>+</code> or remove with <code>-</code>. Start with <code>none</code> to choose every technique yourself. <code>scale75</code> draws at 75% of the viewport's size, or any number from 33 to 100. Without <code>--with</code>, the editor remembers what you chose last time.</p>
       <p>Choose <code>Path Traced</code> in the <code>Render</code> menu to follow light as it bounces. The picture gets better while nothing moves, and a denoiser hides most of the noise until then, also while you play. <code>Static</code> draws one moment without the denoiser: the game pauses until you press Play. Both need a graphics card with ray queries and timers.</p>
       <p>The <code>Render</code> tab next to the <code>Inspector</code> then has the settings for samples, the denoiser, bounces, caustics and clamping. They work like the ones of Cycles in Blender, and are remembered.</p>
+      <p><code>lampshadows</code>, <code>probes</code> and <code>screengi</code> are in no preset yet. The last two add bounced light, and keep the sky out of closed rooms. Switch them on in the <code>Render</code> tab, or with <code>--with high+lampshadows+probes</code>.</p>
       <table><thead><tr><th>Key in the full window</th><th>Technique</th><th>What it does</th></tr></thead>
-        <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td><kbd>{i + 1}</kbd></td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
+        <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td>{i < 9 && <kbd>{i + 1}</kbd>}</td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
     </div></section>
 
   <section class="wrap block split"><div><h2 id="measure">Measure your computer</h2></div>
@@ -55,6 +56,11 @@ cargo run --release -- --bench --quick</code></pre>
       <p>To score the pictures too, make the path-traced ones first. That needs a graphics card with ray queries, and can take 20 minutes or more, even on an M1 Max.</p>
       <pre tabindex="0"><code>cargo run --release --features flip -- --reference --samples 512
 cargo run --release --features flip -- --bench</code></pre>
+      <pre tabindex="0"><code>cargo run --release -- --long-run 600
+cargo run --release -- --demo --frame-log times.csv
+cargo run --release -- --validate my-scene.json
+cargo run --release -- --screenshot picture.png --open my-scene.json</code></pre>
+      <p><code>--long-run</code> times every frame for as many seconds as you say, and <code>--frame-log</code> does so while you use the window. <code>--validate</code> says what is wrong with a scene file, and <code>--screenshot</code> saves a picture without opening a window.</p>
       <p><code>--help</code> lists every option.</p>
     </div></section>
 </Site>

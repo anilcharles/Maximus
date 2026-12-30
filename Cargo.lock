@@ -1602,6 +1602,7 @@ name = "maximus"
 version = "0.1.0"
 dependencies = [
  "bevy_ecs",
+ "bevy_tasks",
  "bytemuck",
  "egui",
  "egui-winit",

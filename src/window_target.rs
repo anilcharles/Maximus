@@ -63,6 +63,7 @@ impl WindowTarget {
         // The interface decides how large it really is.
         let size = UVec2::new(config.width, config.height);
         let mut painter = UiPainter::new(&gpu.device, config.format);
+        Live::get_ready(&gpu);
         Self {
             simulation: Simulation::new(&scene, 0.0),
             renderer: Renderer::new(&gpu, scene, config.format, size),

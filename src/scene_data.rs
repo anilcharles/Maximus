@@ -225,7 +225,7 @@ impl SceneData {
             geometry |= Usage::BLAS_INPUT;
         }
         let [colors, values] = upload_images(device, queue, &scene.images);
-        let empty = |label, size| changing_buffer(device, label, size);
+        let empty = |label, size| gfx::changing_buffer(device, label, size);
         Self {
             vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
             indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
@@ -315,19 +315,20 @@ impl SceneData {
             self.batches = batches(&self.meshes, &snapshot.objects);
             self.object_count = snapshot.objects.len() as u32;
             let all = &self.object_copy;
-            updated.buffers |= send(device, queue, &mut self.objects, "objects", all);
+            updated.buffers |= gfx::send(device, queue, &mut self.objects, "objects", all);
         } else {
             self.move_objects(queue, snapshot, is_new, still);
         }
         if is_new(snapshot.materials_step) {
             let materials = material_data(&snapshot.materials);
             self.material_count = materials.len();
-            updated.buffers |= send(device, queue, &mut self.materials, "materials", &materials);
+            updated.buffers |=
+                gfx::send(device, queue, &mut self.materials, "materials", &materials);
         }
         if is_new(snapshot.lamps_step) {
             let lamps = lamp_data(&snapshot.lamps);
             self.light_count = lamps.len() as u32;
-            updated.buffers |= send(device, queue, &mut self.lights, "lights", &lamps);
+            updated.buffers |= gfx::send(device, queue, &mut self.lights, "lights", &lamps);
         }
         updated
     }
@@ -365,33 +366,6 @@ impl SceneData {
             queue.write_buffer(&self.objects, offset, changed);
         }
     }
-}
-
-fn changing_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: size as u64,
-        usage: Usage::STORAGE | Usage::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-/// Writes `data` to a buffer. If it doesn't fit, the buffer is replaced by one with room to spare,
-/// and the result is true.
-fn send<T: Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    buffer: &mut wgpu::Buffer,
-    label: &str,
-    data: &[T],
-) -> bool {
-    let needed = data.len().max(1).next_power_of_two() * size_of::<T>();
-    let grows = needed as u64 > buffer.size();
-    if grows {
-        *buffer = changing_buffer(device, label, needed);
-    }
-    queue.write_buffer(buffer, 0, bytemuck::cast_slice(data));
-    grows
 }
 
 /// The most memory that images may take on the graphics card, in bytes.

@@ -63,6 +63,13 @@ pub struct Denoiser {
     next: usize,
 }
 
+/// Compiling them takes a while, so a window does this when it opens.
+pub fn pipelines(device: &wgpu::Device) -> [wgpu::ComputePipeline; 4] {
+    let module = gfx::shader(device, "denoise", include_str!("shaders/denoise.wgsl"));
+    ["accumulate", "estimate", "smooth_light", "compose"]
+        .map(|entry| gfx::compute_pipeline(device, entry, &module, entry))
+}
+
 impl Denoiser {
     /// `total` is the exact picture so far, as in path_trace.wgsl.
     pub fn new(
@@ -71,12 +78,7 @@ impl Denoiser {
         samples: &Samples,
         total: &wgpu::Buffer,
     ) -> Self {
-        let module = gfx::shader(device, "denoise", include_str!("shaders/denoise.wgsl"));
-        let pipeline = |entry| gfx::compute_pipeline(device, entry, &module, entry);
-        let accumulate = pipeline("accumulate");
-        let estimate = pipeline("estimate");
-        let smooth = pipeline("smooth_light");
-        let compose = pipeline("compose");
+        let [accumulate, estimate, smooth, compose] = pipelines(device);
 
         let size = renderer.size().into();
         let texture = |label| texture(device, label, size);

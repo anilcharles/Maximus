@@ -1454,7 +1454,7 @@ pub struct Technique {
 }
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 9] = [
+pub const EXPLAINED: [Technique; 12] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1473,7 +1473,8 @@ pub const EXPLAINED: [Technique; 9] = [
         name: "sky",
         title: "Sky",
         about: "Light from the sky, without anything blocking it.",
-        more: "Fills the shadows. Contact shading darkens the corners.",
+        more: "Fills the shadows. Contact shading darkens the corners. Bounced light lets walls \
+               block it.",
         is_light: true,
     },
     Technique {
@@ -1481,6 +1482,27 @@ pub const EXPLAINED: [Technique; 9] = [
         title: "Shadows",
         about: "Shadows cast by the sun, sharper near the camera.",
         more: "Uses cascaded shadow maps.",
+        is_light: true,
+    },
+    Technique {
+        name: "lampshadows",
+        title: "Lamp shadows",
+        about: "Shadows cast by the two strongest lamps near the camera.",
+        more: "Other lamps still shine through walls.",
+        is_light: true,
+    },
+    Technique {
+        name: "probes",
+        title: "Bounced light: probes",
+        about: "Light that bounces off walls and objects, from a grid of probes.",
+        more: "Also keeps the sky out of closed rooms. Replaces the plain light from the sky.",
+        is_light: true,
+    },
+    Technique {
+        name: "screengi",
+        title: "Bounced light: screen",
+        about: "Light that bounces off everything that is in the picture.",
+        more: "Knows nothing about what is outside of the picture. Not used while probes are on.",
         is_light: true,
     },
     Technique {

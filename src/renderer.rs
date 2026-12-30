@@ -9,9 +9,11 @@ use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
+    bounced_light::{self, BouncedLight, Moment, Views},
     camera::{Camera, NEAR},
     gfx::{self, view},
     gpu::Gpu,
+    lamp_shadows::{self, FACES, LampShadows},
     mesh::Vertex,
     profiler::Profiler,
     scene::{Scene, Sky},
@@ -57,8 +59,9 @@ pub struct FrameUniform {
     settings: u32,
     number: u32,
     pub sample: u32,
+    shadowed_lamps: [u32; lamp_shadows::LAMPS],
     object_count: u32,
-    padding: [u32; 3],
+    padding: u32,
 }
 
 /// What to draw.
@@ -102,6 +105,7 @@ struct Shared {
     frame_buffer: wgpu::Buffer,
     visibility: Visibility,
     shadows: Shadows,
+    lamp_shadows: LampShadows,
     clusters: wgpu::Buffer,
     cluster_pipeline: wgpu::ComputePipeline,
     cluster_bindings: wgpu::BindGroup,
@@ -111,6 +115,11 @@ struct Shared {
     tonemap_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
+    bounced_pipelines: bounced_light::Pipelines,
+    /// The way to find bounced light that is in use, and its name.
+    bounced: Option<(&'static str, Box<dyn BouncedLight>)>,
+    /// Stands in for its result while there is none.
+    no_light: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
 }
 
@@ -131,6 +140,8 @@ pub struct Renderer {
     number: u32,
     /// Counts how often the buffers with the scene in them were replaced by larger ones.
     buffers: u32,
+    /// The buffers and the lit picture that bounced light was bound to.
+    bounced_for: Option<(u32, wgpu::TextureView)>,
 }
 
 impl Renderer {
@@ -152,6 +163,7 @@ impl Renderer {
         });
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
+        let lamp_shadows = LampShadows::new(device, &shadows.caster, &data, &visibility, false);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
         let gbuffer_pipelines = [
             (Some(wgpu::Face::Back), "fs_main"),
@@ -189,11 +201,21 @@ impl Renderer {
                 },
             ),
             reflection_table: create_reflection_table(gpu, &frame_buffer),
+            bounced_pipelines: bounced_light::Pipelines::new(device),
+            bounced: None,
+            no_light: gfx::texture(
+                device,
+                "no bounced light",
+                (1, 1),
+                HDR_FORMAT,
+                Usage::empty(),
+            ),
             linear_sampler,
             data,
             frame_buffer,
             visibility,
             shadows,
+            lamp_shadows,
         };
         Self {
             device: device.clone(),
@@ -208,6 +230,7 @@ impl Renderer {
             previous: None,
             number: 0,
             buffers: 0,
+            bounced_for: None,
         }
     }
 
@@ -235,6 +258,24 @@ impl Renderer {
 
     /// Makes new textures if the picture should be drawn at a different size.
     pub fn fit(&mut self, settings: Settings) {
+        let shared = &mut self.shared;
+        if settings.has("lampshadows") != shared.lamp_shadows.is_on() {
+            let on = settings.has("lampshadows");
+            let (caster, data) = (&shared.shadows.caster, &shared.data);
+            shared.lamp_shadows =
+                LampShadows::new(&self.device, caster, data, &shared.visibility, on);
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
+        let method = bounced_light::method(settings);
+        if method != shared.bounced.as_ref().map(|(name, _)| *name) {
+            shared.bounced = method.and_then(|name| {
+                let pipelines = &shared.bounced_pipelines;
+                let made = bounced_light::create(name, &self.device, pipelines, &self.scene);
+                Some((name, made?))
+            });
+            self.bounced_for = None;
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
         let known = self.targets.settings;
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
             self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
@@ -295,6 +336,8 @@ impl Renderer {
         if new_buffers {
             self.buffers += 1;
             (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).objects_replaced(device, caster, data, &shared.visibility);
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
@@ -313,6 +356,7 @@ impl Renderer {
         });
         self.take(snapshot);
         let sky = snapshot.sky;
+        let shadowed_lamps = lamp_shadows::choose(&snapshot.lamps, &frame.camera);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -335,8 +379,9 @@ impl Renderer {
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            shadowed_lamps,
             object_count: self.shared.data.object_count,
-            padding: [0; 3],
+            padding: 0,
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -346,6 +391,15 @@ impl Renderer {
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
             *view = (from_sun, [0.0, texel]);
+        }
+        let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
+        for (sides, lamp) in sides.zip(shadowed_lamps) {
+            if let Some(lamp) = snapshot.lamps.get(lamp as usize) {
+                for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
+                    // As detailed as the camera sees it, so that shadows fit what casts them.
+                    *view = (from_lamp, [half_pixel, 0.0]);
+                }
+            }
         }
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
@@ -391,6 +445,7 @@ impl Renderer {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         self.prepare(frame, snapshot);
+        self.follow_bounced_light(frame, snapshot);
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
@@ -403,6 +458,12 @@ impl Renderer {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        }
+        if frame.settings.has("lampshadows") {
+            let count = snapshot.lamps.len().min(lamp_shadows::LAMPS);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            let caster = &shared.shadows.caster;
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler, false);
         if frame.settings.has("clusters") {
@@ -425,6 +486,9 @@ impl Renderer {
                 let size = targets.size.into();
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
+        }
+        if let Some((_, method)) = &shared.bounced {
+            method.draw(encoder, &mut profiler);
         }
         gfx::compute(
             encoder,
@@ -459,6 +523,37 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+    }
+
+    /// Gets the way to find bounced light ready for a frame.
+    fn follow_bounced_light(&mut self, frame: &Frame, snapshot: &Snapshot) {
+        let shared = &mut self.shared;
+        let Some((_, method)) = &mut shared.bounced else {
+            return;
+        };
+        let moment = Moment {
+            snapshot,
+            camera: &frame.camera,
+        };
+        method.update(&self.device, &self.queue, &moment);
+        // The renderer's buffers, or its textures, can be new as well.
+        let now = (self.buffers, self.targets.hdr.clone());
+        if !method.is_bound() || self.bounced_for.as_ref() != Some(&now) {
+            method.bind(
+                &self.device,
+                &Views {
+                    size: self.targets.size,
+                    normal: &self.targets.gbuffer[1],
+                    depth: &self.targets.depth,
+                    motion: &self.targets.gbuffer[2],
+                    lit: &self.targets.hdr,
+                    frame_buffer: &shared.frame_buffer,
+                    data: &shared.data,
+                },
+            );
+            self.bounced_for = Some(now);
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
     }
 
     fn draw_gbuffer(
@@ -660,6 +755,7 @@ fn bind_lighting(
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let sampler = wgpu::BindingResource::Sampler;
+    let bounced = (shared.bounced.as_ref()).and_then(|(_, method)| method.light());
     gfx::bind(
         device,
         &shared.lighting_pipeline.get_bind_group_layout(0),
@@ -677,6 +773,8 @@ fn bind_lighting(
             (10, sampler(&shared.shadows.sampler)),
             (11, shared.clusters.as_entire_binding()),
             (12, view(occlusion)),
+            (13, view(&shared.lamp_shadows.map)),
+            (14, view(bounced.unwrap_or(&shared.no_light))),
         ],
     )
 }
@@ -744,40 +842,44 @@ fn create_gbuffer_pipeline(
     cull_mode: Option<wgpu::Face>,
     entry_point: &str,
 ) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("gbuffer"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
+    crate::gfx::render_pipeline(
+        device,
+        &format!("{cull_mode:?} {entry_point}"),
+        &wgpu::RenderPipelineDescriptor {
+            label: Some("gbuffer"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
+            }),
+            multiview_mask: None,
+            cache: None,
         },
-        primitive: wgpu::PrimitiveState {
-            cull_mode,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(entry_point),
-            compilation_options: Default::default(),
-            targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 /// Draws over the whole picture.
@@ -788,27 +890,31 @@ fn create_picture_pipeline(
     target: wgpu::ColorTargetState,
 ) -> wgpu::RenderPipeline {
     let module = &gfx::shader(device, name, source);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(name),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
+    crate::gfx::render_pipeline(
+        device,
+        &format!("{:?}", target.format),
+        &wgpu::RenderPipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(target)],
+            }),
+            multiview_mask: None,
+            cache: None,
         },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(target)],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    )
 }
 
 /// Calculates once how glossy surfaces reflect their surroundings.

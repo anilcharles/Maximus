@@ -19,7 +19,8 @@
 
 Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
 with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
-ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique stays
+ambient occlusion and many lights, with automatic detail and upscaling. Bounced light and shadows for
+lamps can be switched on, and are being measured. A rendering technique stays
 only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -138,6 +139,16 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
+Not in a preset yet, but in the **Render** tab next to the Inspector:
+
+| Technique | What it does |
+|---|---|
+| `lampshadows` | Shadows for the two strongest lamps |
+| `probes` | Bounced light from a grid of probes, which follow rays through the scene without ray tracing hardware |
+| `screengi` | Bounced light from what is in the picture. Not used while `probes` is on |
+
+They work with every preset, such as `--with high+lampshadows+probes`.
+
 **Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
 nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
 game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
@@ -154,13 +165,19 @@ from about 10 ms on a sample in a new scene to about a second in `outdoor`.
 cargo run --release -- --gpu-info   # what the graphics card supports
 cargo run --release -- --scene night  # open an example
 cargo run --release -- --open my.json # open a scene you saved
+cargo run --release -- --demo         # play the demo room: colored walls and a moving lamp
+cargo run --release -- --long-run 600 # time every frame of the room for 10 minutes, for both kinds of bounced light
+cargo run --release -- --validate my.json           # check a scene file, and say what is wrong
+cargo run --release -- --screenshot room.png        # save a picture. --open or --scene picks another scene
 cargo run --release -- --reference --open my.json   # path trace a scene you saved
 cargo run --release --features flip -- --reference  # make the path-traced pictures
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
-The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
-and technique.
+The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`, and the room in
+[scenes/room.json](scenes/room.json), a scene file that people and programs can read and change.
+Add `--frame-log times.csv` to write the time of every frame while you use the window. `--help` lists
+every option and technique.
 
 Which rendering techniques are being tested, and the results so far:
 [docs/rendering-experiments.md](docs/rendering-experiments.md).
@@ -189,6 +206,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
+| `src/scene_file.rs` | Finding, checking and loading scene files |
+| `src/simulation.rs` | The world while it runs: an ECS, and the copy of it that is drawn |
 | `src/scene_data.rs` | A scene's data on the graphics card |
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
@@ -196,16 +215,24 @@ Which rendering techniques are being tested, and the results so far:
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
-| `src/shadows.rs` | The sun's shadow |
+| `src/shadows.rs` | The sun's shadow, and drawing what casts one |
+| `src/lamp_shadows.rs` | The shadows of lamps |
+| `src/bounced_light.rs` | What every way to find bounced light has in common |
+| `src/probes.rs` | Bounced light from probes |
+| `src/screen_light.rs` | Bounced light from the picture itself |
+| `src/tracing.rs`, `src/bvh.rs` | Following rays without ray tracing hardware |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor or a game in the window |
 | `src/ui_painter.rs` | Drawing the editor's interface and the texts of games with `wgpu` |
 | `src/bench.rs` | Benchmark |
+| `src/long_run.rs` | Timing every frame of a long run, and pictures of a scene |
+| `src/frame_timer.rs` | The times of every frame, without slowing it down |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
+| `scenes` | Scene files that come with Maximus |
 | `src/game` | What games are written with: prefabs, events, states and files that reload |
 | `macros` | `#[derive(Event)]` and `#[tuning]` |
 | `examples` | Three small games |
@@ -218,7 +245,7 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Next steps
 
-- [ ] Light that bounces, and shadows for lamps, without path tracing
+- [ ] Bounced light and shadows for lamps in the presets, once they are measured
 - [x] Loading 3D models with their textures
 - [ ] Textures on the built-in shapes
 - [ ] Physics and sound

@@ -1,7 +1,7 @@
 # Status
 
-What Maximus is made of, what works and what is missing, at the start of milestone 1
-(30 December 2026, commit `4722d01`).
+What Maximus was made of, what worked and what was missing, at the start of milestone 1
+(30 December 2026, commit `4722d01`). What has been built since is in [RESULTS.md](RESULTS.md).
 
 ## In short
 
