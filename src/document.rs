@@ -1229,6 +1229,17 @@ impl Library {
             .map_or(&self.missing, |(.., look)| look)
     }
 
+    /// How many objects of a scene an object becomes, as `scene` makes them.
+    pub fn parts(&self, object: &Object) -> usize {
+        if object.hidden || object.shape == Shape::Camera || object.shape.is_far() {
+            return 0;
+        }
+        match &object.mesh {
+            Some(solid) => usize::from(!solid.drawn().mesh.indices.is_empty()),
+            None => self.look(object).meshes.len(),
+        }
+    }
+
     /// Before the object's own transform.
     pub fn outer_points<'a>(&'a self, object: &'a Object) -> &'a [Vec3] {
         if let Some(mesh) = &object.mesh {

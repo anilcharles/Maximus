@@ -51,6 +51,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod shooter;
 mod sky;
 mod sky_ui;
 mod solid;
@@ -563,6 +564,8 @@ Commands:
   --version            show which version this is
   --last-light         play Last Light: see docs/last_light_game.py. With
                        --pictures-only, save pictures of it to --out instead
+  --shooter            play the forest shooter: see docs/shooter_game.py. With
+                       --pictures-only, save pictures of it to --out instead
   --help               show this text
 
 Options:
@@ -610,7 +613,7 @@ impl Arguments {
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
                 "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
-                | "--last-light" => {
+                | "--last-light" | "--shooter" => {
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
@@ -684,6 +687,11 @@ impl Arguments {
             }
             Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
             Some("--last-light") => last_light::play()?,
+            Some("--shooter") if self.pictures_only => {
+                let settings = self.settings.first().map(|_| self.settings());
+                shooter::pictures(self.out.as_ref(), settings.transpose()?)?;
+            }
+            Some("--shooter") => shooter::play()?,
             Some("--bench") => bench::run(&bench::Options {
                 dir: self.out.clone().into(),
                 scenes: self.scenes(),
