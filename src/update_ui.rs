@@ -400,8 +400,12 @@ impl Editor {
         let updates = &self.updates;
         let version = updates.version();
         let size = updates.release.as_ref().map_or(0, Release::size);
-        let again = ("Try Again", Click::Load, Side::Main);
-        let cancel = ("Cancel Update", Click::Cancel, Side::Left);
+        // Without a new version, there is only the check to try again.
+        let (again, cancel) = match updates.release {
+            Some(_) => (Click::Load, ("Cancel Update", Click::Cancel, Side::Left)),
+            None => (Click::Check, ("Close", Click::Close, Side::Right)),
+        };
+        let again = ("Try Again", again, Side::Main);
         let loaded = || {
             let (loaded, size) = (megabytes(updates.loaded()), megabytes(size));
             format!("{loaded} of {size} MB are here. Try Again continues from there.")
@@ -416,7 +420,7 @@ impl Editor {
                 ],
             ),
             Some(Problem::Stopped) => ("The download stopped".into(), loaded(), vec![cancel, again]),
-            Some(Problem::NotGenuine) if updates.release.is_none() => (
+            Some(Problem::UnknownList) => (
                 "The list of versions is not genuine".into(),
                 "It is not signed by Maximus, so it was not used. Try again later.".into(),
                 vec![("Close", Click::Close, Side::Main)],

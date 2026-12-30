@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 /// Tells the version that is started what happened before. Versions that don't know a word of it
 /// go on as usual, which an option on the command line would not allow.
 const AFTER: &str = "MAXIMUS_AFTER_UPDATE";
-/// How long a new version may take until it draws. The first start can be slow.
-const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a new version may take until it draws. The first start can be slow, and so can a large
+/// scene that it opens again.
+const PATIENCE: Duration = Duration::from_secs(300);
 /// The second start may be a second window that was opened at the same time as the first.
 const MOST_TRIES: u32 = 2;
 
@@ -203,6 +204,8 @@ impl After {
 /// A new version that was put in place, and has not drawn anything yet.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 struct Pending {
+    /// Other copies of Maximus remember things in the same folder.
+    place: PathBuf,
     from: String,
     to: String,
     tries: u32,
@@ -212,9 +215,10 @@ fn pending_file(folder: &Path) -> PathBuf {
     folder.join("new-version.json")
 }
 
-fn pending(folder: &Path) -> Option<Pending> {
+fn pending(program: &Program, folder: &Path) -> Option<Pending> {
     let text = fs::read_to_string(pending_file(folder)).ok()?;
-    serde_json::from_str(&text).ok()
+    let pending: Pending = serde_json::from_str(&text).ok()?;
+    (pending.place == program.place).then_some(pending)
 }
 
 fn set_pending(folder: &Path, pending: &Pending) -> io::Result<()> {
@@ -225,7 +229,7 @@ fn set_pending(folder: &Path, pending: &Pending) -> io::Result<()> {
 /// Call before a window opens. If this version was started before without ever drawing something,
 /// it puts the one before back and starts that. Then this one should end, and true is returned.
 pub fn recover(program: &Program, folder: &Path, version: &str) -> bool {
-    let Some(mut state) = pending(folder).filter(|state| state.to == version) else {
+    let Some(mut state) = pending(program, folder).filter(|state| state.to == version) else {
         return false;
     };
     if state.tries < MOST_TRIES {
@@ -243,11 +247,11 @@ pub fn recover(program: &Program, folder: &Path, version: &str) -> bool {
 }
 
 /// Call when this version draws. Returns the version before, if this is the first time.
-pub fn started(folder: &Path, version: &str) -> Option<String> {
-    let state = pending(folder)?;
+pub fn started(program: &Program, folder: &Path, version: &str) -> Option<String> {
+    let state = pending(program, folder).filter(|state| state.to == version)?;
     // The one that made the swap waits for this.
     let _ = fs::remove_file(pending_file(folder));
-    (state.to == version).then_some(state.from)
+    Some(state.from)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -283,6 +287,13 @@ impl Order {
             let started = self.program.start(&self.arguments, after);
             started.inspect_err(|error| eprintln!("could not start Maximus: {error}"))
         };
+        // Another window may have replaced it already. Then this version is not the one to keep.
+        if !says_version(&Program::executable(&self.program.place), &self.from) {
+            if self.plan != Plan::Install {
+                let _ = start(None);
+            }
+            return;
+        }
         if self.plan == Plan::GoBack {
             let after = match self.program.put_back() {
                 Ok(()) => After::WentBack,
@@ -295,6 +306,7 @@ impl Order {
             return;
         }
         let state = Pending {
+            place: self.program.place.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
             tries: 0,
@@ -404,11 +416,14 @@ mod tests {
                 let line = format!("maximus {} [{after}]", words.join(" "));
                 log.as_mut().unwrap().write_all(line.as_bytes()).unwrap();
             };
+            let asked = args().nth(1).is_some_and(|word| word == "--version");
             match env!("PART") {
+                "old" if asked => println!("Maximus 1.0.0"),
                 "old" => note(),
+                "draws" if asked => println!("Maximus 1.1.0"),
                 "draws" => {
                     note();
-                    fs::remove_file(dir.join("state/new-version.json")).unwrap();
+                    let _ = fs::remove_file(dir.join("state/new-version.json"));
                     sleep(Duration::from_secs(5));
                 }
                 "hangs" => sleep(Duration::from_secs(60)),
@@ -499,8 +514,15 @@ mod tests {
 
         let back = Order {
             plan: Plan::GoBack,
+            from: "1.1.0".into(),
+            to: "1.0.0".into(),
             ..setup.order.clone()
         };
+        fs::remove_file(setup.dir.join("log")).unwrap();
+        // A window of the old version that is still open changes nothing.
+        setup.order.carry_out_within(Duration::ZERO);
+        assert_eq!(program.version_before().as_deref(), Some("1.0.0"));
+        assert!(!setup.is_old() && setup.log().contains("a b.json []"));
         fs::remove_file(setup.dir.join("log")).unwrap();
         back.carry_out();
         assert!(setup.is_old() && setup.log().contains("[back]"));
@@ -514,7 +536,7 @@ mod tests {
             setup.order.carry_out_within(Duration::from_millis(400));
             assert!(setup.is_old(), "{name}");
             assert!(setup.log().contains("a b.json [failed 1.1.0]"), "{name}");
-            assert!(pending(&setup.order.folder).is_none());
+            assert!(!pending_file(&setup.order.folder).exists());
         }
     }
 
@@ -524,7 +546,7 @@ mod tests {
         fs::remove_dir_all(setup.order.program.new_folder()).unwrap();
         setup.order.carry_out();
         assert!(setup.is_old() && setup.log().contains("[blocked]"));
-        assert!(pending(&setup.order.folder).is_none());
+        assert!(!pending_file(&setup.order.folder).exists());
     }
 
     #[test]
@@ -535,8 +557,13 @@ mod tests {
             program, folder, ..
         } = &setup.order;
         assert!(!setup.is_old() && !setup.dir.join("log").exists());
-        // Another version has nothing to do with it.
-        assert!(!recover(program, folder, "1.0.0"));
+        // Another version or copy has nothing to do with it.
+        let other = Program {
+            place: setup.dir.join("other"),
+        };
+        assert!(!recover(program, folder, "1.0.0") && !recover(&other, folder, "1.1.0"));
+        assert_eq!(started(program, folder, "1.0.0"), None);
+        assert_eq!(started(&other, folder, "1.1.0"), None);
         for _ in 0..MOST_TRIES {
             assert!(!recover(program, folder, "1.1.0"));
         }
@@ -550,8 +577,8 @@ mod tests {
             program, folder, ..
         } = &setup.order;
         assert!(!recover(program, folder, "1.1.0"));
-        assert_eq!(started(folder, "1.1.0").as_deref(), Some("1.0.0"));
-        assert_eq!(started(folder, "1.1.0"), None);
+        assert_eq!(started(program, folder, "1.1.0").as_deref(), Some("1.0.0"));
+        assert_eq!(started(program, folder, "1.1.0"), None);
         assert!(!recover(program, folder, "1.1.0") && !setup.is_old());
     }
 

@@ -264,7 +264,9 @@ impl App {
         });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
-        if let Some(text) = self.editor.updates.go_on() {
+        // A window that can't be seen draws nothing, and nothing is wrong with that.
+        let works = shown || target.is_hidden;
+        if let Some(text) = self.editor.updates.go_on(works) {
             self.editor.say(Level::Info, text);
         }
         if !shown {
@@ -337,6 +339,12 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Also when macOS ends Maximus itself, from the Dock or when logging out. `run_app` doesn't
+    /// return then.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.editor.updates.install_if_chosen();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;

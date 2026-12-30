@@ -93,6 +93,8 @@ jobs:
               ;;
             Linux) cp "target/$TARGET/release/maximus" "$NAME/" ;;
           esac
+          # Without it, a Mac adds files of its own.
+          export COPYFILE_DISABLE=1
           tar czf "$NAME.tar.gz" "$NAME"
           gh release upload "$TAG" "$NAME.tar.gz" --clobber
 

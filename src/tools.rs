@@ -365,7 +365,8 @@ const TOOLS: &[Tool] = &[
         Replaces,
         SaveScene,
         save_scene,
-        "Saves the scene in its file, or in another one in the folder that list_scenes gives."
+        "Saves the scene in its file, or in another one in the folder that list_scenes gives. If the \
+         format of the file gets newer, the original is kept next to it, as kept_original."
     ),
 ];
 
@@ -2105,9 +2106,13 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
             own.ok_or("The scene has no file yet. Give it a name with file.")?
         }
     };
-    editor.save_file(path.clone())?;
+    let kept = editor.save_file(path.clone())?;
     let what = format!("Saved the scene {}", editor.name());
-    Ok(Outcome::Done(what, json!({ "saved": path })))
+    let mut answer = json!({ "saved": path });
+    if let Some(kept) = kept {
+        answer["kept_original"] = json!(kept);
+    }
+    Ok(Outcome::Done(what, answer))
 }
 
 #[cfg(test)]

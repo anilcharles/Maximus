@@ -27,7 +27,7 @@ use crate::{
     settings::Settings,
     solid::MOST_POINTS,
     timeline::{Action, Timeline},
-    update::{Message as UpdateMessage, State, Updates, Window},
+    update::{Message as UpdateMessage, Updates, Window},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -511,12 +511,12 @@ impl Editor {
         }
     }
 
-    /// The name of the scene, without its folder and ending.
     /// Whether it is an example or was saved before.
     pub fn has_name(&self) -> bool {
         self.example.is_some() || self.path.is_some()
     }
 
+    /// The name of the scene, without its folder and ending.
     pub fn name(&self) -> String {
         match (self.example, &self.path) {
             (Some(name), _) => scenes::title(name),
@@ -717,9 +717,6 @@ impl Editor {
                 self.save(true);
             }
             Command::Quit => {
-                if self.updates.state == State::WhenQuit {
-                    self.updates.prepare(Plan::Install, Vec::new());
-                }
                 return Some(Request::Quit);
             }
             Command::InstallUpdate => {
@@ -1192,11 +1189,12 @@ impl Editor {
         };
         let Some(path) = path else { return false };
         self.save_file(path)
+            .map(|_| ())
             .inspect_err(|error| self.fail(error.clone()))
             .is_ok()
     }
 
-    pub fn save_file(&mut self, path: PathBuf) -> Result<(), String> {
+    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
@@ -1206,7 +1204,7 @@ impl Editor {
         self.saved = self.document.clone();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
-        if let Some(copy) = kept {
+        if let Some(copy) = kept.clone() {
             let text = format!("Kept the file from before as {}", copy.display());
             self.say(Level::Info, text);
             let scene = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -1214,7 +1212,7 @@ impl Editor {
             self.updates.message = Some(UpdateMessage::Kept { scene, copy });
         }
         self.path = Some(path);
-        Ok(())
+        Ok(kept)
     }
 
     /// Shows the system's window to choose a file.

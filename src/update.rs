@@ -102,8 +102,11 @@ impl Release {
 pub enum Problem {
     /// The list of the newest release can't be read.
     Offline,
+    /// The list is not signed by Maximus.
+    UnknownList,
     /// The download broke off.
     Stopped,
+    /// The download is not what the list says.
     NotGenuine,
     NotAllowed(PathBuf),
     NoSpace,
@@ -284,13 +287,16 @@ impl Updates {
         self.release.as_ref().map_or("", |release| &release.version)
     }
 
-    /// Call once for each frame. Returns what the console should say.
-    pub fn go_on(&mut self) -> Option<String> {
-        self.drawn = self.drawn.saturating_add(1);
+    /// Call once for each frame, with whether it could be drawn. Returns what the console should
+    /// say.
+    pub fn go_on(&mut self, works: bool) -> Option<String> {
+        self.drawn = self.drawn.saturating_add(works.into());
         // The first ones may still wait for the graphics card.
-        if self.drawn == 3
-            && let Some(folder) = &self.folder
-            && let Some(from) = install::started(folder, VERSION)
+        if works
+            && self.drawn == 3
+            && is_release()
+            && let (Some(folder), Some(program)) = (&self.folder, &self.program)
+            && let Some(from) = install::started(program, folder, VERSION)
         {
             delete_downloads(folder, None);
             self.message = Some(Message::Updated);
@@ -330,7 +336,11 @@ impl Updates {
             Event::Found(release, text) => {
                 self.last_check = Some(now());
                 let was = version;
-                self.found(release.map(|release| *release));
+                // The newest release has no list while its files are still made. One that was found
+                // before is still there.
+                if release.is_some() {
+                    self.found(release.map(|release| *release));
+                }
                 if let (Some(folder), Some(_)) = (&self.folder, &self.release) {
                     // To say it at the next start too, without asking again.
                     let saved = fs::create_dir_all(folder);
@@ -364,7 +374,7 @@ impl Updates {
                     self.window = Some(Window::Update);
                 } else if asked {
                     self.result = Some(match problem {
-                        Problem::NotGenuine => "The list of versions is not genuine.",
+                        Problem::UnknownList => "The list of versions is not genuine.",
                         _ => "GitHub can't be reached.",
                     });
                 }
@@ -491,7 +501,8 @@ impl Updates {
             self.seen = true;
         }
         // The others have to be solved, so the notice goes on to show them.
-        if self.problem == Some(Problem::Offline) || self.release.is_none() {
+        let passes = matches!(self.problem, Some(Problem::Offline | Problem::UnknownList));
+        if passes || self.release.is_none() {
             self.problem = None;
         }
         self.window = None;
@@ -512,6 +523,17 @@ impl Updates {
                 to,
                 arguments,
             });
+        }
+    }
+
+    /// Installs the new version if that was chosen for when Maximus quits.
+    pub fn install_if_chosen(&mut self) {
+        if self.state == State::WhenQuit && self.order.is_none() {
+            self.prepare(Plan::Install, Vec::new());
+            self.state = State::Out;
+            if let Some(order) = self.order.take() {
+                order.carry_out();
+            }
         }
     }
 
@@ -564,7 +586,7 @@ fn read_list(text: &str, keys: &str) -> Result<Release, Problem> {
     let start = text.find("-----BEGIN SSH SIGNATURE-----");
     let (list, signature) = text.split_at(start.ok_or(Problem::Offline)?);
     if !is_signed(list.as_bytes(), signature, keys) {
-        return Err(Problem::NotGenuine);
+        return Err(Problem::UnknownList);
     }
     serde_json::from_str(list).map_err(|error| Problem::Other(error.to_string()))
 }
@@ -602,7 +624,11 @@ fn is_signed(text: &[u8], signature: &str, keys: &str) -> bool {
 
 /// Asks GitHub, and sends nothing but the version of Maximus.
 fn agent() -> ureq::Agent {
+    // The system's certificates, because some networks and virus scanners add their own.
+    let certificates = ureq::tls::RootCerts::PlatformVerifier;
+    let tls = ureq::tls::TlsConfig::builder().root_certs(certificates);
     let config = ureq::Agent::config_builder()
+        .tls_config(tls.build())
         .https_only(RELEASES.starts_with("https://"))
         .http_status_as_error(false)
         .user_agent(concat!("Maximus/", env!("CARGO_PKG_VERSION")))
@@ -712,11 +738,18 @@ impl Task {
             return Err(Problem::NotGenuine);
         }
         let failed = |error: io::Error| Problem::of(&error, self.program.folder());
+        // By now, another try may use the same folder.
+        let go_on = || match self.given_up.load(Ordering::Relaxed) {
+            true => Err(Problem::Stopped),
+            false => Ok(()),
+        };
+        go_on()?;
         self.program.check_folder().map_err(failed)?;
         let folder = self.program.new_folder();
         let unpacked = folder.join("unpacked");
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
         archive.unpack(&unpacked).map_err(failed)?;
+        go_on()?;
         let name = if cfg!(target_os = "macos") {
             "Maximus.app"
         } else if cfg!(windows) {
@@ -730,9 +763,6 @@ impl Task {
         let place = folder.join(own_name);
         fs::rename(unpacked.join(top).join(name), &place).map_err(failed)?;
         let _ = fs::remove_dir_all(&unpacked);
-        if self.given_up.load(Ordering::Relaxed) {
-            return Err(Problem::Stopped);
-        }
         if !install::says_version(&Program::executable(&place), &self.version) {
             return Err(Problem::DoesNotRun);
         }
@@ -777,17 +807,17 @@ mod tests {
         }
 
         let changed = SIGNED.replacen("9.9.9", "9.9.8", 1);
-        assert_eq!(read_list(&changed, KEY), Err(Problem::NotGenuine));
+        assert_eq!(read_list(&changed, KEY), Err(Problem::UnknownList));
         // The key of someone else, or none.
         let other = "ssh-ed25519 \
                      AAAAC3NzaC1lZDI1NTE5AAAAIOhAj5rqPnzUVPkMcxiAq4JEhTGHWO5nQVANB6CddA5Q";
         for keys in ["", other] {
-            assert_eq!(read_list(SIGNED, keys), Err(Problem::NotGenuine));
+            assert_eq!(read_list(SIGNED, keys), Err(Problem::UnknownList));
         }
         assert!(read_list(SIGNED, &format!("{other}\n{KEY}")).is_ok());
         assert_eq!(read_list("<html>Log in</html>", KEY), Err(Problem::Offline));
         let cut = &SIGNED[..SIGNED.len() - 60];
-        assert_eq!(read_list(cut, KEY), Err(Problem::NotGenuine));
+        assert_eq!(read_list(cut, KEY), Err(Problem::UnknownList));
     }
 
     #[test]
@@ -843,6 +873,9 @@ mod tests {
         // Once is enough.
         let said = updates.handle(Event::Found(Some(release), String::new()));
         assert_eq!(said, None);
+        // A newer release without a list.
+        updates.handle(Event::Found(None, String::new()));
+        assert!(updates.state == State::Out && updates.version() == "9.9.9");
         assert!(!updates.is_check_due());
     }
 

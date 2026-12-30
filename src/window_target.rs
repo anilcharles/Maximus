@@ -26,6 +26,8 @@ pub struct WindowTarget {
     /// Draws the viewport instead of the renderer while path tracing.
     path_tracer: Option<Live>,
     painter: UiPainter,
+    /// The system says that nobody can see the window.
+    pub is_hidden: bool,
     /// What the renderer draws to, and the interface shows as `VIEWPORT`.
     viewport: wgpu::TextureView,
 }
@@ -64,6 +66,7 @@ impl WindowTarget {
             viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
             path_tracer: None,
             painter,
+            is_hidden: false,
             window,
             gpu,
             surface,
@@ -187,6 +190,7 @@ impl WindowTarget {
     }
 
     fn show_picture(&mut self, frame: &Frame, interface: &Picture, paths: PathSettings) -> bool {
+        self.is_hidden = false;
         let (output, reconfigure) = match self.surface.get_current_texture() {
             Current::Success(output) => (output, false),
             Current::Suboptimal(output) => (output, true),
@@ -203,7 +207,11 @@ impl WindowTarget {
                 self.surface.configure(&self.gpu.device, &self.config);
                 return false;
             }
-            Current::Timeout | Current::Occluded | Current::Validation => return false,
+            Current::Occluded => {
+                self.is_hidden = true;
+                return false;
+            }
+            Current::Timeout | Current::Validation => return false,
         };
 
         let view = output.texture.create_view(&Default::default());

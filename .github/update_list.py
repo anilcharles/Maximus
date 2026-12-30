@@ -2,7 +2,7 @@
 """Writes the list that Maximus reads to update itself: the version, what is new, and the downloads
 with their checksums. release.yml signs it and attaches it to the release.
 
-  update_list.py VERSION DATE NOTES DOWNLOAD... > update.json
+  update_list.py VERSION DATE NOTES DOWNLOAD... > list
 
 DATE is like 2026-12-28, and NOTES a file with the text of the release from release-please.
 """
@@ -30,7 +30,7 @@ def notes(text):
             title = heading[1].strip()
             groups.append({"title": TITLES.get(title.lower(), title), "items": []})
         elif (point := re.match(r"\s*[*-]\s+(.*)", line)) and groups:
-            item = re.sub(r",? closes .*$", "", point[1])
+            item = re.sub(r",? closes \[.*$", "", point[1])
             item = re.sub(r"\s*\(\[[^\]]*\]\([^)]*\)\)", "", item)
             item = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", item)
             item = item.replace("**", "").replace("`", "").strip()

@@ -26,7 +26,12 @@ path-traced one.
 
 ## Run it
 
-Install [Rust](https://rustup.rs) and a C++ compiler, then:
+Downloads for macOS (Apple silicon), Windows and Linux are on the
+[releases page](https://github.com/anilcharles/Maximus/releases), starting with version 0.1.0. macOS
+blocks the app the first time, because Apple hasn't checked it. Try to open it, then choose **Open Anyway**
+in **System Settings > Privacy & Security**.
+
+To build it yourself, install [Rust](https://rustup.rs) and a C++ compiler, then:
 
 ```bash
 cargo run --release
