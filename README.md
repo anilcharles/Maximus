@@ -148,6 +148,8 @@ how much fits in it. A camera's location and rotation can have keys in the **Ani
 - **F9** saves what the viewport shows, without the grid, handles and cameras. While you pilot, it saves
   what is inside the frame. **Render > High Resolution Screenshot** makes it up to 8 times larger, and
   as far as the graphics card allows, up to 67 million pixels.
+  Larger screenshots and the Render Queue don't use a denoiser yet, so they can be grainier than the
+  viewport.
 - **Render Queue** in the toolbar saves a picture from each checked camera, in realtime or path
   traced, in the size you choose.
 
@@ -185,13 +187,16 @@ Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
 **Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
 nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
-game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
-samples come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment
-without it: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
-and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
-the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
-in Blender. Both modes need a graphics card with ray queries and timers. The one in an M1 Max works
-from about 10 ms on a sample in a new scene to about a second in `outdoor`.
+game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as samples
+come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment: the game
+pauses, and Play goes on in the mode from before. It has a **Denoise** of its own, which uses [Open
+Image Denoise](https://www.openimagedenoise.org) and stays on when all samples are in. The picture looks
+clean after a few samples, but can lose fine details. If you build Maximus yourself, get that library
+first with `./get-denoiser.sh`. The samples, bounces, clamping and more can be changed in the **Render**
+tab next to the Inspector, and are remembered. They work like the ones of
+[Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html) in Blender.
+Both modes need a graphics card with ray queries and timers. The one in an M1 Max works from about 10 ms
+on a sample in a new scene to about a second in `outdoor`.
 
 ## Measure it
 
@@ -259,7 +264,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
+| `src/still_denoiser.rs` | Cleaning up static pictures with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
+| `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |

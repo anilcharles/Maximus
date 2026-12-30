@@ -353,7 +353,7 @@ impl WindowTarget {
     }
 
     /// Draws a scene to a picture instead of the window, and waits until it is done. With
-    /// `paths`, light is followed through the scene, without the denoiser.
+    /// `paths`, light is followed through the scene, without a denoiser.
     pub fn picture(
         &self,
         scene: Scene,
@@ -383,6 +383,16 @@ impl WindowTarget {
             }
         }
         canvas.read(gpu)
+    }
+
+    /// True if a static picture has all of its samples, but will still get cleaner.
+    pub fn is_cleaning(&self) -> bool {
+        self.path_tracer.as_ref().is_some_and(Live::is_cleaning)
+    }
+
+    /// What went wrong while path tracing. Each problem is only told once.
+    pub fn take_problem(&mut self) -> Option<String> {
+        self.path_tracer.as_mut()?.problem.take()
     }
 
     fn viewport_size(&self) -> UVec2 {

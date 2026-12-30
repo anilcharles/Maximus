@@ -23,6 +23,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 image = { version = "0.25", default-features = false }
 intel_tex_2 = "0.5"
 jiff = "1"
+libloading = "0.8"
 log = "0.4"
 meshopt = "0.7"
 nv-flip = { version = "0.2", optional = true }

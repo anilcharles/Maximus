@@ -340,6 +340,8 @@ pub struct Editor {
     pub can_upscale: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
+    /// The static picture has all of its samples, but is still being denoised.
+    pub is_cleaning: bool,
     pub camera: Camera,
     pub view: View,
     /// From the camera to the point it turns around.
@@ -442,6 +444,7 @@ impl Editor {
             can_path_trace: false,
             can_upscale: false,
             path_samples: None,
+            is_cleaning: false,
             camera,
             view: View::Perspective,
             distance: camera.position.length(),

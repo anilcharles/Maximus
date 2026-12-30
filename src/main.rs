@@ -37,6 +37,7 @@ mod scenes;
 mod settings;
 mod shadows;
 mod solid;
+mod still_denoiser;
 mod texture_cache;
 mod timeline;
 mod tools;
@@ -287,13 +288,19 @@ impl App {
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
-        let path_trace = path_trace.then(|| PathSettings {
-            // A static picture is exact.
-            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+        // Each has a denoiser of its own.
+        let is_static = self.editor.mode() == Mode::Static;
+        let path_trace = path_trace.then_some(PathSettings {
+            denoise: self.editor.path_settings.denoise && !is_static,
+            denoise_static: self.editor.path_settings.denoise_static && is_static,
             ..self.editor.path_settings
         });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
+        self.editor.is_cleaning = target.is_cleaning();
+        if let Some(problem) = target.take_problem() {
+            self.editor.say(Level::Warning, problem);
+        }
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));

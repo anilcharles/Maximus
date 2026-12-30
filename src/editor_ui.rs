@@ -19,9 +19,10 @@ use crate::{
     icons::{self, Icon},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{DENOISE, DENOISE_STATIC, GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
+    still_denoiser,
     timeline::{Action, key_button},
     widgets::*,
     window_target::VIEWPORT,
@@ -114,6 +115,7 @@ impl Editor {
     fn path_progress(&self) -> Option<String> {
         let (samples, enough) = self.path_samples?;
         Some(match samples >= enough {
+            true if self.is_cleaning => "Static picture, denoising".into(),
             true if self.still => "Static picture, done".into(),
             true => format!("Path traced, {}", count(samples as usize, "sample")),
             false => format!(
@@ -1289,13 +1291,23 @@ impl Editor {
 
     /// How the path-traced picture is made.
     fn path_sections(&mut self, ui: &mut Ui) {
+        // Each mode has a denoiser of its own. The settings show both.
+        let other = match self.mode() {
+            Mode::Static => DENOISE,
+            _ => DENOISE_STATIC,
+        };
+        let options = || OPTIONS.iter().filter(|option| option.name != other);
         for group in GROUPS {
             section(ui, group, |ui| {
-                for option in OPTIONS.iter().filter(|option| option.group == group) {
+                for option in options().filter(|option| option.group == group) {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                        let name = match option.name {
+                            DENOISE_STATIC => DENOISE,
+                            name => name,
+                        };
+                        property(ui, name, changed, |ui| path_value(ui, option, paths))
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -1662,7 +1674,18 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
             slider(ui, value, limits, true, "");
         }
         Value::Switch(on) => {
-            check(ui, on, "");
+            let is_missing = option.name == DENOISE_STATIC && still_denoiser::library().is_none();
+            ui.add_enabled_ui(!is_missing, |ui| {
+                let mut shown = *on && !is_missing;
+                if check(ui, &mut shown, "").changed() {
+                    *on = shown;
+                }
+            });
+            if is_missing {
+                let text = "Releases of Maximus come with Open Image Denoise. If you build it \
+                            yourself, run ./get-denoiser.sh and start it again.";
+                ui.label(soft("Not installed")).on_hover_text(text);
+            }
         }
     }
 }
