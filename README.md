@@ -66,10 +66,12 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Drag, or two fingers | Turn around the scene |
 | Middle mouse, or Shift and two fingers | Move the view |
 | Mouse wheel, or pinch | Closer or further away |
-| Left click | Select |
+| Left click | Select. With Shift, add to what is selected or take out |
+| Shift and drag | Select everything in a box |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
-| F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete the object, or the selected keys |
+| F | Look at what is selected, or at everything |
+| Cmd or Ctrl A | Select all |
+| Cmd or Ctrl D / Delete | Duplicate / delete the objects, or the selected keys |
 | F2 / H | Rename / hide or show |
 | K | Add a key for the selected object, in the **Animation** tab |
 | Space | Preview the animation, while that tab is open |

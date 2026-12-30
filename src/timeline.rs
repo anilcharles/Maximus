@@ -299,7 +299,9 @@ impl Editor {
                 self.timeline.recording = !self.timeline.recording;
             }
             Action::AddKeys => {
-                let Some(index) = self.selected else { return };
+                let Some(&index) = self.selected.last() else {
+                    return;
+                };
                 let clip = self.need_clip();
                 let object = &self.document.objects[index];
                 let own = object.tracks.iter().filter(|track| track.clip == clip);
@@ -316,7 +318,9 @@ impl Editor {
                 }
             }
             Action::ToggleKey(property) => {
-                let Some(index) = self.selected else { return };
+                let Some(&index) = self.selected.last() else {
+                    return;
+                };
                 let clip = self.need_clip();
                 self.pause();
                 let time = self.shown_time();
@@ -553,7 +557,7 @@ impl Editor {
 
     pub fn animation_menu(&mut self, ui: &mut Ui) {
         let editable = self.can_edit();
-        let selected = editable && self.selected.is_some();
+        let selected = editable && !self.selected.is_empty();
         let keys = editable && self.timeline.has_selected_keys();
         let open = self.previewed_clip().is_some();
         let mut item = |ui: &mut Ui, name: &str, keys: &str, on: bool, enabled, action| {
@@ -717,7 +721,7 @@ impl Editor {
                 }
             }
             separator(ui);
-            let selected = editable && self.selected.is_some();
+            let selected = editable && !self.selected.is_empty();
             let hint = "Add a key for the selected object  K";
             button(ui, icons::KEY, hint, Look::Plain, selected, Action::AddKeys);
             let easing = self.selected_easing();
@@ -953,7 +957,7 @@ impl Editor {
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         let (left, right) = row.split_left_right_at_x(row.left() + NAMES);
         let object = &self.document.objects[index];
-        let selected = self.selected == Some(index);
+        let selected = self.selected.contains(&index);
         let id = Id::unique(("lane", index, property.map(Property::name)));
         let response = ui.interact(left, id, Sense::click());
         let (fill, color, small) = match property {
@@ -1171,7 +1175,7 @@ impl Editor {
         } else {
             selected.push(id);
         }
-        self.selected = Some(id.object);
+        self.selected = vec![id.object];
     }
 
     /// Whether a property of the selected object has a key at the current time, or at least at
@@ -1274,7 +1278,7 @@ mod tests {
     use crate::{
         animation::Clip,
         document::Document,
-        editor::{Handle, Mode},
+        editor::{Handle, Mode, Tool},
     };
     use glam::vec3;
 
@@ -1360,6 +1364,28 @@ mod tests {
         editor.finish_frame(false);
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document, before);
+    }
+
+    #[test]
+    fn several_objects_are_recorded_together() {
+        let mut editor = recorded();
+        let start = editor.document.clone();
+        assert!(editor.is_recording());
+        editor.go_to_time(0.5);
+        editor.selected = vec![2, 1];
+        editor.tool = Tool::Move;
+        let seen = |editor: &Editor| {
+            [1, 2].map(|index| editor.shown(&editor.document.objects[index]).position)
+        };
+        let before = seen(&editor);
+        editor.start_drag(Handle::Middle, Pos2::ZERO);
+        editor.drag_to(pos2(40.0, 0.0), false);
+        let after = seen(&editor);
+        let moved = [0, 1].map(|index| after[index] - before[index]);
+        assert!(moved[0].length() > 0.1 && moved[0].abs_diff_eq(moved[1], 1e-4));
+        assert!((1..3).all(|index| !editor.document.objects[index].tracks.is_empty()));
+        editor.end_drag(false);
+        assert_eq!(editor.document, start);
     }
 
     #[test]
