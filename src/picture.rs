@@ -1,10 +1,15 @@
 //! Drawing to a picture instead of a window, and comparing the results.
 
-use std::{error::Error, fs, io::Write, path::Path};
+use std::{
+    error::Error,
+    fs,
+    io::{BufWriter, ErrorKind, Write},
+    path::{Path, PathBuf},
+};
 
 use glam::UVec2;
 
-use crate::gpu::Gpu;
+use crate::{gpu::Gpu, pictures::free_file};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -63,16 +68,35 @@ impl Canvas {
     }
 
     pub fn read(&self, gpu: &Gpu) -> Result<Picture, Box<dyn Error>> {
-        let bytes_per_row = (self.size.x * 4).next_multiple_of(256); // As copies require.
+        Picture::read(gpu, &self.texture, UVec2::ZERO, self.size)
+    }
+}
+
+impl Picture {
+    /// Copies a part of a texture with 8 bits for each color.
+    pub fn read(
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        corner: UVec2,
+        size: UVec2,
+    ) -> Result<Self, Box<dyn Error>> {
+        let bytes_per_row = (size.x * 4).next_multiple_of(256); // As copies require.
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
-            size: u64::from(bytes_per_row) * u64::from(self.size.y),
+            size: u64::from(bytes_per_row) * u64::from(size.y),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            self.texture.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: corner.x,
+                    y: corner.y,
+                    z: 0,
+                },
+                ..texture.as_image_copy()
+            },
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -81,37 +105,85 @@ impl Canvas {
                     rows_per_image: None,
                 },
             },
-            self.texture.size(),
+            wgpu::Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
         );
         gpu.queue.submit([encoder.finish()]);
         let pixels = gpu.read_buffer(&buffer)?;
+        let order = match texture.format().remove_srgb_suffix() {
+            wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2],
+            wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0],
+            format => return Err(format!("can't save a picture made of {format:?}").into()),
+        };
         let rgb = pixels
             .chunks(bytes_per_row as usize)
-            .flat_map(|row| row[..self.size.x as usize * 4].as_chunks::<4>().0)
-            .flat_map(|&[r, g, b, _]| [r, g, b])
+            .flat_map(|row| row[..size.x as usize * 4].as_chunks::<4>().0)
+            .flat_map(|pixel| order.map(|index| pixel[index]))
             .collect();
-        Ok(Picture {
-            size: self.size,
-            rgb,
-        })
+        Ok(Self { size, rgb })
     }
-}
 
-impl Picture {
+    /// A copy that is at most this wide and high, for the editor to show.
+    pub fn small(&self, most: u32) -> egui::ColorImage {
+        let step = self.size.max_element().div_ceil(most).max(1);
+        let size = (self.size / step).max(UVec2::ONE);
+        let average = |x: u32, y: u32| {
+            let mut sum = [0; 3];
+            let mut count = 0;
+            for row in y * step..((y + 1) * step).min(self.size.y) {
+                for column in x * step..((x + 1) * step).min(self.size.x) {
+                    let start = (row * self.size.x + column) as usize * 3;
+                    for (sum, part) in sum.iter_mut().zip(&self.rgb[start..start + 3]) {
+                        *sum += u32::from(*part);
+                    }
+                    count += 1;
+                }
+            }
+            let [red, green, blue] = sum.map(|sum| (sum / count) as u8);
+            egui::Color32::from_rgb(red, green, blue)
+        };
+        let pixels = (0..size.y).flat_map(|y| (0..size.x).map(move |x| (x, y)));
+        let pixels = pixels.map(|(x, y)| average(x, y)).collect();
+        egui::ColorImage::new([size.x as usize, size.y as usize], pixels)
+    }
+
+    /// Saves it as a new file in a folder, whatever is there already. Returns where it is.
+    pub fn save_new(&self, folder: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+        fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        let create = |path: &Path| match fs::File::create_new(path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
+            result => Some(result),
+        };
+        let (path, file) = free_file(folder, name, create);
+        let file = file.map_err(|error| format!("{}: {error}", path.display()))?;
+        self.write(file).inspect_err(|_| {
+            // Half a picture is of no use.
+            let _ = fs::remove_file(&path);
+        })?;
+        Ok(path)
+    }
+
+    /// Writes it as a PNG file.
+    pub fn write(&self, to: impl Write) -> Result<(), Box<dyn Error>> {
+        let mut png = png::Encoder::new(BufWriter::new(to), self.size.x, self.size.y);
+        png.set_color(png::ColorType::Rgb);
+        png.set_depth(png::BitDepth::Eight);
+        // The colors are for this kind of screen.
+        png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut writer = png.write_header()?;
+        writer.write_image_data(&self.rgb)?;
+        writer.finish()?;
+        Ok(())
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
         self.write(fs::File::create(path)?)
-    }
-
-    /// Writes it as a PNG file.
-    pub fn write(&self, to: impl Write) -> Result<(), Box<dyn Error>> {
-        let mut png = png::Encoder::new(to, self.size.x, self.size.y);
-        png.set_color(png::ColorType::Rgb);
-        png.set_depth(png::BitDepth::Eight);
-        png.write_header()?.write_image_data(&self.rgb)?;
-        Ok(())
     }
 
     #[cfg(feature = "flip")]

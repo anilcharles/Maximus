@@ -12,6 +12,7 @@ use crate::{
     editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value},
     icons, mcp,
     path_settings::{GROUPS, OPTIONS, PathSettings},
+    pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
     widgets::*,
@@ -43,7 +44,11 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, end a box, or select nothing",
+                "Put back what is dragged, end a box, stop piloting, or select nothing",
+            ),
+            (
+                "Click the right mouse button",
+                "Open the menu of what is under it",
             ),
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
@@ -97,6 +102,14 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Middle mouse, or Shift + two fingers", "Move the view"),
             ("Mouse wheel, or pinch", "Closer or further away"),
             ("F", "Look at what is selected, or at everything"),
+        ],
+    ),
+    (
+        "Cameras and pictures",
+        &[
+            ("⇧ ⌘ P", "Pilot the selected camera, or stop"),
+            ("Esc", "Stop piloting"),
+            ("F9", "Take a screenshot of the viewport"),
         ],
     ),
     (
@@ -488,9 +501,9 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, play it, import models, take pictures, change how the scene is drawn, and open and save \
-                 scenes. You see what it changes, \
-                 and can undo its changes to the scene. Only programs on this computer that have the key can connect.",
+                 objects, play it, import models, take pictures, render from cameras, change how the \
+                 scene is drawn, and open and save scenes. You see what it changes, and can undo its \
+                 changes to the scene. Only programs on this computer that have the key can connect.",
             ));
             ui.add_space(14.0);
             let (address, key) = match &settings.state {
@@ -632,10 +645,11 @@ impl Editor {
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.pictures.screen.is_some()
     }
 }
 
-fn dialog_frame() -> Frame {
+pub fn dialog_frame() -> Frame {
     Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, EDGE))
@@ -751,9 +765,8 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
 }
 
 /// A path that starts with ~ if it is in the home folder.
-fn short(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
-    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+pub fn short(path: &Path) -> String {
+    match home().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
