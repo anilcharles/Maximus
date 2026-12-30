@@ -41,6 +41,7 @@ cargo run --release -- --bench --quick</code></pre>
       <p>To score the pictures too, make the path-traced ones first. That needs a graphics card with ray queries, and can take 20 minutes or more, even on an M1 Max.</p>
       <pre tabindex="0"><code>cargo run --release --features flip -- --reference --samples 512
 cargo run --release --features flip -- --bench</code></pre>
+      <p>To check that Maximus works on your graphics card, run <code>./gpu-test</code> on macOS or Linux. It builds the engine, draws a scene, opens the editor and closes it again, and ends with <code>PASS</code> or <code>FAIL</code>. The pictures, logs and frame rate are in <code>target/gpu-test</code>.</p>
       <p><code>--help</code> lists every option.</p>
     </div></section>
 </Site>

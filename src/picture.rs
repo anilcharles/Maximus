@@ -82,6 +82,15 @@ impl Canvas {
 }
 
 impl Picture {
+    pub fn size(&self) -> UVec2 {
+        self.size
+    }
+
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        let start = (y * self.size.x as usize + x) * 3;
+        [self.rgb[start], self.rgb[start + 1], self.rgb[start + 2]]
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;

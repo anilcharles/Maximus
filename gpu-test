@@ -1,0 +1,41 @@
+#!/bin/sh
+# Builds Maximus and tests it on this computer's graphics card: ./gpu-test
+# Options go to the engine, such as: ./gpu-test --scene outdoor
+#
+# Everything is saved in target/gpu-test, which is emptied first. The last line, also in result.txt,
+# is PASS or FAIL. The exit code is 0 only for PASS.
+set -u
+cd "$(dirname "$0")" || exit 1
+results=target/gpu-test
+rm -rf "$results"
+mkdir -p "$results" || exit 1
+
+finish() {
+    echo "Results: $results"
+    echo "$1" | tee "$results/result.txt"
+    case $1 in PASS*) exit 0 ;; *) exit 1 ;; esac
+}
+
+{
+    date -u '+%Y-%m-%d %H:%M UTC'
+    uname -srm
+    echo "commit $(git rev-parse HEAD 2>&1)"
+    git status --short 2>&1
+    rustc --version 2>&1
+} >"$results/build.log"
+
+echo "Building Maximus. The first time takes a few minutes."
+if ! CARGO_TARGET_DIR=target cargo build --locked --release >>"$results/build.log" 2>&1; then
+    tail -n 30 "$results/build.log"
+    finish "FAIL: Maximus did not build, see build.log"
+fi
+
+echo "Testing. A window opens and closes by itself."
+code=0
+RUST_LOG=maximus=info,warn target/release/maximus "$@" --out "$results" --gpu-test \
+    >"$results/engine.log" 2>&1 || code=$?
+cat "$results/engine.log"
+if [ "$code" != 0 ]; then
+    finish "FAIL: the engine stopped with exit code $code, see engine.log and report.md"
+fi
+finish PASS
