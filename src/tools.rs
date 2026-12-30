@@ -677,7 +677,7 @@ const WORLD: &[Field] = &[
     field(
         "haze",
         Kind::Number(0.0, 1.0),
-        "How much of the sun's light the air spreads around the sun.",
+        "How much the sky and the fog glow around the sun. 0 is usual, and 0.1 is a misty morning.",
     ),
     field(
         "fog",

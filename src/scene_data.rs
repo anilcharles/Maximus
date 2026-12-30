@@ -74,7 +74,7 @@ pub enum Edit {
     /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
     /// are new buffers, so whatever was bound to them has to be bound again.
     Replaced,
-    /// A mesh was changed, added or removed. All buffers are new ones.
+    /// A mesh or an image was changed, added or removed. All buffers are new ones.
     ReplacedMeshes,
 }
 

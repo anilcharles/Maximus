@@ -206,7 +206,7 @@ fn grazing_reflectance(surface: Surface) -> f32 {
 
 fn fresnel(surface: Surface, cosine: f32) -> vec3f {
     let f0 = reflectance(surface);
-    return f0 + (grazing_reflectance(surface) - f0) * pow(1.0 - cosine, 5.0);
+    return f0 + (grazing_reflectance(surface) - f0) * pow(saturate(1.0 - cosine), 5.0);
 }
 
 // GGX, from "Microfacet Models for Refraction through Rough Surfaces" (Walter et al., 2007).
@@ -315,6 +315,9 @@ fn unpack_leaf(packed: f32) -> vec2f {
 // How much light from `light` a surface sends to the camera, including the cosine.
 fn brdf(surface: Surface, light: vec3f) -> vec3f {
     let n_l = dot(surface.normal, light);
+    if n_l <= 0.0 && surface.translucent <= 0.0 {
+        return vec3f(0.0);
+    }
     let n_v = max(dot(surface.normal, surface.view), 1e-4);
     if n_l <= 0.0 {
         // From the other side, only what shines through.
