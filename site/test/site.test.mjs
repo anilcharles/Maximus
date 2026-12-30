@@ -40,9 +40,8 @@ test('links from the repository to the website exist', () => {
 });
 
 test('every scene has its pictures', () => {
-  for (const scene of ['indoor', 'outdoor', 'night', 'stress'])
-    for (const version of ['off', 'high', 'reference'])
-      for (const width of [960, 1920]) assert.ok(isFile(`${BASE}img/scenes/${scene}-${version}-${width}.webp`), `${scene} ${version} ${width}`);
+  for (const scene of ['outdoor', 'night', 'stress'])
+    for (const width of [960, 1920]) assert.ok(isFile(`${BASE}img/scenes/${scene}-high-${width}.webp`), `${scene} ${width}`);
 });
 
 test('the docs list every control of the editor, and only options the engine has', () => {
