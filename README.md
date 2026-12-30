@@ -55,7 +55,8 @@ remembers where the file is, so keep the two together. It also remembers where y
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
-- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
+- In the distance, plants are drawn with fewer and larger leaves, so that a forest is faster to draw.
+  Other models with holes, such as a fence, are always drawn in full.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
 `docs/forest.py` shows how to add it.

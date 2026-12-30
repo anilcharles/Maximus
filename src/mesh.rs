@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3, vec3};
 
-use crate::random::Random;
+use crate::{foliage, random::Random};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -26,6 +26,8 @@ pub struct Mesh {
     pub cutout: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
+    /// How many vertices it had before it got simpler versions. Some of those add their own.
+    own_vertices: Option<usize>,
     /// Simpler versions, each simpler than the one before it.
     pub lods: Vec<Lod>,
 }
@@ -41,7 +43,7 @@ pub struct Lod {
 /// The simpler versions a mesh can have.
 pub const MAX_LODS: usize = 5;
 /// Simplifying even smaller meshes gains nothing.
-const FEWEST_TRIANGLES: usize = 24;
+pub const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
     /// From points and the directions they face.
@@ -108,13 +110,30 @@ impl Mesh {
 
     /// Adds simpler versions for when the mesh is far away, each with half the triangles.
     pub fn with_lods(mut self) -> Self {
-        match self.piece {
-            Some(piece) => self.thin_out(piece),
-            // Its leaves are loose, and simplifying them would make most of them vanish.
-            None if self.cutout => {}
-            None => self.simplify(),
+        self.own_vertices = Some(self.vertices.len());
+        if let Some(piece) = self.piece {
+            self.thin_out(piece);
+        } else if (self.cutout || self.two_sided) && foliage::add_lods(&mut self) {
+            // Simplifying it as one surface would make most leaves vanish.
+        } else if !self.cutout {
+            // Holes would move, so a surface with holes stays as it is.
+            self.simplify();
         }
         self
+    }
+
+    /// Takes the simpler versions away again, to use less memory.
+    pub fn without_lods(mut self) -> Self {
+        let count = self.own_vertices().len();
+        self.vertices.truncate(count);
+        self.uvs.truncate(count);
+        self.lods.clear();
+        self
+    }
+
+    /// Its vertices without those that only simpler versions use.
+    pub fn own_vertices(&self) -> &[Vertex] {
+        &self.vertices[..self.own_vertices.unwrap_or(self.vertices.len())]
     }
 
     fn simplify(&mut self) {
@@ -169,8 +188,7 @@ impl Mesh {
                 let moved = |index: &u32| index - old as u32 + first;
                 indices.extend(self.indices[range].iter().map(moved));
             }
-            // Single pieces are hard to tell apart once they are only a few pixels large.
-            let error = size * growth * 0.3;
+            let error = size * growth * foliage::THINNING_ERROR;
             self.lods.push(Lod { indices, error });
         }
     }
@@ -226,13 +244,15 @@ impl Mesh {
     /// The lowest and highest corner of a box around the mesh.
     pub fn corners(&self) -> [Vec3; 2] {
         let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        self.vertices.iter().fold(start, |[low, high], vertex| {
-            let position = Vec3::from_array(vertex.position);
-            [low.min(position), high.max(position)]
-        })
+        self.own_vertices()
+            .iter()
+            .fold(start, |[low, high], vertex| {
+                let position = Vec3::from_array(vertex.position);
+                [low.min(position), high.max(position)]
+            })
     }
 
-    /// The center and radius of a ball around the mesh.
+    /// The center and radius of a ball around the mesh and its simpler versions.
     pub fn bounds(&self) -> (Vec3, f32) {
         let points = || self.vertices.iter().map(|v| Vec3::from(v.position));
         let low = points().fold(Vec3::INFINITY, Vec3::min);

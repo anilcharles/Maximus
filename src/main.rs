@@ -8,6 +8,7 @@ mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod foliage;
 mod gfx;
 mod gpu;
 mod icons;

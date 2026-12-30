@@ -131,6 +131,19 @@ technique was added. These runs are from before the fix to the sun's shadow desc
 The LOD pictures are close to the ones without it, but not the same. After these runs, LOD was made
 stricter (half a pixel instead of one) and cracks in it were fixed. A quick run gave 22.53 → 5.42 ms.
 
+Imported plants have simpler versions too, since 30 December 2026. Each loose piece, such as a twig,
+is simplified on its own. After that, every second piece is left out and the others grow, so that they
+cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720:
+
+| | Before | After |
+|---|---|---|
+| Triangles that the camera sees | 87.8 million | 18.1 million |
+| FLIP from full detail | | 0.095 |
+| Memory for vertices and triangles | 108 MiB | 191 MiB |
+
+Opening the forest takes about 2 seconds longer on four cores in the cloud. **The speed was not
+measured:** this ran on a software graphics card. The path-traced view always uses full detail.
+
 CPU time per frame is 0.3 to 0.8 ms. The stress scene took 2.7 ms until all moving objects were
 sent to the graphics card in one write instead of 600.
 
