@@ -20,6 +20,7 @@ use crate::{
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
+    physics::Physics,
     pictures::Pictures,
     preferences::Preferences,
     scene::Scene,
@@ -357,6 +358,8 @@ pub struct Editor {
     /// Where a box to select with was started.
     pub select_box: Option<Pos2>,
     pub play: Play,
+    /// What falls and collides while the scene plays.
+    pub physics: Option<Physics>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
     /// If the view moved since then. Without that, it was only a click.
@@ -450,6 +453,7 @@ impl Editor {
             editing: None,
             select_box: None,
             play: Play::Stopped,
+            physics: None,
             flying: false,
             flew: false,
             full_window: false,
@@ -591,9 +595,10 @@ impl Editor {
     }
 
     pub fn scene(&self) -> Scene {
-        self.example
-            .and_then(scenes::by_name)
-            .unwrap_or_else(|| self.library.scene(&self.document, self.moves()))
+        self.example.and_then(scenes::by_name).unwrap_or_else(|| {
+            let physics = self.physics.as_ref();
+            (self.library).scene_in_play(&self.document, self.moves(), physics)
+        })
     }
 
     /// The scene, if it is not the one that was asked for last.
@@ -945,18 +950,26 @@ impl Editor {
         if self.selected.is_empty() && self.example.is_some() {
             return self.reset_view();
         }
-        let objects: Vec<_> = if self.selected.is_empty() {
-            // Without cameras, and the ground, which is usually much larger than what stands on it.
-            let objects = self.document.objects.iter();
-            let objects =
-                objects.filter(|object| !matches!(object.shape, Shape::Plane | Shape::Camera));
-            objects.map(|object| self.shown(object)).collect()
-        } else {
-            let objects = self.selected_objects();
-            objects.map(|object| self.shown(object)).collect()
+        // Without cameras, and the ground, which is usually much larger than what stands on it.
+        let all = || {
+            let objects = self.document.objects.iter().enumerate();
+            objects.filter(|(_, object)| !matches!(object.shape, Shape::Plane | Shape::Camera))
         };
-        let center = middle(objects.iter().cloned()).unwrap_or(Vec3::ZERO);
-        let reach = |object: &Object| object.position.distance(center) + self.size_of(object);
+        let indices: Vec<usize> = match self.selected.is_empty() {
+            true => all().map(|(index, _)| index).collect(),
+            false => self.selected.clone(),
+        };
+        let objects = indices.iter().filter_map(|&index| {
+            let object = self.shown(self.document.objects.get(index)?);
+            // It may have fallen since the scene started to play.
+            let physics = self.physics.as_ref();
+            let fallen = physics.and_then(|physics| physics.position_at(index, self.time));
+            Some((fallen.unwrap_or(object.position), self.size_of(&object)))
+        });
+        let objects: Vec<_> = objects.collect();
+        let count = objects.len().max(1) as f32;
+        let center = objects.iter().map(|(place, _)| place).sum::<Vec3>() / count;
+        let reach = |(place, size): &(Vec3, f32)| place.distance(center) + size;
         let size = objects.iter().map(reach).fold(0.0, f32::max);
         // One object is seen closely, and an empty scene from some distance.
         let least = if self.selected.is_empty() { 1.0 } else { 0.1 };
@@ -973,6 +986,10 @@ impl Editor {
             self.timeline.select_nothing();
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
+            if self.example.is_none() {
+                self.physics = Physics::new(&self.document, &self.library);
+                self.changed |= self.physics.is_some();
+            }
         }
         self.select_box = None;
         self.still = false;
@@ -1025,6 +1042,7 @@ impl Editor {
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
+        self.changed |= self.physics.take().is_some();
         self.time = 0.0;
         if let Some((camera, view)) = self.camera_before_play.take() {
             (self.camera, self.view) = (camera, view);
@@ -1875,6 +1893,7 @@ pub fn axes_in_view(camera: &Camera) -> [Vec3; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Body;
 
     fn editor() -> Editor {
         let mut editor = Editor::new(None, None);
@@ -2032,6 +2051,28 @@ mod tests {
         assert!(editor.play == Play::Paused && editor.time > 3.0);
         run(&mut editor, Command::Stop);
         assert!(editor.camera == camera && editor.document == document && editor.time == 0.0);
+    }
+
+    #[test]
+    fn what_fell_is_back_after_stopping() {
+        let mut editor = editor();
+        editor.document.objects[1].body = Body::Moving;
+        editor.document.objects[1].position.y = 5.0;
+        editor.finish_frame(false);
+        editor.take_changed_scene();
+        let height = |scene: Scene| {
+            let mut cubes = scene.objects.iter().filter(|object| object.mesh == 1);
+            cubes.next().unwrap().transform_at(1.0).w_axis.y
+        };
+        run(&mut editor, Command::Play);
+        let mut scene = editor.take_changed_scene().unwrap();
+        let physics = editor.physics.as_mut().unwrap();
+        physics.advance(1.0);
+        physics.place(&mut scene, 1.0);
+        assert!(height(scene) < 1.0);
+        run(&mut editor, Command::Stop);
+        assert!(editor.physics.is_none());
+        assert_eq!(height(editor.take_changed_scene().unwrap()), 5.0);
     }
 
     #[test]

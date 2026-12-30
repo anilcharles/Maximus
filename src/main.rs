@@ -21,6 +21,7 @@ mod mesh_tools;
 mod mesh_ui;
 mod model;
 mod path_settings;
+mod physics;
 mod picture;
 mod picture_ui;
 mod pictures;
@@ -255,6 +256,13 @@ impl App {
         {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            // Nothing may move in a picture while it gets clearer.
+            if !target.is_tracing_still() {
+                physics.place(&mut target.renderer.scene, self.editor.time);
+            }
         }
         if let Some(result) = target.continue_still() {
             self.editor.finish_still(result);
