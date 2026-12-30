@@ -17,6 +17,7 @@ use crate::{
     document::{Object, SHAPES, Shape, World},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     mcp::Answer,
+    mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     path_settings::PathSettings,
     renderer::Frame,
     scene::Scene,
@@ -36,6 +37,11 @@ a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock a
 high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
 the real size of any object. Objects are called by their name. Models from glTF files come in with \
 import_model, and keep their own materials.
+
+For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
+that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
+moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
+whatever its shape says. Setting its shape again throws the mesh away.
 
 Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
 Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
@@ -172,6 +178,35 @@ const TOOLS: &[Tool] = &[
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
          What isn't named stays as it is. Imported models keep their shape and materials. If anything \
          is wrong, nothing is changed."
+    ),
+    tool!(
+        "get_mesh",
+        "Look at a mesh",
+        Reads,
+        GetMesh,
+        get_mesh,
+        "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
+         each face looks. Not for trees, grass, lamps and imported models."
+    ),
+    tool!(
+        "add_mesh",
+        "Add a mesh",
+        Changes,
+        AddMesh,
+        add_mesh,
+        "Adds an object with any shape, from points and the faces between them. For something close \
+         to a cube, sphere, torus, post or rock, add that and use edit_mesh."
+    ),
+    tool!(
+        "edit_mesh",
+        "Model an object",
+        Changes,
+        EditMesh,
+        edit_mesh,
+        "Models an object: extrudes, insets, bevels, cuts, moves parts of it and more, in steps. A \
+         step can go on with what the step before it made. The numbers of points and faces change, so \
+         look at get_mesh again before you use them in another call. If anything is wrong, nothing is \
+         changed."
     ),
     tool!(
         "duplicate_objects",
@@ -1098,7 +1133,7 @@ struct SaveScene {
 }
 
 /// Why nothing can be changed now.
-fn needs_editing(editor: &Editor) -> Result<(), String> {
+pub fn needs_editing(editor: &Editor) -> Result<(), String> {
     needs_scene(editor)?;
     if editor.example.is_some() {
         Err("An example can't be changed. Open a copy: open_scene with edit_copy.".into())
@@ -1130,7 +1165,7 @@ fn needs_list(editor: &Editor) -> Result<(), String> {
 }
 
 /// Adds objects and returns their names. The person's selection stays as it is.
-fn add(editor: &mut Editor, objects: Vec<Object>) -> Vec<String> {
+pub fn add(editor: &mut Editor, objects: Vec<Object>) -> Vec<String> {
     let first = editor.document.objects.len();
     editor.document.add(objects);
     let added = editor.document.objects[first..].iter();
@@ -1149,7 +1184,7 @@ fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
 }
 
 /// The place of an object in the list.
-fn find(editor: &Editor, name: &str) -> Result<usize, String> {
+pub fn find(editor: &Editor, name: &str) -> Result<usize, String> {
     needs_list(editor)?;
     let objects = editor.document.objects.iter().enumerate();
     let mut found = objects.filter(|(_, object)| object.name == name);
@@ -1186,7 +1221,7 @@ fn named(names: &[String]) -> String {
     }
 }
 
-fn point(numbers: [f32; 3]) -> Result<Vec3, String> {
+pub fn point(numbers: [f32; 3]) -> Result<Vec3, String> {
     let point = Vec3::from_array(numbers);
     if !point.is_finite() || point.abs().max_element() > 1e5 {
         return Err("A place can be at most 100000 meters away.".into());
@@ -1258,6 +1293,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
                 "shape": object.shape,
                 "position": shown(&object.position),
             });
+            if object.mesh.is_some() {
+                value["mesh"] = true.into();
+            }
             if object.hidden {
                 value["hidden"] = true.into();
             }
@@ -1563,15 +1601,21 @@ fn delete_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String
         .selected
         .iter()
         .filter(|place| !places.contains(place));
-    let selected = selected.map(|place| place - places.iter().filter(|gone| *gone < place).count());
+    let gone_before = |place: usize| places.iter().filter(|gone| **gone < place).count();
+    let selected = selected.map(|place| place - gone_before(*place));
     let selected = selected.collect();
+    // Else it would delete a part of the mesh that the person models.
+    let mut editing = editor.editing.take();
+    if let (Some(editing), [modelled]) = (&mut editing, &editor.selected[..]) {
+        editing.move_up(gone_before(*modelled));
+    }
     editor.selected = places;
     // Else it would delete the keys that the person selected.
     editor.timeline.select_nothing();
-    // Or a part of the mesh that is being edited.
-    editor.editing = None;
     editor.run_for_tool(Command::Delete);
     editor.selected = selected;
+    editor.editing = editing;
+    editor.check_editing();
     Ok(Outcome::Done(
         format!("Deleted {}", named(&names)),
         Value::Null,
@@ -1839,7 +1883,7 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
             let place = object.map(|name| find(editor, &name)).transpose()?;
             let place = place.into_iter().collect();
             let selected = std::mem::replace(&mut editor.selected, place);
-            // Else it would look at the selected part of a mesh.
+            // Else it would look at the points that the person selected.
             let editing = editor.editing.take();
             editor.run_for_tool(Command::Focus);
             editor.selected = selected;
@@ -2072,17 +2116,20 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use crate::path_settings::{self, OPTIONS};
+    use crate::{
+        mesh_edit::MeshCommand,
+        path_settings::{self, OPTIONS},
+    };
 
-    fn call(editor: &mut Editor, tool: &str, given: Value) -> Result<Value, String> {
+    pub fn call(editor: &mut Editor, tool: &str, given: Value) -> Result<Value, String> {
         let given = given.as_object().cloned().unwrap();
         let answer = run(editor, tool, given, |order| Ok(vec![order.size.x as u8]))?;
         Ok(serde_json::from_str(&answer.text).unwrap_or(Value::String(answer.text)))
     }
 
-    fn editor() -> Editor {
+    pub fn editor() -> Editor {
         Editor::new(None, None)
     }
 
@@ -2106,6 +2153,14 @@ mod tests {
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
         Command::Import | Command::ImportFile(_) => "import_model",
+        Command::Mesh(MeshCommand::Toggle) => "",
+        Command::Mesh(MeshCommand::Choose(_) | MeshCommand::SelectAll) => "edit_mesh",
+        Command::Mesh(MeshCommand::SelectLoop(_) | MeshCommand::Start(..)) => "edit_mesh",
+        Command::Mesh(MeshCommand::ToggleCut | MeshCommand::Cut(..)) => "edit_mesh",
+        Command::Mesh(MeshCommand::Subdivide | MeshCommand::Connect) => "edit_mesh",
+        Command::Mesh(MeshCommand::Merge | MeshCommand::Fill) => "edit_mesh",
+        Command::Mesh(MeshCommand::Dissolve | MeshCommand::Flip) => "edit_mesh",
+        Command::Mesh(MeshCommand::Delete) => "edit_mesh",
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
@@ -2116,8 +2171,6 @@ mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
-        // The tools for modelling follow.
-        Command::Mesh(_) => "",
         Command::Animate(Action::NewClip) => "add_clip",
         Command::Animate(Action::RemoveClip) => "delete_clip",
         Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
@@ -2160,7 +2213,7 @@ mod tests {
             // Only import_model says what these are.
             model: _,
             piece: _,
-            // The tools for modelling follow.
+            // For the tools in mesh_tools.rs.
             mesh: _,
             position: _,
             rotation: _,
