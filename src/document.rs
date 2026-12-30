@@ -197,6 +197,11 @@ impl Object {
             shape, hidden, color, roughness, metallic, glow, power, reach
         );
         take!(turning, tumbling, circling, circle_start);
+        if before.shape != after.shape {
+            // Otherwise an imported model would keep its file.
+            self.model.clone_from(&after.model);
+            self.piece = after.piece;
+        }
         for axis in 0..2 {
             if before.circle[axis] != after.circle[axis] {
                 self.circle[axis] = after.circle[axis];
@@ -1168,6 +1173,16 @@ mod tests {
         };
         other.take_changes(&before, &after);
         assert_eq!(other, expected);
+        let mut model = Object {
+            model: Some("tower.glb".into()),
+            piece: 2,
+            ..Object::new(Shape::Model)
+        };
+        model.take_changes(&before, &Object::new(Shape::Rock));
+        assert_eq!(
+            (model.shape, model.model, model.piece),
+            (Shape::Rock, None, 0)
+        );
     }
 
     #[test]
