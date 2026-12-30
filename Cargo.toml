@@ -26,6 +26,7 @@ meshopt = "0.7"
 nv-flip = { version = "0.2", optional = true }
 png = "0.18"
 pollster = "1"
+rapier3d = "0.36.1"
 rfd = "0.18.0"
 rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = "1"
