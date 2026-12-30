@@ -19,7 +19,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
    picture, the clusters that are in view and just exact enough: wrong by at most half a pixel. With
    **Simpler meshes far away** off, everything is drawn at full detail. A
    cluster and its replacement are judged by the same numbers, so there are no cracks.
-4. **Drawing.** The chosen clusters are drawn into the G-buffer with three indirect draws, so they are
+4. **Drawing.** The chosen clusters are written into an index buffer and drawn into the G-buffer with three indirect draws, so that
+   shared corners are only moved once, and they are
    lit, shaded and upscaled like everything else.
 
 ## What the M1 Max allows
@@ -35,7 +36,6 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
 - Shadows of the sun and of lamps, bounced light and path tracing use the meshes as without it.
 - Occlusion culling: clusters behind other things are drawn.
 - Loading detail only when it is needed. All levels are in memory at once.
-- A cluster has room for 128 triangles when it is drawn, and those of plants are only about half full.
 
 ## Speed
 

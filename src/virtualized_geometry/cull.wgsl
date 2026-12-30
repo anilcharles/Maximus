@@ -13,6 +13,10 @@
 @group(0) @binding(8) var<storage, read_write> dispatch: vec3u;
 // The kind of each batch of objects.
 @group(0) @binding(9) var<storage, read> kinds: array<u32>;
+@group(0) @binding(10) var<storage, read> cluster_data: array<u32>;
+// The corners of the chosen triangles: the place in `visible` times 256, plus the number of the
+// vertex in its cluster. So a vertex that several triangles share is only moved once.
+@group(0) @binding(11) var<storage, read_write> indices: array<u32>;
 
 fn in_view(center: vec3f, radius: f32) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -92,12 +96,34 @@ fn cull_clusters(
     if !in_view(center, cluster.bounds.w * scale) {
         return;
     }
-    let slot = atomicAdd(&arguments.draws[chunk.kind].instance_count, 1u);
+    let slot = atomicAdd(&arguments.clusters[chunk.kind], 1u);
     if slot >= params.first.w {
-        atomicSub(&arguments.draws[chunk.kind].instance_count, 1u);
+        atomicSub(&arguments.clusters[chunk.kind], 1u);
         atomicAdd(&arguments.lost, 1u);
         return;
     }
-    visible[params.first[chunk.kind] + slot] = VisibleCluster(chunk.object, number);
-    atomicAdd(&arguments.triangles, cluster.counts >> 16u);
+    let place = params.first[chunk.kind] + slot;
+    visible[place] = VisibleCluster(chunk.object, number);
+    let triangles = cluster.counts >> 16u;
+    let first_index = arguments.draws[chunk.kind].first_index;
+    var end = arrayLength(&indices);
+    if chunk.kind < 2u {
+        end = arguments.draws[chunk.kind + 1u].first_index;
+    }
+    let at_index = first_index
+        + atomicAdd(&arguments.draws[chunk.kind].index_count, triangles * 3u);
+    if at_index + triangles * 3u > end {
+        atomicSub(&arguments.draws[chunk.kind].index_count, triangles * 3u);
+        atomicAdd(&arguments.lost, 1u);
+        return;
+    }
+    let first_triangle = cluster.first + (cluster.counts & 0xffffu);
+    for (var i = 0u; i < triangles; i++) {
+        let packed = cluster_data[first_triangle + i];
+        for (var corner = 0u; corner < 3u; corner++) {
+            indices[at_index + i * 3u + corner] =
+                place * 256u + ((packed >> (corner * 8u)) & 0xffu);
+        }
+    }
+    atomicAdd(&arguments.triangles, triangles);
 }

@@ -52,16 +52,20 @@ struct VisibleCluster {
     cluster: u32,
 }
 
+// An indirect draw with indices.
 struct Draw {
-    vertex_count: u32,
-    instance_count: atomic<u32>,
-    first_vertex: u32,
+    index_count: atomic<u32>,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: u32,
     first_instance: u32,
 }
 
 // Must match `ARGUMENTS` in virtualized_geometry.rs.
 struct Arguments {
     draws: array<Draw, 3>,
+    // How many clusters of each kind are drawn.
+    clusters: array<atomic<u32>, 3>,
     chunk_count: atomic<u32>,
     triangles: atomic<u32>,
     // Clusters that there was no room for, or about how many.

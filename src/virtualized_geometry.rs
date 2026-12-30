@@ -42,7 +42,9 @@ const MOST_VISIBLE: u32 = 1 << 20;
 /// The most chunks of clusters that can be looked at in one frame.
 const MOST_CHUNKS: u64 = 1 << 22;
 /// The numbers of `Arguments` in shared.wgsl.
-const ARGUMENTS: usize = 15;
+const ARGUMENTS: usize = 21;
+/// The most triangles of one kind that can be drawn at once.
+const MOST_TRIANGLES: u64 = 8 << 20;
 
 /// Must match `Cluster` in shared.wgsl.
 #[repr(C)]
@@ -291,6 +293,8 @@ struct Buffers {
     draw: [wgpu::BindGroup; 3],
     /// Where the list of each kind of cluster starts, and how long each is.
     first: [u32; 4],
+    /// The corners of the chosen triangles, which the clusters are drawn with.
+    indices: wgpu::Buffer,
     arguments: wgpu::Buffer,
     empty_arguments: [u32; ARGUMENTS],
     /// How many groups of `cull_clusters` to run.
@@ -312,7 +316,7 @@ pub struct VirtualizedGeometry {
 const CULL_BINDINGS: [(&str, &[u32]); 3] = [
     ("cull_objects", &[1, 2, 3, 4, 5, 9]),
     ("count_chunks", &[4, 5, 8]),
-    ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7]),
+    ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
 ];
 
 /// The shader that chooses clusters.
@@ -436,10 +440,14 @@ impl VirtualizedGeometry {
             .collect();
         let mut most = [0u64; 3];
         let mut chunk_count = 0;
+        // With all detail, which is the most that can be drawn.
+        let mut most_triangles = [0u64; 3];
         for (batch, kind) in data.batches.iter().zip(&kinds) {
             let count = u64::from(meshes[batch.mesh].cluster_count);
             most[*kind as usize] += count * batch.objects.len() as u64;
             chunk_count += count.div_ceil(CHUNK as u64) * batch.objects.len() as u64;
+            let full = scene.meshes[batch.mesh].indices.len() as u64 / 3;
+            most_triangles[*kind as usize] += full * batch.objects.len() as u64;
         }
         let length = most
             .into_iter()
@@ -449,6 +457,14 @@ impl VirtualizedGeometry {
         let first = [0, length, 2 * length, length];
 
         let largest = device.limits().max_storage_buffer_binding_size;
+        // Each kind has a part of the indices for itself. Clusters of pieces that have grown
+        // can have a few more triangles than the mesh, so there is some room to spare.
+        let mut room = most_triangles.map(|most| (most + most / 8 + 128).min(MOST_TRIANGLES));
+        let wanted: u64 = room.iter().sum::<u64>() * 12;
+        if wanted > largest {
+            room = room
+                .map(|room| (u128::from(room) * u128::from(largest) / u128::from(wanted)) as u64);
+        }
         let sizes = [
             size_of_val(&clusters[..]),
             size_of_val(&numbers[..]),
@@ -465,6 +481,12 @@ impl VirtualizedGeometry {
                 mapped_at_creation: false,
             })
         };
+        let indices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cluster indices"),
+            size: (room.iter().sum::<u64>() * 12).max(4),
+            usage: Usage::STORAGE | Usage::INDEX,
+            mapped_at_creation: false,
+        });
         let chunks = storage("chunks", chunk_count.clamp(1, MOST_CHUNKS) * 12);
         let visible = storage("visible clusters", u64::from(length) * 3 * 8);
         let clusters = gfx::buffer(device, "clusters", &clusters, Usage::STORAGE);
@@ -473,14 +495,15 @@ impl VirtualizedGeometry {
         let meshes = gfx::buffer(device, "clustered meshes", &meshes, Usage::STORAGE);
         let kinds = gfx::buffer(device, "batch kinds", &kinds, Usage::STORAGE);
         let mut empty_arguments = [0; ARGUMENTS];
-        for (kind, draw) in empty_arguments[..12]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            *draw = [TRIANGLES as u32 * 3, 0, 0, first[kind]];
+        let mut first_index = 0;
+        let draws = empty_arguments[..15].as_chunks_mut::<5>().0;
+        for (draw, room) in draws.iter_mut().zip(room) {
+            // No indices yet, of one instance, after those of the kinds before.
+            *draw = [0, 1, first_index, 0, 0];
+            first_index += room as u32 * 3;
         }
+        // Where the indices of the last kind end.
+        let end = first_index;
         let arguments = gfx::buffer(
             device,
             "cluster arguments",
@@ -504,6 +527,8 @@ impl VirtualizedGeometry {
             (7, visible.as_entire_binding()),
             (8, dispatch.as_entire_binding()),
             (9, kinds.as_entire_binding()),
+            (10, numbers.as_entire_binding()),
+            (11, indices.as_entire_binding()),
         ];
         let cull = std::array::from_fn(|entry| {
             let used: Vec<_> = (cull_resources.iter())
@@ -532,10 +557,12 @@ impl VirtualizedGeometry {
                 ],
             )
         });
+        debug_assert!(u64::from(end) * 4 <= indices.size());
         Some(Buffers {
             cull,
             draw,
             first,
+            indices,
             arguments,
             empty_arguments,
             dispatch,
@@ -587,10 +614,11 @@ impl VirtualizedGeometry {
         let Some(buffers) = &self.buffers else {
             return;
         };
+        pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (kind, (pipeline, bindings)) in self.draw.iter().zip(&buffers.draw).enumerate() {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
-            pass.draw_indirect(&buffers.arguments, kind as u64 * 16);
+            pass.draw_indexed_indirect(&buffers.arguments, kind as u64 * 20);
         }
     }
 
@@ -608,8 +636,8 @@ impl VirtualizedGeometry {
         encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &readback, 0, readback.size());
         gpu.queue.submit([encoder.finish()]);
         let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
-        assert_eq!(numbers[14], 0, "no room for some clusters");
-        (numbers[1] + numbers[5] + numbers[9], numbers[13])
+        assert_eq!(numbers[20], 0, "no room for some clusters");
+        (numbers[15..18].iter().sum(), numbers[19])
     }
 }
 

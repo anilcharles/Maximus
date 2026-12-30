@@ -26,21 +26,12 @@ fn unpack_direction(packed: u32) -> vec3f {
 @group(0) @binding(13) var<uniform> params: Params;
 
 @vertex
-fn vs_cluster(
-    @builtin(vertex_index) index: u32,
-    @builtin(instance_index) slot: u32,
-) -> VertexOutput {
-    let item = visible_clusters[slot];
+fn vs_cluster(@builtin(vertex_index) index: u32) -> VertexOutput {
+    // See `indices` in cull.wgsl.
+    let item = visible_clusters[index >> 8u];
     let cluster = clusters[item.cluster];
-    let triangle = index / 3u;
+    let vertex = cluster_vertices[cluster_data[cluster.first + (index & 0xffu)]];
     var out: VertexOutput;
-    // Every cluster is drawn with room for the most triangles. The rest of them have no size.
-    if triangle >= cluster.counts >> 16u {
-        return out;
-    }
-    let packed = cluster_data[cluster.first + (cluster.counts & 0xffffu) + triangle];
-    let corner = (packed >> ((index % 3u) * 8u)) & 0xffu;
-    let vertex = cluster_vertices[cluster_data[cluster.first + corner]];
     let object = &objects[item.object];
     let position = vec3f(vertex.x, vertex.y, vertex.z);
     let normal = unpack_direction(vertex.normal);
