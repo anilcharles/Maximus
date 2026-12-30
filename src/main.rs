@@ -95,11 +95,12 @@ impl App {
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| {
-                    window.set_cursor_grab(CursorGrabMode::Confined)?;
+                    let confined = window.set_cursor_grab(CursorGrabMode::Confined);
                     // It can still move around in the window, unseen.
-                    self.pointer_home =
-                        pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
-                    Ok(())
+                    confined.inspect(|()| {
+                        self.pointer_home =
+                            pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
+                    })
                 })
                 .inspect_err(|e| log::warn!("could not capture the mouse: {e}"))
                 .is_ok()
