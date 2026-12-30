@@ -91,7 +91,7 @@ impl Reference {
         let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
         let meshes = create_starts(device, renderer);
         let part = Usage::UNIFORM | Usage::COPY_DST;
-        // The pictures to compare with always use these. A live one changes them.
+        // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(PathSettings::default());
         let part = gfx::buffer(device, "part", &[usual], part);
         let total = create_total(device, renderer);
@@ -158,6 +158,13 @@ impl Reference {
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
+    }
+
+    /// Changes how `draw` makes pictures.
+    pub fn set(&self, gpu: &Gpu, paths: PathSettings) {
+        let part = Part::everything(paths);
+        gpu.queue
+            .write_buffer(&self.part, 0, bytemuck::bytes_of(&part));
     }
 
     /// Draws a frame to `output`, following `samples` paths of light for each pixel.

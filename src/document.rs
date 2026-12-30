@@ -194,6 +194,18 @@ impl Object {
         self.mesh.is_some() || self.shape.can_be_modelled()
     }
 
+    /// Says what is wrong with it, if it can't be drawn.
+    pub fn check(&self) -> Result<(), String> {
+        let numbers = [self.position, self.rotation, self.scale];
+        if !numbers.iter().all(|vector| vector.is_finite()) {
+            return Err(format!("{:?} has a number that is too large", self.name));
+        }
+        if self.scale.min_element() <= 0.0 {
+            return Err(format!("{:?} has a scale of zero or less", self.name));
+        }
+        Ok(())
+    }
+
     /// Changes the same things that are different between two versions of another object, except
     /// the name.
     pub fn take_changes(&mut self, before: &Self, after: &Self) {
@@ -486,20 +498,12 @@ impl Document {
         if document.version > VERSION {
             return Err("it was saved by a newer version of Maximus".into());
         }
+        document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
         if let Some(View { from, to }) = document.view
             && !(from.is_finite() && to.is_finite() && from.distance(to) > 0.01)
         {
             document.view = None;
-        }
-        for object in &document.objects {
-            let numbers = [object.position, object.rotation, object.scale];
-            if !numbers.iter().all(|vector| vector.is_finite()) {
-                return Err(format!("{:?} has a number that is too large", object.name));
-            }
-            if object.scale.min_element() <= 0.0 {
-                return Err(format!("{:?} has a scale of zero or less", object.name));
-            }
         }
         document.check_clips()?;
         Ok(document)
@@ -692,6 +696,8 @@ struct Loaded {
     changed: Option<SystemTime>,
     /// The name, place and look of each piece.
     pieces: Vec<(String, Vec3, Look)>,
+    /// What the file has that is not shown.
+    notes: Vec<&'static str>,
 }
 
 /// The meshes of every shape, and the models of the open scene. Making or reading them takes a
@@ -771,8 +777,10 @@ impl Library {
     fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.models.iter().position(|model| model.path == path);
-        if known.is_some_and(|known| self.models[known].changed == changed) {
-            return Ok(Vec::new());
+        if let Some(known) = known.map(|known| &self.models[known])
+            && known.changed == changed
+        {
+            return Ok(known.notes.clone());
         }
         let model = Model::open(path)?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
@@ -810,6 +818,7 @@ impl Library {
             path: path.into(),
             changed,
             pieces,
+            notes: model.notes.clone(),
         });
         Ok(model.notes)
     }
@@ -1285,5 +1294,19 @@ mod tests {
         let turn = Quat::from_rotation_x(0.4) * Quat::from_rotation_z(-1.1);
         object.set_turn(turn);
         assert!(object.turn().angle_between(turn) < 1e-3);
+    }
+
+    /// Only so that this stops working when a scene gets a new part. AI tools have to be able to
+    /// change that too: add tools for it in tools.rs, and show it in get_scene.
+    #[test]
+    fn ai_tools_know_every_part_of_a_scene() {
+        let Document {
+            version: _,
+            // The place of the editor's camera, for move_camera.
+            view: _,
+            world: _,
+            objects: _,
+            clips: _,
+        } = Document::default();
     }
 }

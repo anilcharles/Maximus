@@ -11,6 +11,7 @@ mod editor_windows;
 mod gfx;
 mod gpu;
 mod icons;
+mod mcp;
 mod mesh;
 mod mesh_edit;
 mod mesh_ui;
@@ -29,6 +30,7 @@ mod settings;
 mod shadows;
 mod solid;
 mod timeline;
+mod tools;
 mod ui_painter;
 mod upscaler;
 mod visibility;
@@ -42,7 +44,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
@@ -70,10 +72,15 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Takes the calls of AI tools, while they may connect.
+    server: Option<mcp::Server>,
+    /// What the last server was started for, whether that worked or not.
+    server_for: Option<(u16, u32)>,
+    waker: EventLoopProxy<()>,
 }
 
 impl App {
-    fn new(editor: Editor) -> Self {
+    fn new(editor: Editor, waker: EventLoopProxy<()>) -> Self {
         let interface = egui::Context::default();
         widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
@@ -89,6 +96,73 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            server: None,
+            server_for: None,
+            waker,
+        }
+    }
+
+    /// Starts or stops the server for AI tools when the settings say so, and answers their calls.
+    fn serve_ai_tools(&mut self) {
+        let settings = &mut self.editor.ai_tools;
+        let wanted = settings.wanted();
+        if wanted != self.server_for {
+            self.server_for = wanted;
+            // The port has to be free before it is used again.
+            self.server = None;
+            settings.state = mcp::State::Off;
+            if let Some((port, _)) = wanted {
+                let new = std::mem::take(&mut settings.new_key);
+                let waker = self.waker.clone();
+                let wake = move || {
+                    let _ = waker.send_event(());
+                };
+                let file = Preferences::file().map(|file| file.with_file_name("ai-tools-key"));
+                let server = mcp::key(file.as_deref(), new)
+                    .and_then(|key| mcp::Server::start(port, key, wake));
+                settings.state = match server {
+                    Ok(server) => {
+                        let (address, key) = (server.address.clone(), server.key.clone());
+                        self.server = Some(server);
+                        mcp::State::On { address, key }
+                    }
+                    Err(error) => mcp::State::Failed(error),
+                };
+            }
+        }
+        let (Some(server), Some(target)) = (&self.server, &self.target) else {
+            return;
+        };
+        // Nobody else changes what the person holds or types in. Only the front window has a text
+        // field that is being typed in: see `Focused` below.
+        let context = &self.interface;
+        if self.editor.drag.is_some()
+            || self.editor.timeline.is_dragging()
+            || context.input(|input| input.pointer.any_down())
+            || context.text_edit_focused()
+        {
+            return;
+        }
+        // One event can stand for several calls, so none may be left without a new one.
+        let start = Instant::now();
+        while let Some(call) = server.next_call() {
+            let editor = &mut self.editor;
+            call.run(|tool, given| {
+                tools::run(editor, tool, given, |order| {
+                    let picture =
+                        target.picture(order.scene, &order.frame, order.size, order.paths);
+                    let mut file = Vec::new();
+                    let written = picture.and_then(|picture| picture.write(&mut file));
+                    written
+                        .map(|()| file)
+                        .map_err(|error| format!("Could not draw the picture: {error}"))
+                })
+            });
+            // The window has to go on too.
+            if start.elapsed() > Duration::from_millis(30) {
+                let _ = self.waker.send_event(());
+                break;
+            }
         }
     }
 
@@ -322,7 +396,17 @@ impl ApplicationHandler for App {
                 });
             }
             // Key releases are not delivered while unfocused.
-            WindowEvent::Focused(false) => self.stop_flying(),
+            WindowEvent::Focused(false) => {
+                self.stop_flying();
+                // A forgotten text field would keep AI tools waiting.
+                if self.server.is_some() {
+                    self.interface.memory_mut(|memory| {
+                        if let Some(field) = memory.focused() {
+                            memory.surrender_focus(field);
+                        }
+                    });
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Right,
@@ -349,6 +433,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        // Not in `frame`, which doesn't run while the window is minimized.
+        self.serve_ai_tools();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -528,7 +614,9 @@ impl Arguments {
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
-                event_loop()?.run_app(&mut App::new(editor))?;
+                let event_loop = event_loop()?;
+                let waker = event_loop.create_proxy();
+                event_loop.run_app(&mut App::new(editor, waker))?;
             }
         }
         Ok(())
