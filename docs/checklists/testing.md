@@ -6,10 +6,11 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
-Two tests are left out of the automatic checks, because they draw. Run them yourself after a change to
-the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, and an
-animated scene with one that was built the way it looks at that time. They also work with a software
-graphics card.
+Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
+the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
+animated scene with one that was built the way it looks at that time, and path-traced pictures with
+different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
+the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -20,6 +21,11 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
+   Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
+   noise back on. Pause: it should not flicker or jump while the first samples come in.
+   Raise the samples in the Render tab: it should go on from the picture that is there. Any other
+   path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
+   Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
    open it again from the start screen, and quit with unsaved changes. Render choices should still
