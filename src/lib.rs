@@ -26,6 +26,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod simulation;
 mod timeline;
 mod ui_painter;
 mod upscaler;

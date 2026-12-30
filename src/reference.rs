@@ -21,6 +21,7 @@ use crate::{
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
     scene_data::{self, Edit},
+    simulation::Snapshot,
 };
 
 /// What rays can hit. Must match the masks in path_trace.wgsl.
@@ -58,6 +59,8 @@ pub struct Reference {
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
+    /// Which of the renderer's buffers are in `bindings`.
+    buffers: u32,
     blases: Vec<wgpu::Blas>,
     tlas: wgpu::Tlas,
 }
@@ -98,6 +101,7 @@ impl Reference {
             bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part, &total),
             total,
             hdr: renderer.hdr().clone(),
+            buffers: renderer.buffers(),
             pipeline,
             meshes,
             part,
@@ -106,8 +110,24 @@ impl Reference {
         })
     }
 
+    /// Gets the renderer ready for a frame, and follows it to new buffers.
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        renderer: &mut Renderer,
+        frame: &Frame,
+        snapshot: &Snapshot,
+    ) -> FrameUniform {
+        let uniform = renderer.prepare(frame, snapshot);
+        if self.buffers != renderer.buffers() {
+            self.bind(device, renderer);
+        }
+        uniform
+    }
+
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        self.buffers = renderer.buffers();
         self.bindings = bind(
             device,
             renderer,
@@ -154,9 +174,10 @@ impl Reference {
         renderer: &mut Renderer,
         output: &wgpu::TextureView,
         frame: &Frame,
+        snapshot: &Snapshot,
         samples: u32,
     ) -> Result<(), Box<dyn Error>> {
-        let mut uniform = renderer.prepare(frame);
+        let mut uniform = self.prepare(&gpu.device, renderer, frame, snapshot);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.place_objects(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
@@ -312,6 +333,7 @@ impl Live {
         renderer: &mut Renderer,
         output: &wgpu::TextureView,
         frame: &Frame,
+        snapshot: &Snapshot,
         paths: PathSettings,
     ) {
         // More samples go on from the ones that are there.
@@ -361,7 +383,7 @@ impl Live {
             Some(_) if self.samples >= paths.samples => return,
             Some((_, uniform)) => (uniform, self.rows_in_budget(size)),
             None => {
-                let uniform = renderer.prepare(&frame);
+                let uniform = (self.reference).prepare(&gpu.device, renderer, &frame, snapshot);
                 let scene = &renderer.scene;
                 let moves = || {
                     !scene.changing_materials.is_empty()

@@ -25,6 +25,7 @@ use crate::{
     renderer::{Frame, Renderer},
     scenes,
     settings::Settings,
+    simulation::Simulation,
 };
 
 const SIZE: UVec2 = uvec2(2560, 1440);
@@ -124,6 +125,7 @@ fn steady(averages: &[f64]) -> bool {
 struct Bench<'a> {
     gpu: &'a Gpu,
     renderer: Renderer,
+    simulation: Simulation,
     canvas: Canvas,
     profiler: Option<Profiler>,
 }
@@ -133,7 +135,9 @@ impl Bench<'_> {
     fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
         let profiler = self.profiler.as_mut().filter(|_| timed);
-        self.renderer.draw(&self.canvas.view, frame, profiler);
+        self.simulation.update(frame.time);
+        let snapshot = self.simulation.snapshot();
+        (self.renderer).draw(&self.canvas.view, frame, snapshot, profiler);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(cpu_time)
@@ -294,8 +298,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         SIZE.x, SIZE.y, length.1, length.0
     )?;
     for name in &options.scenes {
+        let renderer = renderer(&gpu, name)?;
         let mut bench = Bench {
-            renderer: renderer(&gpu, name)?,
+            simulation: Simulation::new(&renderer.scene, 0.0),
+            renderer,
             canvas: Canvas::new(&gpu, SIZE),
             profiler: Profiler::new(&gpu, length.1),
             gpu: &gpu,
@@ -379,7 +385,15 @@ pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), B
             .map_or((renderer.scene.path)(0.0), |view| view.camera()),
         ..frame(&renderer, 0, settings)
     };
-    reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+    let world = Simulation::new(&renderer.scene, frame.time);
+    reference.draw(
+        &gpu,
+        &mut renderer,
+        &canvas.view,
+        &frame,
+        world.snapshot(),
+        samples,
+    )?;
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let path = Path::new(REFERENCE_DIR).join(format!("{name}.png"));
     canvas.read(&gpu)?.save(&path)?;
@@ -401,7 +415,15 @@ pub fn make_references(
         for number in PICTURE_FRAMES {
             let start = Instant::now();
             let frame = frame(&renderer, number, settings);
-            reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+            let world = Simulation::new(&renderer.scene, frame.time);
+            reference.draw(
+                &gpu,
+                &mut renderer,
+                &canvas.view,
+                &frame,
+                world.snapshot(),
+                samples,
+            )?;
             let path = reference_path(name, number);
             canvas.read(&gpu)?.save(&path)?;
             println!("{} ({:.0?})", path.display(), start.elapsed());

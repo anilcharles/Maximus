@@ -59,8 +59,9 @@ struct Lists {
     draws_per_view: usize,
     /// The first draw of each batch, and how many versions its mesh has.
     batch_draws: Vec<(usize, usize)>,
+    /// The numbers of the visible objects of each view, for each draw.
     visible: wgpu::Buffer,
-    object_count: u32,
+    infos: wgpu::Buffer,
     bindings: wgpu::BindGroup,
 }
 
@@ -86,7 +87,8 @@ impl Lists {
         views: &wgpu::Buffer,
         frame_buffer: &wgpu::Buffer,
         data: &SceneData,
-    ) -> Self {
+        old: Option<(&wgpu::Queue, &Self)>,
+    ) -> (Self, bool) {
         let mut infos = vec![MeshInfo::zeroed(); data.meshes.len()];
         let mut batch_draws = Vec::new();
         // For one view: the mesh, the version and the first slot of each draw.
@@ -114,6 +116,18 @@ impl Lists {
                 slots += object_count;
             }
         }
+        // Room to spare, so that objects can come and go without new buffers.
+        let room = |needed: usize, known: Option<&wgpu::Buffer>, size: usize| {
+            let known = known.map_or(0, |buffer| buffer.size() as usize / size);
+            needed.max(1).next_power_of_two().max(known)
+        };
+        let old_lists = old.map(|(_, lists)| lists);
+        let draw_size = VIEWS * DRAW_LENGTH * 4;
+        let draws_per_view = room(draws.len(), old_lists.map(|l| &l.draw_buffer), draw_size);
+        let slots_per_view = room(slots as usize, old_lists.map(|l| &l.visible), VIEWS * 4);
+        let spare = (0..draws_per_view - draws.len()).map(|_| (0..0, 0, 0));
+        draws.extend(spare);
+        let slots = slots_per_view as u32;
         let empty_draws: Vec<u32> = (0..VIEWS as u32)
             .flat_map(|view| draws.iter().map(move |draw| (view, draw)))
             .flat_map(|(view, (indices, first_vertex, first_slot))| {
@@ -127,19 +141,42 @@ impl Lists {
                 ]
             })
             .collect();
-        let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
-        let draw_buffer = gfx::buffer(
-            device,
-            "draws",
-            &empty_draws,
-            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST,
-        );
-        let visible = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("visible objects"),
-            size: (u64::from(slots) * VIEWS as u64 * 4).max(4),
-            usage: Usage::STORAGE,
-            mapped_at_creation: false,
+        // The buffers that are there, if everything fits.
+        let kept = old.filter(|(_, lists)| {
+            lists.empty_draws.len() == empty_draws.len()
+                && lists.visible.size() == (slots_per_view * VIEWS * 4) as u64
         });
+        let new = kept.is_none();
+        let (infos, draw_buffer, visible) = match kept {
+            Some((queue, lists)) => {
+                queue.write_buffer(&lists.infos, 0, bytemuck::cast_slice(&infos));
+                (
+                    lists.infos.clone(),
+                    lists.draw_buffer.clone(),
+                    lists.visible.clone(),
+                )
+            }
+            None => (
+                gfx::buffer(
+                    device,
+                    "mesh infos",
+                    &infos,
+                    Usage::STORAGE | Usage::COPY_DST,
+                ),
+                gfx::buffer(
+                    device,
+                    "draws",
+                    &empty_draws,
+                    Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST,
+                ),
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("visible objects"),
+                    size: (slots_per_view * VIEWS * 4) as u64,
+                    usage: Usage::STORAGE,
+                    mapped_at_creation: false,
+                }),
+            ),
+        };
         let bindings = gfx::bind(
             device,
             &pipeline.get_bind_group_layout(0),
@@ -152,15 +189,16 @@ impl Lists {
                 (5, visible.as_entire_binding()),
             ],
         );
-        Self {
+        let lists = Self {
             draw_buffer,
             empty_draws,
-            draws_per_view: draws.len(),
+            draws_per_view,
             batch_draws,
             visible,
-            object_count: data.object_count,
+            infos,
             bindings,
-        }
+        };
+        (lists, new)
     }
 }
 
@@ -175,20 +213,25 @@ impl Visibility {
         let module = gfx::shader(device, "cull", include_str!("shaders/cull.wgsl"));
         let pipeline = gfx::compute_pipeline(device, "cull", &module, "main");
         Self {
-            lists: Lists::new(device, &pipeline, &views, frame_buffer, data),
+            lists: Lists::new(device, &pipeline, &views, frame_buffer, data, None).0,
             views,
             pipeline,
         }
     }
 
-    /// Call when `data` has new buffers. `visible` is a new one afterwards.
-    pub fn objects_replaced(
+    /// Call when `data` has other objects, or new buffers. Returns true if `visible` is a new
+    /// buffer afterwards.
+    pub fn objects_changed(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         frame_buffer: &wgpu::Buffer,
         data: &SceneData,
-    ) {
-        self.lists = Lists::new(device, &self.pipeline, &self.views, frame_buffer, data);
+    ) -> bool {
+        let old = Some((queue, &self.lists));
+        let (lists, new) = Lists::new(device, &self.pipeline, &self.views, frame_buffer, data, old);
+        self.lists = lists;
+        new
     }
 
     /// The numbers of the visible objects.
@@ -229,14 +272,19 @@ impl Visibility {
     }
 
     /// Makes the lists of visible objects.
-    pub fn cull(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
+    pub fn cull(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        object_count: u32,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("cull"),
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute("cull")),
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.lists.bindings, &[]);
-        pass.dispatch_workgroups(self.lists.object_count.div_ceil(64), 1, 1);
+        pass.dispatch_workgroups(object_count.div_ceil(64), 1, 1);
     }
 
     /// Draws the visible objects of a view. `choose` picks which meshes to draw.

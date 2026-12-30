@@ -42,7 +42,7 @@ fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= arrayLength(&objects) {
+    if id.x >= frame.object_count {
         return;
     }
     let object = objects[id.x];

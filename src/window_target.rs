@@ -14,6 +14,7 @@ use crate::{
     reference::Live,
     renderer::{Frame, Renderer},
     scene::Scene,
+    simulation::Simulation,
     ui_painter::{Picture, UiPainter},
 };
 
@@ -23,6 +24,8 @@ pub struct WindowTarget {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pub renderer: Renderer,
+    /// The world that the renderer draws a copy of.
+    simulation: Simulation,
     /// Draws the viewport instead of the renderer while path tracing.
     path_tracer: Option<Live>,
     painter: UiPainter,
@@ -61,6 +64,7 @@ impl WindowTarget {
         let size = UVec2::new(config.width, config.height);
         let mut painter = UiPainter::new(&gpu.device, config.format);
         Self {
+            simulation: Simulation::new(&scene, 0.0),
             renderer: Renderer::new(&gpu, scene, config.format, size),
             viewport: create_viewport(&gpu.device, &mut painter, config.format, size),
             path_tracer: None,
@@ -108,7 +112,8 @@ impl WindowTarget {
 
     /// Changes to another scene, or an edited version of this one.
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
-        match self.renderer.edit(scene, time) {
+        self.simulation = Simulation::new(&scene, time);
+        match self.renderer.edit(scene) {
             Ok(edit) => {
                 if let Some(path_tracer) = &mut self.path_tracer {
                     path_tracer.scene_changed(&self.gpu, &self.renderer, edit);
@@ -154,6 +159,7 @@ impl WindowTarget {
             self.viewport = create_viewport(device, &mut self.painter, self.config.format, size);
             self.renderer.resize(size);
         }
+        self.simulation.update(frame.time);
         if path_trace.is_none() || !self.can_path_trace() {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
@@ -215,11 +221,21 @@ impl WindowTarget {
         };
 
         let view = output.texture.create_view(&Default::default());
+        let snapshot = self.simulation.snapshot();
         match &mut self.path_tracer {
             Some(path_tracer) => {
-                path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
+                path_tracer.draw(
+                    &self.gpu,
+                    &mut self.renderer,
+                    &self.viewport,
+                    frame,
+                    snapshot,
+                    paths,
+                );
             }
-            None => self.renderer.draw(&self.viewport, frame, profiler),
+            None => self
+                .renderer
+                .draw(&self.viewport, frame, snapshot, profiler),
         }
         let size = UVec2::new(self.config.width, self.config.height);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);

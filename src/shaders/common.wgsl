@@ -31,6 +31,11 @@ struct Frame {
     number: u32,
     // Only for the path tracer: the sample being drawn.
     sample: u32,
+    object_count: u32,
+    // Not one array, because its elements would be 16 bytes apart.
+    padding_a: u32,
+    padding_b: u32,
+    padding_c: u32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

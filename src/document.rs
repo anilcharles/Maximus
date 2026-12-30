@@ -807,7 +807,7 @@ impl Library {
             let material = scene.material(material(object));
             if let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow]) {
                 let change = move |time| self::material(&animated.at(time));
-                scene.changing_materials.push((material, Box::new(change)));
+                scene.changing_materials.push((material, Arc::new(change)));
             }
             let is_game = moves == Moves::Game;
             let own_motion = object.motion().filter(|_| is_game);
