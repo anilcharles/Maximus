@@ -780,6 +780,7 @@ fn create_reflection_table(gpu: &Gpu, frame_buffer: &wgpu::Buffer) -> wgpu::Text
 mod tests {
     use super::*;
     use crate::{
+        animation::{Clip, Easing, Key, Moves, Property, Track},
         document::{Document, Library, Object, SHAPES, Shape},
         picture::{self, Canvas, Picture},
         reference::Live,
@@ -787,18 +788,18 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(160, 90);
 
-    fn draw(gpu: &Gpu, renderer: &mut Renderer) -> Picture {
+    fn draw(gpu: &Gpu, renderer: &mut Renderer, time: f32) -> Picture {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        renderer.draw(&canvas.view, &frame(renderer), None);
+        renderer.draw(&canvas.view, &frame(renderer, time), None);
         canvas.read(gpu).unwrap()
     }
 
-    fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live) -> Picture {
+    fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        let frame = frame(renderer);
+        let frame = frame(renderer, time);
         for _ in 0..10_000 {
             live.draw(gpu, renderer, &canvas.view, &frame);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
@@ -809,10 +810,10 @@ mod tests {
         panic!("the picture was never finished");
     }
 
-    fn frame(renderer: &Renderer) -> Frame {
+    fn frame(renderer: &Renderer, time: f32) -> Frame {
         Frame {
             camera: (renderer.scene.path)(0.0),
-            time: 0.0,
+            time,
             settings: Settings::parse("high").unwrap(),
             grid: false,
         }
@@ -856,13 +857,20 @@ mod tests {
     fn an_edited_scene_looks_like_a_new_one() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         let library = Library::new();
-        let new = |document| Renderer::new(&gpu, library.scene(document), picture::FORMAT, SIZE);
+        let new = |document| {
+            Renderer::new(
+                &gpu,
+                library.scene(document, Moves::Game),
+                picture::FORMAT,
+                SIZE,
+            )
+        };
         let documents = edits();
         let mut edited = new(&documents[0]);
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
-        let mut last = draw(&gpu, &mut edited);
+        let mut last = draw(&gpu, &mut edited, 0.0);
         for (index, document) in documents.iter().enumerate().skip(1) {
-            let Ok(edit) = edited.edit(library.scene(document), 0.0) else {
+            let Ok(edit) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
                 panic!("edit {index} needed a new renderer");
             };
             assert_eq!(edit, Edit::Replaced);
@@ -870,19 +878,74 @@ mod tests {
             if let Some(live) = &mut live {
                 live.scene_changed(&gpu, &edited, edit);
                 let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
-                let expected = trace(&gpu, &mut fresh, &mut fresh_live);
+                let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
                 assert!(
-                    trace(&gpu, &mut edited, live) == expected,
+                    trace(&gpu, &mut edited, live, 0.0) == expected,
                     "path traced edit {index}"
                 );
             }
-            let picture = draw(&gpu, &mut edited);
-            assert!(picture == draw(&gpu, &mut fresh), "edit {index}");
+            let picture = draw(&gpu, &mut edited, 0.0);
+            assert!(picture == draw(&gpu, &mut fresh, 0.0), "edit {index}");
             assert!(picture != last, "edit {index} changed nothing");
             last = picture;
         }
         // Another library has meshes of its own.
-        let other = Library::new().scene(&documents[0]);
+        let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    /// A scene that moved for a while, next to one that was made the way it is then.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn keys_look_like_an_object_that_was_changed() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let mut moving = Document::default();
+        moving.clips.push(Clip::default());
+        for (object, property, value) in [
+            (1, Property::Location, Vec3::new(1.0, 1.0, 0.5)),
+            (1, Property::Color, Vec3::new(0.8, 0.1, 0.1)),
+            (1, Property::Glow, Vec3::splat(2.0)),
+            (2, Property::Location, Vec3::new(1.0, 2.0, 1.0)),
+            (2, Property::Power, Vec3::splat(9.0)),
+        ] {
+            let object = &mut moving.objects[object];
+            let key = |time, value| Key {
+                time,
+                value,
+                easing: Easing::Linear,
+            };
+            object.tracks.push(Track {
+                clip: 0,
+                property,
+                keys: vec![key(0.0, property.of(object)), key(1.0, value)],
+            });
+        }
+        let mut still = moving.clone();
+        for object in &mut still.objects {
+            *object = moving.posed(object, Moves::Game, 1.0);
+            object.tracks.clear();
+        }
+        let new = |document| {
+            Renderer::new(
+                &gpu,
+                library.scene(document, Moves::Game),
+                picture::FORMAT,
+                SIZE,
+            )
+        };
+        let [mut moving, mut still] = [&moving, &still].map(new);
+        let start = draw(&gpu, &mut moving, 0.0);
+        let expected = draw(&gpu, &mut still, 1.0);
+        assert!(start != expected);
+        assert!(draw(&gpu, &mut moving, 1.0) == expected);
+        if Live::is_possible(&gpu) {
+            let [mut live, mut still_live] =
+                [&moving, &still].map(|known| Live::new(&gpu, known).unwrap());
+            let start = trace(&gpu, &mut moving, &mut live, 0.0);
+            let expected = trace(&gpu, &mut still, &mut still_live, 1.0);
+            assert!(start != expected);
+            assert!(trace(&gpu, &mut moving, &mut live, 1.0) == expected);
+        }
     }
 }

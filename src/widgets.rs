@@ -549,7 +549,7 @@ fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) 
 }
 
 /// With as many digits as fit, and none that say nothing.
-fn short_number(number: f64) -> String {
+pub fn short_number(number: f64) -> String {
     let digits = match number.abs() {
         ..1.0 => 3,
         ..100.0 => 2,

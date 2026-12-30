@@ -13,12 +13,14 @@ use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 
 use crate::{
+    animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     document::{Document, Library, Object, Shape},
     preferences::Preferences,
     scene::Scene,
     scenes,
     settings::Settings,
+    timeline::{Action, Timeline},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -62,6 +64,7 @@ pub enum Command {
     Stop,
     ShowSettings(Page),
     ToggleFullscreen,
+    Animate(Action),
 }
 
 /// What only the window can do.
@@ -84,6 +87,14 @@ pub enum Tab {
     Inspector,
     World,
     Render,
+}
+
+/// What is shown below the viewport.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Below {
+    Assets,
+    Console,
+    Animation,
 }
 
 /// The pages of the settings window.
@@ -159,8 +170,10 @@ pub enum Handle {
 pub struct Drag {
     pub handle: Handle,
     tool: Tool,
-    /// Each with its place in the document.
+    /// Each with its place in the document, as it was seen.
     before: Vec<(usize, Object)>,
+    /// The same objects as they were in the document.
+    originals: Vec<Object>,
     /// What they turn around and grow from.
     center: Vec3,
     start: Pos2,
@@ -240,6 +253,7 @@ pub struct Editor {
     last: Document,
     /// The document that the last scene was made from.
     sent: Document,
+    sent_moves: Moves,
     undo: Vec<Document>,
     redo: Vec<Document>,
     /// The last one is the main one, which the inspector shows.
@@ -274,7 +288,8 @@ pub struct Editor {
     pub show_grid: bool,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
-    pub show_console: bool,
+    pub below: Below,
+    pub timeline: Timeline,
     pub settings_page: Option<Page>,
     pub show_about: bool,
     /// The name in the inspector should get the keyboard.
@@ -313,11 +328,12 @@ impl Editor {
             .and_then(|text| Settings::parse(text).ok());
         let document = Document::default();
         let library = Library::new();
-        let camera = (library.scene(&document).path)(0.0);
+        let camera = (library.scene(&document, Moves::Game).path)(0.0);
         let mut editor = Self {
             saved: document.clone(),
             last: document.clone(),
             sent: document.clone(),
+            sent_moves: Moves::Game,
             document,
             path: None,
             example: None,
@@ -350,7 +366,8 @@ impl Editor {
             time: 0.0,
             show_grid: true,
             show_start: false,
-            show_console: false,
+            below: Below::Assets,
+            timeline: Timeline::default(),
             settings_page: None,
             show_about: false,
             rename: false,
@@ -474,13 +491,14 @@ impl Editor {
     pub fn scene(&self) -> Scene {
         self.example
             .and_then(scenes::by_name)
-            .unwrap_or_else(|| self.library.scene(&self.document))
+            .unwrap_or_else(|| self.library.scene(&self.document, self.moves()))
     }
 
     /// The scene, if it is not the one that was asked for last.
     pub fn take_changed_scene(&mut self) -> Option<Scene> {
         std::mem::take(&mut self.changed).then(|| {
             self.sent = self.document.clone();
+            self.sent_moves = self.moves();
             self.scene()
         })
     }
@@ -491,11 +509,11 @@ impl Editor {
         if self.example.is_some() {
             return;
         }
-        self.changed |= self.document != self.sent;
+        self.changed |= self.document != self.sent || self.moves() != self.sent_moves;
         if self.document == self.last {
             return;
         }
-        if !busy && self.drag.is_none() {
+        if !busy && self.drag.is_none() && !self.timeline.is_dragging() {
             let before = std::mem::replace(&mut self.last, self.document.clone());
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
@@ -613,6 +631,7 @@ impl Editor {
             Command::Stop => self.stop(),
             Command::Select(index) => {
                 self.selected = index.into_iter().collect();
+                self.timeline.select_nothing();
                 self.tab = Tab::Inspector;
             }
             Command::ToggleSelected(index) => {
@@ -653,11 +672,17 @@ impl Editor {
                 object.position = self.free_place(shape, point);
                 self.add(vec![object]);
             }
+            Command::Animate(action) => self.animate(action),
+            Command::Duplicate if self.timeline.has_selected_keys() => {
+                self.animate(Action::DuplicateKeys);
+            }
+            Command::Delete if self.timeline.has_selected_keys() => {
+                self.animate(Action::DeleteKeys);
+            }
             Command::Duplicate => {
-                let mut copies: Vec<_> = self.selected_objects().cloned().collect();
-                for object in &mut copies {
-                    object.position.x += 1.0;
-                }
+                let copies = self.selected_objects();
+                let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
+                let copies = copies.collect();
                 self.add(copies);
             }
             Command::SelectAll => {
@@ -688,6 +713,7 @@ impl Editor {
             Command::Delete => {
                 // They may still be held.
                 self.drag = None;
+                self.timeline.select_nothing();
                 let gone: HashSet<_> = self.selected.drain(..).collect();
                 let mut index = 0;
                 self.document.objects.retain(|_| {
@@ -707,14 +733,14 @@ impl Editor {
         let objects: Vec<_> = if self.selected.is_empty() {
             // Without the ground, which is usually much larger than what stands on it.
             let objects = self.document.objects.iter();
-            objects
-                .filter(|object| object.shape != Shape::Plane)
-                .collect()
+            let objects = objects.filter(|object| object.shape != Shape::Plane);
+            objects.map(|object| self.shown(object)).collect()
         } else {
-            self.selected_objects().collect()
+            let objects = self.selected_objects();
+            objects.map(|object| self.shown(object)).collect()
         };
-        let center = middle(objects.iter().copied()).unwrap_or(Vec3::ZERO);
-        let reach = |object: &&Object| object.position.distance(center) + self.size_of(object);
+        let center = middle(objects.iter().cloned()).unwrap_or(Vec3::ZERO);
+        let reach = |object: &Object| object.position.distance(center) + self.size_of(object);
         let size = objects.iter().map(reach).fold(0.0, f32::max);
         // One object is seen closely, and an empty scene from some distance.
         let least = if self.selected.is_empty() { 1.0 } else { 0.1 };
@@ -724,6 +750,10 @@ impl Editor {
     fn start(&mut self, full_window: bool) {
         if self.play == Play::Stopped {
             self.end_drag(false);
+            self.end_key_drag(false);
+            self.timeline.playing = false;
+            self.timeline.recording = false;
+            self.timeline.select_nothing();
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
@@ -809,6 +839,7 @@ impl Editor {
         let first = self.document.objects.len();
         self.document.add(objects);
         self.selected = (first..self.document.objects.len()).collect();
+        self.timeline.select_nothing();
         self.tab = Tab::Inspector;
     }
 
@@ -818,6 +849,7 @@ impl Editor {
         self.drag = None;
         let count = self.document.objects.len();
         self.selected.retain(|index| *index < count);
+        self.check_selected_keys();
         self.changed = true;
     }
 
@@ -829,6 +861,7 @@ impl Editor {
         self.path = path;
         self.undo.clear();
         self.redo.clear();
+        self.timeline = Timeline::default();
         self.go_to(document);
         self.selected.clear();
         self.reset_view();
@@ -994,7 +1027,7 @@ impl Editor {
         let objects = self.document.objects.iter().enumerate();
         let hits = objects.filter(|(_, object)| !object.hidden);
         let hits = hits.filter_map(|(index, object)| {
-            let inverse = object.transform_at(self.time).inverse();
+            let inverse = self.shown(object).transform_at(self.time).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
             hit_box(from, along, self.library.corners(object.shape))?;
@@ -1008,7 +1041,10 @@ impl Editor {
         let objects = self.document.objects.iter().enumerate();
         let inside = objects.filter(|(_, object)| {
             let [low, high] = self.library.corners(object.shape);
-            let middle = object.transform().transform_point3((low + high) / 2.0);
+            let middle = self
+                .shown(object)
+                .transform_at(self.time)
+                .transform_point3((low + high) / 2.0);
             let place = self.viewport.project(middle);
             !object.hidden && place.is_some_and(|place| rect.contains(place))
         });
@@ -1018,7 +1054,7 @@ impl Editor {
     /// The line around an object, as seen in the window. `None` if a part of it is behind the
     /// camera.
     pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
-        let transform = object.transform_at(self.time);
+        let transform = self.shown(object).transform_at(self.time);
         let points = self.library.outer_points(object.shape).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
@@ -1029,7 +1065,7 @@ impl Editor {
     /// The corners of the box around an object, each with the index of its corner.
     pub fn box_around(&self, object: &Object) -> [Vec3; 8] {
         let corners = self.library.corners(object.shape);
-        let transform = object.transform_at(self.time);
+        let transform = self.shown(object).transform_at(self.time);
         std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
             transform.transform_point3(Vec3::new(side(0), side(1), side(2)))
@@ -1046,11 +1082,12 @@ impl Editor {
         }
     }
 
-    /// The selected objects, if the tool has handles for them.
-    fn handled(&self) -> impl Iterator<Item = &Object> {
+    /// The selected objects as they are seen, if the tool has handles for them.
+    fn handled(&self) -> impl Iterator<Item = Object> {
         let on = self.tool != Tool::Select && self.can_edit();
         self.selected_objects()
             .filter(move |object| on && !object.hidden)
+            .map(|object| self.shown(object))
     }
 
     /// The middle and the end of each arrow of what is selected, always as long in the window.
@@ -1102,6 +1139,7 @@ impl Editor {
     }
 
     pub fn start_drag(&mut self, handle: Handle, start: Pos2) {
+        self.pause();
         let Some(center) = middle(self.handled()) else {
             return;
         };
@@ -1110,7 +1148,12 @@ impl Editor {
             let object = objects.get(index);
             object.is_some_and(|object| !object.hidden)
         });
-        let before = held.map(|&index| (index, objects[index].clone())).collect();
+        let held: Vec<usize> = held.copied().collect();
+        let originals = held.iter().map(|&index| objects[index].clone()).collect();
+        let before = held
+            .iter()
+            .map(|&index| (index, self.shown(&objects[index])));
+        let before = before.collect();
         let along_ring = match handle {
             Handle::Axis(axis) => self.ring(axis).map_or(Vec2::ZERO, |ring| {
                 let near = |a: &usize, b: &usize| {
@@ -1129,6 +1172,7 @@ impl Editor {
             handle,
             tool: self.tool,
             before,
+            originals,
             center,
             start,
             along_ring,
@@ -1138,8 +1182,15 @@ impl Editor {
     /// Lets the held objects follow the mouse.
     pub fn drag_to(&mut self, pointer: Pos2, snap: bool) {
         if let Some(drag) = &self.drag {
-            for (index, object) in drag.apply(&self.viewport, pointer - drag.start, snap) {
-                self.document.objects[index] = object;
+            let moved = drag.apply(&self.viewport, pointer - drag.start, snap);
+            let turns = drag.tool == Tool::Rotate && self.previewed_clip().is_some();
+            for (index, mut object) in moved {
+                let known = &self.document.objects[index];
+                if turns {
+                    object.rotation = nearest_angles(object.rotation, self.shown(known).rotation);
+                }
+                object.tracks.clone_from(&known.tracks);
+                self.change(index, object);
             }
         }
     }
@@ -1149,8 +1200,8 @@ impl Editor {
         if let Some(drag) = self.drag.take()
             && !keep
         {
-            for (index, object) in drag.before {
-                self.document.objects[index] = object;
+            for ((index, _), original) in drag.before.into_iter().zip(drag.originals) {
+                self.document.objects[index] = original;
             }
         }
     }
@@ -1173,6 +1224,10 @@ impl Editor {
                     self.end_drag(false);
                 } else if self.select_box.take().is_some() {
                     // The box is gone, and everything is still selected.
+                } else if self.timeline.is_dragging() {
+                    self.end_key_drag(false);
+                } else if self.timeline.has_selected_keys() {
+                    self.timeline.select_nothing();
                 } else if self.play != Play::Stopped {
                     self.commands.push(Command::Stop);
                 } else {
@@ -1187,6 +1242,18 @@ impl Editor {
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
                     Key::H => self.commands.push(Command::HideSelected),
+                    Key::K => self.commands.push(Command::Animate(Action::AddKeys)),
+                    _ if self.previewed_clip().is_some() => {
+                        let action = match key {
+                            Key::Space => Action::Preview,
+                            Key::ArrowRight => Action::Forward,
+                            Key::ArrowLeft => Action::Back,
+                            Key::Period => Action::NextKey,
+                            Key::Comma => Action::PreviousKey,
+                            _ => continue,
+                        };
+                        self.commands.push(Command::Animate(action));
+                    }
                     _ => {}
                 }
             }
@@ -1235,7 +1302,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
 }
 
 /// The point in the middle of objects, if there are any.
-fn middle<'a>(objects: impl Iterator<Item = &'a Object>) -> Option<Vec3> {
+fn middle(objects: impl Iterator<Item = Object>) -> Option<Vec3> {
     let (sum, count) = objects.fold((Vec3::ZERO, 0), |(sum, count), object| {
         (sum + object.position, count + 1)
     });
