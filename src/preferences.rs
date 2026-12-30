@@ -20,6 +20,9 @@ pub struct Preferences {
     pub still: bool,
     pub path_settings: PathSettings,
     pub snapping: bool,
+    /// AI tools may connect to the editor, at this port if it isn't the usual one.
+    pub ai_tools: bool,
+    pub ai_port: Option<u16>,
 }
 
 impl Preferences {
