@@ -207,9 +207,6 @@ for o in objs: o["group"] = "hero"
 lamp("Lantern", (lx, ly, lz), [1,.66,.34], 9, 12)
 objs[-1]["group"] = "hero"
 
-level = json.loads((ROOT / "assets/last_light/level.json").read_text())
-named = lambda kind: [o for o in level["objects"] if o["name"].split()[0] == kind]
-
 def masonry(x0, z0, x1, z1, courses=3, height=.46, thick=.34):
     """A wall face of single stones from one point to another."""
     dx, dz = x1-x0, z1-z0; length = math.hypot(dx, dz)
@@ -223,18 +220,24 @@ def masonry(x0, z0, x1, z1, courses=3, height=.46, thick=.34):
             stone(x0+ux*m, c*height+height/2, z0+uz*m, b-a-.02, height-.02,
                   thick+random.uniform(-.05,.05), yaw=yaw, rough=.02, n=4)
 
-for wall in named("Wall"):
-    x, _, z = wall["position"]; w, _, d = wall["scale"]
-    l, r, f, b = x-w/2+.17, x+w/2-.17, z-d/2+.17, z+d/2-.17
-    masonry(l, b, r, b); masonry(l, f, r, f); masonry(l, f+.17, l, b-.17); masonry(r, f+.17, r, b-.17)
-    add_mesh("Core", *block(w-.55, 1.25, d-.55, .02, .05, 3), pos=(x, .62, z), mat=DIRT)
+# The maze is put together when a game starts, from the pieces that are made here around the middle
+# of the floor. src/last_light.rs copies them into place.
+def group(name, make):
+    first = len(objs); make()
+    for o in objs[first:]: o["group"] = name
+
+# The side of a square of wall, 2 meters wide, facing +z.
+for k in range(4):
+    group(f"face {k}", lambda: masonry(-1, .83, 1, .83))
+group("core", lambda: add_mesh("Core", *block(1.45, 1.25, 1.45, .02, .05, 3), pos=(0, .62, 0), mat=DIRT))
+group("link", lambda: add_mesh("Link", *block(.7, 1.25, 1.45, .02, .05, 3), pos=(0, .62, 0), mat=DIRT))
 
 add_mesh("Ground", [[-24,0,-20],[-24,0,20],[24,0,20],[24,0,-20]], [[0,1,2,3]], pos=(0,-.03,0), mat=DIRT)
-z = 9.6
-while z > -9.6:
-    d = random.uniform(.7, 1.05); x = -13.6
-    while x < 13.6:
-        w = min(random.uniform(.7, 1.3), 13.6-x)
+z = 11.0
+while z > -11.0:
+    d = min(random.uniform(.7, 1.05), z+11.0); x = -15.0
+    while x < 15.0:
+        w = min(random.uniform(.7, 1.3), 15.0-x)
         stone(x+w/2, random.uniform(-.075,-.04), z-d/2, w-.045, .14, d-.045,
               mat=MOSS if random.random() < .1 else FLOOR, rough=.012, bevel=.035, n=3)
         x += w
@@ -243,21 +246,10 @@ def put(label, name, x, z, turn=0.0, scale=1.0, y=0.0, piece=0):
     objs.append(dict(name=label, shape="model", model=f"{name}/{name}.gltf", piece=piece,
                      position=[x, y, z], rotation=[0, turn, 0], scale=[scale]*3, group=""))
 
-for i in range(220):
-    wall = random.choice(named("Wall")); x, _, z = wall["position"]; w, _, d = wall["scale"]
-    px, pz = x+random.uniform(-w/2,w/2), z+random.choice((-1,1))*(d/2+.08)
-    if d > w: px, pz = x+random.choice((-1,1))*(w/2+.08), z+random.uniform(-d/2,d/2)
-    put("Rubble", f"rock_moss_set_0{random.choice((1,2))}", px, pz, random.uniform(0,360),
-        random.uniform(.1,.3), -.03, random.randrange(6))
-for x, z, name, turn in [(-3,-8.7,"wine_barrel_01",30), (-3.9,-8.65,"wooden_crate_02",12),
-                         (8.7,-8.7,"wine_barrel_01",0), (-12.8,8.7,"wooden_crate_02",40)]:
-    put("Store", name, x, z, turn, .9)
-for o in objs:
-    o.setdefault("group", "")
-
-def group(name, make):
-    first = len(objs); make()
-    for o in objs[first:]: o["group"] = name
+for k, (rocks, piece) in enumerate((r, p) for r in (1, 2) for p in range(6)):
+    group(f"rubble {k}", lambda: put("Rubble", f"rock_moss_set_0{rocks}", 0, 0, y=-.03, piece=piece))
+group("barrel", lambda: put("Store", "wine_barrel_01", 0, 0, scale=.9))
+group("crate", lambda: put("Store", "wooden_crate_02", 0, 0, scale=.9))
 
 def fire(n, x, z, power):
     for i in range(9):
@@ -267,9 +259,10 @@ def fire(n, x, z, power):
         glowing(f"Coal {n} {i}", rock(.07), (x+math.cos(a)*r*1.3, .12, z+math.sin(a)*r*1.3), [1,.12,.01], 1.6)
     lamp(f"Fire {n}", (x,.75,z), [1,.45,.14], power, 11)
 
-for n, (x, z) in enumerate([(-12.4, -8.4), (12.4, -8.4), (-1.2, -8.55), (-12.4, 8.4), (4.6, -.6)]):
-    put("Fire pit", "stone_fire_pit", x, z, random.uniform(0,360), .9)
-    fire(n, x, z, 7)
+def fire_pit():
+    put("Fire pit", "stone_fire_pit", 0, 0, scale=.9)
+    fire(0, 0, 0, 7)
+group("fire", fire_pit)
 
 def make_ember(i, x, z):
     glowing(f"Ember {i}", rock(.13,1.3,7,5), (x,.6,z), [1,.42,.05], 3.5, smooth=0)
@@ -277,8 +270,8 @@ def make_ember(i, x, z):
         glowing(f"Spark {i} {k}", rock(random.uniform(.008,.018),1,5,3),
                 (x+random.uniform(-.2,.2), random.uniform(.4,1.2), z+random.uniform(-.2,.2)), [1,.4,.05], 4)
     lamp(f"Ember light {i}", (x,.75,z), [1,.42,.1], 3, 6)
-for i, e in enumerate(named("Ember")):
-    group(f"ember {i}", lambda: make_ember(i, e["position"][0], e["position"][2]))
+for i in range(5):
+    group(f"ember {i}", lambda: make_ember(i, 0, 0))
 
 def make_shade():
     sx,sz=0,0
@@ -289,7 +282,7 @@ def make_shade():
         glowing(f"Shade eye {s}",rock(.028,.6,8,5),(sx+s*.075,1.88,sz+.27),[.55,.3,1],30)
     lamp("Shade glow",(sx,1.88,sz-.4),[.4,.25,1],1.6,3.5)
     
-for i, s in enumerate(named("Shade")):
+for i in range(3):
     group(f"shade {i}", make_shade)
 
 def make_gate():
@@ -298,11 +291,12 @@ def make_gate():
     for y in (.35, 1.1):
         add_mesh("Rail", *block(.07, .08, 2.0, .004, .02, 3), pos=(0,y,0), mat=IRON)
 group("gate", make_gate)
-gx, _, gz = named("Gate")[0]["position"]
-for k in range(9):
-    a = math.pi*(k+.5)/9
-    add_mesh(f"Arch {k}", *block(.45,.36,.4), pos=(gx, 1.35+math.sin(a)*.6, gz+math.cos(a)*1.05),
-             rot=(math.degrees(math.atan2(math.cos(a)*.6, math.sin(a)*1.05)),90,0), mat=STONE, smooth=40, group="")
+def make_arch():
+    for k in range(9):
+        a = math.pi*(k+.5)/9
+        add_mesh(f"Arch {k}", *block(.45,.36,.4), pos=(0, 1.35+math.sin(a)*.6, math.cos(a)*1.05),
+                 rot=(math.degrees(math.atan2(math.cos(a)*.6, math.sin(a)*1.05)),90,0), mat=STONE, smooth=40)
+group("arch", make_arch)
 objs.append(dict(name="Moon", shape="sun", rotation=[-55,35,0], color=[.45,.58,1], power=.3, group=""))
 
 # Join everything that looks the same and moves the same, as Join does in a modeling tool. Walls

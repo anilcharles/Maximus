@@ -19,14 +19,15 @@ large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Wi
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.
 
-Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
+Last Light is a small maze game, with a new maze every time. Find the five embers, then leave through
+the gate. Its stones and figures are made by a script, and it downloads the
 surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
 certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
 
 ```sh
 python3 docs/last_light_game.py
 cargo run --release -- --last-light          # W A S D or arrows to walk, Space throws a flare
-                                             # Enter plays again, Esc quits
+                                             # Enter starts a new maze, Esc quits
 ```
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
@@ -91,6 +92,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |
+| `src/last_light/maze.rs` | Making a new maze for every game |
 | `src/last_light/rules.rs` | Its rules, which Kani can prove |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
