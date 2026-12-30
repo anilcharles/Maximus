@@ -14,6 +14,7 @@ mod icons;
 mod mesh;
 mod model;
 mod path_settings;
+mod physics;
 mod picture;
 mod preferences;
 mod profiler;
@@ -165,6 +166,10 @@ impl App {
         if let Some(scene) = self.editor.take_changed_scene() {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
+        }
+        if let Some(physics) = &mut self.editor.physics {
+            physics.advance(self.editor.time);
+            physics.place(&mut target.renderer.scene, self.editor.time);
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);

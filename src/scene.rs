@@ -86,7 +86,10 @@ pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
 #[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
-    Spin { vertical: f32, horizontal: f32 },
+    Spin {
+        vertical: f32,
+        horizontal: f32,
+    },
     /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
     /// It turns around an upright line, tumbles around its own x axis, and goes around a level
     /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
@@ -108,6 +111,26 @@ pub enum Motion {
     },
     /// Is where the function says at each time, wherever it was put.
     Keys(Arc<dyn Fn(f32) -> Mat4>),
+    Placed(Placed),
+}
+
+/// Where something is in two frames, which physics decides.
+#[derive(Clone, Copy)]
+pub struct Placed {
+    /// Its place in the document.
+    pub object: usize,
+    pub start: Vec3,
+    /// In the last frame and in this one.
+    pub places: [Mat4; 2],
+    pub times: [f32; 2],
+    /// Since when it is where it is now.
+    pub since: f32,
+}
+
+impl Placed {
+    fn at(&self, time: f32) -> Mat4 {
+        self.places[usize::from(time >= self.times[1])]
+    }
 }
 
 impl Motion {
@@ -124,6 +147,9 @@ impl Motion {
                 phase,
                 ..
             } => Mat4::from_translation(around_ellipse(radii, speed, phase, time)),
+            Self::Placed(placed) => {
+                Mat4::from_translation(placed.at(time).w_axis.truncate() - placed.start)
+            }
             Self::Circle {
                 radii: [x, z],
                 speed,
@@ -155,6 +181,7 @@ impl Object {
     pub fn transform_at(&self, time: f32) -> Mat4 {
         match &self.motion {
             None => self.transform,
+            Some(Motion::Placed(placed)) => placed.at(time),
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
             Some(
@@ -275,12 +302,20 @@ pub struct Scene {
 impl Scene {
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        // Physics only knows the last two frames, so before them, only what rests is known.
+        let known = |motion: &Option<Motion>| match motion {
+            Some(Motion::Placed(placed)) => [a, b]
+                .iter()
+                .all(|time| placed.times.contains(time) || *time >= placed.since),
+            _ => true,
+        };
         let same_object = |object: &Object| {
-            object.motion.is_none() || object.transform_at(a) == object.transform_at(b)
+            object.motion.is_none()
+                || known(&object.motion) && object.transform_at(a) == object.transform_at(b)
         };
         let same_light = |light: &Light| {
             let [a, b] = [a, b].map(|time| light.at(time));
-            (a.position, a.color, a.range) == (b.position, b.color, b.range)
+            known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
         };
         a == b
             || self.objects.iter().all(same_object)

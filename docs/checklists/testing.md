@@ -35,7 +35,9 @@ Do these by hand:
    seen from the same place.
 7. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-8. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+8. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+   the floor and comes back. Do it once with Path Traced too.
+9. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no

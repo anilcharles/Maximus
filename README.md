@@ -18,9 +18,10 @@
 </div>
 
 Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
-with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
-ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique stays
-only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
+with keyframes, let objects fall and collide, save it and play it. It imports 3D models with their
+textures, and draws shadows, ambient occlusion and many lights, with automatic detail and upscaling. A
+rendering technique stays only after it is measured: how long it takes, and how close it brings the
+picture to a path-traced one.
 
 ## Run it
 
@@ -93,6 +94,15 @@ change its size, but keeps its colors.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
+## Physics
+
+Select an object and set **Body** to **Moving** in the Inspector. When you play, it falls and collides
+with everything else, and **Stop** puts it back. All other objects stay in place or follow their own
+motion and keys. Set **Body** to **None** for what others should go through. The status bar shows how
+long a step of the physics takes. A moving object ignores its keys for location, rotation and scale
+while you play. Others hit the triangles of an imported model, also where its texture is
+clear, but one that falls has no dents or holes. Physics doesn't notice keys that change the size.
+
 ## Presets
 
 High is the default. Change it in the **Render** menu, which is remembered for next time. To try
@@ -146,6 +156,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
@@ -183,5 +194,5 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [ ] Light that bounces, and shadows for lamps, without path tracing
 - [x] Loading 3D models with their textures
 - [ ] Textures on the built-in shapes
-- [ ] Physics and sound
+- [ ] Sound
 - [ ] A small trench level to walk through
