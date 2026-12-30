@@ -54,8 +54,12 @@ Ask only about what can't be found out, costs money or puts data at risk.
    `gh api -X PUT repos/anilcharles/Maximus/pulls/N/ccr/auto_merge -f merge_method=squash`.
    Elsewhere: `gh pr merge N --auto --squash`. `Build website` is not a required check, so if the
    pull request runs it, wait for it to pass first.
-8. **Merged.** If a check fails, fix the cause and push again. After the merge, check the runs on
-   `main`. If `main` has moved and there is a conflict, fix it.
+8. **Watch it until it is merged.** After every push, ask for the checks yourself; don't rely on a
+   notification. This works in cloud sessions too, where GraphQL is refused:
+   `gh api repos/anilcharles/Maximus/commits/SHA/check-runs --jq '.check_runs[] | [.name, .status, .conclusion] | @tsv'`
+   and `gh api repos/anilcharles/Maximus/pulls/N --jq '[.state, .merged, .mergeable_state]'`.
+   If a check fails, fix the cause and push again. If `main` has moved and there is a conflict, fix it.
+   After the merge, check the runs on `main`.
 9. **Update the app** with `update-app` if the engine changed.
 
 ## What only the owner merges
