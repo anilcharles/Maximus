@@ -435,6 +435,7 @@ impl Editor {
             editing.known = mesh;
             editing.selection = Selection::nothing(editing.selection.kind);
             editing.step = None;
+            editing.note = None;
         }
     }
 

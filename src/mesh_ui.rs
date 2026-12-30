@@ -377,8 +377,8 @@ impl Editor {
         let Some(editing) = self.modelling() else {
             return;
         };
-        // The warning says which parts are needed, which may not be of the chosen kind.
-        if editing.note.is_some() && editing.selection.kind != Kind::Faces {
+        // The warning says what to select, which the hint may not agree with.
+        if editing.note.is_some() {
             return;
         }
         let step = editing.step.as_ref().filter(|_| self.is_following());
