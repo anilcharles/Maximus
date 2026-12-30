@@ -16,7 +16,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
    is simplified on its own, and then every second one is left out while the others grow to cover as
    much. This is "Stochastic Simplification of Aggregate Detail" (Cook et al., 2007).
 3. **Choosing.** Everything is on the graphics card from the start. Compute passes pick, for every
-   picture, the clusters that are in view and just exact enough: wrong by at most half a pixel. A
+   picture, the clusters that are in view and just exact enough: wrong by at most half a pixel. With
+   **Simpler meshes far away** off, everything is drawn at full detail. A
    cluster and its replacement are judged by the same numbers, so there are no cracks.
 4. **Drawing.** The chosen clusters are drawn into the G-buffer with three indirect draws, so they are
    lit, shaded and upscaled like everything else.

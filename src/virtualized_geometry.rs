@@ -268,11 +268,11 @@ fn clusters_of(meshes: &[Arc<Mesh>], wait: bool) -> Option<Vec<Arc<Clusters>>> {
         return find().into_iter().collect();
     }
     let mut building = BUILDING.lock().expect("no thread stopped");
-    let new: Vec<_> = missing()
-        .map(|(mesh, _)| mesh.clone())
-        .filter(|mesh| building.insert(key(mesh)))
-        .collect();
-    if !new.is_empty() {
+    // One at a time: while points are dragged, every frame has a new mesh, and only the one that
+    // is there when the last build ends is worth making.
+    if building.is_empty() {
+        let new: Vec<_> = missing().map(|(mesh, _)| mesh.clone()).collect();
+        building.extend(new.iter().map(key));
         std::thread::spawn(move || {
             remember(&new);
             let mut building = BUILDING.lock().expect("no thread stopped");

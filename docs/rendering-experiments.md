@@ -101,8 +101,9 @@ Foundations first, then techniques that others depend on, then the most complex.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
-12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
-    a design without 64-bit atomics on the M1 Max.
+12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
+    [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
+    default. Its speed is not measured yet.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -351,8 +352,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
-  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtualized geometry:** built, off in every preset, speed not measured yet.
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 

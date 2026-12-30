@@ -10,7 +10,10 @@ use std::collections::HashMap;
 use glam::Vec3;
 
 use super::{ClusterData, Clusters, TRIANGLES};
-use crate::mesh::{Mesh, Vertex};
+use crate::{
+    foliage::{LARGE, THINNING_ERROR},
+    mesh::{Mesh, Vertex},
+};
 
 /// How many neighbouring clusters are simplified together.
 const GROUP: usize = 8;
@@ -19,9 +22,6 @@ const FEWEST_PIECES: usize = 8;
 const LARGEST_AVERAGE: usize = 64;
 /// Simplifying even fewer triangles gains nothing.
 const FEWEST_TRIANGLES: usize = 16;
-/// How far off it looks when pieces are left out, for each meter of the radius of the pieces. The
-/// same as for the simpler versions in mesh.rs.
-const THINNING_ERROR: f32 = 0.3;
 
 #[derive(Clone)]
 struct Piece {
@@ -33,6 +33,8 @@ struct Piece {
     radius: f32,
     /// It is only a part of a larger piece, so its edges have to stay where they are.
     is_part: bool,
+    /// A part, or much larger than the others, such as a branch. It is never left out or enlarged.
+    keep: bool,
 }
 
 impl Piece {
@@ -48,6 +50,7 @@ impl Piece {
             numbers,
             corners,
             is_part,
+            keep: is_part,
         }
     }
 
@@ -269,23 +272,32 @@ fn simplify(pieces: &[Piece], known_error: f32, all: &mut Vertices) -> Option<(V
         error = error.max(own);
     }
     let error = known_error + error;
-    let radius = pieces.iter().map(|piece| piece.radius).sum::<f32>() / pieces.len() as f32;
+    let (kept, small): (Vec<Piece>, Vec<Piece>) = pieces.iter().cloned().partition(|p| p.keep);
+    let radius = small.iter().map(|piece| piece.radius).sum::<f32>() / small.len().max(1) as f32;
     let thinning = known_error.max(radius * std::f32::consts::SQRT_2 * THINNING_ERROR);
     let shrank = count(&simpler) * 10 <= before * 7;
-    if shrank && (error <= thinning || pieces.len() < 4) {
+    if shrank && (error <= thinning || small.len() < 4) {
         return Some((simpler, error));
     }
-    if pieces.len() < 4 {
+    if small.len() < 4 {
         return None;
     }
     let area = |pieces: &[Piece], all: &Vertices| pieces.iter().map(|p| p.area(all)).sum::<f32>();
-    let kept: Vec<Piece> = pieces.iter().step_by(2).cloned().collect();
+    let half: Vec<Piece> = small.iter().step_by(2).cloned().collect();
     // One large piece among small ones must not make the others huge.
-    let growth = (area(pieces, all) / area(&kept, all).max(1e-12))
+    let growth = (area(&small, all) / area(&half, all).max(1e-12))
         .sqrt()
         .min(2.0);
-    let larger = kept.iter().map(|piece| piece.larger(growth, all)).collect();
-    Some((larger, thinning))
+    // Those that are never left out only get simpler.
+    let mut error = thinning;
+    let mut out = Vec::new();
+    for piece in &kept {
+        let (piece, own) = piece.simpler(all);
+        out.push(piece);
+        error = error.max(known_error + own);
+    }
+    out.extend(half.iter().map(|piece| piece.larger(growth, all)));
+    Some((out, error))
 }
 
 /// `None` if the mesh is better simplified as a surface.
@@ -309,6 +321,10 @@ pub fn build(mesh: &Mesh) -> Option<Clusters> {
             let parts = indices.chunks(TRIANGLES / 3 * 3);
             pieces.extend(parts.map(|part| Piece::new(mesh, part, true)));
         }
+    }
+    let average = pieces.iter().map(|p| p.radius).sum::<f32>() / pieces.len() as f32;
+    for piece in &mut pieces {
+        piece.keep |= piece.radius > average * LARGE;
     }
     sort(&mut pieces);
     let mut all = Vertices {
