@@ -24,9 +24,9 @@ Do these by hand:
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.
 6. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+   Save the scene and open it again.
 7. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, take a picture and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-   Save the scene and open it again.
 8. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
