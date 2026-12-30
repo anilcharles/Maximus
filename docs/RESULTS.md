@@ -48,7 +48,7 @@ So either kind of bounced light costs about 2.3 ms on the graphics card, and sha
 
 **In a window** with method A, run twice for a minute, leaving out the first 2 seconds. One run held 120 frames
 per second, with no frame over 9.7 ms. In the other, 1,383 of 3,881 frames took longer than 16.6 ms, and one took
-1.47 s. Half of its frames drew nothing, which happens when the window is hidden. The cause is not known.
+1.47 s. Half of its frames drew nothing, which happens when the window is hidden, but nobody was using the Mac. The cause is not known.
 
 To repeat it, on the Mac, plugged in and with other apps closed:
 
@@ -102,6 +102,8 @@ again. B can be removed once that is known.
 - Room for the lists of visible objects grew with the lamp shadows. On a graphics card that only allows
   buffers of 128 MiB, the limit is now about 175,000 objects with six levels of detail.
 - No new `unsafe` was written, and what was there calls graphics drivers, which Miri can't run.
+- On the Mac, 3 of the 12 graphics tests failed at `6ffb9d7`, because the first picture of a new renderer was black with
+  MetalFX. Two of them failed the same way before this milestone. A fix is written, but not tried on a Mac yet.
 
 ## The next three tasks
 

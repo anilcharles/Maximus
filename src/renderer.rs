@@ -499,6 +499,9 @@ impl Renderer {
             self.targets.size.into(),
         );
         if let Some((upscaler, output)) = &self.targets.upscaler {
+            if reset {
+                clear(encoder, output);
+            }
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
@@ -880,6 +883,25 @@ fn create_gbuffer_pipeline(
             cache: None,
         },
     )
+}
+
+/// `wgpu` clears a texture before it is first read, unless it knows that something was drawn to it.
+/// It can't see what MetalFX draws, and would replace the first picture with black. After this, the
+/// texture counts as drawn to.
+fn clear(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: texture,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
 }
 
 /// Draws over the whole picture.
