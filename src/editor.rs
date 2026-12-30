@@ -5,7 +5,7 @@
 use std::{
     f32::consts::TAU,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
@@ -548,7 +548,7 @@ impl Editor {
                 self.selected = Some(1);
             }
             Command::Open => {
-                if let Some(path) = file_dialog().pick_file() {
+                if let Some(path) = self.ask_for_file(|dialog| dialog.pick_file()) {
                     self.open(&path);
                 }
             }
@@ -824,7 +824,7 @@ impl Editor {
         }
         let path = match &self.path {
             Some(path) if !elsewhere => Some(path.clone()),
-            _ => file_dialog().set_file_name("scene.json").save_file(),
+            _ => self.ask_where_to_save(),
         };
         let Some(path) = path else { return false };
         match self.document.save(&path) {
@@ -840,6 +840,40 @@ impl Editor {
                 false
             }
         }
+    }
+
+    /// Shows the system's window to choose a file.
+    fn ask_for_file(
+        &mut self,
+        ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        let start = Instant::now();
+        let path = ask(rfd::FileDialog::new().add_filter("Maximus scene", &["json"]));
+        // On Linux it comes from another program, and a missing one looks like a "no". Nobody
+        // says no this fast, and the first try takes the longest, about 300 ms.
+        let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
+        if cfg!(target_os = "linux") && missing {
+            let text = "The window to choose a file could not be opened. Install zenity, or \
+                        xdg-desktop-portal with the part for your desktop, and try again.";
+            self.fail(text.into());
+        }
+        path
+    }
+
+    fn ask_where_to_save(&mut self) -> Option<PathBuf> {
+        let chosen = self.ask_for_file(|dialog| dialog.set_file_name("scene.json").save_file())?;
+        let path = with_ending(&chosen);
+        // The system only asked about replacing the name that was typed.
+        if path != chosen && path.exists() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!(
+                "{name} already exists, so nothing was saved. To replace it, choose it with its \
+                 full name."
+            );
+            self.fail(text);
+            return None;
+        }
+        Some(path)
     }
 
     /// The radius of a ball around an object.
@@ -1101,8 +1135,17 @@ impl Editor {
     }
 }
 
-fn file_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter("Maximus scene", &["json"])
+/// Not every system adds the ending to a name typed without it, and then the scene would not be
+/// listed when opening one.
+fn with_ending(path: &Path) -> PathBuf {
+    let has_ending = path
+        .extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("json"));
+    let mut path = path.as_os_str().to_owned();
+    if !has_ending {
+        path.push(".json");
+    }
+    path.into()
 }
 
 /// What a key does. The menus show these too.
@@ -1395,6 +1438,19 @@ mod tests {
         let point = editor.viewport.project(cube).unwrap();
         assert_eq!(editor.pick(point), Some(1));
         assert_eq!(editor.pick(pos2(110.0, 60.0)), None);
+    }
+
+    #[test]
+    fn a_saved_scene_always_has_its_ending() {
+        let cases = [
+            ("/a/first", "/a/first.json"),
+            ("/a/first.json", "/a/first.json"),
+            ("/a/FIRST.JSON", "/a/FIRST.JSON"),
+            ("/a/level 1.5", "/a/level 1.5.json"),
+        ];
+        for (typed, saved) in cases {
+            assert_eq!(with_ending(Path::new(typed)), Path::new(saved));
+        }
     }
 
     #[test]

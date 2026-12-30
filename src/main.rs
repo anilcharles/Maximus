@@ -34,7 +34,7 @@ use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::I
 use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
@@ -59,6 +59,8 @@ struct App {
     /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
     mouse_captured: bool,
+    /// Where the hidden mouse pointer goes back to, on systems that can't hold it in place.
+    pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
 }
@@ -77,6 +79,7 @@ impl App {
             editor,
             keys: HashSet::new(),
             mouse_captured: false,
+            pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
         }
@@ -89,12 +92,24 @@ impl App {
         }
         self.mouse_captured = if capture {
             // Not every platform supports both modes, so fall back to the other.
+            let pointer = self.interface.pointer_latest_pos();
+            let scale = self.interface.pixels_per_point();
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+                .or_else(|_| {
+                    let confined = window.set_cursor_grab(CursorGrabMode::Confined);
+                    // It can still move around in the window, unseen.
+                    confined.inspect(|()| {
+                        self.pointer_home =
+                            pointer.map(|at| PhysicalPosition::new(at.x * scale, at.y * scale));
+                    })
+                })
                 .inspect_err(|e| log::warn!("could not capture the mouse: {e}"))
                 .is_ok()
         } else {
+            if let Some(home) = self.pointer_home.take() {
+                let _ = window.set_cursor_position(home);
+            }
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             false
         };
