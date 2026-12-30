@@ -18,12 +18,14 @@ use crate::{
     model::{Image, Model},
     random::Random,
     scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
+    solid::{SharedSolid, Solid},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
 const VERSION: u32 = 2;
-/// What scenes without models are saved as, so that older versions can still read them.
-const WITHOUT_MODELS: u32 = 1;
+/// What scenes without models and edited meshes are saved as, so that older versions can still
+/// read them.
+const SIMPLE: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +65,11 @@ impl Shape {
         known.map_or("", |(name, _)| name)
     }
 
+    /// False for what is made of many loose pieces, and for lamps.
+    pub fn can_be_modelled(self) -> bool {
+        !matches!(self, Self::Tree | Self::Grass | Self::Lamp | Self::Model)
+    }
+
     /// The meshes in `Library` that it is made of.
     fn meshes(self) -> &'static [usize] {
         match self {
@@ -86,6 +93,9 @@ impl Shape {
 pub struct Object {
     pub name: String,
     pub shape: Shape,
+    /// What `shape` was made into in the editor. It is drawn instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<SharedSolid>,
     /// The glTF file of a `Shape::Model`, and which of its pieces this is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<PathBuf>,
@@ -127,6 +137,7 @@ impl Default for Object {
         Self {
             name: "Object".into(),
             shape: Shape::Cube,
+            mesh: None,
             model: None,
             piece: 0,
             position: Vec3::ZERO,
@@ -171,6 +182,18 @@ impl Object {
         object
     }
 
+    /// What it is, for people.
+    pub fn kind(&self) -> &'static str {
+        match self.mesh {
+            Some(_) => "Mesh",
+            None => self.shape.name(),
+        }
+    }
+
+    pub fn can_be_modelled(&self) -> bool {
+        self.mesh.is_some() || self.shape.can_be_modelled()
+    }
+
     /// Says what is wrong with it, if it can't be drawn.
     pub fn check(&self) -> Result<(), String> {
         let numbers = [self.position, self.rotation, self.scale];
@@ -205,12 +228,12 @@ impl Object {
                 }
             )*};
         }
-        take!(
-            shape, hidden, color, roughness, metallic, glow, power, reach
-        );
+        take!(hidden, color, roughness, metallic, glow, power, reach);
         take!(turning, tumbling, circling, circle_start);
-        if before.shape != after.shape {
-            // Otherwise an imported model would keep its file.
+        if before.shape != after.shape || before.mesh != after.mesh {
+            // Otherwise it would keep its mesh, or an imported model its file.
+            self.shape = after.shape;
+            self.mesh.clone_from(&after.mesh);
             self.model.clone_from(&after.model);
             self.piece = after.piece;
         }
@@ -446,6 +469,17 @@ impl Document {
         }
     }
 
+    /// How large the edited meshes are that another version of the scene doesn't share.
+    pub fn points_changed_in(&self, other: &Self) -> usize {
+        let mut others = other.objects.iter();
+        let own = self.objects.iter().map(|object| {
+            let other = others.next().and_then(|other| other.mesh.as_ref());
+            let mesh = object.mesh.as_ref()?;
+            (!other.is_some_and(|other| other.is(mesh))).then(|| mesh.points.len())
+        });
+        own.flatten().sum()
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         let name = path.display();
         let text = std::fs::read_to_string(path)
@@ -567,8 +601,11 @@ impl Document {
     fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
-        document.version = WITHOUT_MODELS;
+        document.version = SIMPLE;
         for object in &mut document.objects {
+            if object.mesh.is_some() {
+                document.version = VERSION;
+            }
             if let Some(model) = &mut object.model {
                 document.version = VERSION;
                 if let Ok(near) = model.strip_prefix(&folder) {
@@ -722,6 +759,20 @@ impl Library {
         }
     }
 
+    /// A shape as a mesh that can be modelled.
+    pub fn solid(&self, shape: Shape) -> Option<Solid> {
+        let mesh = shape.can_be_modelled().then(|| shape.meshes()[0])?;
+        let solid = Solid::from_mesh(&self.meshes[mesh]);
+        // A post has no ends, which are only missed once it is taken apart.
+        match shape {
+            Shape::Post => {
+                let all = (0..solid.points.len() as u32).collect();
+                Some(solid.fill(&all).map_or(solid, |(closed, _)| closed))
+            }
+            _ => Some(solid),
+        }
+    }
+
     /// Reads a model, unless it is known and still the same. Returns what the file has that is not shown.
     fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
@@ -824,40 +875,30 @@ impl Library {
     }
 
     /// Before the object's own transform.
-    pub fn outer_points(&self, object: &Object) -> &[Vec3] {
+    pub fn outer_points<'a>(&'a self, object: &'a Object) -> &'a [Vec3] {
+        if let Some(mesh) = &object.mesh {
+            return &mesh.drawn().outer_points;
+        }
         &self.look(object).outer_points
     }
 
     /// The box around an object, before its own transform.
     pub fn corners(&self, object: &Object) -> [Vec3; 2] {
+        if let Some(mesh) = &object.mesh {
+            return mesh.drawn().corners;
+        }
         self.look(object).corners
     }
 
-    /// How far a ray goes until it hits an object, in lengths of `along`. From "Fast, Minimum Storage
-    /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
+    /// How far a ray goes until it hits an object, in lengths of `along`. Before the object's own
+    /// transform.
     pub fn hit(&self, object: &Object, from: Vec3, along: Vec3) -> Option<f32> {
-        let mut nearest = None;
-        for mesh in self
-            .look(object)
-            .meshes
-            .iter()
-            .map(|(mesh, _)| &self.meshes[*mesh])
-        {
-            for triangle in mesh.indices.as_chunks::<3>().0 {
-                let corner = |i: usize| Vec3::from(mesh.vertices[triangle[i] as usize].position);
-                let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
-                let across = along.cross(ac);
-                let scale = 1.0 / ab.dot(across);
-                let u = (from - a).dot(across) * scale;
-                let turned = (from - a).cross(ab);
-                let v = along.dot(turned) * scale;
-                let distance = ac.dot(turned) * scale;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0 {
-                    nearest = Some(distance.min(nearest.unwrap_or(f32::INFINITY)));
-                }
-            }
+        if let Some(mesh) = &object.mesh {
+            return mesh.drawn().mesh.hit(from, along);
         }
-        nearest
+        let meshes = self.look(object).meshes.iter();
+        let hits = meshes.filter_map(|(mesh, _)| self.meshes[*mesh].hit(from, along));
+        hits.min_by(f32::total_cmp)
     }
 
     /// Before anything moves. `moves` says what does when time passes.
@@ -887,7 +928,15 @@ impl Library {
                 }))),
                 None => own_motion.clone(),
             };
-            for (index, (mesh, own)) in self.look(object).meshes.iter().enumerate() {
+            let parts = match &object.mesh {
+                Some(solid) => scene_mesh(&mut scene, &solid.drawn().mesh).map(|mesh| (mesh, None)),
+                None => None,
+            };
+            let parts = match object.mesh {
+                Some(_) => parts.as_slice(),
+                None => &self.look(object).meshes,
+            };
+            for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(own) => scene.material(*own),
                     None if index == 0 => material,
@@ -905,6 +954,20 @@ impl Library {
         }
         scene.finish()
     }
+}
+
+/// The place of an object's own mesh in the scene. Copies of an object share theirs, so they are
+/// drawn together. Nothing for a mesh that lost all its faces.
+fn scene_mesh(scene: &mut Scene, mesh: &Arc<Mesh>) -> Option<usize> {
+    if mesh.indices.is_empty() {
+        return None;
+    }
+    let mut meshes = scene.meshes.iter();
+    let known = meshes.position(|known| Arc::ptr_eq(known, mesh));
+    Some(known.unwrap_or_else(|| {
+        scene.meshes.push(mesh.clone());
+        scene.meshes.len() - 1
+    }))
 }
 
 fn material(object: &Object) -> Material {
@@ -932,7 +995,7 @@ fn light(object: &Object) -> Light {
 }
 
 /// The vertices that are furthest away in many directions. Enough to draw a line around them all.
-fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
+pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
     const DIRECTIONS: usize = 400;
     let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
     let mut points: Vec<Vec3> = Vec::new();
@@ -979,6 +1042,37 @@ mod tests {
         // Whatever a file leaves out has its usual value.
         let short = Document::parse(r#"{"version": 1, "objects": [{"shape": "tree"}]}"#).unwrap();
         assert_eq!(short.objects[0].scale, Vec3::ONE);
+    }
+
+    #[test]
+    fn a_modelled_object_is_saved_and_drawn() {
+        let library = Library::new();
+        let mut document = Document::default();
+        let solid = library.solid(Shape::Cube).unwrap();
+        let taller = solid.extrude(&[0].into()).unwrap().at(1.0);
+        document.objects[1].mesh = Some(SharedSolid::new(taller));
+        document.objects.push(document.objects[1].clone());
+        let text = serde_json::to_string(&document).unwrap();
+        assert_eq!(Document::parse(&text).unwrap(), document);
+        let shapes = Library::new()
+            .scene(&Document::default(), Moves::Game)
+            .meshes
+            .len();
+        let scene = library.scene(&document, Moves::Game);
+        assert_eq!(scene.meshes.len(), shapes + 1);
+        let drawn = scene.objects.iter().filter(|object| object.mesh == shapes);
+        assert_eq!(drawn.count(), 2);
+        // Versions that don't know edited meshes don't open it.
+        assert_eq!(document.for_file(Path::new("scene.json")).version, VERSION);
+        assert_eq!(
+            Document::default()
+                .for_file(Path::new("scene.json"))
+                .version,
+            SIMPLE
+        );
+        // Those that weren't modelled don't mention it.
+        assert_eq!(text.matches("\"mesh\"").count(), 2);
+        assert!(library.solid(Shape::Tree).is_none());
     }
 
     #[test]
