@@ -293,7 +293,7 @@ def model(folder):
     camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     camera.location = (2.6, -7.4, 3.9)
     camera.rotation_euler = (Vector((0, -0.3, 1.0)) - camera.location).to_track_quat("-Z", "Y").to_euler()
-    camera.data.lens = 40
+    camera.data.lens = 31
     scene.collection.objects.link(camera)
     scene.camera = camera
     scene.render.engine = "BLENDER_EEVEE"
