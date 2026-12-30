@@ -25,6 +25,7 @@ use crate::{
     renderer::{Frame, Renderer},
     scenes,
     settings::Settings,
+    texture_cache::TextureCache,
 };
 
 const SIZE: UVec2 = uvec2(2560, 1440);
@@ -366,6 +367,7 @@ pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), B
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
     let mut library = Library::new();
     library.largest_buffer = gpu.largest_buffer();
+    library.cache = TextureCache::of_this_computer();
     if let Some(error) = library.load_all(&document).into_iter().next() {
         return Err(error.into());
     }

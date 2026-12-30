@@ -10,7 +10,7 @@ Some tests are left out of the automatic checks, because they draw. Run them you
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
 one that has the same values, and path-traced pictures with
-different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
+different settings. One draws textures with and without block compression. Others check the denoiser: that it comes closer to the reference, doesn't jump when
 the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
 
 Do these by hand:
@@ -42,14 +42,16 @@ Do these by hand:
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object, model it, make a
-   material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
+10. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+   the floor and comes back. Do it once with Path Traced too.
+11. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+    falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+12. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
    pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+13. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide

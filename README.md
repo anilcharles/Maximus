@@ -19,9 +19,10 @@
 </div>
 
 Maximus is at an early stage. It has an editor where you build a scene, model its objects, make
-materials for them from nodes, light it, animate it with keyframes, take pictures of it with cameras,
-save it and play it. It imports 3D models with their textures, and draws shadows, ambient occlusion and
-many lights, with automatic detail and upscaling. A rendering technique stays only after it is measured:
+materials for them from nodes, light it, animate it with keyframes, let objects fall and collide, take
+pictures of it with cameras, save it and play it. It imports 3D models with their textures, and draws
+shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
+stays only after it is measured:
 how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -53,6 +54,11 @@ window. A file with several objects, such as a set of plants, becomes several ob
 remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
+- Textures are compressed when a model is read (BC7), so they take a quarter of the graphics memory
+  and look about the same. That takes a moment for each, but only the first time: the result is kept in
+  `~/Library/Caches/Maximus` on macOS, `%LOCALAPPDATA%\Maximus\cache` on Windows and `~/.cache/maximus`
+  on Linux (or in `$XDG_CACHE_HOME`).
+  That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
@@ -151,6 +157,16 @@ change its size, but its colors can't have keys.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
+## Physics
+
+Select an object and set **Body** to **Moving** in the Inspector. When you play, it falls and collides
+with everything else, and **Stop** puts it back. All other objects stay in place or follow their own
+motion and keys. Set **Body** to **None** for what others should go through. The status bar shows how
+long a step of the physics takes. A moving object ignores its keys for location, rotation and scale
+while you play. Others hit the triangles of an imported model or of an object that you modelled, also
+where its texture is clear, but one that falls has no dents or holes. Physics doesn't notice keys that
+change the size.
+
 ## Cameras and pictures
 
 Drag a **Camera** from **Assets** into the scene, or choose **Create Camera Here** in the menu that says
@@ -244,6 +260,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/graph_ui.rs` | The nodes in the Material Editor |
 | `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
 | `src/material_tools.rs` | What AI tools can do with materials |
+| `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
@@ -259,6 +276,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
+| `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
@@ -291,5 +309,5 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 - [ ] Light that bounces, and shadows for lamps, without path tracing
 - [x] Loading 3D models with their textures
 - [x] Textures on the built-in shapes, with a node editor
-- [ ] Physics and sound
+- [ ] Sound
 - [ ] A small trench level to walk through
