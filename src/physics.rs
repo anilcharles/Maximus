@@ -8,7 +8,7 @@ use std::{
 
 use glam::{Mat4, Quat, Vec3, vec3};
 use rapier3d::{
-    parry::shape::ConvexPolyhedron,
+    parry::shape::{ConvexPolyhedron, TriMesh},
     prelude::{
         CoefficientCombineRule, ColliderBuilder, PhysicsWorld, Pose, RigidBodyBuilder,
         RigidBodyHandle, RigidBodySet, Rotation, SharedShape, Vector,
@@ -181,17 +181,11 @@ impl Physics {
     }
 
     /// Where an object is at the start, if it falls. `place` moves it on from there.
-    pub fn placed(&self, index: usize) -> Option<Placed> {
+    pub fn placed(&self, index: usize) -> Option<Box<Placed>> {
         let (position, turn) = self.place_at(index, 0.0)?;
         let scale = self.falling[index].as_ref()?.scale;
         let place = Mat4::from_scale_rotation_translation(scale, turn, position);
-        Some(Placed {
-            object: index,
-            start: position,
-            places: [place; 2],
-            times: [0.0; 2],
-            since: 0.0,
-        })
+        Some(Box::new(Placed::new(index, position, place)))
     }
 
     /// Moves everything that falls to where it is now. Call for every frame, after `advance`.
@@ -209,11 +203,7 @@ impl Physics {
                 continue;
             };
             let place = Mat4::from_scale_rotation_translation(falling.scale, turn, position);
-            if place != placed.places[1] {
-                placed.since = time;
-            }
-            placed.places = [placed.places[1], place];
-            placed.times = [placed.times[1], time];
+            placed.add(time, place);
         }
     }
 }
@@ -235,6 +225,13 @@ fn place_of(bodies: &RigidBodySet, handle: RigidBodyHandle) -> (Vec3, Quat) {
 /// What an object collides with. Simpler than what is seen.
 fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<ColliderBuilder> {
     let scale = object.scale;
+    // Its triangles, so that a room is empty inside. Rapier can't let that fall.
+    if object.shape == Shape::Model
+        && object.body == Body::Fixed
+        && let Some(surface) = hulls.surface(object, library)
+    {
+        return Some(surface);
+    }
     Some(match object.shape {
         Shape::Plane => ColliderBuilder::cuboid(scale.x / 2.0, PLANE, scale.z / 2.0)
             .translation(Vector::new(0.0, -PLANE, 0.0)),
@@ -271,8 +268,6 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
             ColliderBuilder::new(hulls.get(object, points)?.pop()?)
         }
         Shape::Grass => return None,
-        // Its triangles, so that a room is empty inside. Rapier can't let that fall.
-        Shape::Model if object.body == Body::Fixed => hulls.surface(object, library)?,
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);
@@ -303,7 +298,10 @@ fn is_even(scale: Vec3) -> bool {
 #[derive(Default)]
 struct Hulls {
     hulls: Vec<(Look, Vec<ConvexPolyhedron>)>,
-    surfaces: Vec<(Look, Vec3, SharedShape)>,
+    /// At a scale of 1. One that is made larger needs more detail, so there is one for each
+    /// doubling of the size.
+    surfaces: Vec<(Look, f32, TriMesh)>,
+    scaled: Vec<(Look, Vec3, SharedShape)>,
 }
 
 /// What decides how an object looks at a scale of 1: its shape, or its model and the piece of it.
@@ -351,15 +349,25 @@ impl Hulls {
     /// The triangles of an object.
     fn surface(&mut self, object: &Object, library: &Library) -> Option<ColliderBuilder> {
         let (scale, look) = (object.scale, look(object));
-        let mut known = self.surfaces.iter();
-        if let Some((.., known)) = known.find(|(a, b, _)| *a == look && *b == scale) {
+        let mut scaled = self.scaled.iter();
+        if let Some((.., known)) = scaled.find(|(a, b, _)| *b == scale && *a == look) {
             return Some(ColliderBuilder::new(known.clone()));
         }
-        let (points, triangles) = library.surface(object, SMOOTHED / scale.max_element());
-        let points = points.into_iter().map(|point| (point * scale).to_array());
-        let points = points.map(Vector::from_array).collect();
-        let surface = SharedShape::trimesh(points, triangles).ok()?;
-        self.surfaces.push((look, scale, surface.clone()));
+        let size = scale.max_element().log2().ceil().exp2();
+        let mut known = self.surfaces.iter();
+        let surface = match known.find(|(a, b, _)| *b == size && *a == look) {
+            Some((.., known)) => known.clone(),
+            None => {
+                let (points, triangles) = library.surface(object, SMOOTHED / size);
+                let points = points.into_iter().map(|point| point.to_array());
+                let points = points.map(Vector::from_array).collect();
+                let surface = TriMesh::new(points, triangles).ok()?;
+                (self.surfaces).push((look.clone(), size, surface.clone()));
+                surface
+            }
+        };
+        let surface = SharedShape::new(surface.scaled(Vector::from_array(scale.to_array())));
+        self.scaled.push((look, scale, surface.clone()));
         Some(ColliderBuilder::new(surface))
     }
 }
@@ -475,6 +483,13 @@ mod tests {
             },
             object(Shape::Sphere, Body::Moving, vec3(14.0, 4.0, 2.0)),
             object(Shape::Sphere, Body::Moving, vec3(10.0, 4.0, -2.0)),
+            // Without a file, and one on top of it.
+            Object {
+                position: vec3(-15.0, 0.5, 8.0),
+                model: Some("missing.glb".into()),
+                ..Object::new(Shape::Model)
+            },
+            object(Shape::Cube, Body::Moving, vec3(-15.0, 2.5, 8.0)),
             // Flat, and without a file.
             square(Body::Moving, vec3(-10.0, 3.0, 0.0)),
             Object {
@@ -494,8 +509,13 @@ mod tests {
         );
         assert!(height(4) > 2.5, "on the half: {}", height(4));
         assert!(height(5) < 1.5, "through the hole: {}", height(5));
-        assert!(height(6) > -0.1 && height(6) < 0.2, "flat: {}", height(6));
-        assert!((height(7) - 0.5).abs() < 0.05, "missing: {}", height(7));
+        assert!(
+            (height(7) - 1.5).abs() < 0.05,
+            "on the missing: {}",
+            height(7)
+        );
+        assert!(height(8) > -0.1 && height(8) < 0.2, "flat: {}", height(8));
+        assert!((height(9) - 0.5).abs() < 0.05, "missing: {}", height(9));
     }
 
     #[test]
@@ -557,6 +577,14 @@ mod tests {
             physics.place(&mut scene, 0.4);
         }
         assert!(!scene.is_same_at(0.3, 0.4) && scene.is_same_at(0.4, 0.4));
+        // Also after skipped frames, it knows where things were in the frame that was drawn last.
+        let drawn = physics.place_at(1, 0.4).unwrap().0.y;
+        for time in [0.42, 0.44, 0.46] {
+            physics.advance(time);
+            physics.place(&mut scene, time);
+        }
+        let moving = scene.objects.iter().find(|object| object.motion.is_some());
+        assert_eq!(moving.unwrap().transform_at(0.4).w_axis.y, drawn);
         // Once everything rests, it goes on with the same picture for as long as that lasts.
         for time in [10.0, 10.02, 10.04, 10.06, 12.0] {
             physics.advance(time);

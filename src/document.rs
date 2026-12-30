@@ -944,7 +944,7 @@ impl Library {
             let is_game = moves == Moves::Game;
             let own_motion = object.motion().filter(|_| is_game);
             let motion = match changes(&[Property::Location, Property::Rotation, Property::Scale]) {
-                _ if falls.is_some() => falls.map(Motion::Placed),
+                _ if falls.is_some() => falls.clone().map(Motion::Placed),
                 Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
                     let playing = if is_game { time } else { 0.0 };
                     animated.at(time).transform_at(playing)
@@ -961,8 +961,8 @@ impl Library {
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
+                let start = falls.as_ref().map(|placed| placed.start);
                 lamp.motion = falls.map(Motion::Placed).or(own_motion);
-                let start = falls.map(|placed| placed.start);
                 lamp.keys = animated.map(|animated| {
                     Arc::new(move |time| {
                         let light = light(&animated.at(time));

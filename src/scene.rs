@@ -111,25 +111,54 @@ pub enum Motion {
     },
     /// Is where the function says at each time, wherever it was put.
     Keys(Arc<dyn Fn(f32) -> Mat4>),
-    Placed(Placed),
+    Placed(Box<Placed>),
 }
 
-/// Where something is in two frames, which physics decides.
+/// Where something was in the last frames, which physics decides.
 #[derive(Clone, Copy)]
 pub struct Placed {
     /// Its place in the document.
     pub object: usize,
     pub start: Vec3,
-    /// In the last frame and in this one.
-    pub places: [Mat4; 2],
-    pub times: [f32; 2],
+    /// Times and places, the newest last. Path tracing can skip some frames, and then compares with
+    /// one from before them.
+    frames: [(f32, Mat4); 8],
     /// Since when it is where it is now.
-    pub since: f32,
+    since: f32,
 }
 
 impl Placed {
+    pub fn new(object: usize, start: Vec3, place: Mat4) -> Self {
+        Self {
+            object,
+            start,
+            frames: [(0.0, place); 8],
+            since: 0.0,
+        }
+    }
+
+    pub fn add(&mut self, time: f32, place: Mat4) {
+        let last = self.frames[7];
+        if last == (time, place) {
+            return;
+        }
+        if last.1 != place {
+            self.since = time;
+        }
+        self.frames.rotate_left(1);
+        self.frames[7] = (time, place);
+    }
+
     fn at(&self, time: f32) -> Mat4 {
-        self.places[usize::from(time >= self.times[1])]
+        let mut newest = self.frames.iter().rev();
+        newest
+            .find(|frame| frame.0 <= time)
+            .unwrap_or(&self.frames[0])
+            .1
+    }
+
+    fn knows(&self, time: f32) -> bool {
+        time >= self.since || self.frames.iter().any(|frame| frame.0 == time)
     }
 }
 
@@ -147,7 +176,7 @@ impl Motion {
                 phase,
                 ..
             } => Mat4::from_translation(around_ellipse(radii, speed, phase, time)),
-            Self::Placed(placed) => {
+            Self::Placed(ref placed) => {
                 Mat4::from_translation(placed.at(time).w_axis.truncate() - placed.start)
             }
             Self::Circle {
@@ -302,11 +331,9 @@ pub struct Scene {
 impl Scene {
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
-        // Physics only knows the last two frames, so before them, only what rests is known.
+        // Physics only knows the last frames, so before them, only what rests is known.
         let known = |motion: &Option<Motion>| match motion {
-            Some(Motion::Placed(placed)) => [a, b]
-                .iter()
-                .all(|time| placed.times.contains(time) || *time >= placed.since),
+            Some(Motion::Placed(placed)) => placed.knows(a) && placed.knows(b),
             _ => true,
         };
         let same_object = |object: &Object| {
