@@ -95,8 +95,9 @@ A scene can have several clips. Those with **In game** checked start when you pl
 
 An AI tool such as Claude Code can use the editor through the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, the
-sky and animations, import 3D models, play, take pictures, and open and save scenes. You see what it
-changes, and can undo changes to the scene.
+sky and animations, import 3D models, play, take pictures, change how the scene is drawn, and open and
+save scenes. You see what it changes, and can undo changes to the scene. How the scene is drawn is
+remembered like your own choice, and undo doesn't change it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the

@@ -998,7 +998,7 @@ struct PlayScene {
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum PlayAction {
-    /// Starts, or goes on after a pause.
+    /// Starts, or goes on after a pause. Ends a static picture.
     Play,
     Pause,
     /// Goes on by a sixtieth of a second, then pauses.
@@ -1835,6 +1835,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     };
     // A person who plays in the full window keeps it.
     if editor.full_window && matches!(command, Command::Play) {
+        editor.still = false;
         editor.play = Play::Playing;
     } else {
         editor.run_for_tool(command);
@@ -1852,7 +1853,12 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     editor.settings = settings.unwrap_or(editor.settings);
     editor.path_settings = paths;
     if let Some(mode) = mode {
+        let was_static = editor.mode() == Mode::Static;
         editor.set_mode(mode);
+        // The person has no button to go on in the full window.
+        if editor.full_window && was_static && mode != Mode::Static {
+            editor.play = Play::Playing;
+        }
     }
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
@@ -2207,6 +2213,19 @@ mod tests {
         call(&mut editor, "change_view_settings", still).unwrap();
         let scene = call(&mut editor, "get_scene", json!({})).unwrap();
         assert_eq!(scene["drawn"]["mode"], "static");
+
+        // Nothing plays in a static picture, also in the full window.
+        editor.run_for_tool(Command::PlayFullWindow);
+        for next in [
+            ("play", json!({ "action": "play" })),
+            ("change_view_settings", json!({ "mode": "realtime" })),
+        ] {
+            let still = json!({ "mode": "static" });
+            call(&mut editor, "change_view_settings", still).unwrap();
+            assert!(editor.play == Play::Paused && editor.still);
+            call(&mut editor, next.0, next.1).unwrap();
+            assert!(editor.play == Play::Playing && !editor.still && editor.full_window);
+        }
     }
 
     #[test]
