@@ -19,7 +19,7 @@ illumination (GI) and reflections.
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps, an even sky light with ambient occlusion, and fog. Switched off until they are measured on the M1 Max: shadows for two lamps, and bounced light from probes or from the picture |
 | Geometry | The graphics card picks what each view draws, and how detailed |
-| Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
+| Scenes | A demo and four test scenes built in code, a room in a scene file, and scenes made in the editor, which can have glTF models |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
 it, for example on Windows and Linux, edges are not smoothed yet.

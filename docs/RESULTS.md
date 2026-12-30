@@ -52,7 +52,7 @@ After 8 seconds:
 
 ![The room after 8 seconds, with each method](images/room-8.jpg)
 
-- **A** is close everywhere, and slightly too dark: by about 10%. It knows nothing smaller than the space
+- **A** is close everywhere, and slightly too dark: by about 7% on average. It knows nothing smaller than the space
   between two probes, about half a meter here, so ambient occlusion adds the small shadows.
 - **B** changes with the view. It is about a third too dark after 3 seconds and a fifth too bright in red after 8,
   because it can only use light from what is in the picture. Where it finds nothing it guesses the picture's average.
@@ -69,7 +69,7 @@ same interface until the times are known, and should then be removed if A meets 
 - Only the two strongest lamps cast shadows.
 - Shiny things show the average light around them, not a reflection.
 - Rays ignore objects with holes, such as leaves, and see each object in the average color of its image.
-- In a scene larger than about 24 m, or 12 m high, probes are 1.5 m apart and follow the camera. Thin walls may
+- In a scene larger than about 24 m, or 12 m high (16 m and 8 m once something has moved out of it), probes are 1.5 m apart and follow the camera. Thin walls may
   leak light there.
 - With B, the light of a lamp that is deleted fades over about 24 frames.
 - Room for the lists of visible objects grew with the lamp shadows. On a graphics card that only allows

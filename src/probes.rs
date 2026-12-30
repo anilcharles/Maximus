@@ -109,10 +109,11 @@ impl Volume {
         self.follows || bounds.low.cmpge(low).all() && bounds.high.cmple(high).all()
     }
 
-    /// True if probes could be much closer together, because the scene got smaller.
+    /// True if probes could be much closer together, because the scene got smaller. The spare room
+    /// that `update` leaves is not enough for that.
     fn is_wasteful(&self, bounds: Bounds) -> bool {
         let new = Self::new(bounds, Vec3::ZERO);
-        self.follows != new.follows || new.spacing.cmplt(self.spacing * 0.7).any()
+        self.follows != new.follows || new.spacing.cmplt(self.spacing * 0.6).any()
     }
 }
 

@@ -390,7 +390,7 @@ Options:
                        commas. The demo room has bounced light without it
   --frame-log FILE     write the time of every frame to a CSV file
   --size WIDTHxHEIGHT  of a screenshot, a long run or the window of the demo
-                       (default: 1920x1080)
+                       (default: 1920x1080, the window is at least 1040x560)
   --time SECONDS       the moment of a screenshot, since the scene started
   --path-traced        make the screenshot with path tracing
   --out DIR            where results are saved (default: target/bench or

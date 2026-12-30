@@ -37,7 +37,8 @@ pub fn room_file() -> Result<PathBuf, String> {
     if file.exists() {
         return Ok(file);
     }
-    let file = std::env::temp_dir().join("maximus-room.json");
+    let file =
+        std::env::temp_dir().join(concat!("maximus-room-", env!("CARGO_PKG_VERSION"), ".json"));
     if !file.exists() {
         std::fs::write(&file, ROOM)
             .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
