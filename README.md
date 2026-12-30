@@ -11,6 +11,7 @@
 [![Website](https://img.shields.io/badge/Website-FF7A00?style=for-the-badge)](https://anilcharles.github.io/Maximus/)
 [![Docs](https://img.shields.io/badge/Docs-D95300?style=for-the-badge)](https://anilcharles.github.io/Maximus/docs/)
 [![Results](https://img.shields.io/badge/Results-FFA033?style=for-the-badge)](https://anilcharles.github.io/Maximus/rendering/)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/3tzEaXnjR2)
 [![CI](https://img.shields.io/github/actions/workflow/status/anilcharles/Maximus/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/anilcharles/Maximus/actions/workflows/ci.yml?query=branch%3Amain)
 [![Rust](https://img.shields.io/badge/Rust-2024-15161A?style=for-the-badge&logo=rust)](https://rustup.rs)
 [![macOS, Windows, Linux](https://img.shields.io/badge/macOS_%7C_Windows_%7C_Linux-555555?style=for-the-badge)](CONTRIBUTING.md)
