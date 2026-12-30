@@ -264,7 +264,6 @@ impl Editor {
                     let painter = ui.ctx().layer_painter(layer);
                     crate::icons::SKY.paint(&painter, square, egui::Color32::WHITE);
                 }
-                response.context_menu(|ui| self.create_menu(ui, enabled));
                 if response
                     .on_hover_text("Click, or drag into the scene, to light it with this")
                     .clicked()
@@ -274,12 +273,11 @@ impl Editor {
             }
         }
         let name = "Import…";
-        if self.folder == 5 && found(name) {
-            let response = tile(ui, name, Some(crate::icons::PLUS), enabled);
-            response.context_menu(|ui| self.create_menu(ui, enabled));
-            if response.clicked() {
-                self.commands.push(Command::ChooseHdri);
-            }
+        if self.folder == 5
+            && found(name)
+            && tile(ui, name, Some(crate::icons::PLUS), enabled).clicked()
+        {
+            self.commands.push(Command::ChooseHdri);
         }
     }
 
