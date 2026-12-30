@@ -96,7 +96,7 @@ impl Material {
 }
 
 /// What a material is like at a time.
-pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
+pub type MaterialKeys = Box<dyn Fn(f32) -> Material + Send + Sync>;
 
 /// How something moves around the place it was put.
 #[derive(Clone)]
@@ -126,7 +126,7 @@ pub enum Motion {
         phase: f32,
     },
     /// Is where the function says at each time, wherever it was put.
-    Keys(Arc<dyn Fn(f32) -> Mat4>),
+    Keys(Arc<dyn Fn(f32) -> Mat4 + Send + Sync>),
     Placed(Box<Placed>),
 }
 
@@ -252,7 +252,7 @@ impl Object {
 }
 
 /// What a light is like at a time.
-pub type LightKeys = Arc<dyn Fn(f32) -> Light>;
+pub type LightKeys = Arc<dyn Fn(f32) -> Light + Send + Sync>;
 
 /// A lamp that shines in every direction.
 #[derive(Clone)]
@@ -357,7 +357,7 @@ pub struct Scene {
     /// cut out come last.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
-    pub sky: Box<dyn Fn(f32) -> Sky>,
+    pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
     pub environment: Option<Arc<Environment>>,
     /// Where the camera is at each moment when measuring.
@@ -399,7 +399,7 @@ impl Scene {
 
     pub fn new(
         name: &'static str,
-        sky: impl Fn(f32) -> Sky + 'static,
+        sky: impl Fn(f32) -> Sky + Send + Sync + 'static,
         path: fn(f32) -> Camera,
     ) -> Self {
         Self {

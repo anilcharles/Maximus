@@ -550,9 +550,14 @@ impl Editor {
         self.started.elapsed().as_secs_f32()
     }
 
+    /// True if the nodes of a material are where the viewport is.
+    pub fn is_material_open(&self) -> bool {
+        self.materials.shown.is_some() && !self.full_window
+    }
+
     /// False if something else is in its place.
     pub fn is_scene_seen(&self) -> bool {
-        !self.show_start && (self.materials.shown.is_none() || self.full_window)
+        !self.show_start && !self.is_material_open()
     }
 
     /// Writes down what should be the same next time, if it changed.

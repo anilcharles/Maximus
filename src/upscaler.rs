@@ -58,6 +58,11 @@ mod metal {
 
     pub struct Upscaler(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>);
 
+    // SAFETY: a whole renderer can be made by one thread and handed to another, see
+    // material_preview.rs. Only the one that has it uses the scaler, and Metal does not tie it to
+    // the thread that made it.
+    unsafe impl Send for Upscaler {}
+
     impl Upscaler {
         pub fn is_possible(device: &wgpu::Device) -> bool {
             // SAFETY: the raw device is only asked what it can do.

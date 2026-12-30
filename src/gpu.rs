@@ -62,6 +62,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     ),
 ];
 
+#[derive(Clone)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,

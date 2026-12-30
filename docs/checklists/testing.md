@@ -15,7 +15,8 @@ different settings, and check that lamps cast shadows and bounced light follows 
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
-checks that simpler meshes cast no shadows on themselves. They also
+checks that simpler meshes cast no shadows on themselves. One checks that the pictures of materials
+keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
 Do these by hand:

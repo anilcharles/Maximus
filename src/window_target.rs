@@ -43,6 +43,8 @@ pub struct WindowTarget {
     previews: Vec<Option<Preview>>,
     /// The picture that is being made to be saved.
     still: Option<Job>,
+    /// Something else is where the viewport is, so the scene is not drawn.
+    scene_is_hidden: bool,
 }
 
 /// A small picture next to the main one.
@@ -114,6 +116,7 @@ impl WindowTarget {
             materials: Previews::default(),
             previews: Vec::new(),
             still: None,
+            scene_is_hidden: false,
             path_tracer: None,
             painter,
             is_hidden: false,
@@ -418,24 +421,29 @@ impl WindowTarget {
     }
 
     /// Shows one frame, with a viewport of `size` pixels. Returns false if there was nothing to
-    /// draw to. With `path_trace`, light is followed through the scene.
+    /// draw to. With `path_trace`, light is followed through the scene. Without a `size`, something
+    /// else is where the viewport is: the scene is not drawn, and stays as it was.
     pub fn show(
         &mut self,
         frame: &Frame,
         mut interface: Picture,
-        size: UVec2,
+        size: Option<UVec2>,
         path_trace: Option<PathSettings>,
     ) -> bool {
         let device = &self.gpu.device;
-        let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
+        self.scene_is_hidden = size.is_none();
+        let size = size.map_or_else(
+            || self.viewport_size(),
+            |size| size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture())),
+        );
         let tracing = self.is_tracing_still();
         if size != self.viewport_size() && !tracing {
             let format = self.config.format;
             self.viewport = create_shown(device, &mut self.painter, VIEWPORT, format, size);
             self.renderer.resize(size);
         }
-        if tracing {
-            // It needs the path tracer.
+        if tracing || self.scene_is_hidden {
+            // It needs the path tracer, or the picture it has so far stays for later.
         } else if path_trace.is_none() || !self.can_path_trace() {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
@@ -484,6 +492,7 @@ impl WindowTarget {
         match &mut self.path_tracer {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
+            _ if self.scene_is_hidden => {}
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
