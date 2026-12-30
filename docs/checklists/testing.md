@@ -27,11 +27,11 @@ Do these by hand:
    noise back on. Stop the preview: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
    path tracing setting starts it again, except turning Denoise off.
-   Press Play in either mode: the game should play in Realtime, with bounced light. Choose Path Traced
+   Press Play in either mode: the game should play in Realtime. Choose Path Traced
    while playing: the game should pause, and Play should go on in Realtime. Stop should bring back the
    mode from before. Try M in the full window.
-   Also switch lamp shadows and both kinds of bounced light on and off in the Render tab, in a scene
-   with a moving lamp. Light should not flicker, and no light should come through walls.
+   Also switch lamp shadows on and off in the Render tab, and change between both kinds of bounced light, in a scene
+   with a moving lamp. The light should look the same while editing and playing. Drag an object around too. Light should not flicker, and no light should come through walls.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.

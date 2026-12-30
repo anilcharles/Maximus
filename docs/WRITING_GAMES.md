@@ -279,5 +279,5 @@ saves a picture. `cargo run -- --help` lists the options.
 - There is no sound, no physics and no gamepad. Bullets hit balls (`Collider::ball`), and nothing stops the
   player from walking through walls.
 - Animations from the editor and from model files don't play in games.
-- Games are drawn in real time only, not path traced, and without bounced light. Playing a scene in the
-  editor does have it.
+- Games are drawn in real time only, not path traced, and without bounced light. The editor does
+  have it.

@@ -19,8 +19,8 @@
 
 Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
 with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
-ambient occlusion and many lights, with automatic detail and upscaling. A game played in the editor has
-bounced light. That and shadows for lamps can also be switched on, and are being measured. A rendering technique stays
+ambient occlusion and many lights, with automatic detail and upscaling. The editor also shows bounced
+light. That and shadows for lamps are in no preset yet, and are being measured. A rendering technique stays
 only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
@@ -139,8 +139,8 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
-In the editor, the game always plays in **Realtime** and with bounced light: from `probes`, or from
-`screengi` if only that is on. Its cost is not in the table above,
+In the editor, **Realtime** always has bounced light, and a game always plays in it. The light comes from
+`probes`, or from `screengi` if only that is on. Its cost is not in the table above,
 and `--with` can't turn it off there.
 
 Not in a preset yet, but in the **Render** tab next to the Inspector:

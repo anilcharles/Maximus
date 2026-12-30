@@ -389,7 +389,7 @@ Options:
                        such as high-sky or none+sun.
                        --bench and --long-run measure several, separated by
                        commas. The demo room has bounced light without it,
-                       and so has every game played in the window
+                       and so has everything in the editor
   --frame-log FILE     write the time of every frame to a CSV file
   --size WIDTHxHEIGHT  of a screenshot, a long run or the window of the demo
                        (default: 1920x1080, the window is at least 1040x560)

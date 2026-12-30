@@ -805,11 +805,12 @@ impl Editor {
         }
     }
 
-    /// The settings that the scene is drawn with. A game always has bounced light: from probes,
-    /// unless another way to find it is on.
+    /// The settings that the scene is drawn with. The editor always has bounced light, so that a
+    /// scene looks the same while it is edited and played: from probes, unless another way to find
+    /// it is on.
     pub fn drawn_settings(&self) -> Settings {
         let mut settings = self.settings;
-        if self.play != Play::Stopped && bounced_light::method(settings).is_none() {
+        if bounced_light::method(settings).is_none() {
             settings.switch("probes", true);
         }
         settings
@@ -1567,18 +1568,17 @@ mod tests {
     }
 
     #[test]
-    fn a_game_has_bounced_light() {
+    fn the_editor_has_bounced_light() {
         let mut editor = editor();
         let chosen = editor.settings;
-        assert_eq!(editor.drawn_settings(), chosen);
-        run(&mut editor, Command::Play);
+        for command in [Command::Play, Command::Pause, Command::Stop] {
+            assert!(editor.drawn_settings().has("probes"));
+            run(&mut editor, command);
+        }
         assert!(editor.drawn_settings().has("probes"));
         assert_eq!(editor.settings, chosen, "it is not remembered");
         editor.settings.switch("screengi", true);
         assert!(!editor.drawn_settings().has("probes"));
-        editor.settings = chosen;
-        run(&mut editor, Command::Stop);
-        assert_eq!(editor.drawn_settings(), chosen);
     }
 
     #[test]

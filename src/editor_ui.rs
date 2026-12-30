@@ -1062,14 +1062,14 @@ impl Editor {
             });
     }
 
-    /// Switches a technique on or off. What only the game being played needs can't be switched off.
+    /// Switches a technique on or off. What the editor needs can't be switched off.
     pub fn technique_check(&mut self, ui: &mut Ui, name: &str, title: &str) -> Response {
         let mut on = self.drawn_settings().has(name);
         let is_free = on == self.settings.has(name);
         let response = ui
             .add_enabled_ui(is_free, |ui| check(ui, &mut on, title))
             .inner
-            .on_disabled_hover_text("Always on while playing, unless bounced light: screen is on.");
+            .on_disabled_hover_text("Always on in the editor, unless bounced light: screen is on.");
         if response.changed() {
             self.settings.switch(name, on);
         }
@@ -1502,7 +1502,7 @@ pub const EXPLAINED: [Technique; 12] = [
         name: "probes",
         title: "Bounced light: probes",
         about: "Light that bounces off walls and objects, from a grid of probes.",
-        more: "Also keeps the sky out of closed rooms. Always on while playing, unless the other kind \
+        more: "Also keeps the sky out of closed rooms. Always on in the editor, unless the other kind \
                of bounced light is.",
         is_light: true,
     },
