@@ -1,16 +1,21 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
+audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
-screen too.
+screen too. The denoiser for static pictures cleans up a small pattern on Linux and Windows, without a
+graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
-animated scene with one that was built the way it looks at that time, and path-traced pictures with
+animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
+one that has the same values, and path-traced pictures with
 different settings. One draws textures with and without block compression. Others check the denoiser:
-that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
+ends at the exact picture. The one for static pictures is only checked after `./get-denoiser.sh`. One
+checks that simpler meshes cast no shadows on themselves. They also
+work with a software graphics card.
 
 Do these by hand:
 
@@ -24,11 +29,12 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
-   Play should go on in the mode from before. Try M in the full window.
+   path tracing setting starts it again, except turning Denoise off, or on in Static. Choose Static while playing: the game should pause, and
+   Play should go on in the mode from before. After `./get-denoiser.sh`, the static picture should get
+   clean at 4 samples, and turning Denoise off should show the exact one at once. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
-   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
-   open it again from the start screen, and quit with unsaved changes. Render choices should still
+   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
+   it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
@@ -37,20 +43,30 @@ Do these by hand:
    seen from the same place.
    In the World tab, turn on Physical and move the sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Turn it off: the colors from before should be back.
-8. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
+8. Choose Material > New Material on a cube. Drop an image file on the window, connect it to Base Color and
+   apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
+   inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
+   shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
+9. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
    Save the scene and open it again.
-9. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+10. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-10. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
-   falls, model it, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
+11. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+    falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+12. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
-   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
-   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
+   folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+13. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+   `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
+   Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
+   sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
+   open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
+14. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
+   - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by

@@ -1,4 +1,4 @@
-//! What AI tools can do to the mesh of an object. tools.rs has all the others.
+//! What AI tools can do to the mesh of an object. tools.rs has the list of all tools.
 //!
 //! These use the same mesh_edit.rs and solid.rs as a person does, but name the points, edges and
 //! faces by their numbers. Places are in the world, and sizes in meters.

@@ -10,9 +10,19 @@ mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod file_window;
+mod foliage;
 mod gfx;
 mod gpu;
+mod graph_ui;
 mod icons;
+mod install;
+mod material_editor;
+mod material_graph;
+mod material_preview;
+mod material_tools;
+mod material_ui;
+mod materials;
 mod mcp;
 mod mesh;
 mod mesh_edit;
@@ -35,10 +45,13 @@ mod scenes;
 mod settings;
 mod shadows;
 mod solid;
+mod still_denoiser;
 mod texture_cache;
 mod timeline;
 mod tools;
 mod ui_painter;
+mod update;
+mod update_ui;
 mod upscaler;
 mod visibility;
 mod widgets;
@@ -58,6 +71,7 @@ use winit::{
 
 use editor::{Command, Editor, Level, Mode, Play, Request};
 use gpu::Gpu;
+use material_editor::{Act, is_image};
 use path_settings::PathSettings;
 use preferences::Preferences;
 use renderer::Frame;
@@ -257,6 +271,7 @@ impl App {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
         }
+        target.draw_material_previews(self.editor.take_previews());
         if let Some(physics) = &mut self.editor.physics {
             physics.advance(self.editor.time);
             // Nothing may move in a picture while it gets clearer.
@@ -284,14 +299,25 @@ impl App {
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
-        let path_trace = path_trace.then(|| PathSettings {
-            // A static picture is exact.
-            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+        let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
+        // Each has a denoiser of its own.
+        let is_static = self.editor.mode() == Mode::Static;
+        let path_trace = path_trace.then_some(PathSettings {
+            denoise: self.editor.path_settings.denoise && !is_static,
+            denoise_static: self.editor.path_settings.denoise_static && is_static,
             ..self.editor.path_settings
         });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
+        // A window that can't be seen draws nothing, and nothing is wrong with that.
+        let works = shown || target.is_hidden;
+        if let Some(text) = self.editor.updates.go_on(works) {
+            self.editor.say(Level::Info, text);
+        }
+        self.editor.is_cleaning = target.is_cleaning();
+        if let Some(problem) = target.take_problem() {
+            self.editor.say(Level::Warning, problem);
+        }
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
@@ -320,6 +346,7 @@ impl App {
         for request in editor.run_commands().into_iter().chain(request) {
             match request {
                 Request::Quit => event_loop.exit(),
+                Request::Copy(text) => context.copy_text(text),
                 Request::ToggleFullscreen => {
                     let fullscreen = window.fullscreen().is_none();
                     window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -364,6 +391,12 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    /// Also when macOS ends Maximus itself, from the Dock or when logging out. `run_app` doesn't
+    /// return then.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.editor.updates.install_if_chosen();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -397,6 +430,7 @@ impl ApplicationHandler for App {
             self.editor.say(Level::Warning, text);
         }
         self.target = Some(target);
+        self.editor.window = Some(window.clone());
         self.window = Some(window);
         self.last_frame = Instant::now();
     }
@@ -427,6 +461,8 @@ impl ApplicationHandler for App {
                 let is_scene = path.extension().is_some_and(|ending| ending == "json");
                 self.editor.commands.push(if is_scene {
                     Command::OpenFile(path)
+                } else if is_image(&path) {
+                    Command::Material(Act::ImportFile(path))
                 } else {
                     Command::ImportFile(path)
                 });
@@ -509,6 +545,7 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --version            show which version this is
   --help               show this text
 
 Options:
@@ -553,7 +590,9 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help" => {
+                    parsed.command = Some(arg);
+                }
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
@@ -617,6 +656,8 @@ impl Arguments {
                     "scale67"
                 );
             }
+            // Also how an update checks that a new version runs: see install.rs.
+            Some("--version") => println!("Maximus {}", update::VERSION),
             Some("--gpu-info") => {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());
@@ -639,6 +680,9 @@ impl Arguments {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
+                if update::recover() {
+                    return Ok(());
+                }
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
@@ -653,7 +697,14 @@ impl Arguments {
                 }
                 let event_loop = event_loop()?;
                 let waker = event_loop.create_proxy();
-                event_loop.run_app(&mut App::new(editor, waker))?;
+                let mut app = App::new(editor, waker);
+                event_loop.run_app(&mut app)?;
+                let order = app.editor.updates.order.take();
+                // The window has to be gone before another version opens one.
+                drop(app);
+                if let Some(order) = order {
+                    order.carry_out();
+                }
             }
         }
         Ok(())

@@ -18,15 +18,21 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, model its objects, light it,
-animate it with keyframes, let objects fall and collide, take pictures of it with cameras, save it and
-play it. It imports 3D models with their textures, and draws shadows, ambient occlusion and many
-lights, with automatic detail and upscaling. A rendering technique stays only after it is measured:
+Maximus is at an early stage. It has an editor where you build a scene, model its objects, make
+materials for them from nodes, light it, animate it with keyframes, let objects fall and collide, take
+pictures of it with cameras, save it and play it. It imports 3D models with their textures, and draws
+shadows, ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique
+stays only after it is measured:
 how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
 
-Install [Rust](https://rustup.rs) and a C++ compiler, then:
+Downloads for macOS (Apple silicon), Windows and Linux are on the
+[releases page](https://github.com/anilcharles/Maximus/releases), starting with version 0.1.0. macOS
+blocks the app the first time, because Apple hasn't checked it. Try to open it, then choose **Open Anyway**
+in **System Settings > Privacy & Security**.
+
+To build it yourself, install [Rust](https://rustup.rs) and a C++ compiler, then:
 
 ```bash
 cargo run --release
@@ -63,7 +69,8 @@ remembers where the file is, so keep the two together. It also remembers where y
   Its images aren't used, and of its color only the brightness.
 - Left out for now: the file's own animations, glow, and see-through glass. Glass is drawn solid, or
   cut out where its color image is mostly clear.
-- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
+- In the distance, plants whose leaves are cut out by alpha are drawn with fewer and larger leaves, which saves most of a forest's
+  triangles. Models with holes that are in one piece, such as a wire fence, are always drawn in full.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
 They also don't say that light shines through the leaves. `docs/forest.py` shows how to add both.
@@ -97,7 +104,7 @@ yourself.
 | F9 | Save a screenshot of the viewport |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
-| Drop a file on the window | Import a glTF model, or open a scene |
+| Drop a file on the window | Import a glTF model or an image, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 | M | In the full window: next of Realtime, Path Traced and Static |
 
@@ -124,13 +131,44 @@ this way.
 The numbers of the last step, such as the width of a bevel, can be changed in the inspector. The
 **Mesh** menu has the rest: subdivide, fill a hole, dissolve edges and flip faces.
 
+## Materials
+
+An object has a simple color, or a material that several objects can share. Materials are made of
+nodes, and work like those in Unreal Engine.
+
+<img src="assets/material-editor.png" width="720" alt="The Material Editor: a ball with bricks and moss on the left, the nodes it is made of in the middle, and the list of nodes on the right">
+
+1. Select an object and choose **Material > New Material**. It opens in a tab next to the scene.
+2. Drop a `.png` or `.jpg` file on the window, which adds a node that reads it. Images that are in
+   **Assets** already can be dragged onto the nodes. Normal and roughness images are recognized by the
+   name of their file.
+3. Drag from **RGB** to **Base Color**. The ball shows it at once.
+4. Press Enter, or **Apply**, to see it in the scene.
+
+| Input | Action |
+|---|---|
+| Right click | Search for a node to add |
+| Hold the key of a node and click | Add that node. The list on the right has the keys |
+| Drag from a pin | Connect it. In an empty place, choose a node that fits |
+| Alt and click a pin or a wire | Disconnect |
+| C | Put a comment around the selected nodes |
+| Enter | Apply |
+
+A **Material Instance** looks like its parent, with other values for the parameters. Make one with
+**Create Instance**, and change it in the inspector. **Masked** cuts holes. Drag a material from
+**Assets** onto an object to put it there. A scene only remembers where images are, so keep them near it.
+
+A material can use 8 different images. On a model, a
+material covers all of its parts, and on a tree only the leaves. Lamps and cameras have no material.
+
 ## Animation
 
 Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
 on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
 scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
-right-click them to choose how a value goes on to the next key. An imported model can move, turn and
-change its size, but keeps its colors.
+right-click them to choose how a value goes on to the next key. While an object has a material, keys for
+its color, roughness and glow do nothing. An imported model can move, turn and
+change its size, but its colors can't have keys.
 
 A scene can have several clips. Those with **In game** checked start when you play.
 
@@ -156,6 +194,8 @@ how much fits in it. A camera's location and rotation can have keys in the **Ani
 - **F9** saves what the viewport shows, without the grid, handles and cameras. While you pilot, it saves
   what is inside the frame. **Render > High Resolution Screenshot** makes it up to 8 times larger, and
   as far as the graphics card allows, up to 67 million pixels.
+  Larger screenshots and the Render Queue don't use a denoiser yet, so they can be grainier than the
+  viewport.
 - **Render Queue** in the toolbar saves a picture from each checked camera, in realtime or path
   traced, in the size you choose.
 
@@ -166,16 +206,28 @@ it works follow Unreal Engine. Movies, depth of field and choosing a part of the
 
 An AI tool such as Claude Code can use the editor through the
 [Model Context Protocol](https://modelcontextprotocol.io) (MCP): look at the scene, change objects, model
-them, change the sky and animations, import 3D models, play, take pictures, place cameras and render from
-them, change how the scene is drawn, and open and save scenes. You see what it changes, and can undo
-changes to the scene. How the scene is drawn is remembered like your own choice, and undo doesn't change
-it back.
+them, make materials, change the sky and animations, import 3D models and images, play, take pictures,
+place cameras and render from them, change how the scene is drawn, and open and save scenes. You see what
+it changes, and can undo changes to the scene. How the scene is drawn is remembered like your own choice,
+and undo doesn't change it back.
 
 Choose **File > Connect AI Tools**, or **Settings > AI Tools** on the start screen, turn it on, and paste
 the copied command in a terminal. It is off until you do. Only programs on this computer that have the
 key can connect. They can open and save scenes and save pictures in the folder of the open or last used
-scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf` and
-`.glb` files from anywhere.
+scene, or in `Documents/Maximus` if there is none, open scenes you used last, and import `.gltf`, `.glb`,
+`.png` and `.jpg` files from anywhere.
+
+## Updates
+
+Once a day, Maximus asks GitHub for the newest version, and sends nothing about you or your scenes. When
+there is one, a small notice shows in the menu bar and on the start screen. A copy from a
+[release](https://github.com/anilcharles/Maximus/releases) downloads it when you choose **Update**, checks
+that it is genuine, and installs it when you restart or quit. If the new version doesn't start, the one
+before comes back. You can also go back yourself in **Settings > Updates**, where the daily check can be
+turned off. A copy that you built from the source code only tells you, and you build the new one.
+
+When a newer version saves a scene in a new format, it keeps the original next to it, such as
+`Clearing (0.1.0).json`, for the version before.
 
 ## Presets
 
@@ -193,13 +245,16 @@ Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
 **Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
 nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
-game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
-samples come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment
-without it: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
-and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
-the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
-in Blender. Both modes need a graphics card with ray queries and timers. The one in an M1 Max works
-from about 10 ms on a sample in a new scene to about a second in `outdoor`.
+game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as samples
+come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment: the game
+pauses, and Play goes on in the mode from before. It has a **Denoise** of its own, which uses [Open
+Image Denoise](https://www.openimagedenoise.org) and stays on when all samples are in. The picture looks
+clean after a few samples, but can lose fine details. If you build Maximus yourself, get that library
+first with `./get-denoiser.sh`. The samples, bounces, clamping and more can be changed in the **Render**
+tab next to the Inspector, and are remembered. They work like the ones of
+[Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html) in Blender.
+Both modes need a graphics card with ray queries and timers. The one in an M1 Max works from about 10 ms
+on a sample in a new scene to about a second in `outdoor`.
 
 ## Measure it
 
@@ -212,7 +267,7 @@ cargo run --release --features flip -- --reference  # make the path-traced pictu
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
-The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
+`--version` prints the version. The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
 and technique.
 
 Which rendering techniques are being tested, and the results so far:
@@ -226,10 +281,21 @@ Which rendering techniques are being tested, and the results so far:
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/update.rs` | Finding, downloading and checking a new version |
+| `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
+| `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/materials.rs` | Materials and images that objects share |
+| `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
+| `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
+| `src/graph_ui.rs` | The nodes in the Material Editor |
+| `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
+| `src/material_tools.rs` | What AI tools can do with materials |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
@@ -242,6 +308,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/pictures.rs` | Screenshots and the Render Queue |
 | `src/picture_ui.rs` | The windows for them |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/foliage.rs` | Simpler versions of imported plants |
 | `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
@@ -265,7 +332,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
+| `src/still_denoiser.rs` | Cleaning up static pictures with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
+| `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `site` | The website |
@@ -278,6 +347,6 @@ How to build, test and release: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - [ ] Light that bounces, and shadows for lamps, without path tracing
 - [x] Loading 3D models with their textures
-- [ ] Textures on the built-in shapes
+- [x] Textures on the built-in shapes, with a node editor
 - [ ] Sound
 - [ ] A small trench level to walk through

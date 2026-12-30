@@ -1,0 +1,2 @@
+# Signed: the bytes have to stay as they are, also on Windows.
+assets/test/maximus-update.txt -text

@@ -12,6 +12,8 @@
 @group(0) @binding(10) var shadow_sampler: sampler_comparison;
 @group(0) @binding(11) var<storage, read> clusters: array<u32>;
 @group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
+// Light that materials give off, or a single black pixel if none does.
+@group(0) @binding(13) var glow_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -34,6 +36,11 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
     let edge = 0.06;
     var light = 0.0;
     var weight = 1.0;
+    // How far below the real surface a simpler mesh can be here, which the shadow map may show.
+    var error = 0.0;
+    if uses(USE_LOD) {
+        error = views[0].detail.x * distance(position, frame.camera_position.xyz);
+    }
     for (var i = 0u; i < CASCADES; i++) {
         let view = &views[i + 1u].view_projection;
         // The size of a texel in the world.
@@ -41,7 +48,7 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
         let texel = 2.0 / (length(row) * f32(textureDimensions(shadow_map).x));
         // Look a little above the surface, or it would cast a shadow on itself.
         let slope = 1.0 - saturate(dot(normal, frame.sun_direction.xyz));
-        let start = position + normal * texel * (1.0 + 2.0 * slope);
+        let start = position + normal * (texel * (1.0 + 2.0 * slope) + error);
         let clip = (*view * vec4f(start, 1.0)).xyz;
         let place = vec3f(clip.xy * vec2f(0.5, -0.5) + 0.5, clip.z);
         let inside = 0.5 - max(abs(place.x - 0.5), abs(place.y - 0.5));
@@ -143,6 +150,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let distance = length(to_camera);
     let view = to_camera / distance;
     if depth == 0.0 {
+        // Previews show only the thing itself.
+        if frame.jitter.w > 0.0 {
+            textureStore(output, pixel, vec4f(0.0));
+            return;
+        }
         textureStore(output, pixel, vec4f(sky(-view), 1.0));
         return;
     }
@@ -177,6 +189,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                     visible, saturate(dot(surface.normal, view)), surface.roughness);
             }
             light += ambient_light(surface, diffuse, reflected);
+        }
+        if all(pixel < textureDimensions(glow_texture)) {
+            light += textureLoad(glow_texture, pixel, 0).rgb;
         }
     }
     textureStore(output, pixel, vec4f(fog(light, -view, distance), 1.0));

@@ -45,6 +45,17 @@ pub struct Image {
 }
 
 impl Image {
+    /// Reads a PNG or JPEG file. All its channels are kept as they are.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let failed = |error: String| format!("Could not read {}: {error}", path.display());
+        let image = image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .map_err(|error| failed(error.to_string()))?
+            .decode()
+            .map_err(|error| failed(error.to_string()))?;
+        Ok(Self::new(image.into_rgba8(), true, 0.0))
+    }
+
     /// Like `new`, but only does the work if no earlier start did. Returns true if it did it now.
     fn cached(
         image: RgbaImage,
@@ -99,6 +110,13 @@ impl Image {
 
     pub fn size(&self) -> u32 {
         1 << (self.levels.len() - 1)
+    }
+
+    /// The same image without the versions that are larger than `size`.
+    pub fn at_most(&self, size: u32) -> Self {
+        let skipped = (self.size() / size.min(self.size())).ilog2() as usize;
+        let levels = self.levels[skipped..].to_vec();
+        Self { levels }
     }
 
     /// The pixels of one level, with 4 bytes each.
@@ -394,10 +412,10 @@ impl Known<'_> {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
             metallic: surface.metallic_factor(),
-            emission: 0.0,
             translucent: translucent(material),
             dull: dull(material),
             images,
+            ..Material::plain([0.0; 3], 0.0)
         })
     }
 }

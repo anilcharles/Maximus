@@ -1376,6 +1376,22 @@ mod tests {
     }
 
     #[test]
+    fn a_new_object_stands_next_to_where_an_animated_one_is_seen() {
+        let mut editor = recorded();
+        // The cube is stored at x = 0 and seen at x = 2.
+        editor.go_to_time(1.0);
+        editor.document.objects.truncate(2);
+        let mut added_at = |x: f32| {
+            let target = Vec3::new(x, 0.0, editor.document.objects[1].position.z);
+            let moved = target - editor.looks_at();
+            editor.camera.position += moved;
+            editor.free_place(&Object::new(Shape::Cube), None).x
+        };
+        assert_eq!(added_at(2.0), 3.5);
+        assert_eq!(added_at(0.0), 0.0);
+    }
+
+    #[test]
     fn several_objects_are_recorded_together() {
         let mut editor = recorded();
         let start = editor.document.clone();

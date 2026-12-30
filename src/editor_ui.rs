@@ -17,11 +17,13 @@ use crate::{
         axes_in_view,
     },
     icons::{self, Icon},
+    material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{DENOISE, DENOISE_STATIC, GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
+    still_denoiser,
     timeline::{Action, key_button},
     widgets::*,
     window_target::VIEWPORT,
@@ -89,6 +91,10 @@ impl Editor {
             self.workspace(ui);
         }
         self.settings_window(ui.ctx());
+        if !self.full_window {
+            self.update_window(ui.ctx());
+            self.update_message(ui.ctx());
+        }
         self.queue_window(ui.ctx());
         self.saved_screenshot(ui.ctx());
         self.dialogs(ui.ctx())
@@ -114,6 +120,7 @@ impl Editor {
     fn path_progress(&self) -> Option<String> {
         let (samples, enough) = self.path_samples?;
         Some(match samples >= enough {
+            true if self.is_cleaning => "Static picture, denoising".into(),
             true if self.still => "Static picture, done".into(),
             true => format!("Path traced, {}", count(samples as usize, "sample")),
             false => format!(
@@ -147,6 +154,18 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { top: 2, ..none }))
             .show(ui, |ui| self.status(ui));
+        if self.materials.shown.is_some() {
+            Panel::bottom("below")
+                .resizable(true)
+                .default_size(210.0)
+                .size_range(110.0..=460.0)
+                .show_separator_line(false)
+                .frame(panel(Margin { top: 2, ..none }))
+                .show(ui, |ui| self.below(ui));
+            // As small as possible, like behind the start screen.
+            self.set_viewport(Rect::from_min_size(Pos2::ZERO, vec2(16.0, 9.0)));
+            return self.material_workspace(ui);
+        }
         Panel::right("right")
             .default_size(314.0)
             .size_range(250.0..=520.0)
@@ -179,7 +198,11 @@ impl Editor {
 
     fn menus(&mut self, ui: &mut Ui) {
         let editable = self.can_edit();
-        let selected = editable && self.selected_object().is_some();
+        let selected = editable
+            && match self.materials.shown {
+                Some(_) => !self.materials.nodes.is_empty(),
+                None => self.selected_object().is_some() || self.materials.asset.is_some(),
+            };
         let playing = self.play != Play::Stopped;
         let key = |key: &str| format!("{COMMAND}{key}");
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
@@ -206,6 +229,8 @@ impl Editor {
                     self.item(ui, "Edit a Copy", "", !saves, Command::EditCopy);
                     menu_line(ui);
                     self.item(ui, "Import 3D Model…", "", editable, Command::Import);
+                    let command = Command::Material(Act::Import(None));
+                    self.item(ui, "Import Image…", &shift_key("I"), editable, command);
                     menu_line(ui);
                     self.item(ui, "Save", &key("S"), saves, Command::Save);
                     self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
@@ -227,10 +252,11 @@ impl Editor {
                     self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
                     self.item(ui, "Delete", "Delete", selected, Command::Delete);
                     let some = editable && !self.document.objects.is_empty();
-                    self.item(ui, "Hide or Show", "H", selected, Command::HideSelected);
+                    let object = editable && !self.selected.is_empty() && self.is_scene_seen();
+                    self.item(ui, "Hide or Show", "H", object, Command::HideSelected);
                     menu_line(ui);
                     self.item(ui, "Select All", &key("A"), some, Command::SelectAll);
-                    let any = !self.selected.is_empty();
+                    let any = selected || !self.selected.is_empty();
                     self.item(ui, "Select Nothing", "Esc", any, Command::Select(None));
                 });
                 ui.menu_button("View", |ui| {
@@ -247,6 +273,7 @@ impl Editor {
                     menu_line(ui);
                     self.movement(ui);
                 });
+                ui.menu_button("Material", |ui| self.material_menu(ui));
                 ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Animation", |ui| self.animation_menu(ui));
                 ui.menu_button("Render", |ui| {
@@ -291,17 +318,33 @@ impl Editor {
                         }
                     }
                     menu_line(ui);
+                    let shown = self.materials.shown;
+                    if menu_item(ui, &self.scene_tab(), "", shown.is_none(), true) {
+                        self.act(Act::ShowScene);
+                    }
+                    for id in self.materials.open.clone() {
+                        let name = self.document.material(id).map(|known| known.name.clone());
+                        let name = name.unwrap_or_default();
+                        if menu_item(ui, &name, "", shown == Some(id), true) {
+                            self.act(Act::Open(id));
+                        }
+                    }
+                    menu_line(ui);
                     self.item(ui, "Fullscreen", "F11", true, Command::ToggleFullscreen);
                 });
                 ui.menu_button("Help", |ui| {
                     let command = Command::ShowSettings(Page::Controls);
                     self.item(ui, "Keys and Mouse", "", true, command);
+                    if menu_item(ui, "Check for Updates…", "", false, true) {
+                        self.updates.check(false);
+                    }
                     if menu_item(ui, "About Maximus", "", false, true) {
                         self.show_about = true;
                     }
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.update_notice(ui);
                 ui.add_space(4.0);
                 ui.label(soft(self.name()));
             });
@@ -578,13 +621,7 @@ impl Editor {
 
     fn middle(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let state = match self.play {
-            Play::Stopped if self.is_unsaved() => " *",
-            Play::Stopped => "",
-            Play::Playing => ", playing",
-            Play::Paused => ", paused",
-        };
-        tabs(ui, &[&format!("{}{state}", self.name())], 0);
+        self.document_tabs(ui, &self.scene_tab());
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let editable = self.can_edit();
             // A camera has no size.
@@ -796,16 +833,7 @@ impl Editor {
                 self.end_drag(true);
             }
         }
-        // Something from the assets.
-        if let Some(shape) = response.dnd_release_payload::<Shape>() {
-            let point = pointer.latest_pos();
-            self.commands.push(Command::Add(*shape, point));
-        }
-        if response.dnd_hover_payload::<Shape>().is_some() {
-            let stroke = Stroke::new(2.0, FOCUS);
-            let inside = egui::StrokeKind::Inside;
-            ui.painter().rect_stroke(response.rect, 0.0, stroke, inside);
-        }
+        self.drop_on_scene(ui, response);
     }
 
     fn paint_selection(&self, ui: &Ui) {
@@ -953,7 +981,17 @@ impl Editor {
             });
     }
 
+    /// The button that adds a key for a property, or removes it.
+    fn mark(&self, ui: &mut Ui, property: Property, clicked: &mut Option<Property>) {
+        if key_button(ui, property, self.key_state(property)) {
+            *clicked = Some(property);
+        }
+    }
+
     fn inspector(&mut self, ui: &mut Ui) {
+        if let (Some(asset), true) = (self.materials.asset, self.selected.is_empty()) {
+            return self.asset_inspector(ui, asset);
+        }
         let rename = std::mem::take(&mut self.rename);
         let count = self.selected.len();
         let (Some(&index), Some(object)) = (self.selected.last(), self.selected_object()) else {
@@ -1004,11 +1042,6 @@ impl Editor {
         object.mesh.clone_from(&shown.mesh);
         let mut key = None;
         let mut new_shape = false;
-        let mut mark = |ui: &mut Ui, property: Property| {
-            if key_button(ui, property, self.key_state(property)) {
-                key = Some(property);
-            }
-        };
         let meters = Range {
             limits: -1e5..=1e5,
             speed: 0.02,
@@ -1026,12 +1059,12 @@ impl Editor {
         };
         section(ui, "Transform", |ui| {
             let zero = glam::Vec3::ZERO;
-            mark(ui, Property::Location);
+            self.mark(ui, Property::Location, &mut key);
             vector(ui, "Location", &mut object.position, zero, &meters);
-            mark(ui, Property::Rotation);
+            self.mark(ui, Property::Rotation, &mut key);
             vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
             if object.shape != Shape::Camera {
-                mark(ui, Property::Scale);
+                self.mark(ui, Property::Scale, &mut key);
                 vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
             }
         });
@@ -1039,9 +1072,9 @@ impl Editor {
             self.camera_section(ui, index, object);
         } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
-                mark(ui, Property::Color);
+                self.mark(ui, Property::Color, &mut key);
                 color(ui, "Color", &mut object.color, usual.color);
-                mark(ui, Property::Power);
+                self.mark(ui, Property::Power, &mut key);
                 number(
                     ui,
                     "Power",
@@ -1050,7 +1083,7 @@ impl Editor {
                     0.0..=1000.0,
                     true,
                 );
-                mark(ui, Property::Reach);
+                self.mark(ui, Property::Reach, &mut key);
                 number(
                     ui,
                     "Reach",
@@ -1060,11 +1093,15 @@ impl Editor {
                     true,
                 );
             });
-        } else if object.shape != Shape::Model {
+        } else {
             section(ui, "Material", |ui| {
-                mark(ui, Property::Color);
+                let has_material = self.object_material(ui, &shown);
+                if has_material || object.shape == Shape::Model {
+                    return;
+                }
+                self.mark(ui, Property::Color, &mut key);
                 color(ui, "Color", &mut object.color, usual.color);
-                mark(ui, Property::Rough);
+                self.mark(ui, Property::Rough, &mut key);
                 number(
                     ui,
                     "Rough",
@@ -1073,7 +1110,7 @@ impl Editor {
                     0.03..=1.0,
                     false,
                 );
-                mark(ui, Property::Glow);
+                self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
                     check(ui, &mut object.metallic, "");
@@ -1306,13 +1343,23 @@ impl Editor {
 
     /// How the path-traced picture is made.
     fn path_sections(&mut self, ui: &mut Ui) {
+        // Each mode has a denoiser of its own. The settings show both.
+        let other = match self.mode() {
+            Mode::Static => DENOISE,
+            _ => DENOISE_STATIC,
+        };
+        let options = || OPTIONS.iter().filter(|option| option.name != other);
         for group in GROUPS {
             section(ui, group, |ui| {
-                for option in OPTIONS.iter().filter(|option| option.group == group) {
+                for option in options().filter(|option| option.group == group) {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                        let name = match option.name {
+                            DENOISE_STATIC => DENOISE,
+                            name => name,
+                        };
+                        property(ui, name, changed, |ui| path_value(ui, option, paths))
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -1359,13 +1406,23 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 3] = ["All", "Shapes", "Examples"];
+        const FOLDERS: [&str; 5] = ["All", "Shapes", "Materials", "Images", "Examples"];
+        let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 11.0, |ui| {
             ui.label("Assets");
             ui.label(soft("  /  "));
             ui.label(FOLDERS[self.folder]);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 search(ui, &mut self.searches[1], 200.0);
+                ui.add_space(4.0);
+                ui.add_enabled_ui(editable, |ui| {
+                    if ui.button("Import Image…").clicked() {
+                        self.act(Act::Import(None));
+                    }
+                    if ui.button("New Material").clicked() {
+                        self.act(Act::New(Vec::new()));
+                    }
+                });
             });
         });
         let rect = ui.available_rect_before_wrap();
@@ -1376,7 +1433,14 @@ impl Editor {
         ui.painter().vline(left.right(), left.y_range(), line);
         inside(ui, left.shrink2(vec2(0.0, 4.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let sizes = [SHAPES.len() + SCENES.len(), SHAPES.len(), SCENES.len()];
+            let (materials, images) = match self.example {
+                Some(_) => (0, 0),
+                None => (self.document.materials.len(), self.document.images.len()),
+            };
+            let parts = [SHAPES.len(), materials, images, SCENES.len()];
+            let [shapes, materials, images, scenes] = parts;
+            let all = parts.iter().sum();
+            let sizes: [usize; 5] = [all, shapes, materials, images, scenes];
             for (index, name) in FOLDERS.into_iter().enumerate() {
                 let row = Row {
                     icon: Some(icons::FOLDER),
@@ -1392,21 +1456,21 @@ impl Editor {
         });
         let wanted = self.searches[1].to_lowercase();
         let found = |name: &str| name.to_lowercase().contains(&wanted);
-        let editable = self.can_edit();
+        let adds = editable && self.materials.shown.is_none();
         inside(ui, rect.with_min_x(left.right() + 1.0).shrink(8.0), |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(6.0);
                 ui.horizontal_wrapped(|ui| {
                     for (name, shape) in SHAPES {
-                        if self.folder == 2 || !found(name) {
+                        if self.folder > 1 || !found(name) {
                             continue;
                         }
-                        let response = tile(ui, name, Some(shape_icon(shape)), editable);
+                        let response = tile(ui, name, Some(shape_icon(shape)), adds);
                         if response.clicked() {
                             self.commands.push(Command::Add(shape, None));
                         }
-                        if editable {
-                            response.dnd_set_drag_payload(shape);
+                        if adds {
+                            response.dnd_set_drag_payload(Asset::Shape(shape));
                         }
                         if response.dragged()
                             && let Some(point) = ui.ctx().pointer_latest_pos()
@@ -1424,9 +1488,10 @@ impl Editor {
                             _ => "Click to add, or drag into the scene",
                         });
                     }
+                    self.material_tiles(ui, &found);
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
-                        if self.folder == 1 || !found(&name) {
+                        if !matches!(self.folder, 0 | 4) || !found(&name) {
                             continue;
                         }
                         let response = tile(ui, &name, None, true);
@@ -1550,6 +1615,7 @@ impl Editor {
             }
             Play::Stopped => {
                 let selected = match self.selected_object() {
+                    _ if self.materials.shown.is_some() => self.graph_status().unwrap_or_default(),
                     Some(_) if self.selected.len() > 1 => {
                         count(self.selected.len(), "object") + " selected"
                     }
@@ -1562,6 +1628,8 @@ impl Editor {
             }
         };
         let mut right = match self.example {
+            // What is seen is not the scene.
+            _ if !self.is_scene_seen() => String::new(),
             Some(_) => String::new(),
             None => count(self.document.objects.len(), "object") + ", ",
         };
@@ -1587,7 +1655,7 @@ impl Editor {
     }
 }
 
-fn empty(ui: &mut Ui, text: &str) {
+pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()
         .inner_margin(Margin::symmetric(12, 14))
         .show(ui, |ui| ui.label(soft(text)));
@@ -1607,7 +1675,7 @@ pub fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
 }
 
 /// Something in the assets.
-fn tile(ui: &mut Ui, name: &str, icon: Option<Icon>, enabled: bool) -> Response {
+pub fn tile(ui: &mut Ui, name: &str, icon: Option<Icon>, enabled: bool) -> Response {
     let sense = if enabled {
         Sense::click_and_drag()
     } else {
@@ -1679,7 +1747,18 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
             slider(ui, value, limits, true, "");
         }
         Value::Switch(on) => {
-            check(ui, on, "");
+            let is_missing = option.name == DENOISE_STATIC && still_denoiser::library().is_none();
+            ui.add_enabled_ui(!is_missing, |ui| {
+                let mut shown = *on && !is_missing;
+                if check(ui, &mut shown, "").changed() {
+                    *on = shown;
+                }
+            });
+            if is_missing {
+                let text = "Releases of Maximus come with Open Image Denoise. If you build it \
+                            yourself, run ./get-denoiser.sh and start it again.";
+                ui.label(soft("Not installed")).on_hover_text(text);
+            }
         }
     }
 }

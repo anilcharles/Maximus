@@ -5,18 +5,24 @@
 use std::{
     collections::HashSet,
     f32::consts::TAU,
+    ffi::OsString,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Instant,
 };
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
+use winit::window::Window;
 
 use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
+    file_window::{FileWindow, Purpose},
+    install::Plan,
+    material_editor::{Act, Asset, MaterialTabs},
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
@@ -29,6 +35,7 @@ use crate::{
     solid::MOST_POINTS,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
+    update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -98,16 +105,25 @@ pub enum Command {
     Stop,
     ShowSettings(Page),
     ToggleFullscreen,
+    /// Closes the window, puts the new version in place and starts it.
+    InstallUpdate,
+    /// The same with the version before this one.
+    GoBack,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
+    Material(Act),
+    /// Puts the selected nodes into the clipboard.
+    CopyNodes,
 }
 
 /// What only the window can do.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Request {
     Quit,
     ToggleFullscreen,
+    /// Puts text into the clipboard.
+    Copy(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,6 +156,7 @@ pub enum Page {
     PathTracing,
     Controls,
     AiTools,
+    Updates,
 }
 
 /// How the scene is drawn.
@@ -337,6 +354,8 @@ pub struct Editor {
     pub can_upscale: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
+    /// The static picture has all of its samples, but is still being denoised.
+    pub is_cleaning: bool,
     pub camera: Camera,
     pub view: View,
     /// From the camera to the point it turns around.
@@ -374,6 +393,9 @@ pub struct Editor {
     pub show_start: bool,
     pub below: Below,
     pub timeline: Timeline,
+    pub materials: MaterialTabs,
+    /// Where the nodes of a material are in the window.
+    pub graph_rect: Rect,
     pub settings_page: Option<Page>,
     pub show_about: bool,
     /// The name in the inspector should get the keyboard.
@@ -388,12 +410,16 @@ pub struct Editor {
     pub explained: usize,
     /// What to do after asking about unsaved changes.
     pub waiting: Option<Command>,
+    /// While the person chooses a file.
+    pub file_window: Option<FileWindow>,
+    /// The window of the editor. That one stays in front of it if the system can do that.
+    pub window: Option<Arc<Window>>,
     pub alert: Option<String>,
     pub messages: Vec<Message>,
     started: Instant,
     pub commands: Vec<Command>,
     /// The scene has to be sent to the graphics card again.
-    changed: bool,
+    pub changed: bool,
     pub triangles: usize,
     pub preferences: Preferences,
     preferences_file: Option<PathBuf>,
@@ -401,6 +427,8 @@ pub struct Editor {
     remember_settings: bool,
     /// Whether AI tools can connect, and how.
     pub ai_tools: AiTools,
+    /// New versions of Maximus.
+    pub updates: Updates,
 }
 
 impl Editor {
@@ -435,6 +463,7 @@ impl Editor {
             can_path_trace: false,
             can_upscale: false,
             path_samples: None,
+            is_cleaning: false,
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
@@ -464,6 +493,8 @@ impl Editor {
             show_start: false,
             below: Below::Assets,
             timeline: Timeline::default(),
+            materials: MaterialTabs::default(),
+            graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
             rename: false,
@@ -472,6 +503,8 @@ impl Editor {
             levels: [true; 3],
             explained: 1,
             waiting: None,
+            file_window: None,
+            window: None,
             alert: None,
             messages: Vec::new(),
             started: Instant::now(),
@@ -479,6 +512,7 @@ impl Editor {
             changed: false,
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
+            updates: Updates::new(&preferences, preferences_file.as_deref()),
             preferences,
             preferences_file,
         };
@@ -505,6 +539,16 @@ impl Editor {
         self.alert = Some(text);
     }
 
+    /// Since Maximus was started.
+    pub fn seconds(&self) -> f32 {
+        self.started.elapsed().as_secs_f32()
+    }
+
+    /// False if something else is in its place.
+    pub fn is_scene_seen(&self) -> bool {
+        !self.show_start && (self.materials.shown.is_none() || self.full_window)
+    }
+
     /// Writes down what should be the same next time, if it changed.
     pub fn remember(&mut self) {
         let Some(file) = &self.preferences_file else {
@@ -514,6 +558,9 @@ impl Editor {
         known.snapping = self.snapping;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
+        known.no_update_checks = !self.updates.automatic;
+        known.skipped_version = self.updates.skipped.clone();
+        known.last_update_check = self.updates.last_check;
         known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
@@ -542,6 +589,11 @@ impl Editor {
         if let Err(error) = self.preferences.save(file) {
             log::warn!("could not remember the scene: {error}");
         }
+    }
+
+    /// Whether it is an example or was saved before.
+    pub fn has_name(&self) -> bool {
+        self.example.is_some() || self.path.is_some()
     }
 
     /// The name of the scene, without its folder and ending.
@@ -625,7 +677,7 @@ impl Editor {
         self.check_editing();
         self.follow_pilot();
         let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
-        self.changed |= self.document != self.sent || self.moves() != self.sent_moves;
+        self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
         if self.document == self.last {
             return;
         }
@@ -671,6 +723,9 @@ impl Editor {
     }
 
     fn run(&mut self, command: Command) -> Option<Request> {
+        if self.file_window.is_some() {
+            return None;
+        }
         let leaves_document = matches!(
             command,
             Command::New
@@ -679,12 +734,18 @@ impl Editor {
                 | Command::OpenExample(_)
                 | Command::ShowStart
                 | Command::Quit
+                | Command::InstallUpdate
+                | Command::GoBack
         );
         let works_anywhere = matches!(
             command,
             Command::ShowSettings(_) | Command::ToggleFullscreen
         );
-        if self.show_start && matches!(command, Command::ImportFile(_)) {
+        let imports = matches!(
+            command,
+            Command::ImportFile(_) | Command::Material(Act::ImportFile(_))
+        );
+        if self.show_start && imports {
             self.run_now(Command::New);
         }
         if self.show_start && !leaves_document && !works_anywhere {
@@ -694,25 +755,48 @@ impl Editor {
             self.waiting = Some(command);
             return None;
         }
-        self.run_now(command)
+        let request = self.run_now(command);
+        if !self.selected.is_empty() {
+            // The inspector shows the object instead.
+            self.materials.asset = None;
+        }
+        request
     }
 
     /// Does something for an AI tool, without asking the person about unsaved changes. The tool
     /// has to look out for those itself.
     pub fn run_for_tool(&mut self, command: Command) {
+        let is_for_objects = matches!(
+            command,
+            Command::Delete | Command::Focus | Command::Select(_) | Command::SelectAll
+        );
+        if !is_for_objects {
+            self.run_now(command);
+            return;
+        }
+        // Else it would be for the nodes or the asset that the person looks at.
+        let selects = matches!(command, Command::Select(_) | Command::SelectAll);
+        let shown = self.materials.shown.take();
+        let asset = self.materials.asset.take();
         self.run_now(command);
+        self.materials.shown = shown;
+        self.materials.asset = asset.filter(|_| !selects);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.
     pub fn answer(&mut self, save: bool) -> Option<Request> {
         let command = self.waiting.take()?;
+        if save && self.path.is_none() {
+            self.ask_for_file(Purpose::Save(Some(Box::new(command))));
+            return None;
+        }
         if save && !self.save(false) {
             return None;
         }
         self.run_now(command)
     }
 
-    fn run_now(&mut self, command: Command) -> Option<Request> {
+    pub fn run_now(&mut self, command: Command) -> Option<Request> {
         let request = self.run_checked(command);
         self.check_editing();
         request
@@ -733,13 +817,12 @@ impl Editor {
                 self.selected = vec![1];
             }
             Command::Open => {
-                if let Some(path) = self.ask_for_file(&SCENE_FILES, |dialog| dialog.pick_file()) {
-                    self.open(&path);
-                }
+                self.ask_for_file(Purpose::Open);
             }
             Command::OpenFile(path) => self.open(&path),
             Command::OpenExample(name) => {
                 self.stop();
+                self.materials = MaterialTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
                 self.selected.clear();
@@ -753,14 +836,27 @@ impl Editor {
                 self.show_start = true;
             }
             Command::Save => {
+                self.apply_before_saving();
                 self.save(false);
             }
             Command::SaveAs => {
+                self.apply_before_saving();
                 self.save(true);
             }
-            Command::Quit => return Some(Request::Quit),
+            Command::Quit => {
+                return Some(Request::Quit);
+            }
+            Command::InstallUpdate => {
+                self.updates.prepare(Plan::Restart, self.arguments());
+                return Some(Request::Quit);
+            }
+            Command::GoBack => {
+                self.updates.prepare(Plan::GoBack, self.arguments());
+                return Some(Request::Quit);
+            }
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
+            Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
             Command::Focus => self.focus(),
             Command::Look(View::Perspective) if self.piloted().is_some() => self.stop_piloting(),
             Command::Look(view) => {
@@ -789,6 +885,9 @@ impl Editor {
                 }
             }
             Command::Stop => self.stop(),
+            Command::Select(None) if self.materials.shown.is_some() => {
+                self.materials.nodes.clear();
+            }
             Command::Pilot(None) => self.stop_piloting(),
             Command::ExactView => self.pilot.is_wide = !self.pilot.is_wide,
             Command::Thirds => self.pilot.thirds = !self.pilot.thirds,
@@ -798,6 +897,7 @@ impl Editor {
             Command::StopRendering => self.stop_rendering(),
             Command::Select(index) => {
                 self.selected = index.into_iter().collect();
+                self.materials.asset = None;
                 self.timeline.select_nothing();
                 self.tab = Tab::Inspector;
             }
@@ -873,9 +973,7 @@ impl Editor {
                 }
             }
             Command::Import => {
-                if let Some(path) = self.ask_for_file(&MODEL_FILES, |dialog| dialog.pick_file()) {
-                    self.import(&path);
-                }
+                self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
             Command::Add(Shape::Camera, point) => self.add_camera(point),
@@ -891,6 +989,22 @@ impl Editor {
             Command::Delete if self.timeline.has_selected_keys() => {
                 self.animate(Action::DeleteKeys);
             }
+            Command::Material(act) => self.run_act(act),
+            Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
+            Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
+            Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),
+            Command::Rename if self.materials.shown.is_some() => self.materials.rename = true,
+            Command::SelectAll if self.materials.shown.is_some() => self.select_all_nodes(),
+            Command::Duplicate if self.materials.asset.is_some() => {
+                if let Some(Asset::Material(id)) = self.materials.asset {
+                    self.run_act(Act::Duplicate(id));
+                }
+            }
+            Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
+                Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
+                Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
+                _ => {}
+            },
             Command::Duplicate => {
                 let copies = self.selected_objects();
                 let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
@@ -904,7 +1018,7 @@ impl Editor {
                 self.selected = (0..self.document.objects.len()).collect();
             }
             Command::Rename => {
-                self.rename = !self.selected.is_empty();
+                self.rename = !self.selected.is_empty() || self.materials.asset.is_some();
                 self.tab = Tab::Inspector;
             }
             Command::ToggleHidden(index) => {
@@ -990,6 +1104,7 @@ impl Editor {
             self.timeline.playing = false;
             self.timeline.recording = false;
             self.timeline.select_nothing();
+            self.materials.shown = None;
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
             if self.example.is_none() {
@@ -1095,17 +1210,23 @@ impl Editor {
         }
         let center = self.camera.position + self.camera.forward() * self.distance;
         let mut place = Vec3::new(center.x.round(), above, center.z.round());
-        let taken = |place: Vec3| {
-            let mut others = self.document.objects.iter();
-            others.any(|other| {
+        // Where the others are seen now, which their keys can change.
+        let others = self.document.objects.iter();
+        let others: Vec<_> = others
+            .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera => return false,
+                    Shape::Plane | Shape::Camera => return None,
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
                 };
-                (other.position - place).with_y(0.0).length() < room
+                let place = self.shown(other).transform_at(self.time).w_axis.truncate();
+                Some((place, room))
             })
+            .collect();
+        let taken = |place: Vec3| {
+            let mut others = others.iter();
+            others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
         while shape != Shape::Plane && taken(place) {
             place.x += 1.5;
@@ -1181,6 +1302,8 @@ impl Editor {
         self.selected.retain(|index| *index < count);
         self.recall_selection();
         self.check_selected_keys();
+        self.materials.held = None;
+        self.materials.check(&self.document);
         self.changed = true;
     }
 
@@ -1196,6 +1319,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.timeline = Timeline::default();
+        self.materials = MaterialTabs::default();
         self.leave_cameras();
         self.go_to(document);
         self.selected.clear();
@@ -1249,7 +1373,22 @@ impl Editor {
         match self.open_file(path) {
             Ok(missing) if missing.is_empty() => {}
             Ok(missing) => self.fail(missing.join("\n")),
+            Err(error) if error.ends_with(document::NEWER) => {
+                self.say(Level::Error, error);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                self.updates.window = Some(UpdateWindow::NewerScene(name.into()));
+            }
             Err(error) => self.fail(error),
+        }
+    }
+
+    /// Opens what is open now, on the command line.
+    fn arguments(&self) -> Vec<OsString> {
+        match (self.example, &self.path) {
+            _ if self.show_start => Vec::new(),
+            (Some(name), _) => vec!["--scene".into(), name.into()],
+            (None, Some(path)) => vec!["--open".into(), path.into()],
+            (None, None) => Vec::new(),
         }
     }
 
@@ -1272,70 +1411,47 @@ impl Editor {
         self.path.as_deref()
     }
 
-    /// Returns false if nothing was saved.
+    /// Returns false if nothing was saved yet.
     fn save(&mut self, elsewhere: bool) -> bool {
         if self.example.is_some() {
             return false;
         }
-        let path = match &self.path {
-            Some(path) if !elsewhere => Some(path.clone()),
-            _ => self.ask_where_to_save(),
-        };
-        let Some(path) = path else { return false };
+        match &self.path {
+            Some(path) if !elsewhere => self.save_or_say(path.clone()),
+            _ => {
+                self.ask_for_file(Purpose::Save(None));
+                false
+            }
+        }
+    }
+
+    /// Returns false if it can't be saved.
+    pub fn save_or_say(&mut self, path: PathBuf) -> bool {
         self.save_file(path)
+            .map(|_| ())
             .inspect_err(|error| self.fail(error.clone()))
             .is_ok()
     }
 
-    pub fn save_file(&mut self, path: PathBuf) -> Result<(), String> {
+    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
             to: self.looks_at(),
         });
-        file.save(&path)?;
+        let kept = file.save(&path)?;
         self.saved = self.document.clone();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
+        if let Some(copy) = kept.clone() {
+            let text = format!("Kept the file from before as {}", copy.display());
+            self.say(Level::Info, text);
+            let scene = path.file_stem().unwrap_or_default().to_string_lossy();
+            let scene = scene.into();
+            self.updates.message = Some(UpdateMessage::Kept { scene, copy });
+        }
         self.path = Some(path);
-        Ok(())
-    }
-
-    /// Shows the system's window to choose a file.
-    pub fn ask_for_file(
-        &mut self,
-        (name, endings): &(&str, &[&str]),
-        ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
-    ) -> Option<PathBuf> {
-        let start = Instant::now();
-        let path = ask(rfd::FileDialog::new().add_filter(*name, endings));
-        // On Linux it comes from another program, and a missing one looks like a "no". Nobody
-        // says no this fast, and the first try takes the longest, about 300 ms.
-        let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
-        if cfg!(target_os = "linux") && missing {
-            let text = "The window to choose a file could not be opened. Install zenity, or \
-                        xdg-desktop-portal with the part for your desktop, and try again.";
-            self.fail(text.into());
-        }
-        path
-    }
-
-    fn ask_where_to_save(&mut self) -> Option<PathBuf> {
-        let chosen = self.ask_for_file(&SCENE_FILES, |dialog| {
-            dialog.set_file_name("scene.json").save_file()
-        })?;
-        let path = with_ending(&chosen);
-        // The system only asked about replacing the name that was typed.
-        if path != chosen && path.exists() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = format!(
-                "{name} already exists, so nothing was saved. To replace it, choose it with its \
-                 full name."
-            );
-            self.fail(text);
-            return None;
-        }
-        Some(path)
+        Ok(kept)
     }
 
     /// The radius of a ball around an object.
@@ -1621,6 +1737,10 @@ impl Editor {
     /// The keys that work whenever nobody is typing.
     pub fn shortcuts(&mut self, input: &egui::InputState) {
         for event in &input.events {
+            let in_graph = self.is_in_graph();
+            if in_graph && self.graph_shortcut(event) {
+                continue;
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -1654,7 +1774,7 @@ impl Editor {
                 }
             } else if let Some(command) = shortcut(*key, *modifiers) {
                 self.commands.push(command);
-            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() {
+            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
                 match key {
                     Key::Q => self.tool = Tool::Select,
                     Key::W => self.tool = Tool::Move,
@@ -1679,10 +1799,6 @@ impl Editor {
         }
     }
 }
-
-/// What can be chosen in the system's window: the name, and the endings of the files.
-const SCENE_FILES: (&str, &[&str]) = ("Maximus scene", &["json"]);
-const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
@@ -1714,6 +1830,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
         (true, false, Key::A) => Command::SelectAll,
+        (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
         (true, true, Key::P) => Command::TogglePilot,
         (false, false, Key::F9) => Command::Screenshot(1),
