@@ -1485,6 +1485,54 @@ mod tests {
         assert!(object.turn().angle_between(turn) < 1e-3);
     }
 
+    #[test]
+    fn materials_and_images_are_saved_with_the_scene() {
+        use crate::{
+            material_graph::tests::everything,
+            materials::{ImageAsset, MaterialAsset, Source},
+        };
+        let folder = std::env::temp_dir().join("scenes");
+        let mut document = Document::default();
+        document.images.push(Arc::new(ImageAsset {
+            id: 7,
+            name: "Bricks".into(),
+            file: folder.join("textures").join("bricks.png"),
+        }));
+        let mut changed = everything(7);
+        changed.masked = false;
+        for (id, source) in [
+            (
+                3,
+                Source::Nodes {
+                    graph: everything(7),
+                    draft: Some(changed),
+                },
+            ),
+            (
+                4,
+                Source::Instance {
+                    parent: 3,
+                    values: Default::default(),
+                },
+            ),
+        ] {
+            let name = format!("Material {id}");
+            (document.materials).push(Arc::new(MaterialAsset { id, name, source }));
+        }
+        document.objects[1].material = Some(4);
+        let written = document.for_file(&folder.join("scene.json"));
+        assert_eq!(written.version, VERSION);
+        assert_eq!(written.images[0].file, Path::new("textures/bricks.png"));
+        let text = serde_json::to_string(&written).unwrap();
+        let read = Document::parse(&text).unwrap();
+        assert!(read.materials == document.materials);
+        assert_eq!(read.objects[1].material, Some(4));
+        // Scenes without any can still be opened by older versions.
+        let simple = Document::default().for_file(&folder.join("scene.json"));
+        let text = serde_json::to_string(&simple).unwrap();
+        assert!(simple.version == SIMPLE && !text.contains("material"));
+    }
+
     /// Only so that this stops working when a scene gets a new part. AI tools have to be able to
     /// change that too: add tools for it in tools.rs, and show it in get_scene.
     #[test]

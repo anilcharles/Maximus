@@ -1780,4 +1780,51 @@ pub mod tests {
         graph.nodes.remove(0);
         assert!(graph.repair().is_err());
     }
+
+    #[test]
+    fn a_wire_goes_to_the_first_pin_that_fits() {
+        let mut graph = Graph::default();
+        let texture = graph.add(Kind::TextureSample, [0.0; 2]).unwrap();
+        let times = graph.add(Kind::Multiply, [0.0; 2]).unwrap();
+        let output = Pin::output(texture, "rgb");
+        let input = graph.fitting(&output, times).unwrap();
+        assert!(input == Pin::input(times, "a"));
+        // From either end.
+        graph.join(&input, &output).unwrap();
+        assert!(graph.fitting(&Pin::output(times, "out"), texture) != Some(input));
+        assert_eq!(graph.wires.len(), 1);
+        let mut unused = graph.unused();
+        unused.sort();
+        assert_eq!(unused, [texture, times]);
+        graph.connect(times, "out", 1, "base_color").unwrap();
+        assert!(graph.unused().is_empty());
+    }
+
+    #[test]
+    fn copied_nodes_keep_the_wires_between_them() {
+        let graph = everything(1);
+        let ids: Vec<_> = graph.nodes.iter().map(|node| node.id).collect();
+        let text = graph.part(&ids).to_text();
+        let part = Graph::from_text(&text).unwrap();
+        let mut other = Graph::default();
+        let new = other.paste(&part, [10.0, 0.0]);
+        // There is only ever one Material node.
+        assert_eq!(new.len(), ids.len() - 1);
+        assert_eq!(
+            other.wires.len(),
+            graph.wires.iter().filter(|wire| wire.to != 1).count()
+        );
+        assert!(Graph::from_text("hello").is_none() && Graph::from_text("{}").is_none());
+    }
+
+    #[test]
+    fn moved_nodes_look_the_same() {
+        let graph = everything(1);
+        let mut moved = graph.clone();
+        moved.place(&[(1, [500.0, 7.0])]);
+        assert!(moved != graph && moved.looks_like(&graph));
+        let mut other = graph.clone();
+        other.clip = 0.7;
+        assert!(!other.looks_like(&graph));
+    }
 }

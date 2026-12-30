@@ -826,3 +826,172 @@ impl Editor {
         self.materials.shown.is_some() && self.play == Play::Stopped && self.example.is_none()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Does something as the window does, with a frame after it.
+    fn run(editor: &mut Editor, command: Command) {
+        editor.run_now(command);
+        for command in std::mem::take(&mut editor.commands) {
+            editor.run_now(command);
+        }
+        editor.finish_frame(false);
+    }
+
+    fn act(editor: &mut Editor, act: Act) {
+        run(editor, Command::Material(act));
+    }
+
+    fn set(node: u32, setting: &str, value: f32) -> Edit {
+        Edit::Set(node, setting.into(), Value::Number(value))
+    }
+
+    /// An editor with a new material on the cube, whose id it gives.
+    fn editor() -> (Editor, u32) {
+        let mut editor = Editor::new(None, None);
+        run(&mut editor, Command::New);
+        act(&mut editor, Act::New(vec![1]));
+        let id = editor.document.objects[1].material.unwrap();
+        (editor, id)
+    }
+
+    #[test]
+    fn a_new_material_opens_and_can_be_undone() {
+        let (mut editor, id) = editor();
+        assert_eq!(editor.materials.shown, Some(id));
+        assert!(!editor.is_scene_seen());
+        run(&mut editor, Command::Undo);
+        assert!(editor.document.materials.is_empty() && editor.materials.open.is_empty());
+        assert!(editor.is_scene_seen() && editor.document.objects[1].material.is_none());
+        run(&mut editor, Command::Redo);
+        assert_eq!(editor.document.objects[1].material, Some(id));
+    }
+
+    #[test]
+    fn the_scene_changes_with_apply() {
+        let (mut editor, id) = editor();
+        let seen = |editor: &Editor| match &editor.document.material(id).unwrap().source {
+            Source::Nodes { graph, .. } => graph.main().get("metallic").number(),
+            Source::Instance { .. } => unreachable!(),
+        };
+        let is_waiting = |editor: &Editor| editor.document.material(id).unwrap().is_waiting();
+        // Something that looks the same needs no Apply.
+        act(
+            &mut editor,
+            Act::Edit(id, Edit::Place(vec![(1, [9.0, 9.0])])),
+        );
+        assert!(!is_waiting(&editor));
+        act(&mut editor, Act::Edit(id, set(1, "metallic", 1.0)));
+        assert!(is_waiting(&editor) && seen(&editor) == 0.0);
+        act(&mut editor, Act::Close(id));
+        assert_eq!(editor.materials.closing, Some(id));
+        editor.materials.closing = None;
+        act(&mut editor, Act::Apply(id));
+        assert!(!is_waiting(&editor) && seen(&editor) == 1.0);
+        run(&mut editor, Command::Undo);
+        assert!(is_waiting(&editor) && seen(&editor) == 0.0);
+        act(&mut editor, Act::Discard(id));
+        assert!(!is_waiting(&editor) && seen(&editor) == 0.0);
+        act(&mut editor, Act::Edit(id, set(1, "metallic", 1.0)));
+        act(&mut editor, Act::Close(id));
+        editor.close_waiting(true);
+        assert!(seen(&editor) == 1.0 && editor.materials.open.is_empty());
+    }
+
+    #[test]
+    fn keys_are_for_the_nodes_while_they_are_seen() {
+        let (mut editor, id) = editor();
+        let add = Edit::Add {
+            kind: Kind::Constant,
+            place: [-300.0, 0.0],
+            settings: Vec::new(),
+            wire: Some(Pin::input(1, "roughness")),
+        };
+        act(&mut editor, Act::Edit(id, add));
+        let count = |editor: &Editor| {
+            let nodes = editor.document.material(id).unwrap().draft().unwrap();
+            (nodes.nodes.len(), editor.document.objects.len())
+        };
+        let objects = editor.document.objects.len();
+        assert_eq!(editor.materials.nodes.len(), 1);
+        run(&mut editor, Command::Duplicate);
+        assert_eq!(count(&editor), (3, objects));
+        run(&mut editor, Command::Delete);
+        assert_eq!(count(&editor), (2, objects));
+        run(&mut editor, Command::SelectAll);
+        run(&mut editor, Command::Delete);
+        assert_eq!(count(&editor), (1, objects));
+        // The scene and its meshes can't be changed by accident.
+        run(&mut editor, Command::Select(Some(1)));
+        assert!(!editor.can_model());
+    }
+
+    #[test]
+    fn opening_a_material_ends_editing_a_mesh() {
+        let (mut editor, id) = editor();
+        act(&mut editor, Act::ShowScene);
+        run(&mut editor, Command::Select(Some(1)));
+        run(
+            &mut editor,
+            Command::Mesh(crate::mesh_edit::MeshCommand::Toggle),
+        );
+        assert!(editor.editing.is_some());
+        act(&mut editor, Act::Open(id));
+        assert!(editor.editing.is_none());
+    }
+
+    #[test]
+    fn only_what_nothing_uses_can_be_deleted() {
+        let (mut editor, id) = editor();
+        let instance = editor.act_now(Act::Instance(id, vec![0])).unwrap().unwrap();
+        for (gone, reason) in [(id, "uses"), (instance, "uses")] {
+            let error = editor.act_now(Act::Delete(gone)).unwrap_err();
+            assert!(
+                error.contains(reason) || error.contains("follows"),
+                "{error}"
+            );
+        }
+        editor.act_now(Act::Assign(vec![0, 1], None)).unwrap();
+        let error = editor.act_now(Act::Delete(id)).unwrap_err();
+        assert!(error.contains("follows"), "{error}");
+        // A material can't follow itself, over any number of others.
+        assert!(editor.act_now(Act::SetParent(instance, instance)).is_err());
+        assert!(editor.act_now(Act::SetParent(id, instance)).is_err());
+        let second = editor.act_now(Act::Instance(instance, vec![])).unwrap();
+        let second = second.unwrap();
+        assert!(editor.act_now(Act::SetParent(instance, second)).is_err());
+        for gone in [second, instance, id] {
+            editor.act_now(Act::Delete(gone)).unwrap();
+        }
+        assert!(editor.document.materials.is_empty());
+    }
+
+    #[test]
+    fn lamps_keep_their_color() {
+        let (mut editor, id) = editor();
+        let objects = &editor.document.objects;
+        let lamp = objects.iter().position(|o| o.shape == Shape::Lamp).unwrap();
+        assert!(editor.act_now(Act::Assign(vec![lamp], Some(id))).is_err());
+        // With others, only those get it.
+        editor
+            .act_now(Act::Assign(vec![0, lamp], Some(id)))
+            .unwrap();
+        assert_eq!(editor.document.objects[0].material, Some(id));
+        assert_eq!(editor.document.objects[lamp].material, None);
+    }
+
+    #[test]
+    fn names_say_what_a_file_is() {
+        assert_eq!(
+            image_name(Path::new("a/brick_wall-diff_1k.jpg")),
+            "Brick Wall Diff 1k"
+        );
+        assert_eq!(plain_name("Brick Wall Diff 1k"), "Brick Wall");
+        assert_eq!(plain_name("Color"), "Color");
+        assert_eq!(free_name("Brick", &["Brick", "Brick 2"]), "Brick 3");
+        assert_eq!(free_name("Brick 2", &["Brick 2"]), "Brick 3");
+        assert!(is_image(Path::new("a.JPG")) && !is_image(Path::new("a.gltf")));
+    }
+}
