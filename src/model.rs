@@ -1,0 +1,428 @@
+//! Reading 3D models from glTF files, with their images.
+
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use glam::{Mat3, Mat4, Vec3};
+use gltf::{image::Format, material::AlphaMode, mesh::Mode};
+use image::{RgbaImage, imageops};
+
+use crate::{
+    mesh::Mesh,
+    scene::{Images, Material},
+};
+
+/// Larger images are made smaller, or a few of them would fill the graphics card.
+const LARGEST_IMAGE: u32 = 2048;
+
+/// What a file has at the top level, such as each of several plants that stand side by side.
+pub struct Piece {
+    pub name: String,
+    /// Where it is in the file. The meshes are relative to this.
+    pub position: Vec3,
+    /// Each has one material.
+    pub parts: Vec<(Mesh, Material)>,
+}
+
+pub struct Model {
+    pub pieces: Vec<Piece>,
+    /// What `Material::images` refers to.
+    pub images: Vec<Arc<Image>>,
+    /// What the file has that is not shown.
+    pub notes: Vec<&'static str>,
+}
+
+/// A square image, followed by versions of it that are each half as large.
+pub struct Image {
+    pub levels: Vec<Vec<u8>>,
+}
+
+impl Image {
+    /// `is_color` is false for images that hold numbers, such as how rough a surface is.
+    fn new(image: RgbaImage, is_color: bool) -> Self {
+        let size = image.width().max(image.height()).next_power_of_two();
+        let size = size.min(LARGEST_IMAGE);
+        let image = if image.dimensions() == (size, size) {
+            image
+        } else {
+            imageops::resize(&image, size, size, imageops::FilterType::Triangle)
+        };
+        let mut levels = vec![image.into_raw()];
+        let mut size = size as usize;
+        while size > 1 {
+            let next = halved(&levels[levels.len() - 1], size, is_color);
+            levels.push(next);
+            size /= 2;
+        }
+        Self { levels }
+    }
+
+    pub fn size(&self) -> u32 {
+        1 << (self.levels.len() - 1)
+    }
+
+    /// The image and its smaller versions, starting with one of `size`.
+    pub fn levels_for(&self, size: u32) -> Vec<Vec<u8>> {
+        let own = self.size();
+        if size <= own {
+            return self.levels[(own / size).ilog2() as usize..].to_vec();
+        }
+        // It shares an array with larger ones. Repeating its pixels shows the same picture.
+        let mut levels = Vec::new();
+        let mut larger = size;
+        while larger > own {
+            let factor = (larger / own) as usize;
+            let row_length = own as usize * 4;
+            let rows = self.levels[0].chunks(row_length);
+            levels.push(
+                rows.flat_map(|row| {
+                    let row: Vec<u8> = row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|pixel| pixel.repeat(factor))
+                        .collect();
+                    row.repeat(factor)
+                })
+                .collect(),
+            );
+            larger /= 2;
+        }
+        levels.extend(self.levels.iter().cloned());
+        levels
+    }
+}
+
+/// The average of every 2 x 2 pixels.
+fn halved(pixels: &[u8], size: usize, is_color: bool) -> Vec<u8> {
+    let half = size / 2;
+    let mut out = Vec::with_capacity(half * half * 4);
+    for y in 0..half {
+        for x in 0..half {
+            for channel in 0..4 {
+                let at = |dx, dy| {
+                    let value = pixels[((y * 2 + dy) * size + x * 2 + dx) * 4 + channel];
+                    f32::from(value)
+                };
+                let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+                // Light adds up, and the numbers of a color are close to its square root.
+                out.push(if is_color {
+                    (four.iter().map(|v| v * v).sum::<f32>() / 4.0).sqrt() + 0.5
+                } else {
+                    four.iter().sum::<f32>() / 4.0 + 0.5
+                } as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Turns an image of any kind into one with 8 bits for each of four channels.
+fn rgba(data: &gltf::image::Data) -> Result<RgbaImage, String> {
+    // The channels, and which byte of each holds its highest bits.
+    let (channels, bytes) = match data.format {
+        Format::R8 => (1, 1),
+        Format::R8G8 => (2, 1),
+        Format::R8G8B8 => (3, 1),
+        Format::R8G8B8A8 => (4, 1),
+        Format::R16 => (1, 2),
+        Format::R16G16 => (2, 2),
+        Format::R16G16B16 => (3, 2),
+        Format::R16G16B16A16 => (4, 2),
+        _ => return Err("it has an image of a kind that can't be read".into()),
+    };
+    let pixels = data.pixels.chunks_exact(channels * bytes);
+    let pixels = pixels.flat_map(|pixel| {
+        let value = |channel: usize| pixel[channel * bytes + bytes - 1];
+        match channels {
+            1 => [value(0), value(0), value(0), 255],
+            2 => [value(0), value(0), value(0), value(1)],
+            3 => [value(0), value(1), value(2), 255],
+            _ => [value(0), value(1), value(2), value(3)],
+        }
+    });
+    RgbaImage::from_raw(data.width, data.height, pixels.collect())
+        .ok_or_else(|| "it has a broken image".into())
+}
+
+/// The images that are used, each once.
+struct Known<'a> {
+    data: &'a [gltf::image::Data],
+    images: Vec<Arc<Image>>,
+    places: HashMap<usize, usize>,
+}
+
+impl Known<'_> {
+    fn place(&mut self, texture: &gltf::Texture, is_color: bool) -> Result<usize, String> {
+        let source = texture.source().index();
+        if let Some(&place) = self.places.get(&source) {
+            return Ok(place);
+        }
+        let data = self.data.get(source).ok_or("an image is missing")?;
+        self.images
+            .push(Arc::new(Image::new(rgba(data)?, is_color)));
+        self.places.insert(source, self.images.len() - 1);
+        Ok(self.images.len() - 1)
+    }
+
+    fn material(&mut self, material: &gltf::Material) -> Result<Material, String> {
+        let surface = material.pbr_metallic_roughness();
+        let [r, g, b, _] = surface.base_color_factor();
+        let mut place = |texture: Option<gltf::Texture>, is_color| {
+            texture
+                .map(|texture| self.place(&texture, is_color))
+                .transpose()
+        };
+        let images = Images {
+            color: place(surface.base_color_texture().map(|i| i.texture()), true)?,
+            normal: place(material.normal_texture().map(|i| i.texture()), false)?,
+            surface: place(
+                surface.metallic_roughness_texture().map(|i| i.texture()),
+                false,
+            )?,
+            cutoff: match material.alpha_mode() {
+                AlphaMode::Opaque => 0.0,
+                AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
+                AlphaMode::Blend => 0.5,
+            },
+        };
+        Ok(Material {
+            color: Vec3::new(r, g, b),
+            roughness: surface.roughness_factor(),
+            metallic: surface.metallic_factor(),
+            emission: 0.0,
+            images,
+        })
+    }
+}
+
+impl Model {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))
+    }
+
+    fn read(path: &Path) -> Result<Self, String> {
+        let (document, buffers, data) = gltf::import(path).map_err(|error| error.to_string())?;
+        let scene = document
+            .default_scene()
+            .or_else(|| document.scenes().next())
+            .ok_or("it has no scene")?;
+        let mut known = Known {
+            data: &data,
+            images: Vec::new(),
+            places: HashMap::new(),
+        };
+        let mut pieces = Vec::new();
+        let mut notes = Vec::new();
+        let mut note = |text| {
+            if !notes.contains(&text) {
+                notes.push(text);
+            }
+        };
+        for root in scene.nodes() {
+            let own = Mat4::from_cols_array_2d(&root.transform().matrix());
+            let position = own.w_axis.truncate();
+            let name = root.name().unwrap_or_default().to_owned();
+            let mut parts = Vec::new();
+            let mut waiting = vec![(root, Mat4::from_translation(-position))];
+            while let Some((node, parent)) = waiting.pop() {
+                let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+                waiting.extend(node.children().map(|child| (child, place)));
+                for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
+                    if primitive.mode() != Mode::Triangles {
+                        note("Its points, lines and strips of triangles are left out.");
+                        continue;
+                    }
+                    let material = primitive.material();
+                    if material.alpha_mode() == AlphaMode::Blend {
+                        note("Its see-through parts are either solid or left out.");
+                    }
+                    if material.emissive_factor() != [0.0; 3] {
+                        note("Its glow is left out.");
+                    }
+                    let mut mesh = mesh(&primitive, &buffers, place)?;
+                    if !mesh.indices.is_empty() {
+                        let material = known.material(&material)?;
+                        mesh.cutout = material.images.cutoff > 0.0;
+                        parts.push((mesh, material));
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                pieces.push(Piece {
+                    name,
+                    position,
+                    parts,
+                });
+            }
+        }
+        if document.animations().next().is_some() {
+            note("Its animations are left out.");
+        }
+        if pieces.is_empty() {
+            return Err("it has no triangles".into());
+        }
+        Ok(Self {
+            pieces,
+            images: known.images,
+            notes,
+        })
+    }
+}
+
+fn mesh(
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+    place: Mat4,
+) -> Result<Mesh, String> {
+    let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
+    let positions = reader.read_positions().ok_or("a mesh has no points")?;
+    let positions: Vec<_> = positions
+        .map(|point| place.transform_point3(point.into()))
+        .collect();
+    if !positions.iter().all(|point| point.is_finite()) {
+        return Err("a mesh has a number that is too large".into());
+    }
+    let mut indices: Vec<u32> = match reader.read_indices() {
+        Some(indices) => indices.into_u32().collect(),
+        None => (0..positions.len() as u32).collect(),
+    };
+    indices.truncate(indices.len() / 3 * 3);
+    if indices
+        .iter()
+        .any(|&index| index as usize >= positions.len())
+    {
+        return Err("a mesh refers to points that it doesn't have".into());
+    }
+    let turn = Mat3::from_mat4(place);
+    if turn.determinant() < 0.0 {
+        // A mirrored mesh would be inside out.
+        for triangle in indices.as_chunks_mut::<3>().0 {
+            triangle.swap(1, 2);
+        }
+    }
+    // All images of a material are expected to use the same places.
+    let material = primitive.material();
+    let set = material
+        .pbr_metallic_roughness()
+        .base_color_texture()
+        .map_or(0, |info| info.tex_coord());
+    let uvs: Option<Vec<_>> = reader
+        .read_tex_coords(set)
+        .map(|uvs| uvs.into_f32().collect());
+    let uvs = uvs.filter(|uvs| uvs.len() == positions.len());
+    let normals: Option<Vec<Vec3>> = reader.read_normals().map(|normals| {
+        let turn = turn.inverse().transpose();
+        normals
+            .map(|normal| (turn * Vec3::from(normal)).normalize_or(Vec3::Y))
+            .collect()
+    });
+    let mut mesh = match normals.filter(|normals| normals.len() == positions.len()) {
+        Some(normals) => Mesh::new(positions.iter().copied().zip(normals), indices, uvs),
+        // Without directions, every triangle is flat.
+        None => {
+            let flat = indices.as_chunks::<3>().0.iter().flat_map(|triangle| {
+                let [a, b, c] = triangle.map(|index| positions[index as usize]);
+                let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+                [a, b, c].map(|point| (point, normal))
+            });
+            let uvs = uvs.map(|uvs| indices.iter().map(|&index| uvs[index as usize]).collect());
+            Mesh::new(flat, (0..indices.len() as u32).collect(), uvs)
+        }
+    };
+    mesh.two_sided = material.double_sided();
+    Ok(mesh)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    /// A square of two triangles, 2 wide, moved up by 3, with a 2 x 2 image on it.
+    pub fn write_square(name: &str, indices: [u16; 6]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("maximus-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let corners = [[-1.0f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let mut data = Vec::new();
+        for [x, y] in corners {
+            data.extend(bytemuck::bytes_of(&[x, y, 0.0]));
+        }
+        for [x, y] in corners {
+            data.extend(bytemuck::bytes_of(&[x * 0.5 + 0.5, 0.5 - y * 0.5]));
+        }
+        data.extend(bytemuck::bytes_of(&indices));
+        fs::write(dir.join("square.bin"), &data).unwrap();
+        let mut png = png::Encoder::new(fs::File::create(dir.join("a.png")).unwrap(), 2, 2);
+        png.set_color(png::ColorType::Rgb);
+        let pixels = [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+        png.write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        let path = dir.join("square.gltf");
+        let text = r#"{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0, "translation": [0, 3, 0]}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+                "indices": 2, "material": 0}]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0},
+                "metallicFactor": 0, "roughnessFactor": 0.5}, "alphaMode": "MASK"}],
+            "textures": [{"source": 0}], "images": [{"uri": "a.png"}],
+            "buffers": [{"uri": "square.bin", "byteLength": 92}],
+            "bufferViews": [{"buffer": 0, "byteLength": 48},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 32},
+                {"buffer": 0, "byteOffset": 80, "byteLength": 12}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                    "min": [-1, -1, 0], "max": [1, 1, 0]},
+                {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"},
+                {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}]}"#;
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_becomes_a_mesh_with_an_image() {
+        let path = write_square("good", [0, 1, 2, 0, 2, 3]);
+        let model = Model::open(&path).unwrap();
+        let [piece] = &model.pieces[..] else {
+            panic!("one piece");
+        };
+        assert_eq!(piece.position, Vec3::Y * 3.0);
+        let (mesh, material) = &piece.parts[0];
+        assert_eq!(
+            mesh.corners(),
+            [Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)]
+        );
+        // The file has no directions, so they come from the triangles.
+        assert_eq!(mesh.vertices[0].normal, [0.0, 0.0, 1.0]);
+        assert_eq!(mesh.uvs.len(), mesh.vertices.len());
+        assert_eq!((material.roughness, material.metallic), (0.5, 0.0));
+        assert_eq!(material.images.color, Some(0));
+        assert_eq!(model.images[0].size(), 2);
+        assert_eq!(model.images[0].levels[0][..4], [255, 0, 0, 255]);
+        assert!(mesh.cutout && material.images.cutoff == 0.5);
+        assert!(model.notes.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn broken_files_are_refused() {
+        let path = write_square("broken", [0, 1, 2, 0, 2, 9]);
+        assert!(Model::open(&path).is_err_and(|error| error.contains("doesn't have")));
+        fs::write(&path, "{").unwrap();
+        assert!(Model::open(&path).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(Model::open(&path).is_err());
+    }
+
+    #[test]
+    fn images_get_larger_and_smaller() {
+        let image = Image::new(RgbaImage::from_fn(4, 4, |x, _| [x as u8; 4].into()), false);
+        assert_eq!(image.levels.len(), 3);
+        assert_eq!(image.levels_for(2)[0].len(), 2 * 2 * 4);
+        let larger = image.levels_for(8);
+        assert_eq!(larger.len(), 4);
+        assert_eq!(larger[0].len(), 8 * 8 * 4);
+        assert_eq!(larger[0][..12], [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(larger[1], image.levels[0]);
+    }
+}

@@ -47,6 +47,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Model => icons::CUBE,
     }
 }
 
@@ -150,6 +151,8 @@ impl Editor {
                     self.item(ui, "New Scene", &key("N"), true, Command::New);
                     self.item(ui, "Open Scene…", &key("O"), true, Command::Open);
                     self.item(ui, "Start Screen", "", true, Command::ShowStart);
+                    menu_line(ui);
+                    self.item(ui, "Import 3D Model…", "", editable, Command::Import);
                     menu_line(ui);
                     self.item(ui, "Save", &key("S"), saves, Command::Save);
                     self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
@@ -826,7 +829,7 @@ impl Editor {
                     true,
                 );
             });
-        } else {
+        } else if object.shape != Shape::Model {
             section(ui, "Material", |ui| {
                 color(ui, "Color", &mut object.color, usual.color);
                 number(
@@ -844,15 +847,23 @@ impl Editor {
             });
         }
         section(ui, "Object", |ui| {
-            property(ui, "Shape", false, |ui| {
-                Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
-                    for (name, shape) in SHAPES {
-                        if menu_item(ui, name, "", object.shape == shape, true) {
-                            object.shape = shape;
-                        }
-                    }
+            if let Some(model) = &object.model {
+                property(ui, "File", false, |ui| {
+                    let name = model.file_name().unwrap_or_default().to_string_lossy();
+                    let label = egui::Label::new(soft(name)).truncate();
+                    ui.add(label).on_hover_text(model.display().to_string());
                 });
-            });
+            } else {
+                property(ui, "Shape", false, |ui| {
+                    Popup::menu(&drop_button(ui, object.shape.name())).show(|ui| {
+                        for (name, shape) in SHAPES {
+                            if menu_item(ui, name, "", object.shape == shape, true) {
+                                object.shape = shape;
+                            }
+                        }
+                    });
+                });
+            }
             number(
                 ui,
                 "Turning",

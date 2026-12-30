@@ -118,9 +118,10 @@ pub struct Renderer {
     /// The last sky and its light, which takes a while to add up.
     sky_irradiance: Option<([Vec3; 2], [Vec3; 3])>,
     shared: Shared,
-    /// For meshes seen from the front only, and for those seen from both sides.
-    gbuffer_pipelines: [wgpu::RenderPipeline; 2],
-    gbuffer_bindings: [wgpu::BindGroup; 2],
+    /// For meshes seen from the front only, for those seen from both sides, and for those with
+    /// holes, which are also seen from both sides.
+    gbuffer_pipelines: [wgpu::RenderPipeline; 3],
+    gbuffer_bindings: [wgpu::BindGroup; 3],
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
@@ -131,7 +132,7 @@ impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
         let device = &gpu.device;
-        let data = SceneData::new(device, &scene);
+        let data = SceneData::new(device, &gpu.queue, &scene);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<FrameUniform>() as u64,
@@ -147,8 +148,12 @@ impl Renderer {
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(device, &data, &visibility);
         let gbuffer = gfx::shader(device, "gbuffer", include_str!("shaders/gbuffer.wgsl"));
-        let gbuffer_pipelines = [Some(wgpu::Face::Back), None]
-            .map(|cull_mode| create_gbuffer_pipeline(device, &gbuffer, cull_mode));
+        let gbuffer_pipelines = [
+            (Some(wgpu::Face::Back), "fs_main"),
+            (None, "fs_main"),
+            (None, "fs_cutout"),
+        ]
+        .map(|(cull_mode, entry)| create_gbuffer_pipeline(device, &gbuffer, cull_mode, entry));
         let gbuffer_bindings = gbuffer_pipelines.each_ref().map(|pipeline| {
             gfx::bind(
                 device,
@@ -158,6 +163,10 @@ impl Renderer {
                     (1, data.objects.as_entire_binding()),
                     (2, data.materials.as_entire_binding()),
                     (3, visibility.visible.as_entire_binding()),
+                    (4, data.uvs.as_entire_binding()),
+                    (5, view(&data.colors)),
+                    (6, view(&data.values)),
+                    (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
                 ],
             )
         });
@@ -463,14 +472,18 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
-        for two_sided in [false, true] {
-            pass.set_pipeline(&self.gbuffer_pipelines[usize::from(two_sided)]);
-            pass.set_bind_group(0, &self.gbuffer_bindings[usize::from(two_sided)], &[]);
+        for (kind, pipeline) in self.gbuffer_pipelines.iter().enumerate() {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.gbuffer_bindings[kind], &[]);
             let shared = &self.shared;
             shared
                 .visibility
                 .draw(&mut pass, &shared.data, visibility::CAMERA, |batch| {
-                    batch.two_sided == two_sided
+                    let batch_kind = match (batch.cutout, batch.two_sided) {
+                        (true, _) => 2,
+                        (false, two_sided) => usize::from(two_sided),
+                    };
+                    batch_kind == kind
                 });
         }
     }
@@ -625,6 +638,7 @@ fn create_gbuffer_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     cull_mode: Option<wgpu::Face>,
+    entry_point: &str,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("gbuffer"),
@@ -653,7 +667,7 @@ fn create_gbuffer_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry_point),
             compilation_options: Default::default(),
             targets: &GBUFFER_FORMATS.map(|format| Some(format.into())),
         }),

@@ -1,6 +1,10 @@
 //! A scene as it is edited and saved.
 
-use std::{f32::consts::PI, path::Path};
+use std::{
+    f32::consts::PI,
+    path::{Path, PathBuf, absolute},
+    sync::Arc,
+};
 
 use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
@@ -8,12 +12,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     camera::Camera,
     mesh::{self, Mesh, Vertex},
+    model::{Image, Model},
     random::Random,
-    scene::{Light, Material, Motion, Scene, Sky},
+    scene::{Images, Light, Material, Motion, Scene, Sky},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// What scenes without models are saved as, so that older versions can still read them.
+const WITHOUT_MODELS: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,9 +34,11 @@ pub enum Shape {
     Tree,
     Grass,
     Lamp,
+    /// From a file: see `Object::model`.
+    Model,
 }
 
-/// Everything that can be added, by the name shown in menus.
+/// Everything that can be added without a file, by the name shown in menus.
 pub const SHAPES: [(&str, Shape); 9] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
@@ -44,6 +53,9 @@ pub const SHAPES: [(&str, Shape); 9] = [
 
 impl Shape {
     pub fn name(self) -> &'static str {
+        if self == Self::Model {
+            return "Model";
+        }
         let known = SHAPES.iter().find(|(_, shape)| *shape == self);
         known.map_or("", |(name, _)| name)
     }
@@ -60,6 +72,8 @@ impl Shape {
             // The crown, which has the object's color, and the trunk.
             Self::Tree => &[7, 6],
             Self::Grass => &[8],
+            // It has its own: see `Library::look`.
+            Self::Model => &[],
         }
     }
 }
@@ -69,6 +83,11 @@ impl Shape {
 pub struct Object {
     pub name: String,
     pub shape: Shape,
+    /// The glTF file of a `Shape::Model`, and which of its pieces this is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<PathBuf>,
+    #[serde(skip_serializing_if = "is_first")]
+    pub piece: usize,
     pub position: Vec3,
     /// Around x, y and z, in degrees.
     pub rotation: Vec3,
@@ -86,11 +105,17 @@ pub struct Object {
     pub reach: f32,
 }
 
+fn is_first(piece: &usize) -> bool {
+    *piece == 0
+}
+
 impl Default for Object {
     fn default() -> Self {
         Self {
             name: "Object".into(),
             shape: Shape::Cube,
+            model: None,
+            piece: 0,
             position: Vec3::ZERO,
             rotation: Vec3::ZERO,
             scale: Vec3::ONE,
@@ -115,7 +140,7 @@ impl Object {
         };
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
-            Shape::Cube | Shape::Torus | Shape::Sphere => {}
+            Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
             Shape::Tree => object.color = [0.15, 0.26, 0.05],
@@ -230,14 +255,21 @@ impl Document {
         let name = path.display();
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("Could not open {name}: {error}"))?;
-        Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))
+        let mut document =
+            Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
+        let models = document.objects.iter_mut();
+        for model in models.filter_map(|object| object.model.as_mut()) {
+            *model = folder_of(path).join(&model);
+        }
+        Ok(document)
     }
 
     fn parse(text: &str) -> Result<Self, String> {
-        let document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
             return Err("it was saved by a newer version of Maximus".into());
         }
+        document.version = VERSION;
         for object in &document.objects {
             let numbers = [object.position, object.rotation, object.scale];
             if !numbers.iter().all(|vector| vector.is_finite()) {
@@ -252,12 +284,30 @@ impl Document {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let failed = |error: String| format!("Could not save {}: {error}", path.display());
-        let text = serde_json::to_string_pretty(self).map_err(|error| failed(error.to_string()))?;
+        let text = serde_json::to_string_pretty(&self.for_file(path))
+            .map_err(|error| failed(error.to_string()))?;
         // Never leaves half a file behind.
         let part = path.with_extension("json.part");
         std::fs::write(&part, text + "\n")
             .and_then(|()| std::fs::rename(&part, path))
             .map_err(|error| failed(error.to_string()))
+    }
+
+    /// How it is written to a file. Models near the file are named relative to it, so that a
+    /// folder with both can be moved.
+    fn for_file(&self, path: &Path) -> Self {
+        let folder = folder_of(path);
+        let mut document = self.clone();
+        document.version = WITHOUT_MODELS;
+        for object in &mut document.objects {
+            if let Some(model) = &mut object.model {
+                document.version = VERSION;
+                if let Ok(near) = model.strip_prefix(&folder) {
+                    *model = near.to_string_lossy().replace('\\', "/").into();
+                }
+            }
+        }
+        document
     }
 
     /// A name that no object has yet, such as `Cube.001`.
@@ -277,12 +327,52 @@ impl Document {
     }
 }
 
+/// The folder that a file is in.
+fn folder_of(path: &Path) -> PathBuf {
+    let path = absolute(path).unwrap_or_else(|_| path.into());
+    path.parent().map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// How a shape or a piece of a model looks.
+struct Look {
+    /// Places in `Library::meshes`, each with its own material if it is from a model.
+    meshes: Vec<(usize, Option<Material>)>,
+    corners: [Vec3; 2],
+    /// The points that can be at its edge, wherever it is seen from.
+    outer_points: Vec<Vec3>,
+}
+
+impl Look {
+    fn new(meshes: Vec<(usize, Option<Material>)>, all: &[Arc<Mesh>]) -> Self {
+        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
+        let parts = || meshes.iter().map(|&(mesh, _)| &all[mesh]);
+        Self {
+            corners: parts().fold(start, |[low, high], mesh| {
+                let corners = mesh.corners();
+                [low.min(corners[0]), high.max(corners[1])]
+            }),
+            outer_points: outer_points(parts().flat_map(|mesh| &mesh.vertices)),
+            meshes,
+        }
+    }
+}
+
+/// A file that was read.
+struct Loaded {
+    path: PathBuf,
+    /// The name, place and look of each piece.
+    pieces: Vec<(String, Vec3, Look)>,
+}
+
 /// The meshes of every shape. Making them takes a moment, so it is done once.
 pub struct Library {
-    meshes: Vec<Mesh>,
-    corners: Vec<[Vec3; 2]>,
-    /// The points of each shape that can be at its edge, wherever it is seen from.
-    outer_points: Vec<Vec<Vec3>>,
+    meshes: Vec<Arc<Mesh>>,
+    /// In the order of `SHAPES`.
+    shapes: Vec<Look>,
+    models: Vec<Loaded>,
+    images: Vec<Arc<Image>>,
+    /// Stands for a model whose file can't be read: an empty box.
+    missing: Look,
 }
 
 impl Library {
@@ -304,41 +394,119 @@ impl Library {
             mesh::grass(random, 60),
         ]
         .into_iter()
-        .map(Mesh::with_lods)
+        .map(|mesh| Arc::new(mesh.with_lods()))
         .collect();
         Self {
-            outer_points: SHAPES
+            shapes: SHAPES
                 .iter()
                 .map(|(_, shape)| {
-                    let parts = shape.meshes().iter().map(|&mesh| &meshes[mesh]);
-                    outer_points(parts.flat_map(|mesh| &mesh.vertices))
+                    let parts = shape.meshes().iter().map(|&mesh| (mesh, None));
+                    Look::new(parts.collect(), &meshes)
                 })
                 .collect(),
-            corners: meshes.iter().map(Mesh::corners).collect(),
+            models: Vec::new(),
+            images: Vec::new(),
+            missing: Look {
+                meshes: Vec::new(),
+                corners: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+                outer_points: outer_points(mesh::cube().vertices.iter()),
+            },
             meshes,
         }
     }
 
+    /// Reads a model, unless it is known. Returns what the file has that is not shown.
+    fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
+        if self.models.iter().any(|model| model.path == path) {
+            return Ok(Vec::new());
+        }
+        let model = Model::open(path)?;
+        let first_image = self.images.len();
+        self.images.extend(model.images);
+        let mut pieces = Vec::new();
+        for piece in model.pieces {
+            let mut meshes = Vec::new();
+            for (mesh, mut material) in piece.parts {
+                material.images = material.images.moved(first_image);
+                meshes.push((self.meshes.len(), Some(material)));
+                self.meshes.push(Arc::new(mesh.with_lods()));
+            }
+            let look = Look::new(meshes, &self.meshes);
+            pieces.push((piece.name, piece.position, look));
+        }
+        self.models.push(Loaded {
+            path: path.into(),
+            pieces,
+        });
+        Ok(model.notes)
+    }
+
+    /// Reads the models of a scene. Returns what went wrong.
+    pub fn load_all(&mut self, document: &Document) -> Vec<String> {
+        let mut paths: Vec<_> = document
+            .objects
+            .iter()
+            .filter_map(|o| o.model.as_ref())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let results = paths.into_iter().map(|path| self.load(path));
+        results.filter_map(Result::err).collect()
+    }
+
+    /// Reads a model. Returns an object for each of its pieces, placed as in the file, and what
+    /// the file has that is not shown.
+    pub fn import(&mut self, path: &Path) -> Result<(Vec<Object>, Vec<&'static str>), String> {
+        let path = absolute(path).map_err(|error| error.to_string())?;
+        let notes = self.load(&path)?;
+        let known = self.models.iter().find(|model| model.path == path);
+        let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let pieces = known.iter().flat_map(|model| &model.pieces).enumerate();
+        let objects = pieces.map(|(piece, (name, position, _))| Object {
+            name: if name.trim().is_empty() {
+                file_name.clone().into_owned()
+            } else {
+                name.clone()
+            },
+            model: Some(path.clone()),
+            piece,
+            position: *position,
+            ..Object::new(Shape::Model)
+        });
+        Ok((objects.collect(), notes))
+    }
+
+    fn look(&self, object: &Object) -> &Look {
+        if let Some(index) = SHAPES.iter().position(|(_, shape)| *shape == object.shape) {
+            return &self.shapes[index];
+        }
+        let mut models = self.models.iter();
+        models
+            .find(|model| Some(&model.path) == object.model.as_ref())
+            .and_then(|model| model.pieces.get(object.piece))
+            .map_or(&self.missing, |(.., look)| look)
+    }
+
     /// Before the object's own transform.
-    pub fn outer_points(&self, shape: Shape) -> &[Vec3] {
-        let index = SHAPES.iter().position(|(_, known)| *known == shape);
-        &self.outer_points[index.expect("every shape has a name")]
+    pub fn outer_points(&self, object: &Object) -> &[Vec3] {
+        &self.look(object).outer_points
     }
 
-    /// The box around a shape, before the object's own transform.
-    pub fn corners(&self, shape: Shape) -> [Vec3; 2] {
-        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        shape.meshes().iter().fold(start, |[low, high], &mesh| {
-            let corners = self.corners[mesh];
-            [low.min(corners[0]), high.max(corners[1])]
-        })
+    /// The box around an object, before its own transform.
+    pub fn corners(&self, object: &Object) -> [Vec3; 2] {
+        self.look(object).corners
     }
 
-    /// How far a ray goes until it hits a shape, in lengths of `along`. From "Fast, Minimum Storage
+    /// How far a ray goes until it hits an object, in lengths of `along`. From "Fast, Minimum Storage
     /// Ray/Triangle Intersection" (Möller and Trumbore, 1997).
-    pub fn hit(&self, shape: Shape, from: Vec3, along: Vec3) -> Option<f32> {
+    pub fn hit(&self, object: &Object, from: Vec3, along: Vec3) -> Option<f32> {
         let mut nearest = None;
-        for mesh in shape.meshes().iter().map(|&mesh| &self.meshes[mesh]) {
+        for mesh in self
+            .look(object)
+            .meshes
+            .iter()
+            .map(|(mesh, _)| &self.meshes[*mesh])
+        {
             for triangle in mesh.indices.as_chunks::<3>().0 {
                 let corner = |i: usize| Vec3::from(mesh.vertices[triangle[i] as usize].position);
                 let (a, ab, ac) = (corner(0), corner(1) - corner(0), corner(2) - corner(0));
@@ -361,6 +529,7 @@ impl Library {
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
+        scene.images = self.images.clone();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         for object in document.objects.iter().filter(|object| !object.hidden) {
             let color = Vec3::from_array(object.color);
@@ -370,13 +539,18 @@ impl Library {
                 roughness: object.roughness,
                 metallic: if object.metallic { 1.0 } else { 0.0 },
                 emission: if is_lamp { 9.0 } else { object.glow },
+                images: Images::NONE,
             });
             let motion = (object.turning != 0.0).then(|| Motion::Turn {
                 speed: object.turning.to_radians(),
             });
-            for (index, &mesh) in object.shape.meshes().iter().enumerate() {
-                let material = if index == 0 { material } else { bark };
-                scene.add(mesh, material, object.transform()).motion = motion;
+            for (index, (mesh, own)) in self.look(object).meshes.iter().enumerate() {
+                let material = match own {
+                    Some(own) => scene.material(*own),
+                    None if index == 0 => material,
+                    None => bark,
+                };
+                scene.add(*mesh, material, object.transform()).motion = motion;
             }
             if is_lamp {
                 scene.lights.push(Light {
@@ -427,6 +601,39 @@ mod tests {
         // Whatever a file leaves out has its usual value.
         let short = Document::parse(r#"{"version": 1, "objects": [{"shape": "tree"}]}"#).unwrap();
         assert_eq!(short.objects[0].scale, Vec3::ONE);
+    }
+
+    #[test]
+    fn a_model_comes_back_with_its_scene() {
+        let model = crate::model::tests::write_square("scene", [0, 1, 2, 0, 2, 3]);
+        let folder = model.parent().unwrap();
+        let mut library = Library::new();
+        let (objects, notes) = library.import(&model).unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].position, Vec3::Y * 3.0);
+        let mut document = Document::default();
+        document.objects.extend(objects);
+        let path = folder.join("scene.json");
+        document.save(&path).unwrap();
+        // Named relative to the scene, and only read by versions that know models.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""model": "square.gltf""#) && text.contains(r#""version": 2"#));
+        assert_eq!(Document::open(&path).unwrap(), document);
+
+        let mut library = Library::new();
+        assert!(library.load_all(&document).is_empty());
+        let scene = library.scene(&document);
+        assert_eq!((scene.images.len(), scene.objects.len()), (1, 4));
+        let above = vec3(0.0, 0.0, 5.0);
+        let object = &document.objects[3];
+        assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
+
+        std::fs::remove_dir_all(folder).unwrap();
+        let mut library = Library::new();
+        assert_eq!(library.load_all(&document).len(), 1);
+        assert_eq!(library.scene(&document).objects.len(), 3);
+        assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
     }
 
     #[test]

@@ -33,6 +33,9 @@ pub enum Command {
     Quit,
     Undo,
     Redo,
+    /// Asks for a file with a 3D model, and adds what is in it.
+    Import,
+    ImportFile(PathBuf),
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
     Duplicate,
@@ -603,9 +606,16 @@ impl Editor {
                     self.go_to(document);
                 }
             }
+            Command::Import => {
+                let dialog = rfd::FileDialog::new().add_filter("glTF model", &["gltf", "glb"]);
+                if let Some(path) = dialog.pick_file() {
+                    self.import(&path);
+                }
+            }
+            Command::ImportFile(path) => self.import(&path),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
-                object.position = self.free_place(shape, point);
+                object.position = self.free_place(&object, point);
                 self.add(object);
             }
             Command::Duplicate => {
@@ -700,9 +710,9 @@ impl Editor {
 
     /// Where a new object goes: standing on what is at a point in the window, or on the floor in
     /// the middle of the view, next to what is there.
-    fn free_place(&self, shape: Shape, point: Option<Pos2>) -> Vec3 {
-        let object = Object::new(shape);
-        let [low, _] = self.library.corners(shape);
+    fn free_place(&self, object: &Object, point: Option<Pos2>) -> Vec3 {
+        let shape = object.shape;
+        let [low, _] = self.library.corners(object);
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
@@ -733,6 +743,30 @@ impl Editor {
             place.x += 1.5;
         }
         place
+    }
+
+    /// Adds the pieces of a model, as far from each other as in the file.
+    fn import(&mut self, path: &Path) {
+        let (objects, notes) = match self.library.import(path) {
+            Ok(found) => found,
+            Err(error) => return self.fail(error),
+        };
+        let Some(first) = objects.first() else { return };
+        let place = self.free_place(first, None);
+        let moved = (place - first.position).with_y(0.0);
+        let lowest = |object: &Object| object.position.y + self.library.corners(object)[0].y;
+        let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
+        // Nothing starts below the floor.
+        let moved = moved + Vec3::Y * (-lowest).max(0.0);
+        let text = format!("Imported {}", path.display());
+        self.say(Level::Info, text);
+        for note in notes {
+            self.say(Level::Warning, note);
+        }
+        for mut object in objects {
+            object.position += moved;
+            self.add(object);
+        }
     }
 
     fn add(&mut self, mut object: Object) {
@@ -777,9 +811,13 @@ impl Editor {
     fn open(&mut self, path: &Path) {
         match Document::open(path) {
             Ok(document) => {
+                let errors = self.library.load_all(&document);
                 self.show_document(document, Some(path.into()));
                 self.used(path);
                 self.say(Level::Info, format!("Opened {}", path.display()));
+                if !errors.is_empty() {
+                    self.fail(errors.join("\n"));
+                }
             }
             Err(error) => self.fail(error),
         }
@@ -812,7 +850,7 @@ impl Editor {
 
     /// The radius of a ball around an object.
     fn size_of(&self, object: &Object) -> f32 {
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         corners
             .map(|corner| (corner * object.scale).length())
             .into_iter()
@@ -868,8 +906,8 @@ impl Editor {
             let inverse = object.transform_at(self.time).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
-            hit_box(from, along, self.library.corners(object.shape))?;
-            Some((index, self.library.hit(object.shape, from, along)?))
+            hit_box(from, along, self.library.corners(object))?;
+            Some((index, self.library.hit(object, from, along)?))
         });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -879,7 +917,7 @@ impl Editor {
     pub fn outline(&self) -> Option<Vec<Pos2>> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
         let transform = object.transform_at(self.time);
-        let points = self.library.outer_points(object.shape).iter();
+        let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
             .map(|&point| self.viewport.project(transform.transform_point3(point)))
             .collect();
@@ -889,7 +927,7 @@ impl Editor {
     /// The corners of the box around the selected object, each with the index of its corner.
     pub fn selected_box(&self) -> Option<[Vec3; 8]> {
         let object = self.selected_object().filter(|object| !object.hidden)?;
-        let corners = self.library.corners(object.shape);
+        let corners = self.library.corners(object);
         let transform = object.transform_at(self.time);
         Some(std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];

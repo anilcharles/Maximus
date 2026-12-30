@@ -1,8 +1,42 @@
 //! What a scene is made of. The same time always gives the same scene.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh};
+use crate::{camera::Camera, mesh::Mesh, model::Image};
+
+/// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
+#[derive(Clone, Copy, Default)]
+pub struct Images {
+    pub color: Option<usize>,
+    /// Small bumps, as the direction the surface faces.
+    pub normal: Option<usize>,
+    /// Green is how rough it is, and blue how metallic.
+    pub surface: Option<usize>,
+    /// Where the color has less alpha than this, there is nothing. 0 if it is solid.
+    pub cutoff: f32,
+}
+
+impl Images {
+    pub const NONE: Self = Self {
+        color: None,
+        normal: None,
+        surface: None,
+        cutoff: 0.0,
+    };
+
+    /// The same images in a list where they start at `first`.
+    pub fn moved(self, first: usize) -> Self {
+        let place = |image: Option<usize>| image.map(|image| image + first);
+        Self {
+            color: place(self.color),
+            normal: place(self.normal),
+            surface: place(self.surface),
+            cutoff: self.cutoff,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Material {
@@ -12,6 +46,7 @@ pub struct Material {
     /// How brightly it glows. A glowing surface is only seen: it lights nothing, so put a
     /// light inside it.
     pub emission: f32,
+    pub images: Images,
 }
 
 impl Material {
@@ -22,6 +57,7 @@ impl Material {
             roughness,
             metallic: 0.0,
             emission: 0.0,
+            images: Images::NONE,
         }
     }
 
@@ -38,6 +74,7 @@ impl Material {
             roughness: 1.0,
             metallic: 0.0,
             emission,
+            images: Images::NONE,
         }
     }
 }
@@ -166,8 +203,9 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    pub meshes: Vec<Mesh>,
+    pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
+    pub images: Vec<Arc<Image>>,
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
@@ -194,6 +232,7 @@ impl Scene {
             name,
             meshes: Vec::new(),
             materials: Vec::new(),
+            images: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
@@ -202,7 +241,7 @@ impl Scene {
     }
 
     pub fn mesh(&mut self, mesh: Mesh) -> usize {
-        self.meshes.push(mesh.with_lods());
+        self.meshes.push(Arc::new(mesh.with_lods()));
         self.meshes.len() - 1
     }
 

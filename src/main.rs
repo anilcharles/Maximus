@@ -10,6 +10,7 @@ mod gfx;
 mod gpu;
 mod icons;
 mod mesh;
+mod model;
 mod picture;
 mod preferences;
 mod profiler;
@@ -281,6 +282,14 @@ impl ApplicationHandler for App {
                     target.resize(size);
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                let is_scene = path.extension().is_some_and(|ending| ending == "json");
+                self.editor.commands.push(if is_scene {
+                    Command::OpenFile(path)
+                } else {
+                    Command::ImportFile(path)
+                });
+            }
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => self.stop_flying(),
             WindowEvent::MouseInput {
@@ -350,7 +359,8 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit
+  --open FILE          a saved scene to edit, or to make a picture of with
+                       --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
@@ -470,6 +480,9 @@ impl Arguments {
                 quick: self.quick,
             })?,
             Some("--reference") => {
+                if let Some(file) = &self.file {
+                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {

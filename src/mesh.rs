@@ -18,8 +18,12 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Where each vertex is on the images of its material. Empty if there are none.
+    pub uvs: Vec<[f32; 2]>,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
+    /// The color of its material has holes, such as the space between needles.
+    pub cutout: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
     /// Simpler versions, each simpler than the one before it.
@@ -40,6 +44,23 @@ pub const MAX_LODS: usize = 5;
 const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
+    /// From points and the directions they face.
+    pub fn new(
+        points: impl IntoIterator<Item = (Vec3, Vec3)>,
+        indices: Vec<u32>,
+        uvs: Option<Vec<[f32; 2]>>,
+    ) -> Self {
+        let mut mesh = Self {
+            indices,
+            uvs: uvs.unwrap_or_default(),
+            ..Self::default()
+        };
+        for (position, normal) in points {
+            mesh.vertex(position, normal);
+        }
+        mesh
+    }
+
     fn vertex(&mut self, position: Vec3, normal: Vec3) -> u32 {
         self.vertices.push(Vertex {
             position: position.to_array(),
