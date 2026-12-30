@@ -52,7 +52,7 @@ Ask only about what can't be found out, costs money or puts data at risk.
 7. **CI.** Wait with one command, `gh run watch ID --exit-status`, or with `ci-watcher`. The owner
    doesn't have to wait for it. If a check fails, fix the cause and push again.
 8. **Merge** with squash, once every check has passed on the newest commit. Then watch `main`.
-9. **Update the app** with `update-app` if the engine changed.
+9. **Update the app** with `update-app` if the engine or `update-app` itself changed.
 
 ## What only the owner merges
 
