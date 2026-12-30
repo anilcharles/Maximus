@@ -14,11 +14,15 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
+    camera::Camera,
+    cameras::{FILMBACKS, Filmback, LENSES},
     document::{Object, SHAPES, Shape, World},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     path_settings::PathSettings,
+    physics::Physics,
+    pictures::{Output, WIDTHS},
     renderer::Frame,
     scene::Scene,
     scenes::SCENES,
@@ -43,9 +47,16 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
-Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
-say what a property is at a time. A property with keys follows them instead of its own value.
+Things move in three ways. The simple motions of an object, such as turning, are properties of it. \
+Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
+at a time. A property with keys follows them instead of its own value. Physics: while the scene \
+plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
+for location, rotation and scale say. get_scene and get_objects always give the places from before \
+playing, so take a picture to see where things fell.
+
+Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
+Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
+a file with render_cameras. The editor's own camera is another one: move_camera moves it.
 
 Every call that changes the scene is one step to undo. Nothing is saved until save_scene. The \
 examples can't be changed, only copies of them.";
@@ -150,13 +161,41 @@ const TOOLS: &[Tool] = &[
          moving that camera. The editor stands still until it is done."
     ),
     tool!(
+        "render_cameras",
+        "Render from cameras",
+        Changes,
+        RenderCameras,
+        render_cameras,
+        "Saves a picture from each camera as a PNG file, in the folder that list_scenes gives. Never \
+         replaces a file. It starts now and goes on in the editor, where the person sees it. \
+         get_scene says how far it is, and get_messages where the files are. Until it is done, the \
+         scene can't be changed."
+    ),
+    tool!(
+        "stop_rendering",
+        "Stop rendering",
+        Changes,
+        Nothing,
+        stop_rendering,
+        "Stops render_cameras. The pictures that are finished stay."
+    ),
+    tool!(
+        "aim_camera",
+        "Aim a camera",
+        Changes,
+        AimCamera,
+        aim_camera,
+        "Turns a camera of the scene to a point or an object, and moves it if there is a position."
+    ),
+    tool!(
         "add_objects",
         "Add objects",
         Changes,
         AddObjects,
         add_objects,
         "Adds objects, with any of their properties. Without a position, an object goes on the \
-         floor in the middle of the view, next to what is there. If a name is taken, the object \
+         floor in the middle of the view, next to what is there, and a camera where the view is \
+         from. If a name is taken, the object \
          gets a number after it, so use the names in the answer."
     ),
     tool!(
@@ -298,7 +337,8 @@ const TOOLS: &[Tool] = &[
         MoveCamera,
         move_camera,
         "Moves the camera of the editor, which the person looks through. Give one of: a position \
-         with a target, a side, or an object to look at. With nothing, it looks at everything."
+         with a target, a side, an object to look at, or a camera of the scene to look through. With \
+         nothing, it looks at everything."
     ),
     tool!(
         "play",
@@ -307,7 +347,7 @@ const TOOLS: &[Tool] = &[
         PlayScene,
         play,
         "Plays, pauses, steps or stops the scene in the editor. While it plays, objects move and \
-         can't be changed. Stopping puts everything back."
+         fall, and can't be changed. Stopping puts everything back."
     ),
     tool!(
         "change_view_settings",
@@ -398,6 +438,7 @@ pub fn run(
         return Err("The editor is asking the person about unsaved changes. Wait for them.".into());
     }
     // What the person did just before is a step of its own.
+    editor.keep_steering();
     editor.finish_frame(false);
     let outcome = (tool.run)(editor, given)?;
     editor.finish_frame(false);
@@ -448,6 +489,8 @@ enum Kind {
     Text,
     Flag,
     Shape,
+    Body,
+    Filmback,
     Color,
     Number(f32, f32),
     /// A number without a fraction.
@@ -459,6 +502,9 @@ enum Kind {
 const fn field(name: &'static str, kind: Kind, about: &'static str) -> Field {
     Field { name, kind, about }
 }
+
+/// As `Body` is saved.
+const BODIES: [&str; 3] = ["none", "fixed", "moving"];
 
 /// Every property of an object, with the limits that the inspector has.
 const OBJECT: &[Field] = &[
@@ -522,6 +568,24 @@ const OBJECT: &[Field] = &[
         "Where on the circle it starts, in degrees.",
     ),
     field(
+        "body",
+        Kind::Body,
+        "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
+         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         grass. A model or an edited mesh that falls has no dents or \
+         holes.",
+    ),
+    field(
+        "mass",
+        Kind::Number(0.01, 1000.0),
+        "How heavy it is if its body is moving, in kilograms.",
+    ),
+    field(
+        "bounce",
+        Kind::Number(0.0, 1.0),
+        "How much it bounces off others, from 0 to 1.",
+    ),
+    field(
         "power",
         Kind::Number(0.0, 1000.0),
         "How strong a lamp is. 8 is usual.",
@@ -530,6 +594,16 @@ const OBJECT: &[Field] = &[
         "reach",
         Kind::Number(0.1, 200.0),
         "How far a lamp's light goes, in meters.",
+    ),
+    field(
+        "filmback",
+        Kind::Filmback,
+        "The sensor of a camera. It decides the shape of the picture.",
+    ),
+    field(
+        "focal_length",
+        Kind::Number(*LENSES.start(), *LENSES.end()),
+        "The lens of a camera, in millimeters. A small number shows more, and 35 is usual.",
     ),
 ];
 
@@ -540,6 +614,30 @@ const NOT_FOR_MODELS: [&str; 7] = [
     "roughness",
     "metallic",
     "glow",
+    "power",
+    "reach",
+];
+
+/// How far a picture of the game can be from its start, in seconds, because physics has to go
+/// through all of it.
+const LONGEST_FALL: f32 = 60.0;
+
+/// What does nothing for a camera.
+const NOT_FOR_CAMERAS: [&str; 16] = [
+    "shape",
+    "scale",
+    "color",
+    "roughness",
+    "metallic",
+    "glow",
+    "turning",
+    "tumbling",
+    "circling",
+    "circle",
+    "circle_start",
+    "body",
+    "mass",
+    "bounce",
     "power",
     "reach",
 ];
@@ -652,6 +750,11 @@ impl Kind {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
                 json!({ "type": "string", "enum": names })
             }
+            Self::Body => json!({ "type": "string", "enum": BODIES }),
+            Self::Filmback => {
+                let names = FILMBACKS.map(|(filmback, ..)| shown(&filmback));
+                json!({ "type": "string", "enum": names })
+            }
             Self::Color => Self::Numbers(3, 0.0, 1.0).schema(),
             Self::Number(low, high) => {
                 json!({ "type": "number", "minimum": shown(low), "maximum": shown(high) })
@@ -685,6 +788,15 @@ impl Kind {
                 let known = value
                     .as_str()
                     .is_some_and(|name| names.iter().any(|n| n == name));
+                (known, format!("one of {}", names.join(", ")))
+            }
+            Self::Body => {
+                let known = value.as_str().is_some_and(|name| BODIES.contains(&name));
+                (known, format!("one of {}", BODIES.join(", ")))
+            }
+            Self::Filmback => {
+                let known = serde_json::from_value::<Filmback>(value.clone()).is_ok();
+                let names = FILMBACKS.map(|(filmback, ..)| shown(&filmback).to_string());
                 (known, format!("one of {}", names.join(", ")))
             }
             Self::Color => return Self::Numbers(3, 0.0, 1.0).check(value),
@@ -819,20 +931,49 @@ struct GetMessages {
 struct TakePicture {
     /// In pixels, from 64 to 1920. 960 if left out.
     width: Option<u32>,
-    /// In pixels, from 64 to 1080. 540 if left out.
+    /// In pixels, from 64 to 1080. 540 if left out, or what fits the camera, which can make the
+    /// picture narrower too.
     height: Option<u32>,
+    /// The name of a camera in the scene to look through.
+    camera: Option<String>,
     /// Where to look from. Needs a target.
     position: Option<[f32; 3]>,
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
-    /// the editor shows now if left out.
+    /// the editor shows now if left out. Up to 60 for the game if something falls.
     time: Option<f32>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
     /// bounces. 64 gives a good idea. Slow, and only possible on some graphics cards.
     path_traced_samples: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RenderCameras {
+    /// The names of the cameras. All of them if left out.
+    #[serde(default)]
+    cameras: Vec<String>,
+    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the filmback.
+    width: Option<u32>,
+    /// Follows this many paths of light for each pixel, from 1 to 16384. 1024 looks clean. Drawn
+    /// like in the game if left out, which is much faster.
+    path_traced_samples: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AimCamera {
+    /// The name of the camera.
+    camera: String,
+    /// Where to put it. It stays where it is if left out.
+    position: Option<[f32; 3]>,
+    /// The point to look at.
+    target: Option<[f32; 3]>,
+    /// The name of an object to look at, instead of a target.
+    object: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1020,6 +1161,9 @@ struct MoveCamera {
     side: Option<Side>,
     /// The name of an object to look at, from as far away as it needs.
     object: Option<String>,
+    /// The name of a camera to look through. The person then moves that camera with the view,
+    /// until move_camera is used in another way.
+    pilot: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
@@ -1141,8 +1285,16 @@ pub fn needs_editing(editor: &Editor) -> Result<(), String> {
     } else if editor.play != Play::Stopped {
         Err("The scene is playing. Stop it first: play with the action stop.".into())
     } else {
-        Ok(())
+        needs_no_rendering(editor)
     }
+}
+
+/// The pictures would show something else from one moment to the next.
+fn needs_no_rendering(editor: &Editor) -> Result<(), String> {
+    if editor.pictures.is_drawing() {
+        return Err("Pictures are being rendered. Wait for them, or use stop_rendering.".into());
+    }
+    Ok(())
 }
 
 fn needs_scene(editor: &Editor) -> Result<(), String> {
@@ -1174,6 +1326,7 @@ pub fn add(editor: &mut Editor, objects: Vec<Object>) -> Vec<String> {
 }
 
 fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
+    needs_no_rendering(editor)?;
     if editor.is_unsaved() && !discard {
         return Err(
             "The open scene has unsaved changes. Save it, or ask the person if they can be \
@@ -1210,6 +1363,15 @@ fn find_all(editor: &Editor, names: &[String]) -> Result<Vec<usize>, String> {
         return Err("Name at least one object.".into());
     }
     Ok(places)
+}
+
+/// A camera of the scene, by its name.
+fn find_camera(editor: &Editor, name: &str) -> Result<usize, String> {
+    let place = find(editor, name)?;
+    match editor.document.objects[place].shape {
+        Shape::Camera => Ok(place),
+        _ => Err(format!("{name:?} is not a camera.")),
+    }
 }
 
 /// A few names, for a sentence.
@@ -1281,6 +1443,18 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
     if let Err(note) = editable {
         answer["note"] = note.into();
     }
+    if let Some(camera) = editor.piloted().and_then(|place| editor.camera_at(place)) {
+        answer["camera"]["pilots"] = camera.name.into();
+    }
+    if editor.pictures.is_drawing() {
+        let (samples, enough) = editor.pictures.progress;
+        answer["rendering"] = json!({
+            "pictures": editor.pictures.names.len(),
+            "finished": editor.pictures.shots.len(),
+            "samples": samples,
+            "samples_needed": enough,
+        });
+    }
     // An example is written in code, and has no such lists.
     if editor.example.is_none() {
         let search = given.search.unwrap_or_default().to_lowercase();
@@ -1342,8 +1516,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         value["keys"] = keys_of(editor, object);
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
-            if object.shape == Shape::Model {
-                value.retain(|name, _| name == "shape" || !NOT_FOR_MODELS.contains(&name.as_str()));
+            let useless: &[&str] = match object.shape {
+                Shape::Model => &NOT_FOR_MODELS,
+                Shape::Camera => &NOT_FOR_CAMERAS,
+                _ => &[],
+            };
+            value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
+            if object.shape != Shape::Camera {
+                value.retain(|name, _| name != "filmback" && name != "focal_length");
             }
         }
         let [low, high] = box_around(editor, object);
@@ -1400,7 +1580,16 @@ fn get_messages(editor: &mut Editor, given: GetMessages) -> Result<Outcome, Stri
 
 fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, String> {
     needs_scene(editor)?;
-    let size = UVec2::new(given.width.unwrap_or(960), given.height.unwrap_or(540));
+    let camera = given.camera.map(|name| find_camera(editor, &name));
+    let camera = camera.transpose()?;
+    let mut size = UVec2::new(given.width.unwrap_or(960), given.height.unwrap_or(540));
+    if let (Some(place), None) = (camera, given.height) {
+        let camera = &editor.document.objects[place];
+        size.y = camera.picture_height(size.x).max(64);
+        if size.y > 1080 && size.x <= 1920 {
+            size = UVec2::new((1080.0 * camera.aspect()).round() as u32, 1080);
+        }
+    }
     if size.cmplt(UVec2::splat(64)).any() || size.x > 1920 || size.y > 1080 {
         return Err("A picture can have from 64 x 64 to 1920 x 1080 pixels.".into());
     }
@@ -1417,22 +1606,48 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
         Some(_) => 0.0,
         None => editor.shown_time(),
     });
+    if !(0.0..=1e5).contains(&time) {
+        return Err("The time should be from 0 to 100000 seconds.".into());
+    }
     let document = &editor.document;
+    let mut moves = None;
     let scene = match (&given.clip, given.time) {
         // Something else than the editor shows, which an example doesn't have.
         (Some(clip), _) => {
             let clip = find_clip(editor, clip)?;
+            moves = Some(Moves::Clip(clip));
             editor.library.scene(document, Moves::Clip(clip))
         }
-        (None, Some(_)) if editor.example.is_none() => editor.library.scene(document, Moves::Game),
+        (None, Some(_)) if editor.example.is_none() => {
+            moves = Some(Moves::Game);
+            match Physics::new(document, &editor.library) {
+                Some(_) if time > LONGEST_FALL => {
+                    return Err(format!(
+                        "With objects that fall, the time should be up to {LONGEST_FALL} seconds."
+                    ));
+                }
+                Some(mut physics) => {
+                    physics.advance(time);
+                    let library = &editor.library;
+                    let mut scene = library.scene_in_play(document, Moves::Game, Some(&physics));
+                    physics.place(&mut scene, time);
+                    scene
+                }
+                None => editor.library.scene(document, Moves::Game),
+            }
+        }
         _ => editor.scene(),
     };
-    if !(0.0..=1e5).contains(&time) {
-        return Err("The time should be from 0 to 100000 seconds.".into());
-    }
-    let camera = match view_from(given.position, given.target)? {
-        Some((position, target)) => crate::camera::Camera::new(position, target),
-        None => editor.camera,
+    let camera = match (view_from(given.position, given.target)?, camera) {
+        (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
+        (Some((position, target)), None) => Camera::new(position, target),
+        (None, Some(place)) => {
+            let camera = &document.objects[place];
+            // It can move like everything else.
+            let moves = moves.unwrap_or(editor.moves());
+            document.posed(camera, moves, time).as_camera()
+        }
+        (None, None) => editor.camera,
     };
     let mut settings = editor.settings;
     settings.scale = 100;
@@ -1450,6 +1665,89 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             ..editor.path_settings
         }),
     })))
+}
+
+fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let mut places = Vec::new();
+    for name in &given.cameras {
+        let place = find_camera(editor, name)?;
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    if given.cameras.is_empty() {
+        places = editor.cameras().map(|(place, _)| place).collect();
+    }
+    if places.is_empty() {
+        return Err("The scene has no camera. Add one with add_objects.".into());
+    }
+    let width = given.width.unwrap_or(1920);
+    if !WIDTHS.contains(&width) {
+        let (low, high) = (WIDTHS.start(), WIDTHS.end());
+        return Err(format!("The width should be from {low} to {high}."));
+    }
+    let samples = given.path_traced_samples;
+    if samples.is_some_and(|samples| !(1..=16384).contains(&samples)) {
+        return Err("path_traced_samples should be from 1 to 16384.".into());
+    }
+    if samples.is_some() && !editor.can_path_trace {
+        return Err(
+            "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
+        );
+    }
+    let folder = folder(editor)?;
+    let output = Output {
+        folder: folder.to_string_lossy().into_owned(),
+        width,
+        path_traced: samples.is_some(),
+        samples: samples.unwrap_or(1),
+        ..Output::default()
+    };
+    editor.render_like(&places, &output);
+    let names: Vec<_> = editor.pictures.names.clone();
+    Ok(Outcome::Done(
+        format!("Renders from {}", named(&names)),
+        json!({ "started": names, "folder": folder }),
+    ))
+}
+
+fn stop_rendering(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
+    if !editor.pictures.is_drawing() {
+        return Err("Nothing is being rendered.".into());
+    }
+    editor.run_for_tool(Command::StopRendering);
+    Ok(Outcome::Done("Stopped rendering".into(), Value::Null))
+}
+
+fn aim_camera(editor: &mut Editor, given: AimCamera) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let place = find_camera(editor, &given.camera)?;
+    let target = match (given.target, given.object) {
+        (Some(target), None) => point(target)?,
+        (None, Some(name)) => {
+            let object = &editor.document.objects[find(editor, &name)?];
+            let [low, high] = box_around(editor, object);
+            (low + high) / 2.0
+        }
+        _ => return Err("Give either a target or an object to look at.".into()),
+    };
+    let mut camera = editor.document.objects[place].clone();
+    let position = given.position.map(point).transpose()?;
+    let position = position.unwrap_or(camera.position);
+    if position.distance(target) < 0.01 {
+        return Err("The camera is where it should look.".into());
+    }
+    camera.place_like(&Camera::new(position, target));
+    let mut answer = json!({
+        "position": shown(&camera.position),
+        "rotation": shown(&camera.rotation),
+    });
+    if !camera.tracks.is_empty() {
+        answer["note"] = "It has keys, which it follows instead while their clip plays.".into();
+    }
+    editor.document.objects[place] = camera;
+    Ok(Outcome::Done(format!("Aimed {}", given.camera), answer))
 }
 
 fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String> {
@@ -1470,6 +1768,15 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
         if !properties.contains_key("position") {
             // The place depends on what is there.
             names.extend(add(editor, std::mem::take(&mut ready)));
+            if object.shape == Shape::Camera {
+                let turn = object.rotation;
+                object.place_like(&editor.camera.upright());
+                if properties.contains_key("rotation") {
+                    object.rotation = turn;
+                }
+                ready.push(object);
+                continue;
+            }
             object.position = editor.free_place(&object, None);
             if object.shape != Shape::Lamp {
                 let [low, _] = editor.library.corners(&object);
@@ -1489,6 +1796,12 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     let shape = properties.get("shape").ok_or("it needs a shape")?;
     let only_shape = JsonObject::from_iter([("shape".to_string(), shape.clone())]);
     let shape = changed(&Object::default(), OBJECT, &only_shape)?.shape;
+    let useless = |name: &&&str| **name != "shape" && properties.contains_key(**name);
+    if shape == Shape::Camera
+        && let Some(name) = NOT_FOR_CAMERAS.iter().find(useless)
+    {
+        return Err(format!("{name} does nothing for a camera"));
+    }
     changed(&Object::new(shape), OBJECT, properties)
 }
 
@@ -1534,6 +1847,25 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
         {
             return Err(format!(
                 "{}: a model has its own shape and materials, so {name} can't be changed.",
+                change.object
+            ));
+        }
+        let useless = |name: &&&str| change.set.contains_key(**name);
+        if old.shape == Shape::Camera
+            && let Some(name) = NOT_FOR_CAMERAS.iter().find(useless)
+        {
+            return Err(format!(
+                "{}: {name} can't be changed for a camera.",
+                change.object
+            ));
+        }
+        if change
+            .set
+            .get("shape")
+            .is_some_and(|shape| shape == "camera")
+        {
+            return Err(format!(
+                "{}: only a new object can be a camera. Use add_objects.",
                 change.object
             ));
         }
@@ -1872,6 +2204,17 @@ fn select_objects(editor: &mut Editor, given: SelectObjects) -> Result<Outcome, 
 fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String> {
     needs_scene(editor)?;
     let view = view_from(given.position, given.target)?;
+    if let Some(name) = given.pilot {
+        if view.is_some() || given.side.is_some() || given.object.is_some() {
+            return Err("Give pilot without anything else.".into());
+        }
+        needs_editing(editor)?;
+        let place = find_camera(editor, &name)?;
+        editor.run_for_tool(Command::Pilot(Some(place)));
+        return Ok(Outcome::Done(format!("Looks through {name}"), Value::Null));
+    }
+    // Else the camera of the scene would move too.
+    editor.run_for_tool(Command::Pilot(None));
     match (view, given.side, given.object) {
         (Some((position, target)), None, None) => editor.look_from(position, target),
         (None, Some(side), None) => editor.run_for_tool(Command::Look(match side {
@@ -1901,6 +2244,7 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
 
 fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     needs_scene(editor)?;
+    needs_no_rendering(editor)?;
     let (command, what) = match given.action {
         PlayAction::Play => (Command::Play, "Playing"),
         PlayAction::Stop => (Command::Stop, "Stopped"),
@@ -2120,6 +2464,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 pub mod tests {
     use super::*;
     use crate::{
+        document::Body,
         mesh_edit::MeshCommand,
         path_settings::{self, OPTIONS},
     };
@@ -2172,6 +2517,14 @@ pub mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        Command::Pilot(_) | Command::TogglePilot | Command::CameraToObject => "move_camera",
+        Command::ObjectToCamera => "change_objects",
+        Command::Screenshot(_) => "take_picture",
+        Command::Render(_) => "render_cameras",
+        Command::StopRendering => "stop_rendering",
+        // What the person sees of cameras, and the windows for pictures.
+        Command::ExactView | Command::Thirds | Command::PreviewCameras | Command::Pin(_) => "",
+        Command::ShowScreenshot | Command::ShowQueue(_) => "",
         Command::Animate(Action::NewClip) => "add_clip",
         Command::Animate(Action::RemoveClip) => "delete_clip",
         Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
@@ -2229,8 +2582,13 @@ pub mod tests {
             circling: _,
             circle: _,
             circle_start: _,
+            body: _,
+            mass: _,
+            bounce: _,
             power: _,
             reach: _,
+            filmback: _,
+            focal_length: _,
             tracks: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&World::default())));
@@ -2729,6 +3087,130 @@ pub mod tests {
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
         assert_eq!(editor.document.objects.len(), 3);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_shows_what_fell() {
+        let mut editor = editor();
+        let ball = json!({ "name": "High", "shape": "sphere", "position": [9, 8, 9],
+            "body": "moving", "mass": 2, "bounce": 0.5 });
+        call(&mut editor, "add_objects", json!({ "objects": [ball] })).unwrap();
+        assert_eq!(editor.document.objects.last().unwrap().body, Body::Moving);
+        let mut height = |time: f32| {
+            let given = json!({ "time": time }).as_object().cloned().unwrap();
+            let mut found = 0.0;
+            run(&mut editor, "take_picture", given, |order| {
+                let ball = order.scene.objects.iter().rfind(|o| o.motion.is_some());
+                found = ball.unwrap().transform_at(order.frame.time).w_axis.y;
+                Ok(Vec::new())
+            })?;
+            Ok::<f32, String>(found)
+        };
+        assert!((height(0.0).unwrap() - 8.0).abs() < 0.01);
+        assert!((height(20.0).unwrap() - 1.0).abs() < 0.05);
+        assert!(height(61.0).is_err());
+    }
+
+    #[test]
+    fn a_camera_can_be_placed_and_rendered() {
+        let mut editor = editor();
+        let view = editor.camera;
+        let camera = json!({ "shape": "camera", "name": "Shot", "focal_length": 50 });
+        call(&mut editor, "add_objects", json!({ "objects": [camera] })).unwrap();
+        let place = find_camera(&editor, "Shot").unwrap();
+        let added = editor.document.objects[place].clone();
+        assert!(added.position.distance(view.position) < 1e-4);
+        assert_eq!(added.focal_length, 50.0);
+
+        let given = json!({ "camera": "Shot", "position": [0, 2, 9], "target": [0, 2, 0] });
+        call(&mut editor, "aim_camera", given).unwrap();
+        let seen = editor.document.objects[place].as_camera();
+        assert!(seen.forward().distance(Vec3::NEG_Z) < 1e-5);
+        assert!(editor.camera == view);
+        call(&mut editor, "undo", json!({})).unwrap();
+        assert_eq!(editor.document.objects[place], added);
+
+        let size = json!({ "camera": "Shot", "width": 320 });
+        assert_eq!(
+            call(&mut editor, "take_picture", size).unwrap(),
+            "320 x 180 pixels"
+        );
+        let keys =
+            json!([{ "object": "Shot", "property": "position", "time": 1, "value": [50, 2, 9] }]);
+        let clip = json!({ "name": "Ride", "length": 2, "keys": keys });
+        call(&mut editor, "add_clip", clip).unwrap();
+        let given = json!({ "camera": "Shot", "clip": "Ride", "time": 1 });
+        let given = given.as_object().cloned().unwrap();
+        run(&mut editor, "take_picture", given, |order| {
+            assert_eq!(order.frame.camera.position.x, 50.0);
+            Ok(Vec::new())
+        })
+        .unwrap();
+        call(&mut editor, "delete_clip", json!({ "clip": "Ride" })).unwrap();
+        let set = |set: Value| json!({ "changes": [{ "object": "Shot", "set": set }] });
+        assert!(
+            call(
+                &mut editor,
+                "change_objects",
+                set(json!({ "shape": "cube" }))
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                &mut editor,
+                "change_objects",
+                set(json!({ "filmback": "imax" }))
+            )
+            .is_err()
+        );
+        call(
+            &mut editor,
+            "change_objects",
+            set(json!({ "filmback": "square" })),
+        )
+        .unwrap();
+
+        let size = json!({ "camera": "Shot", "width": 1920 });
+        let drawn = call(&mut editor, "take_picture", size).unwrap();
+        assert_eq!(drawn, "1080 x 1080 pixels");
+
+        call(&mut editor, "move_camera", json!({ "pilot": "Shot" })).unwrap();
+        assert_eq!(editor.piloted(), Some(place));
+        call(&mut editor, "move_camera", json!({ "side": "top" })).unwrap();
+        assert_eq!(editor.piloted(), None);
+        assert_eq!(editor.document.objects[place].position, added.position);
+
+        assert!(
+            call(
+                &mut editor,
+                "render_cameras",
+                json!({ "cameras": ["Cube"] })
+            )
+            .is_err()
+        );
+        let mine = editor.pictures.output.clone();
+        call(&mut editor, "render_cameras", json!({ "width": 640 })).unwrap();
+        assert_eq!(editor.pictures.output, mine);
+        let still = editor.pictures.next().unwrap();
+        editor.pictures.progress = (1, 64);
+        assert_eq!(still.size, UVec2::splat(640));
+        assert_eq!(still.folder, folder(&editor).unwrap());
+        assert!(
+            call(
+                &mut editor,
+                "delete_objects",
+                json!({ "objects": ["Shot"] })
+            )
+            .is_err()
+        );
+        call(&mut editor, "stop_rendering", json!({})).unwrap();
+        call(
+            &mut editor,
+            "delete_objects",
+            json!({ "objects": ["Shot"] }),
+        )
+        .unwrap();
     }
 
     #[test]

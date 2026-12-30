@@ -265,6 +265,8 @@ fn bind(
 const BUDGET: f32 = 20.0;
 /// The same while something moves and there is a denoiser, which needs time too.
 const MOVING_BUDGET: f32 = 12.0;
+/// The same while a picture is made to be saved, which should not take longer than needed.
+const STILL_BUDGET: f32 = 45.0;
 /// How long a path is expected to take before any have been timed. Rather too long.
 const FIRST_COST: f32 = 0.0005;
 /// The parts of the picture, from top to bottom, whose speed is known separately.
@@ -318,6 +320,8 @@ pub struct Live {
     /// What to draw next.
     part: Part,
     samples: u32,
+    /// How long one frame may take the graphics card, in milliseconds.
+    budget: f32,
 }
 
 impl Live {
@@ -345,6 +349,7 @@ impl Live {
             preview_block: 1,
             part: Part::everything(PathSettings::default()),
             samples: 0,
+            budget: BUDGET,
         })
     }
 
@@ -363,6 +368,18 @@ impl Live {
         }
         self.shown = None;
         self.placed = None;
+    }
+
+    /// Starts a new picture, which is saved once it has all of its samples.
+    pub fn start_still(&mut self) {
+        self.shown = None;
+        self.budget = STILL_BUDGET;
+    }
+
+    /// Goes back to what the viewport shows.
+    pub fn end_still(&mut self) {
+        self.shown = None;
+        self.budget = BUDGET;
     }
 
     /// The samples in the picture, and how many it will get.
@@ -680,7 +697,7 @@ impl Live {
             let next = (end + group).min(size.y);
             time += self.expected_time(size, end..next);
             // At least one group, or there would be no end to it.
-            if end > self.part.first_row && time > BUDGET || end == size.y {
+            if end > self.part.first_row && time > self.budget || end == size.y {
                 return end - self.part.first_row;
             }
             end = next;
@@ -692,7 +709,7 @@ impl Live {
         let average = self.costs.iter().sum::<f32>() / STRIPS as f32;
         let budget = match self.denoiser {
             Some(_) => MOVING_BUDGET,
-            None => BUDGET,
+            None => self.budget,
         };
         let paths = (budget / average).max(1.0);
         let block = (size.as_vec2().element_product() / paths).sqrt().ceil();

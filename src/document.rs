@@ -14,17 +14,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
+    cameras::{self, Filmback, USUAL_LENS},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
+    physics::Physics,
     random::Random,
     scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
     solid::{SharedSolid, Solid},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
-const VERSION: u32 = 2;
-/// What scenes without models and edited meshes are saved as, so that older versions can still
-/// read them.
+const VERSION: u32 = 3;
+/// What scenes with models or edited meshes but without cameras are saved as, so that older
+/// versions can still read them.
+const WITHOUT_CAMERAS: u32 = 2;
+/// What scenes without any of these are saved as.
 const SIMPLE: u32 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -39,12 +43,14 @@ pub enum Shape {
     Tree,
     Grass,
     Lamp,
+    /// Takes pictures. It is only seen in the editor.
+    Camera,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 9] = [
+pub const SHAPES: [(&str, Shape); 10] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -54,6 +60,7 @@ pub const SHAPES: [(&str, Shape); 9] = [
     ("Tree", Shape::Tree),
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
+    ("Camera", Shape::Camera),
 ];
 
 impl Shape {
@@ -67,7 +74,10 @@ impl Shape {
 
     /// False for what is made of many loose pieces, and for lamps.
     pub fn can_be_modelled(self) -> bool {
-        !matches!(self, Self::Tree | Self::Grass | Self::Lamp | Self::Model)
+        !matches!(
+            self,
+            Self::Tree | Self::Grass | Self::Lamp | Self::Model | Self::Camera
+        )
     }
 
     /// The meshes in `Library` that it is made of.
@@ -82,10 +92,24 @@ impl Shape {
             // The crown, which has the object's color, and the trunk.
             Self::Tree => &[7, 6],
             Self::Grass => &[8],
+            // Only the editor shows it.
+            Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
             Self::Model => &[],
         }
     }
+}
+
+/// What an object does when others hit it, while the scene plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    /// Others go through it.
+    None,
+    /// It stays where it is, or follows its own motion.
+    Fixed,
+    /// It falls, and others push it.
+    Moving,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -111,7 +135,8 @@ pub struct Object {
     pub metallic: bool,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
-    /// Degrees per second around the upright axis, while the scene plays.
+    /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
+    /// with a moving body instead, so this and the next ones don't count for it.
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
@@ -120,9 +145,18 @@ pub struct Object {
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
     pub circling: f32,
     pub circle_start: f32,
+    pub body: Body,
+    /// In kilograms.
+    pub mass: f32,
+    /// How much of its speed is left after it hits something, from 0 to 1.
+    pub bounce: f32,
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
+    /// What a camera takes its picture with.
+    pub filmback: Filmback,
+    /// In millimeters.
+    pub focal_length: f32,
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
@@ -153,8 +187,13 @@ impl Default for Object {
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
+            body: Body::Fixed,
+            mass: 1.0,
+            bounce: 0.0,
             power: 8.0,
             reach: 15.0,
+            filmback: Filmback::default(),
+            focal_length: USUAL_LENS,
             tracks: Vec::new(),
         }
     }
@@ -169,7 +208,7 @@ impl Object {
         };
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
-            Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model => {}
+            Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
             Shape::Tree => object.color = [0.15, 0.26, 0.05],
@@ -203,6 +242,12 @@ impl Object {
         if self.scale.min_element() <= 0.0 {
             return Err(format!("{:?} has a scale of zero or less", self.name));
         }
+        if !(0.001..=1e6).contains(&self.mass) || !(0.0..=1.0).contains(&self.bounce) {
+            return Err(format!("{:?} has an impossible mass or bounce", self.name));
+        }
+        if !cameras::LENSES.contains(&self.focal_length) {
+            return Err(format!("{:?} has a wrong focal length", self.name));
+        }
         Ok(())
     }
 
@@ -215,8 +260,10 @@ impl Object {
                 (&mut self.rotation, before.rotation, after.rotation),
                 (&mut self.scale, before.scale, after.scale),
             ];
-            for (own, before, after) in vectors {
-                if before[axis] != after[axis] {
+            for (index, (own, before, after)) in vectors.into_iter().enumerate() {
+                // The size of a camera doesn't change.
+                let fixed = index == 2 && self.shape == Shape::Camera;
+                if before[axis] != after[axis] && !fixed {
                     own[axis] = after[axis];
                 }
             }
@@ -228,8 +275,21 @@ impl Object {
                 }
             )*};
         }
-        take!(hidden, color, roughness, metallic, glow, power, reach);
-        take!(turning, tumbling, circling, circle_start);
+        take!(filmback, focal_length, hidden);
+        if self.shape == Shape::Camera {
+            // It stays a camera, and has no material or motion.
+            return;
+        }
+        take!(color, roughness, metallic, glow, power, reach);
+        take!(
+            turning,
+            tumbling,
+            circling,
+            circle_start,
+            body,
+            mass,
+            bounce
+        );
         if before.shape != after.shape || before.mesh != after.mesh {
             // Otherwise it would keep its mesh, or an imported model its file.
             self.shape = after.shape;
@@ -268,7 +328,7 @@ impl Object {
         Mat4::from_scale_rotation_translation(self.scale, turn, place)
     }
 
-    fn motion(&self) -> Option<Motion> {
+    pub fn motion(&self) -> Option<Motion> {
         let circles = self.circling != 0.0 && self.circle != [0.0; 2];
         (self.turning != 0.0 || self.tumbling != 0.0 || circles).then(|| Motion::Edited {
             turning: self.turning.to_radians(),
@@ -301,7 +361,7 @@ impl Object {
                 self.position += vec3(phase.cos() * radii[0], 0.0, phase.sin() * radii[1]);
             }
             // Only made from a document.
-            Motion::Edited { .. } | Motion::Keys(_) => {}
+            Motion::Edited { .. } | Motion::Keys(_) | Motion::Placed(_) => {}
         }
     }
 }
@@ -603,14 +663,16 @@ impl Document {
         let mut document = self.clone();
         document.version = SIMPLE;
         for object in &mut document.objects {
-            if object.mesh.is_some() {
-                document.version = VERSION;
-            }
-            if let Some(model) = &mut object.model {
-                document.version = VERSION;
-                if let Ok(near) = model.strip_prefix(&folder) {
-                    *model = near.to_string_lossy().replace('\\', "/").into();
-                }
+            let needed = match object.shape {
+                Shape::Camera => VERSION,
+                _ if object.model.is_some() || object.mesh.is_some() => WITHOUT_CAMERAS,
+                _ => SIMPLE,
+            };
+            document.version = document.version.max(needed);
+            if let Some(model) = &mut object.model
+                && let Ok(near) = model.strip_prefix(&folder)
+            {
+                *model = near.to_string_lossy().replace('\\', "/").into();
             }
         }
         document
@@ -723,6 +785,7 @@ impl Library {
         let rock = mesh::bumpy_sphere(24, |d| {
             1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
         });
+        let [body, dark_parts] = mesh::camera();
         let meshes: Vec<_> = [
             mesh::plane(),
             mesh::cube(),
@@ -733,6 +796,8 @@ impl Library {
             wood,
             crown,
             mesh::grass(random, 60),
+            body,
+            dark_parts,
         ]
         .into_iter()
         .map(|mesh| Arc::new(mesh.with_lods()))
@@ -882,12 +947,46 @@ impl Library {
         &self.look(object).outer_points
     }
 
+    /// Points and triangles, before its own transform. As simple as they can be without moving
+    /// the surface further than `error`.
+    pub fn surface(&self, object: &Object, error: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        let meshes = match &object.mesh {
+            Some(edited) => vec![&edited.drawn().mesh],
+            None => {
+                let meshes = self.look(object).meshes.iter();
+                meshes.map(|(mesh, _)| &self.meshes[*mesh]).collect()
+            }
+        };
+        for mesh in meshes {
+            let simple = mesh.lods.iter().rev().find(|lod| lod.error <= error);
+            let indices = simple.map_or(&mesh.indices, |lod| &lod.indices);
+            // Only the points that are left.
+            let mut places = vec![None; mesh.vertices.len()];
+            for triangle in indices.as_chunks::<3>().0 {
+                triangles.push(triangle.map(|index| {
+                    let index = index as usize;
+                    *places[index].get_or_insert_with(|| {
+                        points.push(Vec3::from(mesh.vertices[index].position));
+                        points.len() as u32 - 1
+                    })
+                }));
+            }
+        }
+        (points, triangles)
+    }
+
     /// The box around an object, before its own transform.
     pub fn corners(&self, object: &Object) -> [Vec3; 2] {
         if let Some(mesh) = &object.mesh {
             return mesh.drawn().corners;
         }
         self.look(object).corners
+    }
+
+    /// What the editor shows for a camera: the light parts, and the dark ones.
+    pub fn camera_body(&self) -> [&Mesh; 2] {
+        [9, 10].map(|mesh| &*self.meshes[mesh])
     }
 
     /// How far a ray goes until it hits an object, in lengths of `along`. Before the object's own
@@ -903,13 +1002,28 @@ impl Library {
 
     /// Before anything moves. `moves` says what does when time passes.
     pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
+        self.scene_in_play(document, moves, None)
+    }
+
+    /// The scene while it plays, with what falls in it.
+    pub fn scene_in_play(
+        &self,
+        document: &Document,
+        moves: Moves,
+        physics: Option<&Physics>,
+    ) -> Scene {
         let world = document.world.clone();
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
         scene.meshes = self.meshes.clone();
         scene.images = self.images.clone();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
-        for object in document.objects.iter().filter(|object| !object.hidden) {
+        let objects = document.objects.iter().enumerate();
+        for (place, object) in
+            objects.filter(|(_, object)| !object.hidden && object.shape != Shape::Camera)
+        {
+            // Physics decides where something is that falls, whatever its keys say.
+            let falls = physics.and_then(|physics| physics.placed(place));
             let animated = Animated::new(document, object, moves).map(Arc::new);
             let changes = |properties: &[Property]| {
                 animated.clone().filter(|known| known.changes(properties))
@@ -922,6 +1036,7 @@ impl Library {
             let is_game = moves == Moves::Game;
             let own_motion = object.motion().filter(|_| is_game);
             let motion = match changes(&[Property::Location, Property::Rotation, Property::Scale]) {
+                _ if falls.is_some() => falls.clone().map(Motion::Placed),
                 Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
                     let playing = if is_game { time } else { 0.0 };
                     animated.at(time).transform_at(playing)
@@ -946,9 +1061,15 @@ impl Library {
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
-                lamp.motion = own_motion;
-                lamp.keys = animated
-                    .map(|animated| Arc::new(move |time| light(&animated.at(time))) as LightKeys);
+                let start = falls.as_ref().map(|placed| placed.start);
+                lamp.motion = falls.map(Motion::Placed).or(own_motion);
+                lamp.keys = animated.map(|animated| {
+                    Arc::new(move |time| {
+                        let light = light(&animated.at(time));
+                        let position = start.unwrap_or(light.position);
+                        Light { position, ..light }
+                    }) as LightKeys
+                });
                 scene.lights.push(lamp);
             }
         }
@@ -1063,7 +1184,10 @@ mod tests {
         let drawn = scene.objects.iter().filter(|object| object.mesh == shapes);
         assert_eq!(drawn.count(), 2);
         // Versions that don't know edited meshes don't open it.
-        assert_eq!(document.for_file(Path::new("scene.json")).version, VERSION);
+        assert_eq!(
+            document.for_file(Path::new("scene.json")).version,
+            WITHOUT_CAMERAS
+        );
         assert_eq!(
             Document::default()
                 .for_file(Path::new("scene.json"))
@@ -1073,6 +1197,7 @@ mod tests {
         // Those that weren't modelled don't mention it.
         assert_eq!(text.matches("\"mesh\"").count(), 2);
         assert!(library.solid(Shape::Tree).is_none());
+        assert!(library.solid(Shape::Camera).is_none());
     }
 
     #[test]
@@ -1135,7 +1260,10 @@ mod tests {
         );
         library.load_all(&Document::default());
         let scene = library.scene(&Document::default(), Moves::Game);
-        assert_eq!((scene.images.len(), scene.meshes.len()), (0, 9));
+        assert_eq!(
+            (scene.images.len(), scene.meshes.len()),
+            (0, library.own_meshes)
+        );
 
         let mut library = Library::new();
         library.largest_buffer = 100;
@@ -1154,6 +1282,7 @@ mod tests {
         assert!(Document::parse("{").is_err());
         assert!(Document::parse(r#"{"version": 99}"#).is_err());
         assert!(Document::parse(r#"{"version": 1, "objects": [{"scale": [1, 0, 1]}]}"#).is_err());
+        assert!(Document::parse(r#"{"version": 1, "objects": [{"mass": 0}]}"#).is_err());
         let with = |length: &str, keys: &str| {
             Document::parse(&format!(
                 r#"{{"version": 1, "clips": [{{"id": 1, "length": {length}}}], "objects": [
@@ -1276,6 +1405,13 @@ mod tests {
         };
         other.take_changes(&before, &after);
         assert_eq!(other, expected);
+        let mut camera = Object::new(Shape::Camera);
+        let mut sphere = Object::new(Shape::Sphere);
+        sphere.position = after.position;
+        sphere.scale *= 2.0;
+        camera.take_changes(&before, &sphere);
+        assert_eq!((camera.shape, camera.scale), (Shape::Camera, Vec3::ONE));
+        assert_eq!(camera.position.y, 2.0);
         let mut model = Object {
             model: Some("tower.glb".into()),
             piece: 2,
