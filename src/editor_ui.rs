@@ -1473,7 +1473,8 @@ pub const EXPLAINED: [Technique; 12] = [
         name: "sky",
         title: "Sky",
         about: "Light from the sky, without anything blocking it.",
-        more: "Fills the shadows. Contact shading darkens the corners.",
+        more: "Fills the shadows. Contact shading darkens the corners. Bounced light lets walls \
+               block it.",
         is_light: true,
     },
     Technique {

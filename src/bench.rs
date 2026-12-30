@@ -424,7 +424,7 @@ pub fn make_references(
                 world.snapshot(),
                 samples,
             )?;
-            let path = reference_path(name, number);
+            let path = reference_path(&renderer.scene.name, number);
             canvas.read(&gpu)?.save(&path)?;
             println!("{} ({:.0?})", path.display(), start.elapsed());
         }

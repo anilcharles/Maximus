@@ -92,9 +92,11 @@ Foundations first, then techniques that others depend on, then the most complex.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
-8. **Baked probes**, then a **shared distance field**, then **DDGI**, **SDFGI** and **hybrid GI** on it.
+8. **DDGI** with rays through a tree of boxes in a compute shader, and **screen-space GI**. Both are built,
+   and compared in [RESULTS.md](RESULTS.md). To be measured on the M1 Max. A **shared distance field** and
+   **SDFGI** only if tracing turns out too slow.
 9. **Screen-space reflections**, falling back to the probes.
-10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
+10. **Shader precompilation, ECS.** Done. **World streaming, virtual texturing** need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
@@ -225,8 +227,8 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **GI, reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
-  virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
+  virtual texturing, streaming, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -254,6 +256,7 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
+- With bounced light on, shiny things show the average light around them instead of the sky.
 - Lamps cast no shadows in the presets. The technique `lampshadows` gives them to the two strongest lamps,
   which is too few for the night scene.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
@@ -267,9 +270,9 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 
 ## Next steps
 
-1. GI: baked probes first, then a distance field with DDGI on it, measured in `indoor`. At most 4 ms
-   together with reflections. The sky light then has to come from the GI instead of everywhere.
-2. Shadows for lamps, through many-light sampling, measured in `night`.
+1. Measure both kinds of GI on the M1 Max, and put the better one into the presets. At most 4 ms
+   together with reflections.
+2. Shadows for all lamps, through many-light sampling, measured in `night`.
 3. Screen-space reflections that fall back to the probes.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:

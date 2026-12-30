@@ -23,7 +23,6 @@ struct Volume {
 @group(0) @binding(32) var probe_distance_texture: texture_2d<f32>;
 @group(0) @binding(33) var probe_sampler: sampler;
 
-const MOST_PROBES = vec3u(16u, 8u, 16u);
 const RAYS = 64u;
 // The width of the square with all directions, with a border of one texel.
 const LIGHT_TILE = 8u;

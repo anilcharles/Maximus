@@ -37,6 +37,7 @@ struct InstanceData {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Triangle {
+    /// w: 1 if its back looks like its front, or else 0.
     corner: Vec4,
     /// From the corner to the other two.
     sides: [Vec4; 2],
@@ -72,7 +73,20 @@ impl TracedScene {
         });
         let mut meshes = Vec::new();
         let (mut nodes, mut triangles) = (Vec::new(), Vec::new());
+        let most = device.limits().max_storage_buffer_binding_size as usize;
         for (tree, own) in &trees {
+            // Better no bounced light from a mesh than a buffer that is too large to use. There
+            // can't be more nodes than two for each triangle.
+            let too_large = (triangles.len() + own.len()) * size_of::<Triangle>().max(64) > most;
+            if too_large {
+                log::warn!("a mesh is too large for bounced light, which ignores it");
+            }
+            let nothing = (Tree::new(&[]), Vec::new());
+            let (tree, own) = if too_large {
+                (&nothing.0, &nothing.1)
+            } else {
+                (tree, own)
+            };
             let (first_node, first_triangle) = (nodes.len() as u32, triangles.len() as u32);
             meshes.push(MeshTree {
                 root: if own.is_empty() { NO_TREE } else { first_node },
@@ -207,10 +221,11 @@ fn mesh_tree(mesh: &Mesh) -> (Tree, Vec<Triangle>) {
     let boxes: Vec<_> = (triangles.iter())
         .map(|triangle| Bounds::around(corners(triangle)))
         .collect();
+    let two_sided = if mesh.two_sided { 1.0 } else { 0.0 };
     let triangles = triangles.iter().map(|triangle| {
         let [a, b, c] = corners(triangle);
         Triangle {
-            corner: a.extend(0.0),
+            corner: a.extend(two_sided),
             sides: [b - a, c - a].map(|side| side.extend(0.0)),
         }
     });

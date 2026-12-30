@@ -21,7 +21,7 @@ use crate::{
     tracing::TracedScene,
 };
 
-/// The most probes along each axis. Must match `MOST_PROBES` in probes.wgsl.
+/// The most probes along each axis.
 const MOST: UVec3 = UVec3::new(16, 8, 16);
 /// How far apart they are, in meters, in a small and in a large scene.
 const SPACING: [f32; 2] = [0.5, 1.5];
@@ -104,11 +104,15 @@ impl Volume {
 
     /// True if the scene still is about where the probes are.
     fn fits(&self, bounds: Bounds) -> bool {
-        let new = Self::new(bounds, Vec3::ZERO);
         let low = self.corner - self.spacing;
         let high = self.corner + self.spacing * self.counts.as_vec3();
-        self.follows == new.follows
-            && (self.follows || bounds.low.cmpge(low).all() && bounds.high.cmple(high).all())
+        self.follows || bounds.low.cmpge(low).all() && bounds.high.cmple(high).all()
+    }
+
+    /// True if probes could be much closer together, because the scene got smaller.
+    fn is_wasteful(&self, bounds: Bounds) -> bool {
+        let new = Self::new(bounds, Vec3::ZERO);
+        self.follows != new.follows || new.spacing.cmplt(self.spacing * 0.7).any()
     }
 }
 
@@ -229,14 +233,25 @@ impl BouncedLight for Probes {
         }
         let layout = Some((snapshot.id, snapshot.layout_step));
         let bounds = self.scene.bounds();
-        if self.age == 0 || self.layout_step != layout && !self.volume.fits(bounds) {
-            self.volume = Volume::new(bounds, moment.camera.position);
+        let camera = moment.camera.position;
+        let edited = self.layout_step != layout;
+        if self.age == 0 || edited && self.volume.is_wasteful(bounds) {
+            self.volume = Volume::new(bounds, camera);
+            self.age = 0;
+        } else if !self.volume.fits(bounds) {
+            // Something moved out. With room to spare, this doesn't happen again soon.
+            let spare = (bounds.high - bounds.low) * 0.25;
+            let roomy = Bounds {
+                low: bounds.low - spare,
+                high: bounds.high + spare,
+            };
+            self.volume = Volume::new(roomy, camera);
             self.age = 0;
         }
         self.layout_step = layout;
         let previous = self.volume;
         if previous.follows {
-            self.volume = previous.around(moment.camera.position);
+            self.volume = previous.around(camera);
         }
         self.age += 1;
         // At first every frame counts the same, so that new probes settle quickly.
@@ -393,6 +408,8 @@ mod tests {
         let volume = Volume::new(bounds(3.0), Vec3::ZERO);
         assert!(!volume.follows && volume.fits(bounds(3.0)) && volume.fits(bounds(2.0)));
         assert!(!volume.fits(bounds(5.0)));
+        assert!(!volume.is_wasteful(bounds(3.0)) && !volume.is_wasteful(bounds(2.9)));
+        assert!(Volume::new(bounds(8.0), Vec3::ZERO).is_wasteful(bounds(3.0)));
         let last = volume.corner + volume.spacing * (volume.counts.as_vec3() - 1.0);
         assert!(volume.corner.cmpgt(Vec3::splat(-3.0)).all());
         assert!(last.cmplt(Vec3::splat(3.0)).all());

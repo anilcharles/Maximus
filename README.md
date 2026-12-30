@@ -130,7 +130,7 @@ from about 10 ms on a sample in a new scene to about a second in `outdoor`.
 cargo run --release -- --gpu-info   # what the graphics card supports
 cargo run --release -- --scene night  # open an example
 cargo run --release -- --open my.json # open a scene you saved
-cargo run --release -- --demo         # play the demo room: coloured walls and a moving lamp
+cargo run --release -- --demo         # play the demo room: colored walls and a moving lamp
 cargo run --release -- --long-run 600 # time every frame of the room for 10 minutes, for both kinds of bounced light
 cargo run --release -- --validate my.json           # check a scene file, and say what is wrong
 cargo run --release -- --screenshot room.png        # save a picture. --open or --scene picks another scene
@@ -178,7 +178,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
-| `src/shadows.rs` | The sun's shadow |
+| `src/shadows.rs` | The sun's shadow, and drawing what casts one |
 | `src/lamp_shadows.rs` | The shadows of lamps |
 | `src/bounced_light.rs` | What every way to find bounced light has in common |
 | `src/probes.rs` | Bounced light from probes |

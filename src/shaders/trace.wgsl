@@ -16,6 +16,7 @@ struct Instance {
 }
 
 struct Triangle {
+    // w: 1 if its back looks like its front
     corner: vec4f,
     sides: array<vec4f, 2>,
 }
@@ -36,6 +37,7 @@ struct Hit {
     instance: u32,
     // In the space of the mesh. Not normalized.
     normal: vec3f,
+    two_sided: bool,
 }
 
 // Where a ray enters a box, or `MISSED`.
@@ -81,6 +83,7 @@ fn trace_mesh(root: u32, origin: vec3f, direction: vec3f, any_hit: bool, hit: pt
                     && distance < (*hit).distance {
                     (*hit).distance = distance;
                     (*hit).normal = cross(ab, ac);
+                    (*hit).two_sided = triangles[i].corner.w > 0.0;
                     found = true;
                     if any_hit {
                         return true;
@@ -114,7 +117,7 @@ fn trace_mesh(root: u32, origin: vec3f, direction: vec3f, any_hit: bool, hit: pt
 
 // The first thing that a ray hits within `reach`, or with `any_hit` whether there is something.
 fn trace(origin: vec3f, direction: vec3f, reach: f32, any_hit: bool) -> Hit {
-    var hit = Hit(reach, 0u, vec3f(0.0));
+    var hit = Hit(reach, 0u, vec3f(0.0), false);
     var found = false;
     let inverse = inverse_of(direction);
     var stack: array<u32, STACK>;

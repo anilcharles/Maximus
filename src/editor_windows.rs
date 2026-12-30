@@ -631,7 +631,12 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
                 true => "every preset".into(),
                 false => names.join(", "),
             };
-            let more = format!("On in {names}. On the command line: {}.", technique.name);
+            let names = if names.is_empty() {
+                "Not in a preset yet".into()
+            } else {
+                format!("On in {names}")
+            };
+            let more = format!("{names}. On the command line: {}.", technique.name);
             return (technique.title, technique.more, more);
         }
     };

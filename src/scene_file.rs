@@ -30,15 +30,18 @@ fn is_file(name: &str) -> bool {
     name.ends_with(".json")
 }
 
-/// Where the demo room is. The installed app has no such file, so it gets one to open.
+/// Where the demo room is, for the editor. The installed app has no such file, so it gets one to
+/// open. If it was changed and saved there, it stays that way.
 pub fn room_file() -> Result<PathBuf, String> {
     let file = PathBuf::from(ROOM_FILE);
     if file.exists() {
         return Ok(file);
     }
     let file = std::env::temp_dir().join("maximus-room.json");
-    std::fs::write(&file, ROOM)
-        .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
+    if !file.exists() {
+        std::fs::write(&file, ROOM)
+            .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
+    }
     Ok(file)
 }
 
@@ -48,7 +51,8 @@ pub fn load(gpu: &Gpu, name: &str) -> Result<Scene, String> {
         return Ok(scene);
     }
     let document = match name {
-        "room" => Document::open(&room_file()?)?,
+        "room" if !Path::new(ROOM_FILE).exists() => Document::parse(ROOM)?,
+        "room" => Document::open(Path::new(ROOM_FILE))?,
         _ if is_file(name) => Document::open(Path::new(name))?,
         _ => return Err(format!("unknown scene: {name:?}")),
     };

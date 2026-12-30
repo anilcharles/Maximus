@@ -374,31 +374,31 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
-  --demo               play the demo room, or the scene from --open
+  --demo               play the demo room, or the scene from --open or --scene
   --screenshot FILE    save a picture of a scene
   --long-run SECONDS   time every frame of a scene, for each choice of --with
   --validate FILE      check a scene file, and say what is wrong with it
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit, or to make a picture of with
-                       --reference
-  --scene NAMES        an example to look at, or scenes to measure, separated by
-                       commas
+  --open FILE          a saved scene to edit, play, time, or make a picture of
+  --scene NAMES        an example, room or a .json file to look at, or several
+                       to measure, separated by commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench and --long-run measure several, separated by
                        commas. The demo room has bounced light without it
   --frame-log FILE     write the time of every frame to a CSV file
-  --size WIDTHxHEIGHT  of a screenshot or a long run (default: 1920x1080)
+  --size WIDTHxHEIGHT  of a screenshot, a long run or the window of the demo
+                       (default: 1920x1080)
   --time SECONDS       the moment of a screenshot, since the scene started
   --path-traced        make the screenshot with path tracing
   --out DIR            where results are saved (default: target/bench or
                        target/long-run)
   --pictures-only      let --bench skip the timing
   --quick              let --bench use short runs and one picture for each scene
-  --samples NUMBER     the paths of light for each pixel of a reference
-                       (default: 1024)";
+  --samples NUMBER     the paths of light for each pixel of a reference or a
+                       path-traced screenshot (default: 1024)";
 
 /// How the demo room is drawn, unless `--with` says otherwise: with both ways to find bounced
 /// light. Without one, the sky would light the closed room.
@@ -541,6 +541,7 @@ impl Arguments {
                 for (name, about, _) in scenes::SCENES {
                     println!("  {name:<8} {about}");
                 }
+                println!("  room     A closed room with a moving lamp, from scenes/room.json");
                 println!(
                     "\nPresets, changed in the Render menu, or with the key P in the full window:"
                 );
@@ -548,7 +549,8 @@ impl Arguments {
                     println!("  {name:<8} {techniques}");
                 }
                 println!(
-                    "\nTechniques, switched in the settings, or with 1 to 9 in the full window:"
+                    "\nTechniques, switched in the settings, and the first nine with 1 to 9 in the full\n\
+                     window:"
                 );
                 for (name, purpose) in settings::TECHNIQUES {
                     println!("  {name:<20} {purpose}");

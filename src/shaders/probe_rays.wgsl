@@ -71,7 +71,10 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) ra
         textureStore(output, vec2u(ray, probe), vec4f(light, FAR));
         return;
     }
-    let normal = hit_normal(hit);
+    var normal = hit_normal(hit);
+    if hit.two_sided && dot(normal, direction) > 0.0 {
+        normal = -normal;
+    }
     if dot(normal, direction) > 0.0 {
         // The back of something: the probe is probably inside of it.
         textureStore(output, vec2u(ray, probe), vec4f(0.0, 0.0, 0.0, -max(hit.distance, 1e-3)));
