@@ -3,6 +3,7 @@
 //! editor_ui.rs and editor_windows.rs draw it.
 
 use std::{
+    collections::HashSet,
     f32::consts::TAU,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -46,10 +47,18 @@ pub enum Command {
     Duplicate,
     Delete,
     Rename,
+    /// Only this one, or nothing.
     Select(Option<usize>),
+    /// Adds an object to what is selected, or takes it out.
+    ToggleSelected(usize),
+    /// Adds objects to what is selected. The last one becomes the main one.
+    AddSelected(Vec<usize>),
+    SelectAll,
     ToggleHidden(usize),
+    /// Hides everything that is selected, or shows it if all of it is hidden.
+    HideSelected,
     ShowAll,
-    /// Looks at the selected object, or at everything.
+    /// Looks at what is selected, or at everything.
     Focus,
     Look(View),
     Play,
@@ -181,7 +190,7 @@ pub struct Message {
     pub time: u64,
 }
 
-/// The part of the selected object's handles that the mouse holds.
+/// The part of the handles that the mouse holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Handle {
     Axis(usize),
@@ -189,14 +198,16 @@ pub enum Handle {
     Middle,
 }
 
-/// An object that follows the mouse until its button is let go.
+/// Objects that follow the mouse until its button is let go.
 pub struct Drag {
     pub handle: Handle,
     tool: Tool,
-    index: usize,
-    /// As it was seen, and as it was in the document.
-    before: Object,
-    original: Object,
+    /// Each with its place in the document, as it was seen.
+    before: Vec<(usize, Object)>,
+    /// The same objects as they were in the document.
+    originals: Vec<Object>,
+    /// What they turn around and grow from.
+    center: Vec3,
     start: Pos2,
     /// How far the mouse moves in the window for each radian around the axis.
     along_ring: Vec2,
@@ -277,7 +288,8 @@ pub struct Editor {
     sent_moves: Moves,
     undo: Vec<Document>,
     redo: Vec<Document>,
-    pub selected: Option<usize>,
+    /// The last one is the main one, which the inspector shows.
+    pub selected: Vec<usize>,
     pub library: Library,
     pub settings: Settings,
     /// Follows light through the scene instead of using the techniques. Slow, but it shows light
@@ -299,6 +311,8 @@ pub struct Editor {
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
+    /// Where a box to select with was started.
+    pub select_box: Option<Pos2>,
     pub play: Play,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
@@ -360,7 +374,7 @@ impl Editor {
             example: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            selected: Some(1),
+            selected: vec![1],
             library,
             remember_settings: settings.is_none(),
             path_tracing: preferences.path_tracing && settings.is_none(),
@@ -381,6 +395,7 @@ impl Editor {
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
+            select_box: None,
             play: Play::Stopped,
             flying: false,
             full_window: false,
@@ -502,8 +517,14 @@ impl Editor {
         !self.redo.is_empty()
     }
 
+    /// The main one of the selected objects.
     pub fn selected_object(&self) -> Option<&Object> {
-        self.document.objects.get(self.selected?)
+        self.document.objects.get(*self.selected.last()?)
+    }
+
+    pub fn selected_objects(&self) -> impl Iterator<Item = &Object> {
+        let objects = self.selected.iter();
+        objects.filter_map(|&index| self.document.objects.get(index))
     }
 
     /// Tells how much detail models can have.
@@ -602,7 +623,7 @@ impl Editor {
         match command {
             Command::New => {
                 self.show_document(Document::default(), None);
-                self.selected = Some(1);
+                self.selected = vec![1];
             }
             Command::Open => {
                 if let Some(path) = self.ask_for_file(&SCENE_FILES, |dialog| dialog.pick_file()) {
@@ -613,7 +634,7 @@ impl Editor {
             Command::OpenExample(name) => {
                 self.stop();
                 self.example = Some(name);
-                self.selected = None;
+                self.selected.clear();
                 self.show_start = false;
                 self.reset_view();
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
@@ -659,9 +680,22 @@ impl Editor {
             }
             Command::Stop => self.stop(),
             Command::Select(index) => {
-                self.selected = index;
+                self.selected = index.into_iter().collect();
                 self.timeline.select_nothing();
                 self.tab = Tab::Inspector;
+            }
+            Command::ToggleSelected(index) => {
+                let count = self.selected.len();
+                self.selected.retain(|&known| known != index);
+                if self.selected.len() == count {
+                    self.selected.push(index);
+                }
+                self.tab = Tab::Inspector;
+            }
+            Command::AddSelected(indices) => {
+                let new: HashSet<_> = indices.iter().copied().collect();
+                self.selected.retain(|index| !new.contains(index));
+                self.selected.extend(indices);
             }
             _ if self.example.is_some() => {
                 let text = "Examples can't be edited. Use File > Edit a Copy to change a copy of \
@@ -692,7 +726,7 @@ impl Editor {
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
                 object.position = self.free_place(&object, point);
-                self.add(object);
+                self.add(vec![object]);
             }
             Command::Animate(action) => self.animate(action),
             Command::Duplicate if self.timeline.has_selected_keys() => {
@@ -702,17 +736,29 @@ impl Editor {
                 self.animate(Action::DeleteKeys);
             }
             Command::Duplicate => {
-                if let Some(object) = self.selected_object() {
-                    self.add(Self::moved_aside(object, Vec3::X));
-                }
+                let copies = self.selected_objects();
+                let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
+                let copies = copies.collect();
+                self.add(copies);
+            }
+            Command::SelectAll => {
+                self.selected = (0..self.document.objects.len()).collect();
             }
             Command::Rename => {
-                self.rename = self.selected.is_some();
+                self.rename = !self.selected.is_empty();
                 self.tab = Tab::Inspector;
             }
             Command::ToggleHidden(index) => {
                 if let Some(object) = self.document.objects.get_mut(index) {
                     object.hidden = !object.hidden;
+                }
+            }
+            Command::HideSelected => {
+                let hide = self.selected_objects().any(|object| !object.hidden);
+                for &index in &self.selected {
+                    if let Some(object) = self.document.objects.get_mut(index) {
+                        object.hidden = hide;
+                    }
                 }
             }
             Command::ShowAll => {
@@ -721,40 +767,40 @@ impl Editor {
                 }
             }
             Command::Delete => {
-                if self.selected_object().is_some()
-                    && let Some(index) = self.selected.take()
-                {
-                    // It may still be held.
-                    self.drag = None;
-                    self.timeline.select_nothing();
-                    self.document.objects.remove(index);
-                }
+                // They may still be held.
+                self.drag = None;
+                self.timeline.select_nothing();
+                let gone: HashSet<_> = self.selected.drain(..).collect();
+                let mut index = 0;
+                self.document.objects.retain(|_| {
+                    index += 1;
+                    !gone.contains(&(index - 1))
+                });
             }
         }
         None
     }
 
-    /// Looks at the selected object. If there is none, at all of them.
+    /// Looks at what is selected. If that is nothing, at all objects.
     fn focus(&mut self) {
-        if let Some(object) = self.selected_object() {
-            let object = self.shown(object);
-            let size = self.size_of(&object);
-            self.look_at(object.position, size);
-        } else if self.example.is_some() {
-            self.reset_view();
-        } else {
-            // Without the ground, which is usually much larger than what stands on it.
-            let objects = || {
-                let objects = self.document.objects.iter();
-                let objects = objects.filter(|object| object.shape != Shape::Plane);
-                objects.map(|object| self.shown(object))
-            };
-            let count = objects().count().max(1) as f32;
-            let center = objects().map(|object| object.position).sum::<Vec3>() / count;
-            let reach = |object: Object| object.position.distance(center) + self.size_of(&object);
-            let size = objects().map(reach).fold(1.0, f32::max);
-            self.look_at(center, size);
+        if self.selected.is_empty() && self.example.is_some() {
+            return self.reset_view();
         }
+        let objects: Vec<_> = if self.selected.is_empty() {
+            // Without the ground, which is usually much larger than what stands on it.
+            let objects = self.document.objects.iter();
+            let objects = objects.filter(|object| object.shape != Shape::Plane);
+            objects.map(|object| self.shown(object)).collect()
+        } else {
+            let objects = self.selected_objects();
+            objects.map(|object| self.shown(object)).collect()
+        };
+        let center = middle(objects.iter().cloned()).unwrap_or(Vec3::ZERO);
+        let reach = |object: &Object| object.position.distance(center) + self.size_of(object);
+        let size = objects.iter().map(reach).fold(0.0, f32::max);
+        // One object is seen closely, and an empty scene from some distance.
+        let least = if self.selected.is_empty() { 1.0 } else { 0.1 };
+        self.look_at(center, size.max(least));
     }
 
     fn start(&mut self, full_window: bool) {
@@ -767,6 +813,7 @@ impl Editor {
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
+        self.select_box = None;
         self.still = false;
         self.play = Play::Playing;
         self.full_window = full_window;
@@ -898,17 +945,22 @@ impl Editor {
         for note in notes {
             self.say(Level::Warning, note);
         }
-        for mut object in objects {
+        let mut objects = objects;
+        for object in &mut objects {
             object.position += moved;
-            self.add(object);
         }
+        self.add(objects);
     }
 
-    fn add(&mut self, mut object: Object) {
-        object.name = self.document.free_name(&object.name);
-        self.document.objects.push(object);
+    /// Adds objects to the scene and selects them.
+    fn add(&mut self, objects: Vec<Object>) {
+        if objects.is_empty() {
+            return;
+        }
+        let first = self.document.objects.len();
+        self.document.add(objects);
+        self.selected = (first..self.document.objects.len()).collect();
         self.timeline.select_nothing();
-        self.selected = Some(self.document.objects.len() - 1);
         self.tab = Tab::Inspector;
     }
 
@@ -916,9 +968,8 @@ impl Editor {
         self.document = document;
         self.last = self.document.clone();
         self.drag = None;
-        self.selected = self
-            .selected
-            .filter(|index| *index < self.document.objects.len());
+        let count = self.document.objects.len();
+        self.selected.retain(|index| *index < count);
         self.check_selected_keys();
         self.changed = true;
     }
@@ -935,7 +986,7 @@ impl Editor {
         self.redo.clear();
         self.timeline = Timeline::default();
         self.go_to(document);
-        self.selected = None;
+        self.selected.clear();
         self.reset_view();
         errors
     }
@@ -1125,10 +1176,24 @@ impl Editor {
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// The line around the selected object, as seen in the window. `None` if a part of it is
-    /// behind the camera.
-    pub fn outline(&self) -> Option<Vec<Pos2>> {
-        let object = self.selected_object().filter(|object| !object.hidden)?;
+    /// The objects whose middle is seen inside a part of the window.
+    pub fn objects_in(&self, rect: Rect) -> Vec<usize> {
+        let objects = self.document.objects.iter().enumerate();
+        let inside = objects.filter(|(_, object)| {
+            let [low, high] = self.library.corners(object);
+            let middle = self
+                .shown(object)
+                .transform_at(self.time)
+                .transform_point3((low + high) / 2.0);
+            let place = self.viewport.project(middle);
+            !object.hidden && place.is_some_and(|place| rect.contains(place))
+        });
+        inside.map(|(index, _)| index).collect()
+    }
+
+    /// The line around an object, as seen in the window. `None` if a part of it is behind the
+    /// camera.
+    pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
         let transform = self.shown(object).transform_at(self.time);
         let points = self.library.outer_points(object).iter();
         let points: Option<Vec<_>> = points
@@ -1137,52 +1202,52 @@ impl Editor {
         Some(around(points?))
     }
 
-    /// The corners of the box around the selected object, each with the index of its corner.
-    pub fn selected_box(&self) -> Option<[Vec3; 8]> {
-        let object = self.selected_object().filter(|object| !object.hidden)?;
+    /// The corners of the box around an object, each with the index of its corner.
+    pub fn box_around(&self, object: &Object) -> [Vec3; 8] {
         let corners = self.library.corners(object);
         let transform = self.shown(object).transform_at(self.time);
-        Some(std::array::from_fn(|index| {
+        std::array::from_fn(|index| {
             let side = |axis: usize| corners[index >> axis & 1][axis];
             transform.transform_point3(Vec3::new(side(0), side(1), side(2)))
-        }))
+        })
     }
 
-    /// The directions that the handles of the selected object point in. Its size changes along its
-    /// own sides.
-    fn handle_axes(&self, object: &Object) -> [Vec3; 3] {
-        match self.tool {
-            Tool::Scale => Vec3::AXES.map(|axis| object.turn() * axis),
+    /// The directions that the handles point in. The size of one object changes along its own
+    /// sides, and that of several along the world's.
+    fn handle_axes(&self) -> [Vec3; 3] {
+        let mut objects = self.handled();
+        match (self.tool, objects.next(), objects.next()) {
+            (Tool::Scale, Some(object), None) => Vec3::AXES.map(|axis| object.turn() * axis),
             _ => Vec3::AXES,
         }
     }
 
-    /// The selected object, if the tool has handles for it.
-    fn handled(&self) -> Option<Object> {
-        let object = self.selected_object().filter(|object| !object.hidden)?;
-        (self.tool != Tool::Select && self.can_edit()).then(|| self.shown(object))
+    /// The selected objects as they are seen, if the tool has handles for them.
+    fn handled(&self) -> impl Iterator<Item = Object> {
+        let on = self.tool != Tool::Select && self.can_edit();
+        self.selected_objects()
+            .filter(move |object| on && !object.hidden)
+            .map(|object| self.shown(object))
     }
 
-    /// The middle and the end of each arrow of the selected object, always as long in the window.
+    /// The middle and the end of each arrow of what is selected, always as long in the window.
     pub fn arrows(&self) -> Option<(Vec3, [Vec3; 3])> {
-        let object = self.handled().filter(|_| self.tool != Tool::Rotate)?;
-        let length = ARROW * self.viewport.point_size(object.position);
-        let axes = self.handle_axes(&object);
-        let ends = axes.map(|axis| object.position + axis * length);
-        Some((object.position, ends))
+        let center = middle(self.handled()).filter(|_| self.tool != Tool::Rotate)?;
+        let length = ARROW * self.viewport.point_size(center);
+        let ends = self.handle_axes().map(|axis| center + axis * length);
+        Some((center, ends))
     }
 
-    /// The ring around an axis of the selected object, if the tool turns it. Going along it turns
-    /// the object in the same direction.
+    /// The ring around an axis of what is selected, if the tool turns it. Going along it turns the
+    /// objects in the same direction.
     pub fn ring(&self, axis: usize) -> Option<Vec<Pos2>> {
-        let object = self.handled().filter(|_| self.tool == Tool::Rotate)?;
-        let radius = RING * self.viewport.point_size(object.position);
+        let center = middle(self.handled()).filter(|_| self.tool == Tool::Rotate)?;
+        let radius = RING * self.viewport.point_size(center);
         let [first, second] = [1, 2].map(|next| Vec3::AXES[(axis + next) % 3] * radius);
         (0..RING_POINTS)
             .map(|step| {
                 let (sin, cos) = (step as f32 / RING_POINTS as f32 * TAU).sin_cos();
-                let place = object.position + first * cos + second * sin;
-                self.viewport.project(place)
+                self.viewport.project(center + first * cos + second * sin)
             })
             .collect()
     }
@@ -1215,9 +1280,20 @@ impl Editor {
 
     pub fn start_drag(&mut self, handle: Handle, start: Pos2) {
         self.pause();
-        let (Some(index), Some(before)) = (self.selected, self.handled()) else {
+        let Some(center) = middle(self.handled()) else {
             return;
         };
+        let objects = &self.document.objects;
+        let held = self.selected.iter().filter(|&&index| {
+            let object = objects.get(index);
+            object.is_some_and(|object| !object.hidden)
+        });
+        let held: Vec<usize> = held.copied().collect();
+        let originals = held.iter().map(|&index| objects[index].clone()).collect();
+        let before = held
+            .iter()
+            .map(|&index| (index, self.shown(&objects[index])));
+        let before = before.collect();
         let along_ring = match handle {
             Handle::Axis(axis) => self.ring(axis).map_or(Vec2::ZERO, |ring| {
                 let near = |a: &usize, b: &usize| {
@@ -1235,34 +1311,38 @@ impl Editor {
         self.drag = Some(Drag {
             handle,
             tool: self.tool,
-            index,
             before,
-            original: self.document.objects[index].clone(),
+            originals,
+            center,
             start,
             along_ring,
         });
     }
 
-    /// Lets the held object follow the mouse.
+    /// Lets the held objects follow the mouse.
     pub fn drag_to(&mut self, pointer: Pos2, snap: bool) {
         if let Some(drag) = &self.drag {
-            let mut object = drag.apply(&self.viewport, pointer - drag.start, snap);
-            let (index, turns) = (drag.index, drag.tool == Tool::Rotate);
-            let known = &self.document.objects[index];
-            if turns && self.previewed_clip().is_some() {
-                object.rotation = nearest_angles(object.rotation, self.shown(known).rotation);
+            let moved = drag.apply(&self.viewport, pointer - drag.start, snap);
+            let turns = drag.tool == Tool::Rotate && self.previewed_clip().is_some();
+            for (index, mut object) in moved {
+                let known = &self.document.objects[index];
+                if turns {
+                    object.rotation = nearest_angles(object.rotation, self.shown(known).rotation);
+                }
+                object.tracks.clone_from(&known.tracks);
+                self.change(index, object);
             }
-            object.tracks.clone_from(&known.tracks);
-            self.change(index, object);
         }
     }
 
-    /// Lets go of the held object, or puts it back.
+    /// Lets go of the held objects, or puts them back.
     pub fn end_drag(&mut self, keep: bool) {
         if let Some(drag) = self.drag.take()
             && !keep
         {
-            self.document.objects[drag.index] = drag.original;
+            for ((index, _), original) in drag.before.into_iter().zip(drag.originals) {
+                self.document.objects[index] = original;
+            }
         }
     }
 
@@ -1282,6 +1362,8 @@ impl Editor {
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
+                } else if self.select_box.take().is_some() {
+                    // The box is gone, and everything is still selected.
                 } else if self.timeline.is_dragging() {
                     self.end_key_drag(false);
                 } else if self.timeline.has_selected_keys() {
@@ -1299,9 +1381,7 @@ impl Editor {
                     Key::W => self.tool = Tool::Move,
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
-                    Key::H => self
-                        .commands
-                        .extend(self.selected.map(Command::ToggleHidden)),
+                    Key::H => self.commands.push(Command::HideSelected),
                     Key::K => self.commands.push(Command::Animate(Action::AddKeys)),
                     _ if self.previewed_clip().is_some() => {
                         let action = match key {
@@ -1354,6 +1434,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::Z) => Command::Undo,
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
+        (true, false, Key::A) => Command::SelectAll,
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
         (false, false, Key::F2) => Command::Rename,
         (false, false, Key::F) => Command::Focus,
@@ -1362,6 +1443,14 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, Key::F11) => Command::ToggleFullscreen,
         _ => return None,
     })
+}
+
+/// The point in the middle of objects, if there are any.
+fn middle(objects: impl Iterator<Item = Object>) -> Option<Vec3> {
+    let (sum, count) = objects.fold((Vec3::ZERO, 0), |(sum, count), object| {
+        (sum + object.position, count + 1)
+    });
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// The smallest line around points that has no dents, from "Another efficient algorithm for convex
@@ -1402,17 +1491,22 @@ fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
 }
 
 impl Drag {
-    fn apply(&self, viewport: &Viewport, moved: Vec2, snap: bool) -> Object {
-        let mut object = self.before.clone();
+    fn apply(&self, viewport: &Viewport, moved: Vec2, snap: bool) -> Vec<(usize, Object)> {
+        let mut objects = self.before.clone();
+        // One object snaps to the grid itself. Several keep their places to each other.
+        let alone = match &self.before[..] {
+            [(_, object)] => Some(object),
+            _ => None,
+        };
+        let center = self.center;
         let axis = match self.handle {
             Handle::Axis(index) => Some(index),
             Handle::Middle => None,
         };
         // How far the mouse went along an axis, in lengths of its arrow.
         let part = |axis: Vec3| {
-            let length = ARROW * viewport.point_size(self.before.position);
-            let ends =
-                [Vec3::ZERO, axis * length].map(|end| viewport.project(self.before.position + end));
+            let length = ARROW * viewport.point_size(center);
+            let ends = [Vec3::ZERO, axis * length].map(|end| viewport.project(center + end));
             let along = match ends {
                 [Some(from), Some(to)] => to - from,
                 _ => Vec2::ZERO,
@@ -1423,22 +1517,32 @@ impl Drag {
         match self.tool {
             Tool::Select => {}
             Tool::Move => {
-                let offset = match axis {
+                let mut offset = match axis {
                     Some(index) => {
                         let (part, length) = part(Vec3::AXES[index]);
                         Vec3::AXES[index] * part * length
                     }
                     None => {
                         let [right, up] = viewport.camera.sides();
-                        (right * moved.x - up * moved.y) * viewport.point_size(object.position)
+                        (right * moved.x - up * moved.y) * viewport.point_size(center)
                     }
                 };
-                object.position += offset;
-                if snap {
-                    let on_grid = snapped(object.position, STEPS[0]);
+                if snap && alone.is_none() {
+                    let on_grid = snapped(offset, STEPS[0]);
                     match axis {
-                        Some(index) => object.position[index] = on_grid[index],
-                        None => object.position = on_grid,
+                        Some(index) => offset[index] = on_grid[index],
+                        None => offset = on_grid,
+                    }
+                }
+                for (_, object) in &mut objects {
+                    object.position += offset;
+                    // Exactly on the grid, without what adding rounds away.
+                    if snap && alone.is_some() {
+                        let on_grid = snapped(object.position, STEPS[0]);
+                        match axis {
+                            Some(index) => object.position[index] = on_grid[index],
+                            None => object.position = on_grid,
+                        }
                     }
                 }
             }
@@ -1451,27 +1555,57 @@ impl Drag {
                 } else {
                     angle
                 };
-                object.set_turn(Quat::from_axis_angle(axis, angle) * self.before.turn());
+                let turn = Quat::from_axis_angle(axis, angle);
+                for (_, object) in &mut objects {
+                    object.set_turn(turn * object.turn());
+                    if alone.is_none() {
+                        object.position = center + turn * (object.position - center);
+                    }
+                }
             }
             Tool::Scale => {
-                match axis {
+                let step = STEPS[2];
+                let mut factor = match axis {
                     Some(index) => {
-                        let (part, _) = part(self.before.turn() * Vec3::AXES[index]);
-                        object.scale[index] *= 1.0 + part;
+                        let turn = alone.map_or(Quat::IDENTITY, Object::turn);
+                        1.0 + part(turn * Vec3::AXES[index]).0
                     }
-                    None => object.scale *= 1.0 + (moved.x - moved.y) / 100.0,
+                    None => 1.0 + (moved.x - moved.y) / 100.0,
+                };
+                if snap && alone.is_none() {
+                    factor = ((factor / step).round() * step).max(step);
                 }
-                if snap {
-                    let on_grid = snapped(object.scale, STEPS[2]).max(Vec3::splat(STEPS[2]));
+                // Nothing can be turned inside out.
+                if alone.is_none() {
+                    factor = factor.max(0.001);
+                }
+                for (_, object) in &mut objects {
                     match axis {
-                        Some(index) => object.scale[index] = on_grid[index],
-                        None => object.scale = on_grid,
+                        Some(index) if alone.is_some() => object.scale[index] *= factor,
+                        Some(index) => {
+                            // A turned object grows along the side that is closest to the axis.
+                            let along = (object.turn().inverse() * Vec3::AXES[index]).abs();
+                            object.scale[along.max_position()] *= factor;
+                            object.position[index] =
+                                center[index] + (object.position[index] - center[index]) * factor;
+                        }
+                        None => {
+                            object.scale *= factor;
+                            object.position = center + (object.position - center) * factor;
+                        }
                     }
+                    if snap && alone.is_some() {
+                        let on_grid = snapped(object.scale, step).max(Vec3::splat(step));
+                        match axis {
+                            Some(index) => object.scale[index] = on_grid[index],
+                            None => object.scale = on_grid,
+                        }
+                    }
+                    object.scale = object.scale.clamp(Vec3::splat(0.001), Vec3::splat(1e4));
                 }
-                object.scale = object.scale.clamp(Vec3::splat(0.001), Vec3::splat(1e4));
             }
         }
-        object
+        objects
     }
 }
 
@@ -1548,7 +1682,7 @@ mod tests {
     #[test]
     fn an_object_can_be_deleted_while_it_is_held() {
         let mut editor = editor();
-        editor.selected = Some(editor.document.objects.len() - 1);
+        editor.selected = vec![editor.document.objects.len() - 1];
         editor.start_drag(Handle::Middle, Pos2::ZERO);
         run(&mut editor, Command::Delete);
         let left = editor.document.clone();
@@ -1576,7 +1710,7 @@ mod tests {
 
     /// Pulls a handle of the cube, from where it is in the window.
     fn pull(editor: &mut Editor, tool: Tool, handle: Handle, by: Vec2, snap: bool) -> Object {
-        editor.selected = Some(1);
+        editor.selected = vec![1];
         editor.tool = tool;
         let from = match (handle, editor.arrows()) {
             (Handle::Axis(axis), Some((_, ends))) => editor.viewport.project(ends[axis]).unwrap(),
@@ -1692,7 +1826,7 @@ mod tests {
         assert!(editor.can_edit() && editor.is_unsaved() && !editor.can_undo());
         assert!(editor.camera == camera && editor.name() == "Untitled");
         let copy = editor.document.clone();
-        editor.selected = Some(0);
+        editor.selected = vec![0];
         run(&mut editor, Command::Delete);
         run(&mut editor, Command::Undo);
         assert_eq!(editor.document, copy);
@@ -1717,6 +1851,68 @@ mod tests {
             panic!("two were added")
         };
         assert!(first.position.distance(second.position) > 1.0);
+    }
+
+    #[test]
+    fn several_objects_change_together_and_undo_together() {
+        let mut editor = editor();
+        let start = editor.document.clone();
+        run(&mut editor, Command::Select(Some(1)));
+        run(&mut editor, Command::ToggleSelected(2));
+        run(&mut editor, Command::ToggleSelected(0));
+        run(&mut editor, Command::ToggleSelected(0));
+        assert_eq!(editor.selected, [1, 2]);
+        let places = |editor: &Editor| [1, 2].map(|i| editor.document.objects[i].position);
+        let middle = |[a, b]: [Vec3; 2]| (a + b) / 2.0;
+        let before = places(&editor);
+        for tool in [Tool::Move, Tool::Rotate, Tool::Scale] {
+            editor.tool = tool;
+            let from = match editor.arrows() {
+                Some((_, ends)) => editor.viewport.project(ends[0]).unwrap(),
+                None => editor.ring(1).unwrap()[3],
+            };
+            let handle = editor.handle_at(from).unwrap();
+            editor.start_drag(handle, from);
+            editor.drag_to(from + egui::vec2(70.0, 20.0), true);
+            editor.end_drag(true);
+            editor.finish_frame(false);
+            let after = places(&editor);
+            let (was, is) = (before[1] - before[0], after[1] - after[0]);
+            match tool {
+                Tool::Move => assert!(is.abs_diff_eq(was, 1e-4) && after != before),
+                Tool::Rotate => assert!((is.length() - was.length()).abs() < 1e-4 && is != was),
+                _ => assert!(is.x.abs() > was.x.abs() && is.y == was.y),
+            }
+            if tool != Tool::Move {
+                assert!(middle(after).abs_diff_eq(middle(before), 1e-4));
+            }
+            run(&mut editor, Command::Undo);
+            assert!(editor.document == start && !editor.can_undo());
+        }
+        run(&mut editor, Command::Duplicate);
+        assert_eq!(editor.selected, [3, 4]);
+        assert_eq!(editor.document.objects[4].name, "Lamp.001");
+        run(&mut editor, Command::Delete);
+        assert!(editor.document == start && editor.selected.is_empty());
+        run(&mut editor, Command::SelectAll);
+        run(&mut editor, Command::HideSelected);
+        assert!(editor.document.objects.iter().all(|object| object.hidden));
+        run(&mut editor, Command::Delete);
+        assert!(editor.document.objects.is_empty());
+    }
+
+    #[test]
+    fn a_box_selects_the_objects_whose_middle_is_in_it() {
+        let editor = editor();
+        let place = |index: usize| {
+            let place = editor.document.objects[index].position;
+            editor.viewport.project(place).unwrap()
+        };
+        let around = |point| Rect::from_center_size(point, Vec2::splat(20.0));
+        assert_eq!(editor.objects_in(around(place(1))), [1]);
+        let both = Rect::from_two_pos(place(1), place(2)).expand(2.0);
+        let found = editor.objects_in(both);
+        assert!(found.contains(&1) && found.contains(&2));
     }
 
     #[test]
