@@ -11,7 +11,8 @@ struct Frame {
     // xy: how far the edges of the picture are from its center, at a distance of 1.
     // z: the closest distance that is drawn.
     slopes: vec4f,
-    // xy: how far the whole picture is moved to the side, for temporal upscaling.
+    // xy: how far the whole picture is moved to the side, for temporal upscaling. z: the time in
+    // seconds. w: 1 if nothing is drawn where the sky would be.
     jitter: vec4f,
     camera_position: vec4f,
     // Towards the sun, normalized. w: the sun's radius as an angle.
@@ -53,7 +54,11 @@ struct Object {
     model: array<vec4f, 3>,
     previous_model: array<vec4f, 3>,
     material: u32,
+    // Where its mesh is, and which objects it is drawn with.
     mesh: u32,
+    batch: u32,
+    // 1 if images repeat on it every meter, instead of being stretched over it.
+    tiled: u32,
 }
 
 // Must match `MaterialData` in scene_data.rs.
@@ -67,6 +72,9 @@ struct Material {
     // y: how rough and metallic it is, and in the upper half where it is cut out: 255 times the
     // least alpha that is solid
     images: vec2u,
+    // The nodes that it is made of, and where their settings start. 0 is none.
+    graph: u32,
+    parameters: u32,
 }
 
 // Must match `LightData` in scene_data.rs.
@@ -207,6 +215,32 @@ struct Place {
     // How far the point moves in the same directions.
     x: vec3f,
     y: vec3f,
+}
+
+// Where a corner of a mesh is on the images of its material. `place` and `normal` are before the
+// object's own transform.
+fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f {
+    if object.tiled == 0u {
+        return uv;
+    }
+    let x = vec3f(object.model[0].x, object.model[1].x, object.model[2].x);
+    let y = vec3f(object.model[0].y, object.model[1].y, object.model[2].y);
+    let z = vec3f(object.model[0].z, object.model[1].z, object.model[2].z);
+    // One image for each meter, upright on every side.
+    let p = (place + 0.5) * vec3f(length(x), length(y), length(z));
+    // Modelled meshes say which side of a box each face is most like, from 1 to 6.
+    var facing = normal;
+    if uv.x > 0.5 {
+        let number = u32(uv.x + 0.5) - 1u;
+        let way = select(1.0, -1.0, number % 2u == 1u);
+        let axis = number / 2u;
+        facing = vec3f(vec3u(axis) == vec3u(0u, 1u, 2u)) * way;
+    }
+    let side = abs(facing);
+    if side.y > max(side.x, side.z) {
+        return vec2f(p.x, p.z);
+    }
+    return select(vec2f(p.x * sign(facing.z), -p.y), vec2f(-p.z * sign(facing.x), -p.y), side.x > side.z);
 }
 
 // The direction of a surface with small bumps. Bumps are stored relative to the image, so this

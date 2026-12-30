@@ -16,8 +16,9 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{FILMBACKS, Filmback, LENSES},
-    document::{Object, SHAPES, Shape, World},
+    document::{Document, Object, SHAPES, Shape, World},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
+    material_tools::*,
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     path_settings::PathSettings,
@@ -40,7 +41,11 @@ a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock a
 2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
 high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
 the real size of any object. Objects are called by their name. Models from glTF files come in with \
-import_model, and keep their own materials.
+import_model, and keep their own materials unless they get another.
+
+An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
+Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
+in with import_image. A Material Instance looks like its parent, with other values for the parameters.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
 that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
@@ -141,7 +146,7 @@ const TOOLS: &[Tool] = &[
         Objects,
         get_objects,
         "Gives the properties and keys of some objects, and the size of the box around each. Models \
-         have no color or other material here."
+         have no color of their own here."
     ),
     tool!(
         "get_messages",
@@ -215,7 +220,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models keep their shape and materials. If anything \
+         What isn't named stays as it is. Imported models keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -262,6 +267,86 @@ const TOOLS: &[Tool] = &[
         Objects,
         delete_objects,
         "Deletes objects. This can be undone."
+    ),
+    tool!(
+        "get_material",
+        "Look at a material",
+        Reads,
+        GetMaterial,
+        get_material,
+        "Gives the nodes of a material and the wires between them, its parameters, and the objects that \
+         have it. For a Material Instance, it gives the parent and the values."
+    ),
+    tool!(
+        "list_material_nodes",
+        "List the kinds of nodes",
+        Reads,
+        Nothing,
+        list_material_nodes,
+        "Gives every kind of node that a material can be made of, with its inputs, outputs and settings. \
+         They work like those of Unreal's material editor."
+    ),
+    tool!(
+        "add_material",
+        "Add a material",
+        Changes,
+        AddMaterial,
+        add_material,
+        "Adds a material, for change_material_nodes to give it nodes, or an instance or a copy of \
+         another one. It can also show an image, and go on objects at once."
+    ),
+    tool!(
+        "change_material",
+        "Change a material",
+        Changes,
+        ChangeMaterial,
+        change_material,
+        "Renames a material, gives it holes, or changes the parent and the values of a Material \
+         Instance. What isn't named stays as it is."
+    ),
+    tool!(
+        "change_material_nodes",
+        "Change the nodes of a material",
+        Changes,
+        ChangeNodes,
+        change_material_nodes,
+        "Adds, connects, changes and removes nodes of a material, in one or many steps. \
+         list_material_nodes has the kinds. Answers with the ids of new nodes."
+    ),
+    tool!(
+        "delete_materials",
+        "Delete materials and images",
+        Changes,
+        DeleteMaterials,
+        delete_materials,
+        "Deletes materials that no object or instance uses, and images that no material uses. This \
+         can be undone, and files stay where they are."
+    ),
+    tool!(
+        "import_image",
+        "Import an image",
+        Changes,
+        ImportImage,
+        import_image,
+        "Adds a .png or .jpg image for materials to use. The scene only remembers where the file is, so \
+         it has to stay there."
+    ),
+    tool!(
+        "rename_image",
+        "Rename an image",
+        Changes,
+        RenameImage,
+        rename_image,
+        "Changes the name of an image in the scene. Its file keeps its own."
+    ),
+    tool!(
+        "show_material",
+        "Show a material",
+        Changes,
+        ShowMaterial,
+        show_material,
+        "Opens a material in the Material Editor, so that the person sees its nodes, or goes back to the \
+         scene."
     ),
     tool!(
         "change_world",
@@ -380,7 +465,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in, the scenes and 3D models there, the last scenes \
+        "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
          that were used, and the examples."
     ),
     tool!(
@@ -476,7 +561,7 @@ fn schema<T: JsonSchema>() -> Schema {
 }
 
 /// What a value looks like in a file. Going there directly would turn 0.6 into 0.6000000238.
-fn shown(value: &impl Serialize) -> Value {
+pub fn shown(value: &impl Serialize) -> Value {
     let text = serde_json::to_string(value).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
 }
@@ -492,6 +577,8 @@ enum Kind {
     Text,
     Flag,
     Shape,
+    /// The name of one, or null.
+    Material,
     Body,
     Filmback,
     Color,
@@ -529,6 +616,12 @@ const OBJECT: &[Field] = &[
         "How large it is along its own x, y and z.",
     ),
     field("hidden", Kind::Flag, "Isn't drawn, and lights nothing."),
+    field(
+        "material",
+        Kind::Material,
+        "The name of its material, or null to use its own color, roughness, metallic and glow, which \
+         do nothing while it has one. Lamps and cameras can't have one.",
+    ),
     field(
         "color",
         Kind::Color,
@@ -626,8 +719,9 @@ const NOT_FOR_MODELS: [&str; 7] = [
 const LONGEST_FALL: f32 = 60.0;
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 16] = [
+const NOT_FOR_CAMERAS: [&str; 17] = [
     "shape",
+    "material",
     "scale",
     "color",
     "roughness",
@@ -704,6 +798,12 @@ const PATHS: &[Field] = &[
         "Hides noise in the mode path_traced. Pictures of take_picture never use it.",
     ),
     field(
+        "denoise_static",
+        Kind::Flag,
+        "Removes noise in the mode static, with Open Image Denoise if that is installed. Pictures of \
+         take_picture never use it.",
+    ),
+    field(
         "seed",
         Kind::Whole(0, 9999),
         "Chooses another pattern of noise.",
@@ -754,6 +854,7 @@ impl Kind {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
                 json!({ "type": "string", "enum": names })
             }
+            Self::Material => json!({ "type": ["string", "null"] }),
             Self::Body => json!({ "type": "string", "enum": BODIES }),
             Self::Filmback => {
                 let names = FILMBACKS.map(|(filmback, ..)| shown(&filmback));
@@ -794,6 +895,8 @@ impl Kind {
                     .is_some_and(|name| names.iter().any(|n| n == name));
                 (known, format!("one of {}", names.join(", ")))
             }
+            // `with_ids` looked up the name.
+            Self::Material => (value.is_u64() || value.is_null(), "a name or null".into()),
             Self::Body => {
                 let known = value.as_str().is_some_and(|name| BODIES.contains(&name));
                 (known, format!("one of {}", BODIES.join(", ")))
@@ -902,9 +1005,22 @@ fn changed<T: Serialize + DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
+/// The properties of an object as they are in the document, where materials have numbers.
+fn with_ids(document: &Document, changes: &JsonObject) -> Result<JsonObject, String> {
+    let mut changes = changes.clone();
+    if let Some(material) = changes.get_mut("material") {
+        *material = match material {
+            Value::Null => Value::Null,
+            Value::String(name) => find_material(document, name)?.into(),
+            other => return Err(format!("material should be a name or null, not {other}")),
+        };
+    }
+    Ok(changes)
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Nothing {}
+pub struct Nothing {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1229,7 +1345,7 @@ struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static does that for one moment, more exactly, and pauses the game.
+    /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]
@@ -1309,7 +1425,7 @@ fn needs_scene(editor: &Editor) -> Result<(), String> {
 }
 
 /// An example has no names, and the scene from before it is still there.
-fn needs_list(editor: &Editor) -> Result<(), String> {
+pub fn needs_list(editor: &Editor) -> Result<(), String> {
     needs_scene(editor)?;
     if editor.example.is_some() {
         return Err(
@@ -1355,7 +1471,7 @@ pub fn find(editor: &Editor, name: &str) -> Result<usize, String> {
     }
 }
 
-fn find_all(editor: &Editor, names: &[String]) -> Result<Vec<usize>, String> {
+pub fn find_all(editor: &Editor, names: &[String]) -> Result<Vec<usize>, String> {
     let mut places = Vec::new();
     for name in names {
         let place = find(editor, name)?;
@@ -1379,7 +1495,7 @@ fn find_camera(editor: &Editor, name: &str) -> Result<usize, String> {
 }
 
 /// A few names, for a sentence.
-fn named(names: &[String]) -> String {
+pub fn named(names: &[String]) -> String {
     match names {
         [name] => name.clone(),
         [first, second] => format!("{first} and {second}"),
@@ -1492,6 +1608,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             })
         });
         answer["clips"] = clips.collect();
+        [answer["materials"], answer["images"]] = overview(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
         answer["selected"] = selected.map(|object| object.name.clone()).collect();
         answer["selected_count"] = editor.selected.len().into();
@@ -1518,6 +1635,8 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value["mesh"] = json!({ "points": mesh.points.len(), "faces": mesh.faces.len() });
         }
         value["keys"] = keys_of(editor, object);
+        let material = object.material;
+        value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             let useless: &[&str] = match object.shape {
@@ -1762,7 +1881,8 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
     // All of them are read before the first is added, so that a mistake changes nothing.
     let mut objects = Vec::new();
     for (number, properties) in given.objects.iter().enumerate() {
-        let object = new_object(properties);
+        let object = with_ids(&editor.document, properties);
+        let object = object.and_then(|properties| new_object(&properties));
         objects.push(object.map_err(|error| format!("Object {}: {error}", number + 1))?);
     }
     let mut names = Vec::new();
@@ -1806,7 +1926,16 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     {
         return Err(format!("{name} does nothing for a camera"));
     }
-    changed(&Object::new(shape), OBJECT, properties)
+    let object = changed(&Object::new(shape), OBJECT, properties)?;
+    can_have_its_material(&object)?;
+    Ok(object)
+}
+
+fn can_have_its_material(object: &Object) -> Result<(), String> {
+    if !object.shape.has_material() && object.material.is_some() {
+        return Err("lamps and cameras have no material".into());
+    }
+    Ok(())
 }
 
 /// Whether a file has one of these endings.
@@ -1850,7 +1979,8 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
                 .find(|name| change.set.contains_key(**name))
         {
             return Err(format!(
-                "{}: a model has its own shape and materials, so {name} can't be changed.",
+                "{}: a model has its own shape and colors, so {name} can't be changed. It can get a \
+                 material.",
                 change.object
             ));
         }
@@ -1873,8 +2003,11 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
                 change.object
             ));
         }
-        let mut object = changed(old, OBJECT, &change.set)
-            .map_err(|error| format!("{}: {error}", change.object))?;
+        let set = with_ids(&document, &change.set);
+        let object = set
+            .and_then(|set| changed(old, OBJECT, &set))
+            .and_then(|object| can_have_its_material(&object).map(|()| object));
+        let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
         // An edited mesh stays the same one, until another shape takes its place.
         object.mesh = match change.set.contains_key("shape") {
             true => None,
@@ -2072,7 +2205,7 @@ fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), Strin
 }
 
 /// Does all of it, or nothing if there is a mistake.
-fn all_or_nothing<T>(
+pub fn all_or_nothing<T>(
     editor: &mut Editor,
     change: impl FnOnce(&mut Editor) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -2322,7 +2455,7 @@ fn step_back(editor: &mut Editor, given: Steps, back: bool) -> Result<Outcome, S
 }
 
 /// Where tools can open and save scenes: next to the open one, or else next to the last one.
-fn folder(editor: &Editor) -> Result<PathBuf, String> {
+pub fn folder(editor: &Editor) -> Result<PathBuf, String> {
     let known = editor
         .path()
         .or(editor.preferences.recent.first().map(PathBuf::as_path));
@@ -2383,6 +2516,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         "folder": folder,
         "files": named(&["json"]),
         "models": named(&MODELS),
+        "images": named(&["png", "jpg", "jpeg"]),
         "recent": recent.collect::<Vec<_>>(),
         "examples": examples,
     })))
@@ -2469,6 +2603,7 @@ pub mod tests {
     use super::*;
     use crate::{
         document::Body,
+        material_editor::Act,
         mesh_edit::MeshCommand,
         path_settings::{self, OPTIONS},
     };
@@ -2521,6 +2656,16 @@ pub mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        Command::Material(Act::New(_) | Act::FromImage(..) | Act::Instance(..)) => "add_material",
+        Command::Material(Act::Duplicate(_)) => "add_material",
+        Command::Material(Act::Rename(..) | Act::SetParent(..) | Act::SetValue(..)) => "change_material",
+        Command::Material(Act::Edit(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
+        Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
+        Command::Material(Act::Assign(..)) => "change_objects",
+        Command::Material(Act::Import(_) | Act::ImportFile(_) | Act::ImportChosen(..)) => "import_image",
+        Command::Material(Act::RenameImage(..)) => "rename_image",
+        Command::Material(Act::Open(_) | Act::ShowScene) => "show_material",
+        Command::Material(Act::Close(_)) | Command::CopyNodes => "",
         Command::Pilot(_) | Command::TogglePilot | Command::CameraToObject => "move_camera",
         Command::ObjectToCamera => "change_objects",
         Command::Screenshot(_) => "take_picture",
@@ -2563,6 +2708,8 @@ pub mod tests {
         let mut object = shown(&Object::default());
         // The keys have tools of their own.
         object.as_object_mut().unwrap().remove("tracks");
+        // Only in the file if there is one.
+        object["material"] = Value::Null;
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -2577,6 +2724,7 @@ pub mod tests {
             rotation: _,
             scale: _,
             hidden: _,
+            material: _,
             color: _,
             roughness: _,
             metallic: _,

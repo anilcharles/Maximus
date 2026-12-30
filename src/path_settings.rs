@@ -15,6 +15,8 @@ pub struct PathSettings {
     pub noise_threshold: f32,
     /// Hides noise until there are enough samples. The pictures to compare with never use it.
     pub denoise: bool,
+    /// Removes noise from a static picture with Open Image Denoise, also when it is done.
+    pub denoise_static: bool,
     /// Chooses another pattern of noise.
     pub seed: u32,
     /// How often light may bounce, in all and off each kind of surface.
@@ -37,6 +39,7 @@ impl Default for PathSettings {
             samples: 1024,
             noise_threshold: 0.0,
             denoise: true,
+            denoise_static: true,
             seed: 0,
             bounces: 8,
             diffuse: 8,
@@ -68,8 +71,11 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
 
+pub const DENOISE: &str = "Denoise";
+pub const DENOISE_STATIC: &str = "Denoise Static";
+
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 11] = [
+pub const OPTIONS: [PathOption; 12] = [
     PathOption {
         group: GROUPS[0],
         name: "Samples",
@@ -87,11 +93,19 @@ pub const OPTIONS: [PathOption; 11] = [
     },
     PathOption {
         group: GROUPS[0],
-        name: "Denoise",
+        name: DENOISE,
         about: "Hides noise in Path Traced, also while things move.",
         more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
-               come in, and Static never uses it.",
+               come in.",
         value: |paths| Value::Switch(&mut paths.denoise),
+    },
+    PathOption {
+        group: GROUPS[0],
+        name: DENOISE_STATIC,
+        about: "Removes noise from Static, with Open Image Denoise.",
+        more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
+               it off for the exact picture.",
+        value: |paths| Value::Switch(&mut paths.denoise_static),
     },
     PathOption {
         group: GROUPS[0],
@@ -189,12 +203,13 @@ pub struct PathUniform {
 }
 
 impl PathSettings {
-    /// The same picture, whatever the number of samples, and with or without the denoiser.
+    /// The same picture, whatever the number of samples, and with or without a denoiser.
     pub fn looks_like(self, other: Self) -> bool {
-        let (samples, denoise) = (self.samples, self.denoise);
+        let (samples, denoise, denoise_static) = (self.samples, self.denoise, self.denoise_static);
         self == Self {
             samples,
             denoise,
+            denoise_static,
             ..other
         }
     }

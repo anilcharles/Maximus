@@ -13,6 +13,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
+    material_preview::{Order, Previews},
     path_settings::PathSettings,
     picture::{self, Canvas},
     pictures::{Saved, Source, Still},
@@ -35,6 +36,7 @@ pub struct WindowTarget {
     painter: UiPainter,
     /// What the renderer draws to, and the interface shows as `VIEWPORT`.
     viewport: wgpu::TextureView,
+    materials: Previews,
     /// What the cameras see, in the corner of the viewport.
     previews: Vec<Option<Preview>>,
     /// The picture that is being made to be saved.
@@ -107,6 +109,7 @@ impl WindowTarget {
         Self {
             renderer: Renderer::new(&gpu, scene, config.format, size),
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
+            materials: Previews::default(),
             previews: Vec::new(),
             still: None,
             path_tracer: None,
@@ -136,6 +139,12 @@ impl WindowTarget {
     /// The most bytes that shaders can read from one buffer.
     pub fn largest_buffer(&self) -> u64 {
         self.gpu.largest_buffer()
+    }
+
+    /// Draws what is new about the materials, for the next frame of the interface.
+    pub fn draw_material_previews(&mut self, order: Order) {
+        let format = self.config.format;
+        (self.materials).draw(&self.gpu, &mut self.painter, format, order);
     }
 
     /// Changes to another scene, or an edited version of this one.
@@ -353,7 +362,7 @@ impl WindowTarget {
     }
 
     /// Draws a scene to a picture instead of the window, and waits until it is done. With
-    /// `paths`, light is followed through the scene, without the denoiser.
+    /// `paths`, light is followed through the scene, without a denoiser.
     pub fn picture(
         &self,
         scene: Scene,
@@ -383,6 +392,16 @@ impl WindowTarget {
             }
         }
         canvas.read(gpu)
+    }
+
+    /// True if a static picture has all of its samples, but will still get cleaner.
+    pub fn is_cleaning(&self) -> bool {
+        self.path_tracer.as_ref().is_some_and(Live::is_cleaning)
+    }
+
+    /// What went wrong while path tracing. Each problem is only told once.
+    pub fn take_problem(&mut self) -> Option<String> {
+        self.path_tracer.as_mut()?.problem.take()
     }
 
     fn viewport_size(&self) -> UVec2 {
@@ -479,7 +498,7 @@ fn plain(mut settings: Settings, scale: u32) -> Settings {
 
 /// A texture that the interface shows as `id`. The renderer writes linear colors to it, and the
 /// interface reads it as sRGB, like its own pictures.
-fn create_shown(
+pub fn create_shown(
     device: &wgpu::Device,
     painter: &mut UiPainter,
     id: egui::TextureId,
@@ -488,7 +507,7 @@ fn create_shown(
 ) -> wgpu::TextureView {
     let plain = format.remove_srgb_suffix();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("viewport"),
+        label: Some("shown in the interface"),
         size: wgpu::Extent3d {
             width: size.x,
             height: size.y,
