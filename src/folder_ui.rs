@@ -1,6 +1,6 @@
 //! How folders look in the hierarchy and the assets.
 
-use egui::{Key, Rect, Response, Sense, TextEdit, Ui, Vec2, vec2};
+use egui::{Key, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, vec2};
 
 use crate::{
     editor::{Command, Editor},
@@ -73,10 +73,18 @@ impl Editor {
         if renaming.kind != kind || renaming.old != name {
             return false;
         }
-        let field = TextEdit::singleline(&mut renaming.new).font(font(NORMAL));
-        let response = ui.add_sized(vec2(ui.available_width(), 22.0), field);
+        let field = TextEdit::singleline(&mut renaming.new)
+            .font(font(NORMAL))
+            .desired_width(ui.available_width());
+        let output = field.show(ui);
+        let response = output.response;
         if std::mem::take(&mut renaming.focus) {
             response.request_focus();
+            // What is typed takes the place of the name.
+            let mut state = output.state;
+            let all = egui::text::CCursorRange::select_all(&output.galley);
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), response.id);
         } else if !response.has_focus() {
             let renaming = self.renaming.take();
             if let Some(Renaming { old, new, .. }) = renaming
@@ -127,6 +135,11 @@ impl Editor {
         } else if response.clicked() && !self.closed_folders.remove(name) {
             self.closed_folders.insert(name.into());
         }
+        if response.dnd_hover_payload::<Dragged>().is_some() {
+            let stroke = Stroke::new(1.5, FOCUS);
+            ui.painter()
+                .rect_stroke(response.rect, 0.0, stroke, StrokeKind::Inside);
+        }
         if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
             let folder = Some(name.to_string());
             self.folder_act(FolderAct::MoveObjects(dragged.0.clone(), folder));
@@ -156,7 +169,26 @@ impl Editor {
             };
             response.dnd_set_drag_payload(Dragged(objects));
         }
-        if let Some(dragged) = response.dnd_release_payload::<Dragged>() {
+        if response.dragged()
+            && let Some(point) = response.ctx.pointer_latest_pos()
+        {
+            let number = match self.selected.contains(&index) {
+                true => self.selected.len(),
+                false => 1,
+            };
+            let text = match (number, self.document.objects.get(index)) {
+                (1, Some(object)) => object.name.clone(),
+                _ => format!("{number} objects"),
+            };
+            let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
+            let painter = response.ctx.layer_painter(layer);
+            let place = point + vec2(12.0, 0.0);
+            painter.text(place, egui::Align2::LEFT_CENTER, text, font(NORMAL), BRIGHT);
+        }
+        if let Some(dragged) = response.dnd_release_payload::<Dragged>()
+            // Let go on itself, nothing moves.
+            && !dragged.0.contains(&index)
+        {
             let object = self.document.objects.get(index);
             let folder = object.and_then(|object| object.folder.clone());
             self.folder_act(FolderAct::MoveObjects(dragged.0.clone(), folder));
@@ -258,6 +290,23 @@ impl Editor {
             .folder
             .checked_sub(crate::editor_ui::ASSET_FOLDERS.len())?;
         self.document.asset_folders.get(place).cloned()
+    }
+
+    /// Does something that may change the list of folders, and goes on showing the same one.
+    pub fn keeping_folder<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let seen = self.seen_asset_folder();
+        let before = self.document.asset_folders.clone();
+        let result = change(self);
+        let after = &self.document.asset_folders;
+        // With as many as before, a name that is gone was changed, and has its place still.
+        let renamed = after.len() == before.len();
+        if let Some(seen) = seen.filter(|seen| !renamed || after.contains(seen)) {
+            let place = |name: &String| *name == seen;
+            let place = self.document.asset_folders.iter().position(place);
+            let first = crate::editor_ui::ASSET_FOLDERS.len();
+            self.folder = place.map_or(0, |place| first + place);
+        }
+        result
     }
 
     /// What stands above the tiles.

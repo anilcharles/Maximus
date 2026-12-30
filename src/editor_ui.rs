@@ -548,6 +548,10 @@ impl Editor {
                 .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, LINE));
         };
         line(ui);
+        // A new folder has to be seen, to type its name.
+        if self.name_new_folder == Some(Kind::Objects) {
+            self.searches[0].clear();
+        }
         let wanted = self.searches[0].to_lowercase();
         let objects = self.document.objects.iter().enumerate();
         let mut found: Vec<usize> = objects
@@ -580,8 +584,15 @@ impl Editor {
             });
         });
         // Only the rows that are seen, because there can be thousands.
-        ScrollArea::vertical()
-            .auto_shrink(false)
+        let mut list = ScrollArea::vertical();
+        let new = self.renaming.as_ref().filter(|renaming| renaming.focus);
+        if let Some(new) = new.filter(|renaming| renaming.kind == Kind::Objects) {
+            let is_it = |line: &Line| matches!(line, Line::Folder(name) if *name == new.old);
+            if let Some(row) = lines.iter().position(is_it) {
+                list = list.vertical_scroll_offset(row.saturating_sub(2) as f32 * 22.0);
+            }
+        }
+        list.auto_shrink(false)
             .max_height(ui.available_height() - 22.0)
             .show_rows(ui, 22.0, lines.len(), |ui, rows| {
                 for line in &lines[rows] {
@@ -2126,14 +2137,7 @@ mod tests {
             modifiers: Default::default(),
         };
         let typed = egui::Event::Text("Props".into());
-        let all = egui::Event::Key {
-            key: egui::Key::A,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        };
-        draw(&mut editor, &context, vec![all, typed]);
+        draw(&mut editor, &context, vec![typed]);
         draw(&mut editor, &context, vec![enter]);
         draw(&mut editor, &context, Vec::new());
         editor.run_commands();
@@ -2154,6 +2158,20 @@ mod tests {
         drag(&mut editor, &context, cube, pos2(100.0, 450.0));
         assert_eq!(cube_folder(&editor), None);
         editor.run_now(Command::Undo);
+        assert_eq!(cube_folder(&editor).as_deref(), Some("Props"));
+
+        // A small drag on a selected object doesn't take the others out of their folder.
+        let ground = editor.document.objects.iter();
+        let ground = ground.map(|object| object.name.as_str());
+        let ground = ground.clone().position(|name| name == "Ground").unwrap();
+        let cube_place = editor
+            .document
+            .objects
+            .iter()
+            .position(|o| o.name == "Cube");
+        editor.run_now(Command::AddSelected(vec![cube_place.unwrap(), ground]));
+        let row = place(&mut editor, &context, "Ground", false);
+        drag(&mut editor, &context, row + vec2(20.0, 0.0), row);
         assert_eq!(cube_folder(&editor).as_deref(), Some("Props"));
 
         // A folder in the assets, and a material that is made while it is seen.

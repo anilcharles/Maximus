@@ -48,7 +48,7 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. A Material Instance looks like its parent, with other values for the parameters.
+in with import_image. Folders sort objects, materials and images: change_folders. A Material Instance looks like its parent, with other values for the parameters.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
 that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
@@ -140,7 +140,7 @@ const TOOLS: &[Tool] = &[
         get_scene,
         "Gives the open scene: its file, the world (sun, sky, fog), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
-         parts."
+         parts, and each folder with the first 200 things in it."
     ),
     tool!(
         "get_objects",
@@ -1754,13 +1754,13 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
     Ok(Outcome::Tell(answer))
 }
 
-/// What is in each folder.
+/// What is in each folder, or the first of it.
 fn folders_of(document: &Document) -> Value {
     let objects = document.object_folders.iter().map(|folder| {
         let inside = (document.objects.iter())
             .filter(|object| object.folder.as_ref() == Some(folder))
             .map(|object| object.name.as_str());
-        (folder.clone(), json!(inside.collect::<Vec<_>>()))
+        (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     let assets = document.asset_folders.iter().map(|folder| {
         let materials = (document.materials.iter())
@@ -1769,7 +1769,7 @@ fn folders_of(document: &Document) -> Value {
         let images = (document.images.iter())
             .filter(|known| known.folder.as_ref() == Some(folder))
             .map(|known| known.name.as_str());
-        let inside: Vec<_> = materials.chain(images).collect();
+        let inside: Vec<_> = materials.chain(images).take(PAGE).collect();
         (folder.clone(), json!(inside))
     });
     json!({
@@ -3632,6 +3632,7 @@ pub mod tests {
     fn folders_can_be_changed() {
         let mut editor = editor();
         call(&mut editor, "add_material", json!({ "name": "Paint" })).unwrap();
+        let before = editor.document.clone();
         let mut folders = |given| call(&mut editor, "change_folders", given);
         for list in ["objects", "assets"] {
             let given = json!({ "list": list, "action": "add", "folder": "Props" });
@@ -3653,6 +3654,8 @@ pub mod tests {
         assert!(folders(given).is_err());
         let given = json!({ "list": "assets", "action": "delete", "folder": "Props" });
         assert_eq!(folders(given).unwrap()["assets"], json!({}));
+        // Nothing has to be drawn again.
+        assert!(before.looks_like(&editor.document));
     }
 
     #[test]

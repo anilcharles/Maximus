@@ -53,6 +53,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
+            ("Drag onto a folder", "Move into it"),
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",

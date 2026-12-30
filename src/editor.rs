@@ -814,7 +814,7 @@ impl Editor {
     }
 
     pub fn run_now(&mut self, command: Command) -> Option<Request> {
-        let request = self.run_checked(command);
+        let request = self.keeping_folder(|editor| editor.run_checked(command));
         self.check_editing();
         request
     }
@@ -1012,8 +1012,19 @@ impl Editor {
             }
             Command::Material(act) => self.run_act(act),
             Command::Folder(act) => {
-                if let Err(error) = self.document.change_folders(&act) {
-                    self.fail(error);
+                // A shut folder stays shut under its new name.
+                let shut = match &act {
+                    FolderAct::Rename(FolderKind::Objects, old, _) => {
+                        self.closed_folders.remove(old)
+                    }
+                    _ => false,
+                };
+                match self.document.change_folders(&act) {
+                    Ok(Some(name)) if shut => {
+                        self.closed_folders.insert(name);
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.fail(error),
                 }
             }
             Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
@@ -1340,6 +1351,12 @@ impl Editor {
     /// Returns which models could not be read.
     fn show_document(&mut self, document: Document, path: Option<PathBuf>) -> Vec<String> {
         self.editing = None;
+        self.closed_folders.clear();
+        self.renaming = None;
+        self.name_new_folder = None;
+        if self.seen_asset_folder().is_some() {
+            self.folder = 0;
+        }
         let errors = self.library.load_all(&document);
         self.stop();
         self.show_start = false;

@@ -292,12 +292,12 @@ pub struct Parameter<'a> {
     pub is_own: bool,
 }
 
-/// A name that is not taken yet, such as `Brick 2`.
 fn known_folder(document: &Document, material: u32) -> Option<String> {
     let folder = document.asset_folder(Asset::Material(material));
     folder.map(String::from)
 }
 
+/// A name that is not taken yet, such as `Brick 2`.
 fn free_name(name: &str, taken: &[&str]) -> String {
     let name = name.trim();
     let name = if name.is_empty() { "Material" } else { name };

@@ -26,6 +26,14 @@ use crate::{
     texture_cache::TextureCache,
 };
 
+/// True if both have the same images, in whatever folders.
+pub fn same_images(a: &[Arc<ImageAsset>], b: &[Arc<ImageAsset>]) -> bool {
+    let same = |(a, b): (&Arc<ImageAsset>, &Arc<ImageAsset>)| {
+        (a.id, &a.name, &a.file) == (b.id, &b.name, &b.file)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(same)
+}
+
 /// Why a file from a newer version can't be opened.
 pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
@@ -835,10 +843,19 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
+        // Folders only sort, so moving into one doesn't draw anything else.
+        let object = |(a, b): (&Object, &Object)| {
+            a == b || {
+                let mut a = a.clone();
+                a.folder.clone_from(&b.folder);
+                a == *b
+            }
+        };
         self.world == other.world
-            && self.objects == other.objects
+            && self.objects.len() == other.objects.len()
+            && self.objects.iter().zip(&other.objects).all(object)
             && self.clips == other.clips
-            && self.images == other.images
+            && same_images(&self.images, &other.images)
             && self.materials.len() == other.materials.len()
             && self.materials.iter().zip(&other.materials).all(same)
     }
