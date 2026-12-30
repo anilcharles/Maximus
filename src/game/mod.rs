@@ -17,7 +17,10 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs, system::ScheduleSystem,
 };
 
+use crate::{camera::Camera, document, scene::Scene, simulation::Simulation};
+use draw::Drawing;
 use files::{Files, SceneFile, Tuning};
+use glam::Vec3;
 use input::{Input, Key};
 use states::{States, When};
 use steps::Steps;
@@ -93,7 +96,10 @@ impl Time {
 #[must_use = "a game does nothing until `.run()`"]
 pub struct Game {
     title: String,
-    world: World,
+    /// The world of the game, and the copy of it that is drawn.
+    simulation: Simulation,
+    /// Only made when something is drawn.
+    drawing: Option<Drawing>,
     start: Steps,
     /// What the engine does before and after the game's own systems.
     before: Steps,
@@ -105,7 +111,10 @@ pub struct Game {
 
 impl Game {
     pub fn new(title: impl Into<String>) -> Self {
-        let mut world = World::new();
+        let sky = document::World::default().sky();
+        let nothing = Scene::new("game", move |_| sky, |_| Camera::new(Vec3::Y, Vec3::ZERO));
+        let mut simulation = Simulation::new(&nothing, 0.0);
+        let world = simulation.world();
         world.insert_resource(FallbackErrorHandler(errors::handle));
         world.init_resource::<Time>();
         world.init_resource::<Input>();
@@ -120,7 +129,8 @@ impl Game {
         Self {
             title: title.into(),
             events_checked: world.change_tick(),
-            world,
+            simulation,
+            drawing: None,
             start: Steps::default(),
             before,
             update: Steps::default(),
@@ -147,7 +157,7 @@ impl Game {
         state: S,
         systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
     ) -> Self {
-        let systems = states::only_during(&mut self.world, state, systems.into_configs());
+        let systems = states::only_during(self.world(), state, systems.into_configs());
         self.update.add(systems);
         self
     }
@@ -158,7 +168,7 @@ impl Game {
         state: S,
         systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
     ) -> Self {
-        states::add(&mut self.world, When::Enter, state, systems.into_configs());
+        states::add(self.world(), When::Enter, state, systems.into_configs());
         self
     }
 
@@ -168,14 +178,14 @@ impl Game {
         state: S,
         systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
     ) -> Self {
-        states::add(&mut self.world, When::Exit, state, systems.into_configs());
+        states::add(self.world(), When::Exit, state, systems.into_configs());
         self
     }
 
     /// Adds something that there is one of in the game, such as the score. Systems use it as
     /// `Res<Score>`, or `ResMut<Score>` to change it.
     pub fn insert(mut self, resource: impl Resource) -> Self {
-        self.world.insert_resource(resource);
+        self.world().insert_resource(resource);
         self
     }
 
@@ -199,7 +209,7 @@ impl Game {
 
     #[track_caller]
     fn watch(&mut self, path: &Path, read: files::Read) {
-        if let Err(error) = Files::watch(&mut self.world, path, read) {
+        if let Err(error) = Files::watch(self.world(), path, read) {
             panic!("{error}");
         }
     }
@@ -226,49 +236,66 @@ impl Game {
     /// assert!(players.single(game.world()).unwrap().position.x > 4.0);
     /// ```
     pub fn advance(&mut self, seconds: f32) {
-        let mut time = self.world.resource_mut::<Time>();
+        let world = self.simulation.world();
+        world.clear_trackers();
+        let mut time = world.resource_mut::<Time>();
         time.delta = seconds;
         time.elapsed += seconds;
-        Files::update(&mut self.world, false);
+        Files::update(world, false);
         self.forget_events();
+        let world = self.simulation.world();
         if !self.started {
             self.started = true;
-            self.start.run(&mut self.world);
+            self.start.run(world);
         }
-        states::advance(&mut self.world, seconds);
-        self.before.run(&mut self.world);
-        self.update.run(&mut self.world);
-        self.after.run(&mut self.world);
-        self.world.resource_mut::<Input>().end_frame();
+        states::advance(world, seconds);
+        self.before.run(world);
+        self.update.run(world);
+        self.after.run(world);
+        world.resource_mut::<Input>().end_frame();
+    }
+
+    /// Says what everything looks like now. The next update of `simulation` copies it for the renderer.
+    fn show(&mut self) {
+        let simulation = &mut self.simulation;
+        let drawing = self.drawing.get_or_insert_with(|| Drawing::new(simulation));
+        drawing.update(simulation);
+    }
+
+    /// Makes a copy of what everything looks like now, for a renderer without a window.
+    fn draw(&mut self) {
+        self.show();
+        let time = self.world().resource::<Time>().elapsed;
+        self.simulation.update(time);
     }
 
     /// Drops the events that every system had the chance to see.
     fn forget_events(&mut self) {
         let last = self.events_checked;
-        self.world
-            .resource_scope(|world, mut registry: Mut<MessageRegistry>| {
-                registry.run_updates(world, last);
-            });
-        self.events_checked = self.world.change_tick();
+        let world = self.simulation.world();
+        world.resource_scope(|world, mut registry: Mut<MessageRegistry>| {
+            registry.run_updates(world, last);
+        });
+        self.events_checked = world.change_tick();
     }
 
     /// Everything in the game, to look at or change it in a test.
     pub fn world(&mut self) -> &mut World {
-        &mut self.world
+        self.simulation.world()
     }
 
     /// Holds a key down, as if the player did it. For tests.
     pub fn hold(&mut self, key: Key) {
-        self.world.resource_mut::<Input>().press(key);
+        self.world().resource_mut::<Input>().press(key);
     }
 
     /// Lets go of a key. For tests.
     pub fn release(&mut self, key: Key) {
-        self.world.resource_mut::<Input>().release(key);
+        self.world().resource_mut::<Input>().release(key);
     }
 
     /// Reads files that changed right away, instead of a moment later. For tests.
     pub fn reload_files(&mut self) {
-        Files::update(&mut self.world, true);
+        Files::update(self.world(), true);
     }
 }

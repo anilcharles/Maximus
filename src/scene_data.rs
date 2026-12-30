@@ -10,7 +10,8 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::Image,
-    scene::{Images, Light, Scene},
+    scene::{Images, Material, Scene},
+    simulation::{Instance, Lamp, Snapshot},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -38,7 +39,7 @@ struct MaterialData {
 /// Must match `Light` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct LightData {
+pub struct LightData {
     position: [f32; 3],
     range: f32,
     color: [f32; 3],
@@ -51,6 +52,7 @@ pub struct MeshRange {
     pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
     pub cutout: bool,
+    pub two_sided: bool,
     /// A ball around the mesh.
     pub center: Vec3,
     pub radius: f32,
@@ -67,10 +69,10 @@ pub struct Batch {
 /// What `SceneData::edit` had to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Edit {
-    /// All buffers are still the same ones.
+    /// All buffers stay the same ones.
     Kept,
     /// Something was added or removed, or has another mesh. `objects`, `materials` and `lights`
-    /// are new buffers, so whatever was bound to them has to be bound again.
+    /// can be new buffers, so whatever was bound to them has to be bound again.
     Replaced,
 }
 
@@ -94,11 +96,11 @@ pub struct SceneData {
     /// What `vertices` and `indices`, and the images, were made from.
     sources: Vec<Arc<Mesh>>,
     image_sources: Vec<Arc<Image>>,
-    /// The objects that need new data on every frame.
-    moving: Vec<usize>,
+    seen: Option<Seen>,
     /// A copy of `objects`, so that everything that changed can be sent at once.
     object_copy: Vec<ObjectData>,
-    lights_move: bool,
+    /// The objects whose previous place is not where they are.
+    moved: Vec<usize>,
 }
 
 /// The first three rows of a transform. The fourth is always 0, 0, 0, 1.
@@ -106,26 +108,25 @@ pub fn rows(transform: Mat4) -> [Vec4; 3] {
     [transform.row(0), transform.row(1), transform.row(2)]
 }
 
-fn object_data(scene: &Scene, index: usize, time: f32, previous_time: f32) -> ObjectData {
-    let object = &scene.objects[index];
-    ObjectData {
-        model: rows(object.transform_at(time)),
-        previous_model: rows(object.transform_at(previous_time)),
-        material: object.material as u32,
-        mesh: object.mesh as u32,
-        padding: [0; 2],
+impl ObjectData {
+    fn new(instance: &Instance, previous: Mat4) -> Self {
+        Self {
+            model: rows(instance.model),
+            previous_model: rows(previous),
+            material: instance.material as u32,
+            mesh: instance.mesh as u32,
+            padding: [0; 2],
+        }
     }
 }
 
-fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
-    scene
-        .lights
+fn lamp_data(lamps: &[Lamp]) -> Vec<LightData> {
+    lamps
         .iter()
-        .map(|light| light.at(time))
-        .map(|light| LightData {
-            position: light.position.to_array(),
-            range: light.range,
-            color: light.color.to_array(),
+        .map(|lamp| LightData {
+            position: lamp.position.to_array(),
+            range: lamp.range,
+            color: lamp.color.to_array(),
             padding: 0.0,
         })
         .collect()
@@ -140,9 +141,8 @@ fn image_numbers(images: &Images) -> [u32; 2] {
     ]
 }
 
-fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
-    scene
-        .materials_at(time)
+fn material_data(materials: &[Material]) -> Vec<MaterialData> {
+    materials
         .iter()
         .map(|material| MaterialData {
             color: material.color.to_array(),
@@ -154,50 +154,41 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
         .collect()
 }
 
-fn moving(scene: &Scene) -> Vec<usize> {
-    (0..scene.objects.len())
-        .filter(|&index| scene.objects[index].motion.is_some())
-        .collect()
-}
-
-fn batches(scene: &Scene) -> Vec<Batch> {
+fn batches(meshes: &[MeshRange], objects: &[Instance]) -> Vec<Batch> {
     let mut batches = Vec::new();
-    for group in scene.objects.chunk_by(|a, b| a.mesh == b.mesh) {
+    for group in objects.chunk_by(|a, b| a.mesh == b.mesh) {
         let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
+        let mesh = &meshes[group[0].mesh];
         batches.push(Batch {
             mesh: group[0].mesh,
             objects: first..first + group.len() as u32,
-            two_sided: scene.meshes[group[0].mesh].two_sided,
-            cutout: scene.meshes[group[0].mesh].cutout,
+            two_sided: mesh.two_sided,
+            cutout: mesh.cutout,
         });
     }
     batches
 }
 
-/// The buffers that depend on how much is in the scene.
-struct Changing {
-    objects: wgpu::Buffer,
-    materials: wgpu::Buffer,
-    lights: wgpu::Buffer,
-    object_copy: Vec<ObjectData>,
+/// Which snapshot the buffers show.
+#[derive(Clone, Copy)]
+struct Seen {
+    id: u64,
+    step: u64,
+    layout_step: u64,
 }
 
-impl Changing {
-    fn new(device: &wgpu::Device, scene: &Scene, time: f32) -> Self {
-        let usage = Usage::STORAGE | Usage::COPY_DST;
-        let object_copy: Vec<_> = (0..scene.objects.len())
-            .map(|index| object_data(scene, index, time, time))
-            .collect();
-        Self {
-            objects: gfx::buffer(device, "objects", &object_copy, usage),
-            materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
-            lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
-            object_copy,
-        }
-    }
+/// What `SceneData::update` had to do.
+#[derive(Clone, Copy, Default)]
+pub struct Updated {
+    /// There are other objects, or they are in another order.
+    pub layout: bool,
+    /// `objects`, `materials` or `lights` are new buffers, so whatever was bound to them has to be
+    /// bound again.
+    pub buffers: bool,
 }
 
 impl SceneData {
+    /// With the meshes and images of a scene, but nothing that is placed yet: see `update`.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
         let mut vertices = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
@@ -222,6 +213,7 @@ impl SceneData {
                 lods,
                 vertices: first_vertex..vertices.len() as u32,
                 cutout: mesh.cutout,
+                two_sided: mesh.two_sided,
             });
         }
 
@@ -233,12 +225,7 @@ impl SceneData {
             geometry |= Usage::BLAS_INPUT;
         }
         let [colors, values] = upload_images(device, queue, &scene.images);
-        let Changing {
-            objects,
-            materials,
-            lights,
-            object_copy,
-        } = Changing::new(device, scene, 0.0);
+        let empty = |label, size| changing_buffer(device, label, size);
         Self {
             vertices: gfx::buffer(device, "vertices", &vertices, geometry | Usage::VERTEX),
             indices: gfx::buffer(device, "indices", &indices, geometry | Usage::INDEX),
@@ -255,19 +242,19 @@ impl SceneData {
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
-            objects,
-            materials,
-            lights,
+            objects: empty("objects", size_of::<ObjectData>()),
+            materials: empty("materials", size_of::<MaterialData>()),
+            lights: empty("lights", size_of::<LightData>()),
             meshes,
-            batches: batches(scene),
-            object_count: scene.objects.len() as u32,
-            light_count: scene.lights.len() as u32,
-            moving: moving(scene),
-            material_count: scene.materials.len(),
+            batches: Vec::new(),
+            object_count: 0,
+            light_count: 0,
+            material_count: 0,
             sources: scene.meshes.clone(),
             image_sources: scene.images.clone(),
-            object_copy,
-            lights_move: scene.lights.iter().any(Light::changes),
+            seen: None,
+            object_copy: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -279,67 +266,132 @@ impl SceneData {
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
-    /// Changes to an edited version of the scene, which must have the same meshes: see
-    /// `has_meshes_of`. The meshes stay where they are.
-    pub fn edit(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene: &Scene,
-        time: f32,
-    ) -> Edit {
-        self.moving = moving(scene);
-        self.lights_move = scene.lights.iter().any(Light::changes);
+    /// What changing to an edited version of the scene will do.
+    pub fn edit(&self, scene: &Scene) -> Edit {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        if !same_objects
-            || self.light_count as usize != scene.lights.len()
-            || self.material_count != scene.materials.len()
+        if same_objects
+            && self.light_count as usize == scene.lights.len()
+            && self.material_count == scene.materials.len()
         {
-            let new = Changing::new(device, scene, time);
-            self.objects = new.objects;
-            self.materials = new.materials;
-            self.lights = new.lights;
-            self.object_copy = new.object_copy;
-            self.batches = batches(scene);
-            self.object_count = scene.objects.len() as u32;
-            self.light_count = scene.lights.len() as u32;
-            self.material_count = scene.materials.len();
-            return Edit::Replaced;
+            Edit::Kept
+        } else {
+            Edit::Replaced
         }
-        for (index, data) in self.object_copy.iter_mut().enumerate() {
-            *data = object_data(scene, index, time, time);
-        }
-        queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
-        let materials = material_data(scene, time);
-        queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
-        let lights = light_data(scene, time);
-        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
-        Edit::Kept
     }
 
-    /// Moves everything that moves to where it is at `time`.
-    pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
-        for &index in &self.moving {
-            self.object_copy[index] = object_data(scene, index, time, previous_time);
+    /// Sends what changed since the last snapshot to the graphics card. With `still`, nothing
+    /// counts as having moved.
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        snapshot: &Snapshot,
+        still: bool,
+    ) -> Updated {
+        let seen = self.seen.filter(|seen| seen.id == snapshot.id);
+        self.seen = Some(Seen {
+            id: snapshot.id,
+            step: snapshot.step,
+            layout_step: snapshot.layout_step,
+        });
+        let is_new = |step: u64| seen.is_none_or(|seen| step > seen.step);
+        let mut updated = Updated {
+            layout: seen.is_none_or(|seen| seen.layout_step != snapshot.layout_step),
+            buffers: false,
+        };
+        if updated.layout {
+            let still = still || seen.is_none();
+            self.object_copy.clear();
+            self.moved.clear();
+            for (index, new) in snapshot.objects.iter().enumerate() {
+                let previous = if still { new.model } else { new.previous };
+                if previous != new.model {
+                    self.moved.push(index);
+                }
+                self.object_copy.push(ObjectData::new(new, previous));
+            }
+            self.batches = batches(&self.meshes, &snapshot.objects);
+            self.object_count = snapshot.objects.len() as u32;
+            let all = &self.object_copy;
+            updated.buffers |= send(device, queue, &mut self.objects, "objects", all);
+        } else {
+            self.move_objects(queue, snapshot, is_new, still);
+        }
+        if is_new(snapshot.materials_step) {
+            let materials = material_data(&snapshot.materials);
+            self.material_count = materials.len();
+            updated.buffers |= send(device, queue, &mut self.materials, "materials", &materials);
+        }
+        if is_new(snapshot.lamps_step) {
+            let lamps = lamp_data(&snapshot.lamps);
+            self.light_count = lamps.len() as u32;
+            updated.buffers |= send(device, queue, &mut self.lights, "lights", &lamps);
+        }
+        updated
+    }
+
+    fn move_objects(
+        &mut self,
+        queue: &wgpu::Queue,
+        snapshot: &Snapshot,
+        is_new: impl Fn(u64) -> bool,
+        still: bool,
+    ) {
+        let (mut first, mut last) = (usize::MAX, 0);
+        // What moved in the last frame has arrived, unless it moves on below.
+        for index in std::mem::take(&mut self.moved) {
+            let known = &mut self.object_copy[index];
+            known.previous_model = known.model;
+            (first, last) = (first.min(index), last.max(index));
+        }
+        for (index, _) in (snapshot.changed.iter().enumerate()).filter(|(_, step)| is_new(**step)) {
+            let new = &snapshot.objects[index];
+            let known = &mut self.object_copy[index];
+            let before = known.model;
+            *known = ObjectData::new(new, new.model);
+            if !still && before != known.model {
+                known.previous_model = before;
+                self.moved.push(index);
+            }
+            (first, last) = (first.min(index), last.max(index));
         }
         // One large write is much faster than many small ones, even with unchanged objects
         // in between.
-        if let (Some(&first), Some(&last)) = (self.moving.first(), self.moving.last()) {
+        if first <= last {
             let offset = (first * size_of::<ObjectData>()) as u64;
             let changed = bytemuck::cast_slice(&self.object_copy[first..=last]);
             queue.write_buffer(&self.objects, offset, changed);
         }
-        if !scene.changing_materials.is_empty() {
-            let materials = material_data(scene, time);
-            queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
-        }
-        if self.lights_move {
-            let lights = light_data(scene, time);
-            queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
-        }
     }
+}
+
+fn changing_buffer(device: &wgpu::Device, label: &str, size: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size as u64,
+        usage: Usage::STORAGE | Usage::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Writes `data` to a buffer. If it doesn't fit, the buffer is replaced by one with room to spare,
+/// and the result is true.
+fn send<T: Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &mut wgpu::Buffer,
+    label: &str,
+    data: &[T],
+) -> bool {
+    let needed = data.len().max(1).next_power_of_two() * size_of::<T>();
+    let grows = needed as u64 > buffer.size();
+    if grows {
+        *buffer = changing_buffer(device, label, needed);
+    }
+    queue.write_buffer(buffer, 0, bytemuck::cast_slice(data));
+    grows
 }
 
 /// The most memory that images may take on the graphics card, in bytes.

@@ -27,6 +27,7 @@ use crate::{
     gpu::Gpu,
     picture::Canvas,
     renderer::{Frame, Renderer},
+    scene::Scene,
     settings::Settings,
     ui_painter::{Picture, UiPainter},
     widgets,
@@ -122,7 +123,6 @@ pub fn run(game: Game) {
 fn open(game: Game) -> Result<(), Box<dyn Error>> {
     let mut app = App {
         game,
-        drawer: Drawer::new(),
         interface: interface(),
         shown: None,
         pointer: None,
@@ -140,7 +140,6 @@ fn interface() -> egui::Context {
 
 struct App {
     game: Game,
-    drawer: Drawer,
     interface: egui::Context,
     /// From when the window opens.
     shown: Option<(Arc<Window>, WindowTarget)>,
@@ -165,19 +164,24 @@ impl App {
             return;
         }
         let ray = self.pointer.map(|at| {
-            let camera = draw::camera(&mut self.game.world);
+            let camera = draw::camera(self.game.world());
             let at = Vec2::new(at.x as f32, at.y as f32) / size.as_vec2();
             pointer_ray(&camera, at, size)
         });
-        self.game.world.resource_mut::<Input>().ray = ray;
+        self.game.world().resource_mut::<Input>().ray = ray;
         self.game.advance(delta);
 
-        let time = self.game.world.resource::<super::Time>().elapsed;
-        target.set_scene(self.drawer.scene(&mut self.game.world), time);
-        let frame = frame(&mut self.game.world);
+        self.game.show();
+        if let Some(scene) = new_meshes(self.game.world()) {
+            target.set_scene(scene, 0.0);
+        }
+        let frame = frame(self.game.world());
         let scale = window.scale_factor() as f32;
-        let picture = draw_interface(&self.interface, &mut self.game.world, size, scale);
-        if !target.show(&frame, picture, size, None) {
+        let picture = draw_interface(&self.interface, self.game.world(), size, scale);
+        target.swap_world(&mut self.game.simulation);
+        let shown = target.show(now, &frame, picture, size, None);
+        target.swap_world(&mut self.game.simulation);
+        if !shown {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -196,14 +200,15 @@ impl ApplicationHandler for App {
         // The first frame happens before the graphics card is asked for anything, so that it is only
         // asked once.
         self.game.advance(0.0);
-        let scene = self.drawer.scene(&mut self.game.world);
+        self.game.show();
+        let scene = new_meshes(self.game.world()).expect("nothing was drawn before");
         let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
         self.shown = Some((window, target));
         self.last_frame = Instant::now();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let mut input = self.game.world.resource_mut::<Input>();
+        let mut input = self.game.world().resource_mut::<Input>();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -240,6 +245,12 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// All meshes, if the game uses some that the renderer doesn't know.
+fn new_meshes(world: &mut World) -> Option<Scene> {
+    let mut drawer = world.resource_mut::<Drawer>();
+    std::mem::take(&mut drawer.new_meshes).then(|| drawer.scene())
 }
 
 fn frame(world: &mut World) -> Frame {
@@ -334,19 +345,20 @@ fn save_picture(mut game: Game, options: &Options) -> Result<(), Box<dyn Error>>
     for _ in 0..(options.after / FRAME).round().max(1.0) as usize {
         game.advance(FRAME);
     }
-    let world = &mut game.world;
+    game.draw();
+    let scene = new_meshes(game.world()).ok_or("there is nothing to draw")?;
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
     let canvas = Canvas::new(&gpu, options.size);
     let format = canvas.view.texture().format();
-    let mut renderer = Renderer::new(&gpu, Drawer::new().scene(world), format, options.size);
+    let mut renderer = Renderer::new(&gpu, scene, format, options.size);
     let mut painter = UiPainter::new(&gpu.device, format);
     let viewport = create_viewport(&gpu.device, &mut painter, format, options.size);
-    let frame = frame(world);
+    let frame = frame(game.world());
     // Upscaling gathers the picture over several frames.
     for _ in 0..16 {
-        renderer.draw(&viewport, &frame, None);
+        renderer.draw(&viewport, &frame, game.simulation.snapshot(), None);
     }
-    let mut picture = draw_interface(&interface(), world, options.size, 1.0);
+    let mut picture = draw_interface(&interface(), game.world(), options.size, 1.0);
     painter.update_textures(&gpu.device, &gpu.queue, &mut picture.textures);
     painter.draw(
         &gpu.device,

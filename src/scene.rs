@@ -80,7 +80,7 @@ impl Material {
 }
 
 /// What a material is like at a time.
-pub type MaterialKeys = Box<dyn Fn(f32) -> Material>;
+pub type MaterialKeys = Arc<dyn Fn(f32) -> Material + Send + Sync>;
 
 /// How something moves around the place it was put.
 #[derive(Clone)]
@@ -107,7 +107,7 @@ pub enum Motion {
         phase: f32,
     },
     /// Is where the function says at each time, wherever it was put.
-    Keys(Arc<dyn Fn(f32) -> Mat4>),
+    Keys(Arc<dyn Fn(f32) -> Mat4 + Send + Sync>),
 }
 
 impl Motion {
@@ -180,7 +180,7 @@ impl Object {
 }
 
 /// What a light is like at a time.
-pub type LightKeys = Arc<dyn Fn(f32) -> Light>;
+pub type LightKeys = Arc<dyn Fn(f32) -> Light + Send + Sync>;
 
 /// A lamp that shines in every direction.
 #[derive(Clone)]
@@ -255,6 +255,9 @@ impl Sky {
     }
 }
 
+/// The sky at a time.
+pub type SkyAt = Arc<dyn Fn(f32) -> Sky + Send + Sync>;
+
 pub struct Scene {
     pub name: &'static str,
     /// Edited versions of a scene share these, which is how to tell that they are the same.
@@ -267,7 +270,7 @@ pub struct Scene {
     /// In order of mesh, so that all objects with one mesh are drawn together.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
-    pub sky: Box<dyn Fn(f32) -> Sky>,
+    pub sky: SkyAt,
     /// Where the camera is at each moment when measuring.
     pub path: fn(f32) -> Camera,
 }
@@ -300,7 +303,7 @@ impl Scene {
 
     pub fn new(
         name: &'static str,
-        sky: impl Fn(f32) -> Sky + 'static,
+        sky: impl Fn(f32) -> Sky + Send + Sync + 'static,
         path: fn(f32) -> Camera,
     ) -> Self {
         Self {
@@ -311,7 +314,7 @@ impl Scene {
             changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
-            sky: Box::new(sky),
+            sky: Arc::new(sky),
             path,
         }
     }

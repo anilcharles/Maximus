@@ -15,9 +15,10 @@ use crate::{
     mesh::Vertex,
     profiler::Profiler,
     scene::{Scene, Sky},
-    scene_data::{Edit, SceneData},
+    scene_data::{Edit, LightData, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
+    simulation::Snapshot,
     upscaler::{self, Upscaler},
     visibility::{self, Visibility},
 };
@@ -56,6 +57,8 @@ pub struct FrameUniform {
     settings: u32,
     number: u32,
     pub sample: u32,
+    object_count: u32,
+    padding: [u32; 3],
 }
 
 /// What to draw.
@@ -72,7 +75,6 @@ pub struct Frame {
 #[derive(Clone, Copy)]
 struct Previous {
     view_projection: Mat4,
-    time: f32,
 }
 
 /// The textures as large as the picture, and what depends on them.
@@ -127,6 +129,8 @@ pub struct Renderer {
     output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
+    /// Counts how often the buffers with the scene in them were replaced by larger ones.
+    buffers: u32,
 }
 
 impl Renderer {
@@ -203,26 +207,19 @@ impl Renderer {
             shared,
             previous: None,
             number: 0,
+            buffers: 0,
         }
     }
 
     /// Changes to an edited version of the scene. Gives the scene back if it needs a new renderer,
-    /// because it is made of other meshes.
-    pub fn edit(&mut self, scene: Scene, time: f32) -> Result<Edit, Box<Scene>> {
-        let (device, shared) = (&self.device, &mut self.shared);
-        if !shared.data.has_meshes_of(&scene) {
+    /// because it is made of other meshes. The next frame needs a snapshot of the new scene.
+    pub fn edit(&mut self, scene: Scene) -> Result<Edit, Box<Scene>> {
+        if !self.shared.data.has_meshes_of(&scene) {
             return Err(Box::new(scene));
         }
-        let edit = shared.data.edit(device, &self.queue, &scene, time);
+        let edit = self.shared.data.edit(&scene);
         self.scene = scene;
         if edit == Edit::Replaced {
-            let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
-            (shared.visibility).objects_replaced(device, frame_buffer, data);
-            (shared.shadows).objects_replaced(device, data, &shared.visibility);
-            (shared.clusters, shared.cluster_bindings) =
-                create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
-            self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
-            self.targets.lighting = self.targets.bind_lighting(device, shared);
             // Earlier frames don't show what was added, and still show what was removed.
             self.previous = None;
         }
@@ -262,24 +259,47 @@ impl Renderer {
         &self.shared.data
     }
 
+    /// Changes when whatever is bound to the buffers in `data` has to be bound again.
+    pub fn buffers(&self) -> u32 {
+        self.buffers
+    }
+
     pub fn frame_buffer(&self) -> &wgpu::Buffer {
         &self.shared.frame_buffer
     }
 
-    /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
-    pub fn prepare(&mut self, frame: &Frame) -> FrameUniform {
+    /// Sends what changed in the world to the graphics card.
+    fn take(&mut self, snapshot: &Snapshot) {
+        let (device, queue, shared) = (&self.device, &self.queue, &mut self.shared);
+        let still = self.previous.is_none();
+        let updated = shared.data.update(device, queue, snapshot, still);
+        let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
+        let mut new_buffers = updated.buffers;
+        if updated.layout || updated.buffers {
+            let visibility = &mut shared.visibility;
+            new_buffers |= visibility.objects_changed(device, queue, frame_buffer, data);
+        }
+        if new_buffers {
+            self.buffers += 1;
+            (shared.shadows).objects_replaced(device, data, &shared.visibility);
+            (shared.clusters, shared.cluster_bindings) =
+                create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
+            self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+            self.targets.lighting = self.targets.bind_lighting(device, shared);
+        }
+    }
+
+    /// Takes over the world as it is in `snapshot`, and describes the frame to the shaders.
+    pub fn prepare(&mut self, frame: &Frame, snapshot: &Snapshot) -> FrameUniform {
         let size = self.targets.size.as_vec2();
         let clean = frame.camera.view_projection(size.x / size.y);
         let jitter = self.jitter() * vec2(2.0, -2.0) / size;
         let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
             view_projection: clean,
-            time: frame.time,
         });
-        self.shared
-            .data
-            .update(&self.queue, &self.scene, frame.time, previous.time);
-        let sky = (self.scene.sky)(frame.time);
+        self.take(snapshot);
+        let sky = snapshot.sky;
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -298,10 +318,12 @@ impl Renderer {
             horizon: sky.horizon.extend(sky.fog),
             sky_irradiance: self.sky_irradiance(&sky).map(|light| light.extend(0.0)),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
-            light_count: self.scene.lights.len() as u32,
+            light_count: self.shared.data.light_count,
             settings: frame.settings.bits(),
             number: self.number,
             sample: 0,
+            object_count: self.shared.data.object_count,
+            padding: [0; 3],
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -315,7 +337,6 @@ impl Renderer {
         self.shared.visibility.update(&self.queue, views);
         self.previous = Some(Previous {
             view_projection: clean,
-            time: frame.time,
         });
         self.number = self.number.wrapping_add(1);
         uniform
@@ -351,18 +372,20 @@ impl Renderer {
         &mut self,
         output: &wgpu::TextureView,
         frame: &Frame,
+        snapshot: &Snapshot,
         mut profiler: Option<&mut Profiler>,
     ) {
         self.fit(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
-        self.prepare(frame);
+        self.prepare(frame, snapshot);
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
         let shared = &self.shared;
-        shared.visibility.cull(encoder, &mut profiler);
+        let object_count = shared.data.object_count;
+        shared.visibility.cull(encoder, object_count, &mut profiler);
         if frame.settings.has("shadows") {
             shared
                 .shadows
@@ -677,8 +700,13 @@ fn create_clusters(
 ) -> (wgpu::Buffer, wgpu::BindGroup) {
     let clusters = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("clusters"),
-        // One bit for each lamp, in groups of 32.
-        size: u64::from(CLUSTERS * data.light_count.div_ceil(32).max(1)) * 4,
+        // One bit for each lamp that there is room for, in groups of 32.
+        size: u64::from(CLUSTERS)
+            * data
+                .lights
+                .size()
+                .div_ceil(size_of::<LightData>() as u64 * 32)
+            * 4,
         usage: wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
@@ -802,7 +830,9 @@ mod tests {
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
+        simulation::{self, Simulation},
     };
+    use bevy_ecs::entity::Entity;
 
     const SIZE: UVec2 = UVec2::new(160, 90);
 
@@ -810,7 +840,8 @@ mod tests {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
-        renderer.draw(&canvas.view, &frame(renderer, time), None);
+        let world = Simulation::new(&renderer.scene, time);
+        renderer.draw(&canvas.view, &frame(renderer, time), world.snapshot(), None);
         canvas.read(gpu).unwrap()
     }
 
@@ -832,8 +863,9 @@ mod tests {
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
         let frame = frame(renderer, time);
+        let world = Simulation::new(&renderer.scene, time);
         for _ in 0..10_000 {
-            live.draw(gpu, renderer, &canvas.view, &frame, paths);
+            live.draw(gpu, renderer, &canvas.view, &frame, world.snapshot(), paths);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
             if live.samples().0 == paths.samples {
                 return canvas.read(gpu).unwrap();
@@ -914,7 +946,7 @@ mod tests {
         let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
         let mut last = draw(&gpu, &mut edited, 0.0);
         for (index, document) in documents.iter().enumerate().skip(1) {
-            let Ok(edit) = edited.edit(library.scene(document, Moves::Game), 0.0) else {
+            let Ok(edit) = edited.edit(library.scene(document, Moves::Game)) else {
                 panic!("edit {index} needed a new renderer");
             };
             assert_eq!(edit, Edit::Replaced);
@@ -935,7 +967,54 @@ mod tests {
         }
         // Another library has meshes of its own.
         let other = Library::new().scene(&documents[0], Moves::Game);
-        assert!(edited.edit(other, 0.0).is_err());
+        assert!(edited.edit(other).is_err());
+    }
+
+    /// Things that a game adds, moves and removes, next to a world that always had them.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn objects_that_come_and_go_look_like_they_were_always_there() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let scene = || library.scene(&Document::default(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, SIZE);
+        let mut world = Simulation::new(&renderer.scene, 0.0);
+        let mut last = None;
+        for count in [0, 1, 100, 3, 40] {
+            let shapes = world.world().query::<(Entity, &simulation::Shape)>();
+            let added =
+                |(entity, shape): (Entity, &simulation::Shape)| (shape.mesh >= 3).then_some(entity);
+            let old: Vec<_> = { shapes }.iter(world.world()).filter_map(added).collect();
+            for entity in old {
+                world.world().despawn(entity);
+            }
+            for index in 0..count {
+                let at = Vec3::new(index as f32 * 0.05 - 1.0, 0.8, 0.5);
+                let place = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.2),
+                    glam::Quat::IDENTITY,
+                    at,
+                );
+                let shape = simulation::Shape {
+                    mesh: 3 + index % 3,
+                    material: 1,
+                };
+                world.world().spawn((simulation::Place(place), shape));
+            }
+            world.update(0.0);
+            let draw = |renderer: &mut Renderer| {
+                renderer.number = 0;
+                let canvas = Canvas::new(&gpu, SIZE);
+                let frame = frame(renderer, 0.0);
+                renderer.draw(&canvas.view, &frame, world.snapshot(), None);
+                canvas.read(&gpu).unwrap()
+            };
+            let picture = draw(&mut renderer);
+            let mut fresh = Renderer::new(&gpu, scene(), picture::FORMAT, SIZE);
+            assert!(picture == draw(&mut fresh), "{count} objects");
+            assert!(Some(&picture) != last.as_ref(), "{count} changed nothing");
+            last = Some(picture);
+        }
     }
 
     #[test]
