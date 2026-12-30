@@ -818,8 +818,8 @@ impl Editor {
         let start = Instant::now();
         let path = ask(rfd::FileDialog::new().add_filter("Maximus scene", &["json"]));
         // On Linux it comes from another program, and a missing one looks like a "no". Nobody
-        // says no this fast.
-        let missing = path.is_none() && start.elapsed() < Duration::from_millis(100);
+        // says no this fast, and the first try takes the longest, about 300 ms.
+        let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
         if cfg!(target_os = "linux") && missing {
             let text = "The window to choose a file could not be opened. Install zenity, or \
                         xdg-desktop-portal with the part for your desktop, and try again.";
