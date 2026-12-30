@@ -599,6 +599,8 @@ struct Loaded {
     changed: Option<SystemTime>,
     /// The name, place and look of each piece.
     pieces: Vec<(String, Vec3, Look)>,
+    /// What the file has that is not shown.
+    notes: Vec<&'static str>,
 }
 
 /// The meshes of every shape, and the models of the open scene. Making or reading them takes a
@@ -664,8 +666,10 @@ impl Library {
     fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.models.iter().position(|model| model.path == path);
-        if known.is_some_and(|known| self.models[known].changed == changed) {
-            return Ok(Vec::new());
+        if let Some(known) = known.map(|known| &self.models[known])
+            && known.changed == changed
+        {
+            return Ok(known.notes.clone());
         }
         let model = Model::open(path)?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
@@ -703,6 +707,7 @@ impl Library {
             path: path.into(),
             changed,
             pieces,
+            notes: model.notes.clone(),
         });
         Ok(model.notes)
     }

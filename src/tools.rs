@@ -121,7 +121,8 @@ const TOOLS: &[Tool] = &[
         Reads,
         Objects,
         get_objects,
-        "Gives every property of some objects, and the size of the box around each."
+        "Gives the properties and keys of some objects, and the size of the box around each. Models \
+         have no color or other material here."
     ),
     tool!(
         "get_messages",
@@ -167,7 +168,8 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. If anything is wrong, nothing is changed."
+         What isn't named stays as it is. Imported models keep their shape and materials. If anything \
+         is wrong, nothing is changed."
     ),
     tool!(
         "duplicate_objects",
@@ -301,8 +303,8 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in and the scenes there, the last scenes that were \
-         used, and the examples."
+        "Gives the folder that scenes are saved in, the scenes and 3D models there, the last scenes \
+         that were used, and the examples."
     ),
     tool!(
         "new_scene",
@@ -1861,6 +1863,9 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
             };
             may_close(editor, given.discard_changes)?;
             missing = editor.open_file(&path)?;
+            for problem in &missing {
+                editor.say(Level::Warning, problem.clone());
+            }
         }
         (None, Some(example)) => {
             let mut names = SCENES.iter().map(|(name, ..)| *name);
