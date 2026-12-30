@@ -27,7 +27,7 @@ Do these by hand:
    path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
    Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
-   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
+   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene (it keeps drawing behind the file window),
    open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the

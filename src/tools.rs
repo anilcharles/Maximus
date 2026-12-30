@@ -437,6 +437,9 @@ pub fn run(
     if editor.waiting.is_some() {
         return Err("The editor is asking the person about unsaved changes. Wait for them.".into());
     }
+    if editor.file_window.is_some() {
+        return Err("The person is choosing a file in the editor. Wait for them.".into());
+    }
     // What the person did just before is a step of its own.
     editor.keep_steering();
     editor.finish_frame(false);
