@@ -16,10 +16,13 @@ longer than 16.6 ms, and a small change takes 9.5 s to run instead of 2 s.
 | A small change to the code runs in under 2 s | **Missed.** 9.5 to 9.9 s in a release build, 8.6 s in a debug build |
 | Nothing is compiled while playing | None of the engine's own pipelines in any run. What MetalFX does inside is Apple's and can't be counted |
 
-**The slow frames.** All 12 of A came between 135 and 153 s, in bursts about 2.5 s apart. In the ten worst, the
-graphics card's time for the frame was normal. Something else on the Mac may have caused them: a virtual machine used about
-half a processor core, Firefox was open, and the Mac had started 10 minutes before. That is a guess. A second
-run on a quiet Mac has to show it.
+**The slow frames.** All 12 of A came between 135 and 153 s, in bursts about 2.5 s apart. In 4 of them the
+graphics card itself was slow (10 to 20 ms). Most of the others waited outside of the work that is timed. The cause is not
+known. A virtual machine used about half a processor core and Firefox was open.
+
+A repeat of A doesn't count, because another copy of Maximus was opened and drew at the same time. It had 1,364
+slow frames of 67,060, nearly all while the graphics card was busy, and the first long stretch of them also began at 134 s.
+So this still needs a run on a quiet Mac.
 
 **The slow rebuild.** In a release build, compiling takes about 8.8 s and starting 0.7 s. The engine is one
 crate, so most of it is compiled again after every change. A debug build compiles in 1.6 s, but then takes 7 s to
@@ -28,7 +31,8 @@ show its first frame.
 ## Speed and memory
 
 The room at 1920×1080 for 10 minutes each, in ms, without a window. The preset `high` draws at 67% of that,
-1286×723, and MetalFX makes it larger. **Drawing at the full 1920×1080 was not measured.**
+1286×723, and MetalFX makes it larger. Drawing A at the full 1920×1080 for a minute took 12.1 ms on average and 14.5 ms at
+worst, with 360 MiB, while the other copy of Maximus was drawing too. Alone it should be faster.
 
 | Method | Frame average | Slowest 1% | Worst | GPU average | GPU slowest 1% | GPU worst | CPU average | GPU memory |
 |---|---|---|---|---|---|---|---|---|
@@ -46,9 +50,10 @@ What each step adds, from 30 seconds each:
 
 So either kind of bounced light costs about 2.3 ms on the graphics card, and shadows for lamps about 1 ms.
 
-**In a window** with method A, run twice for a minute, leaving out the first 2 seconds. One run held 120 frames
-per second, with no frame over 9.7 ms. In the other, 1,383 of 3,881 frames took longer than 16.6 ms, and one took
-1.47 s. Half of its frames drew nothing, which happens when the window is hidden, but nobody was using the Mac. The cause is not known.
+**In a window** with method A, for a minute at a time and without the first 2 seconds: three runs that nobody
+touched held 120 frames per second, with 2 frames over 16.6 ms in about 21,600. In two others the window was clicked and went
+full screen. That stopped the picture for 1.5 s and 1.1 s, and afterwards many frames were not drawn. macOS says that
+the window is covered for about half a second of the change. Why it lasted much longer in those two runs is not known.
 
 To repeat it, on the Mac, plugged in and with other apps closed:
 
@@ -102,12 +107,11 @@ again. B can be removed once that is known.
 - Room for the lists of visible objects grew with the lamp shadows. On a graphics card that only allows
   buffers of 128 MiB, the limit is now about 175,000 objects with six levels of detail.
 - No new `unsafe` was written, and what was there calls graphics drivers, which Miri can't run.
-- On the Mac, 3 of the 12 graphics tests failed at `6ffb9d7`, because the first picture of a new renderer was black with
-  MetalFX. Two of them failed the same way before this milestone. A fix is written, but not tried on a Mac yet.
+- Going full screen stops the picture for more than a second.
 
 ## The next three tasks
 
-1. **Find the slow frames.** Run A again on a quiet Mac, at 67% and at 100%, and look into the hitch in the window. Then put
+1. **Find the slow frames.** Run A again on a quiet Mac, at 67% and at 100%, and look into the change to full screen. Then put
    the probes and lamp shadows into the presets.
 2. **Make small changes show up faster**, by splitting the engine into several crates and reloading shaders
    while it runs.
