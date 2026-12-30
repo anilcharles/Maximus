@@ -69,9 +69,10 @@ fn blockiness(row: i32) -> f32 {
     return clamp(f32(work.preview_block) / (1.0 + 0.5 * real), 1.0, 4.0);
 }
 
-// How many pixels apart the blurred ones are.
+// How many pixels apart the blurred ones are. It stays the same for a picture that started from
+// blocks, or the picture would jump once paths reach every pixel.
 fn spacing() -> i32 {
-    return select(1, 2, work.block > 1u);
+    return select(1, 2, work.preview_block > 1u);
 }
 
 struct Pixel {
@@ -303,7 +304,7 @@ fn estimate(@builtin(global_invocation_id) id: vec3u) {
     var glossy = textureLoad(glossy_texture, place, 0);
     let count = textureLoad(surface_texture, place, 0).w;
     var frames = count;
-    if count >= 4.0 && work.block > 1u {
+    if count >= 4.0 && spacing() > 1 {
         // The matte light of the other three pixels of the square, as far as they are on the
         // same surface. Glossy light would get less sharp.
         var sum = 1.0;
@@ -467,6 +468,21 @@ fn whole_size(place: vec2i, pixel: Pixel) -> Found {
         if sums.x <= 1e-5 {
             out.matte = textureLoad(sharp_matte, place, 0).rgb;
         }
+    } else if sums.x == 0.0 {
+        // Nothing is known here at all, so take what the pixels around know.
+        var count = 0.0;
+        for (var y = -3; y <= 3; y++) {
+            for (var x = -3; x <= 3; x++) {
+                let at = place + vec2i(x, y);
+                if is_inside(at) && textureLoad(surface_texture, at, 0).w > 0.0 {
+                    out.matte += textureLoad(sharp_matte, at, 0).rgb;
+                    out.glossy += textureLoad(sharp_glossy, at, 0).rgb;
+                    count += 1.0;
+                }
+            }
+        }
+        out.matte /= max(count, 1.0);
+        out.glossy /= max(count, 1.0);
     }
     return out;
 }
@@ -496,7 +512,7 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
             surface.metallic = color.a;
             surface.dull = unpack_leaf(normal.w).y;
             var found: Found;
-            if work.block > 1u {
+            if spacing() > 1 {
                 found = whole_size(place, load_pixel(place));
             } else {
                 found.matte = textureLoad(matte_texture, place, 0).rgb;

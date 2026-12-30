@@ -10,8 +10,8 @@ use crate::{
     renderer::{HDR_FORMAT, Renderer},
 };
 
-/// The gaps between the pixels that each pass blurs with. While paths stand for blocks of pixels,
-/// the passes work at half the size and leave out the first.
+/// The gaps between the pixels that each pass blurs with. For a picture that starts from blocks of
+/// pixels, the passes work at half the size and leave out the first.
 const GAPS: [u32; 5] = [1, 2, 4, 8, 16];
 
 /// Must match `Work` in denoise.wgsl, which explains it.
@@ -210,7 +210,7 @@ impl Denoiser {
         queue.write_buffer(&self.work, 0, bytemuck::bytes_of(&work));
         let size: (u32, u32) = renderer.size().into();
         // As `spacing` in denoise.wgsl.
-        let first = usize::from(work.block > 1);
+        let first = usize::from(work.preview_block > 1);
         let blurred = match first {
             0 => size,
             _ => (size.0.div_ceil(2), size.1.div_ceil(2)),

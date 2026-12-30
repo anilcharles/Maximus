@@ -245,7 +245,7 @@ from earlier frames, follows it as surfaces move, and blurs what is still rough 
 edges, after [SVGF](https://cwyman.org/papers/hpg17_svgf.pdf). Matte and glossy light are kept apart, without
 the color of the surface.
 
-While one path stands for a block of pixels, the blur only looks at every other pixel of every other
+In a picture that starts from one path for a block of pixels, as while a large window plays, the blur only looks at every other pixel of every other
 row, and the picture is made whole again along the edges of the surfaces. Mirrors stay sharp.
 
 The difference from the path-traced reference, from 0 to 255, after playing 20 frames with a moving
@@ -267,14 +267,16 @@ difference from the reference, averaged over squares of 8×8 pixels, changes. Sa
 | 1 for each 4×4 pixels | 2.71 | 2.37 |
 
 Giving the history what the first blur found, as SVGF does, was tried and left out. It calmed the
-blotches by about 4% more, and took the difference from the reference in `night` from 12.1 to 13.0.
+blotches by about 4% more, and took the difference from the reference in `night` from 12.1 to 13.0 with 4×4 blocks in that trial.
+
+The blur at half size costs accuracy in busy scenes: in a trial before the last changes, the
+difference from the reference grew by about 4% in `outdoor` and 5% in `stress`, with 4×4 blocks.
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
-The reference still has noise of its own, which is part of every number. The M1 Max gives the same
-numbers, to within 0.1.
+The reference still has noise of its own, which is part of every number. The values with 4×4 blocks were measured on the software card only. Before the blur was made half as large, the M1 Max gave the same numbers, to within 0.1.
 
-**On the M1 Max it takes 5.4 ms** of graphics card time for each frame at 2560×1440, the middle of five
+**On the M1 Max it takes 5.4 ms** of graphics card time for each frame at 2560×1440 that starts from blocks, the middle of five
 runs from 5.29 to 5.45 ms on 30 December 2026. With the blur at full size it took 11.9 ms (11.82 to
 12.10 ms). Firefox and a virtual machine were running. That is without following paths, which may take
 another 12 ms while something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
