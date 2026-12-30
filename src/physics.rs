@@ -19,6 +19,7 @@ use crate::{
     animation::{Animated, Moves, Property},
     document::{Body, Document, Library, Object, Shape},
     scene::{Motion, Placed, Scene},
+    solid::SharedSolid,
 };
 
 /// Steps are always this long, so that a slow computer gets the same result as a fast one.
@@ -226,13 +227,18 @@ fn place_of(bodies: &RigidBodySet, handle: RigidBodyHandle) -> (Vec3, Quat) {
 fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<ColliderBuilder> {
     let scale = object.scale;
     // Its triangles, so that a room is empty inside. Rapier can't let that fall.
-    if object.shape == Shape::Model
+    let shape = match object.mesh {
+        // One that was edited can look like anything.
+        Some(_) => Shape::Model,
+        None => object.shape,
+    };
+    if shape == Shape::Model
         && object.body == Body::Fixed
         && let Some(surface) = hulls.surface(object, library)
     {
         return Some(surface);
     }
-    Some(match object.shape {
+    Some(match shape {
         Shape::Plane => ColliderBuilder::cuboid(scale.x / 2.0, PLANE, scale.z / 2.0)
             .translation(Vector::new(0.0, -PLANE, 0.0)),
         Shape::Cube => ColliderBuilder::cuboid(scale.x / 2.0, scale.y / 2.0, scale.z / 2.0),
@@ -304,11 +310,13 @@ struct Hulls {
     scaled: Vec<(Look, Vec3, SharedShape)>,
 }
 
-/// What decides how an object looks at a scale of 1: its shape, or its model and the piece of it.
-type Look = (Shape, Option<PathBuf>, usize);
+/// What decides how an object looks at a scale of 1: its shape, its model and the piece of it, or its
+/// own mesh.
+type Look = (Shape, Option<PathBuf>, usize, Option<SharedSolid>);
 
 fn look(object: &Object) -> Look {
-    (object.shape, object.model.clone(), object.piece)
+    let mesh = object.mesh.clone();
+    (object.shape, object.model.clone(), object.piece, mesh)
 }
 
 impl Hulls {
@@ -516,6 +524,32 @@ mod tests {
         );
         assert!(height(8) > -0.1 && height(8) < 0.2, "flat: {}", height(8));
         assert!((height(9) - 0.5).abs() < 0.05, "missing: {}", height(9));
+    }
+
+    #[test]
+    fn edited_shapes_collide_as_they_look() {
+        // A cube that is only its floor now.
+        let library = Library::new();
+        let mut open = object(Shape::Cube, Body::Fixed, vec3(0.0, 2.0, 0.0));
+        open.scale = Vec3::splat(4.0);
+        let mut solid = library.solid(Shape::Cube).unwrap();
+        let points = solid.points.clone();
+        let is_floor = |face: &Vec<u32>| face.iter().all(|&point| points[point as usize].y < 0.0);
+        solid.faces.retain(|face| is_floor(face));
+        assert_eq!(solid.faces.len(), 1);
+        open.mesh = Some(SharedSolid::new(solid));
+        let mut falling = open.clone();
+        falling.body = Body::Moving;
+        falling.position = vec3(9.0, 5.0, 0.0);
+        let ball = object(Shape::Sphere, Body::Moving, vec3(0.0, 3.0, 0.0));
+        let physics = play(vec![open, ball, falling], 4.0);
+        let height = |index| physics.place_at(index, 4.0).unwrap().0.y;
+        assert!(
+            (height(2) - 1.0).abs() < 0.05,
+            "on its floor: {}",
+            height(2)
+        );
+        assert!((height(3) - 2.0).abs() < 0.1, "flat: {}", height(3));
     }
 
     #[test]

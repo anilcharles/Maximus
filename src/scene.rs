@@ -313,7 +313,8 @@ impl Sky {
 
 pub struct Scene {
     pub name: &'static str,
-    /// Edited versions of a scene share these, which is how to tell that they are the same.
+    /// Edited versions of a scene share those that didn't change, which is how to tell that they
+    /// are the same.
     pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
     /// These are shared too.
