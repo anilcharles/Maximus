@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::path_settings::PathSettings;
+use crate::pictures::Output;
 
 /// How many scenes are remembered.
 const RECENT: usize = 8;
@@ -29,6 +30,8 @@ pub struct Preferences {
     pub skipped_version: Option<String>,
     /// In seconds since 1970.
     pub last_update_check: Option<u64>,
+    /// How pictures from cameras and screenshots are saved.
+    pub output: Output,
 }
 
 impl Preferences {
