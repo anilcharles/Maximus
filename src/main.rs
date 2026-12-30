@@ -10,6 +10,8 @@ mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod file_window;
+mod foliage;
 mod gfx;
 mod gpu;
 mod icons;
@@ -404,6 +406,7 @@ impl ApplicationHandler for App {
             self.editor.say(Level::Warning, text);
         }
         self.target = Some(target);
+        self.editor.window = Some(window.clone());
         self.window = Some(window);
         self.last_frame = Instant::now();
     }

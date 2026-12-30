@@ -863,6 +863,7 @@ mod tests {
     use super::*;
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
+        camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
@@ -957,6 +958,39 @@ mod tests {
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
         documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn simpler_meshes_cast_no_shadows_on_themselves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let mut document = Document::default();
+        // Far enough apart that none is in the shadow of another.
+        document.objects = (0..8)
+            .map(|index| {
+                let mut ball = Object::new(Shape::Sphere);
+                let far = index as f32 * 5.0;
+                ball.position = Vec3::new(far * 0.7 - 4.0, 0.0, -far);
+                ball
+            })
+            .collect();
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut draw = |settings: &str| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 2.0, 9.0), Vec3::new(4.0, 0.0, -10.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let lit = draw("none+sun+lod");
+        let shadowed = draw("none+sun+lod+shadows");
+        assert_eq!(shadowed.darker_parts(&lit, 25), 0);
     }
 
     #[test]

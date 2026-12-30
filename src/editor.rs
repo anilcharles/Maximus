@@ -6,17 +6,20 @@ use std::{
     collections::HashSet,
     f32::consts::TAU,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Instant,
 };
 
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
+use winit::window::Window;
 
 use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
+    file_window::{FileWindow, Purpose},
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
@@ -390,6 +393,10 @@ pub struct Editor {
     pub explained: usize,
     /// What to do after asking about unsaved changes.
     pub waiting: Option<Command>,
+    /// While the person chooses a file.
+    pub file_window: Option<FileWindow>,
+    /// The window of the editor. That one stays in front of it if the system can do that.
+    pub window: Option<Arc<Window>>,
     pub alert: Option<String>,
     pub messages: Vec<Message>,
     started: Instant,
@@ -475,6 +482,8 @@ impl Editor {
             levels: [true; 3],
             explained: 1,
             waiting: None,
+            file_window: None,
+            window: None,
             alert: None,
             messages: Vec::new(),
             started: Instant::now(),
@@ -674,6 +683,9 @@ impl Editor {
     }
 
     fn run(&mut self, command: Command) -> Option<Request> {
+        if self.file_window.is_some() {
+            return None;
+        }
         let leaves_document = matches!(
             command,
             Command::New
@@ -709,13 +721,17 @@ impl Editor {
     /// Goes on with what was waiting for an answer about unsaved changes.
     pub fn answer(&mut self, save: bool) -> Option<Request> {
         let command = self.waiting.take()?;
+        if save && self.path.is_none() {
+            self.ask_for_file(Purpose::Save(Some(Box::new(command))));
+            return None;
+        }
         if save && !self.save(false) {
             return None;
         }
         self.run_now(command)
     }
 
-    fn run_now(&mut self, command: Command) -> Option<Request> {
+    pub fn run_now(&mut self, command: Command) -> Option<Request> {
         let request = self.run_checked(command);
         self.check_editing();
         request
@@ -736,9 +752,7 @@ impl Editor {
                 self.selected = vec![1];
             }
             Command::Open => {
-                if let Some(path) = self.ask_for_file(&SCENE_FILES, |dialog| dialog.pick_file()) {
-                    self.open(&path);
-                }
+                self.ask_for_file(Purpose::Open);
             }
             Command::OpenFile(path) => self.open(&path),
             Command::OpenExample(name) => {
@@ -876,9 +890,7 @@ impl Editor {
                 }
             }
             Command::Import => {
-                if let Some(path) = self.ask_for_file(&MODEL_FILES, |dialog| dialog.pick_file()) {
-                    self.import(&path);
-                }
+                self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
             Command::Add(Shape::Camera, point) => self.add_camera(point),
@@ -1098,17 +1110,23 @@ impl Editor {
         }
         let center = self.camera.position + self.camera.forward() * self.distance;
         let mut place = Vec3::new(center.x.round(), above, center.z.round());
-        let taken = |place: Vec3| {
-            let mut others = self.document.objects.iter();
-            others.any(|other| {
+        // Where the others are seen now, which their keys can change.
+        let others = self.document.objects.iter();
+        let others: Vec<_> = others
+            .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera => return false,
+                    Shape::Plane | Shape::Camera => return None,
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
                 };
-                (other.position - place).with_y(0.0).length() < room
+                let place = self.shown(other).transform_at(self.time).w_axis.truncate();
+                Some((place, room))
             })
+            .collect();
+        let taken = |place: Vec3| {
+            let mut others = others.iter();
+            others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
         while shape != Shape::Plane && taken(place) {
             place.x += 1.5;
@@ -1275,16 +1293,22 @@ impl Editor {
         self.path.as_deref()
     }
 
-    /// Returns false if nothing was saved.
+    /// Returns false if nothing was saved yet.
     fn save(&mut self, elsewhere: bool) -> bool {
         if self.example.is_some() {
             return false;
         }
-        let path = match &self.path {
-            Some(path) if !elsewhere => Some(path.clone()),
-            _ => self.ask_where_to_save(),
-        };
-        let Some(path) = path else { return false };
+        match &self.path {
+            Some(path) if !elsewhere => self.save_or_say(path.clone()),
+            _ => {
+                self.ask_for_file(Purpose::Save(None));
+                false
+            }
+        }
+    }
+
+    /// Returns false if it can't be saved.
+    pub fn save_or_say(&mut self, path: PathBuf) -> bool {
         self.save_file(path)
             .inspect_err(|error| self.fail(error.clone()))
             .is_ok()
@@ -1302,43 +1326,6 @@ impl Editor {
         self.say(Level::Info, format!("Saved {}", path.display()));
         self.path = Some(path);
         Ok(())
-    }
-
-    /// Shows the system's window to choose a file.
-    pub fn ask_for_file(
-        &mut self,
-        (name, endings): &(&str, &[&str]),
-        ask: impl FnOnce(rfd::FileDialog) -> Option<PathBuf>,
-    ) -> Option<PathBuf> {
-        let start = Instant::now();
-        let path = ask(rfd::FileDialog::new().add_filter(*name, endings));
-        // On Linux it comes from another program, and a missing one looks like a "no". Nobody
-        // says no this fast, and the first try takes the longest, about 300 ms.
-        let missing = path.is_none() && start.elapsed() < Duration::from_millis(400);
-        if cfg!(target_os = "linux") && missing {
-            let text = "The window to choose a file could not be opened. Install zenity, or \
-                        xdg-desktop-portal with the part for your desktop, and try again.";
-            self.fail(text.into());
-        }
-        path
-    }
-
-    fn ask_where_to_save(&mut self) -> Option<PathBuf> {
-        let chosen = self.ask_for_file(&SCENE_FILES, |dialog| {
-            dialog.set_file_name("scene.json").save_file()
-        })?;
-        let path = with_ending(&chosen);
-        // The system only asked about replacing the name that was typed.
-        if path != chosen && path.exists() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let text = format!(
-                "{name} already exists, so nothing was saved. To replace it, choose it with its \
-                 full name."
-            );
-            self.fail(text);
-            return None;
-        }
-        Some(path)
     }
 
     /// The radius of a ball around an object.
@@ -1682,10 +1669,6 @@ impl Editor {
         }
     }
 }
-
-/// What can be chosen in the system's window: the name, and the endings of the files.
-const SCENE_FILES: (&str, &[&str]) = ("Maximus scene", &["json"]);
-const MODEL_FILES: (&str, &[&str]) = ("glTF model", &["gltf", "glb"]);
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.

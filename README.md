@@ -60,7 +60,8 @@ remembers where the file is, so keep the two together. It also remembers where y
   That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
-- Models with holes have no simpler versions for the distance, so many of them are slow to draw.
+- In the distance, plants whose leaves are cut out by alpha are drawn with fewer and larger leaves, which saves most of a forest's
+  triangles. Models with holes that are in one piece, such as a wire fence, are always drawn in full.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
 `docs/forest.py` shows how to add it.
@@ -222,6 +223,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
@@ -238,6 +240,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/pictures.rs` | Screenshots and the Render Queue |
 | `src/picture_ui.rs` | The windows for them |
 | `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/foliage.rs` | Simpler versions of imported plants |
 | `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |

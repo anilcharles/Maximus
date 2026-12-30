@@ -27,6 +27,14 @@ impl Picture {
         self.rgb.iter().map(|part| u64::from(*part)).sum()
     }
 
+    /// How many colors are darker than in another picture by more than `least`, from 0 to 255.
+    pub fn darker_parts(&self, other: &Self, least: u8) -> usize {
+        let parts = self.rgb.iter().zip(&other.rgb);
+        parts
+            .filter(|(own, other)| other.saturating_sub(**own) > least)
+            .count()
+    }
+
     /// The usual difference between the colors of two pictures, from 0 to 255.
     pub fn difference(&self, other: &Self) -> f32 {
         let squares = (self.rgb.iter().zip(&other.rgb))
