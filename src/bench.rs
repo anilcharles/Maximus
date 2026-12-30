@@ -16,6 +16,7 @@ use std::{
 use glam::{UVec2, uvec2};
 
 use crate::{
+    animation::Moves,
     document::{Document, Library},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
@@ -368,7 +369,12 @@ pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), B
     if let Some(error) = library.load_all(&document).into_iter().next() {
         return Err(error.into());
     }
-    let mut renderer = Renderer::new(&gpu, library.scene(&document), picture::FORMAT, SIZE);
+    let mut renderer = Renderer::new(
+        &gpu,
+        library.scene(&document, Moves::Nothing),
+        picture::FORMAT,
+        SIZE,
+    );
     let mut reference = Reference::new(&gpu, &renderer)?;
     let canvas = Canvas::new(&gpu, SIZE);
     let start = Instant::now();

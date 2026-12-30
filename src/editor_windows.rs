@@ -71,6 +71,20 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Animation",
+        &[
+            ("K", "Add a key for the selected object"),
+            ("Space", "Preview the clip, or stop there"),
+            ("← / →", "A step back / forward"),
+            (", / .", "Previous / next key"),
+            ("Drag a key, or a box around several", "Move / select keys"),
+            ("⌘ while dragging a key", "Place it between steps"),
+            ("⇧ click", "Select more keys"),
+            ("⌘ D / Delete", "Duplicate / delete the selected keys"),
+            ("Pinch, or ⌘ mouse wheel", "Show more or less of the time"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),

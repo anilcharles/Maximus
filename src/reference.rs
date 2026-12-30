@@ -120,11 +120,13 @@ impl Reference {
         time: f32,
         only_moving: bool,
     ) {
+        let materials = scene.materials_at(time);
         for (index, object) in scene.objects.iter().enumerate() {
-            if only_moving && object.motion.is_none() {
+            // A material that starts to glow changes the object, too.
+            if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
                 continue;
             }
-            let glows = scene.materials[object.material].emission > 0.0;
+            let glows = materials[object.material].emission > 0.0;
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh],
@@ -347,7 +349,10 @@ impl Live {
             None => {
                 let uniform = renderer.prepare(&frame);
                 let scene = &renderer.scene;
-                let moves = || scene.objects.iter().any(|object| object.motion.is_some());
+                let moves = || {
+                    !scene.changing_materials.is_empty()
+                        || scene.objects.iter().any(|object| object.motion.is_some())
+                };
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference

@@ -12,11 +12,12 @@ use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     random::Random,
-    scene::{Images, Light, Material, Motion, Scene, Sky, around_ellipse},
+    scene::{Images, Light, LightKeys, Material, Motion, Scene, Sky, around_ellipse},
 };
 
 /// Changes when older versions of the engine can't read the files any more.
@@ -112,6 +113,9 @@ pub struct Object {
     /// How strong a lamp is, and how far its light reaches.
     pub power: f32,
     pub reach: f32,
+    /// Its keys in all clips.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
 }
 
 fn is_first(piece: &usize) -> bool {
@@ -140,6 +144,7 @@ impl Default for Object {
             circle_start: 0.0,
             power: 8.0,
             reach: 15.0,
+            tracks: Vec::new(),
         }
     }
 }
@@ -203,8 +208,8 @@ impl Object {
     }
 
     /// Takes over how an object of an example moves.
-    fn set_motion(&mut self, motion: Motion) {
-        match motion {
+    fn set_motion(&mut self, motion: &Motion) {
+        match *motion {
             Motion::Spin {
                 vertical,
                 horizontal,
@@ -223,7 +228,7 @@ impl Object {
                 self.position += vec3(phase.cos() * radii[0], 0.0, phase.sin() * radii[1]);
             }
             // Only made from a document.
-            Motion::Edited { .. } => {}
+            Motion::Edited { .. } | Motion::Keys(_) => {}
         }
     }
 }
@@ -313,6 +318,8 @@ pub struct Document {
     pub world: World,
     #[serde(default)]
     pub objects: Vec<Object>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<Clip>,
 }
 
 impl Default for Document {
@@ -333,6 +340,7 @@ impl Default for Document {
             view: None,
             world: World::default(),
             objects: vec![ground, cube, lamp],
+            clips: Vec::new(),
         }
     }
 }
@@ -368,7 +376,7 @@ impl Document {
                 }
                 None => object.glow = material.emission,
             }
-            if let Some(motion) = original.motion {
+            if let Some(motion) = &original.motion {
                 object.set_motion(motion);
             }
             // Numbered like `free_name` does, which would be slow for this many.
@@ -384,6 +392,7 @@ impl Document {
             view: None,
             world: World::from_sky(&(scene.sky)(0.0)),
             objects,
+            clips: Vec::new(),
         }
     }
 
@@ -420,7 +429,84 @@ impl Document {
                 return Err(format!("{:?} has a scale of zero or less", object.name));
             }
         }
+        document.check_clips()?;
         Ok(document)
+    }
+
+    fn check_clips(&mut self) -> Result<(), String> {
+        for (index, clip) in self.clips.iter().enumerate() {
+            if !(clip.length > 0.0 && clip.length <= LONGEST) {
+                return Err(format!("the clip {:?} has a wrong length", clip.name));
+            }
+            if self.clips[..index].iter().any(|other| other.id == clip.id) {
+                return Err(format!("the clip {:?} has the id of another", clip.name));
+            }
+        }
+        for object in &mut self.objects {
+            // Everything else relies on keys being in order, with nothing left over.
+            object.tracks.retain(|track| {
+                !track.keys.is_empty() && self.clips.iter().any(|clip| clip.id == track.clip)
+            });
+            for track in &mut object.tracks {
+                let is_right = track.keys.iter().all(|key| {
+                    (0.0..=LONGEST).contains(&key.time)
+                        && key.value.is_finite()
+                        && (track.property != Property::Scale || key.value.min_element() > 0.0)
+                });
+                if !is_right {
+                    let name = track.property.name();
+                    return Err(format!("{:?} has a wrong key for {name}", object.name));
+                }
+                track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
+                track.keys.dedup_by(|a, b| a.time == b.time);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clip(&self, id: u32) -> Option<&Clip> {
+        self.clips.iter().find(|clip| clip.id == id)
+    }
+
+    /// Adds an empty clip and returns its id.
+    pub fn add_clip(&mut self) -> u32 {
+        let id = (1..)
+            .find(|id| self.clip(*id).is_none())
+            .expect("there are more numbers than clips");
+        let mut number = self.clips.len() + 1;
+        let name = loop {
+            let name = format!("Clip {number}");
+            if self.clips.iter().all(|clip| clip.name != name) {
+                break name;
+            }
+            number += 1;
+        };
+        self.clips.push(Clip {
+            id,
+            name,
+            ..Clip::default()
+        });
+        id
+    }
+
+    /// Removes a clip with all its keys.
+    pub fn remove_clip(&mut self, id: u32) {
+        self.clips.retain(|clip| clip.id != id);
+        for object in &mut self.objects {
+            object.tracks.retain(|track| track.clip != id);
+        }
+    }
+
+    /// The object as it is at a time: with its name and keys, but its values from the keys.
+    pub fn posed(&self, object: &Object, moves: Moves, time: f32) -> Object {
+        let mut posed = object.clone();
+        if let Some(animated) = Animated::new(self, object, moves) {
+            let now = animated.at(time);
+            for property in Property::ALL {
+                property.set(&mut posed, property.of(&now));
+            }
+        }
+        posed
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -705,7 +791,8 @@ impl Library {
         nearest
     }
 
-    pub fn scene(&self, document: &Document) -> Scene {
+    /// Before anything moves. `moves` says what does when time passes.
+    pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
         let world = document.world.clone();
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
         let mut scene = Scene::new("scene", move |_| world.sky(), path);
@@ -713,34 +800,65 @@ impl Library {
         scene.images = self.images.clone();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         for object in document.objects.iter().filter(|object| !object.hidden) {
-            let color = Vec3::from_array(object.color);
-            let is_lamp = object.shape == Shape::Lamp;
-            let material = scene.material(Material {
-                color,
-                roughness: object.roughness,
-                metallic: if object.metallic { 1.0 } else { 0.0 },
-                emission: if is_lamp { 9.0 } else { object.glow },
-                images: Images::NONE,
-            });
-            let motion = object.motion();
+            let animated = Animated::new(document, object, moves).map(Arc::new);
+            let changes = |properties: &[Property]| {
+                animated.clone().filter(|known| known.changes(properties))
+            };
+            let material = scene.material(material(object));
+            if let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow]) {
+                let change = move |time| self::material(&animated.at(time));
+                scene.changing_materials.push((material, Box::new(change)));
+            }
+            let is_game = moves == Moves::Game;
+            let own_motion = object.motion().filter(|_| is_game);
+            let motion = match changes(&[Property::Location, Property::Rotation, Property::Scale]) {
+                Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
+                    let playing = if is_game { time } else { 0.0 };
+                    animated.at(time).transform_at(playing)
+                }))),
+                None => own_motion.clone(),
+            };
             for (index, (mesh, own)) in self.look(object).meshes.iter().enumerate() {
                 let material = match own {
                     Some(own) => scene.material(*own),
                     None if index == 0 => material,
                     None => bark,
                 };
-                scene.add(*mesh, material, object.transform()).motion = motion;
+                scene.add(*mesh, material, object.transform()).motion = motion.clone();
             }
-            if is_lamp {
-                scene.lights.push(Light {
-                    position: object.position,
-                    color: color * object.power,
-                    range: object.reach,
-                    motion,
-                });
+            if object.shape == Shape::Lamp {
+                let mut lamp = light(object);
+                lamp.motion = own_motion;
+                lamp.keys = animated
+                    .map(|animated| Arc::new(move |time| light(&animated.at(time))) as LightKeys);
+                scene.lights.push(lamp);
             }
         }
         scene.finish()
+    }
+}
+
+fn material(object: &Object) -> Material {
+    Material {
+        color: object.color.into(),
+        roughness: object.roughness,
+        metallic: if object.metallic { 1.0 } else { 0.0 },
+        emission: match object.shape {
+            Shape::Lamp => 9.0,
+            _ => object.glow,
+        },
+        images: Images::NONE,
+    }
+}
+
+/// The light of a lamp.
+fn light(object: &Object) -> Light {
+    Light {
+        position: object.position,
+        color: Vec3::from_array(object.color) * object.power,
+        range: object.reach,
+        motion: None,
+        keys: None,
     }
 }
 
@@ -768,7 +886,8 @@ fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes;
+    use crate::animation::{Easing, Key};
+    use crate::{scene, scenes};
 
     #[test]
     fn a_saved_scene_opens_the_same() {
@@ -776,6 +895,16 @@ mod tests {
         document
             .objects
             .extend(SHAPES.map(|(_, shape)| Object::new(shape)));
+        let clip = document.add_clip();
+        document.objects[1].tracks.push(Track {
+            clip,
+            property: Property::Rough,
+            keys: vec![Key {
+                time: 0.5,
+                value: Vec3::splat(0.2),
+                easing: Easing::Hold,
+            }],
+        });
         let text = serde_json::to_string(&document).unwrap();
         assert_eq!(Document::parse(&text).unwrap(), document);
         // Whatever a file leaves out has its usual value.
@@ -803,11 +932,31 @@ mod tests {
 
         let mut library = Library::new();
         assert!(library.load_all(&document).is_empty());
-        let scene = library.scene(&document);
+        let scene = library.scene(&document, Moves::Game);
         assert_eq!((scene.images.len(), scene.objects.len()), (1, 4));
         let above = vec3(0.0, 0.0, 5.0);
         let object = &document.objects[3];
         assert_eq!(library.hit(object, above, Vec3::NEG_Z), Some(5.0));
+
+        // It can be animated, and keeps its own material.
+        let mut animated = document.clone();
+        let clip = animated.add_clip();
+        let key = |time, value| Key {
+            time,
+            value,
+            easing: Easing::Linear,
+        };
+        animated.objects[3].tracks.push(Track {
+            clip,
+            property: Property::Location,
+            keys: vec![key(0.0, Vec3::ZERO), key(1.0, Vec3::X)],
+        });
+        let moved = library.scene(&animated, Moves::Game);
+        let is_model =
+            |object: &&scene::Object| moved.materials[object.material].images.color.is_some();
+        let piece = moved.objects.iter().find(is_model).unwrap();
+        assert_eq!(piece.transform_at(0.5).w_axis.x, 0.5);
+        assert!(moved.changing_materials.is_empty());
 
         // Exported again, it is read again. In a scene without it, it is forgotten.
         let text = std::fs::read_to_string(&model).unwrap();
@@ -818,22 +967,22 @@ mod tests {
         let (objects, _) = library.import(&model).unwrap();
         assert_eq!(objects[0].position.y, 7.0);
         assert_eq!(
-            library.scene(&document).meshes.len(),
+            library.scene(&document, Moves::Game).meshes.len(),
             scene.meshes.len() + 1
         );
         library.load_all(&Document::default());
-        let scene = library.scene(&Document::default());
+        let scene = library.scene(&Document::default(), Moves::Game);
         assert_eq!((scene.images.len(), scene.meshes.len()), (0, 9));
 
         let mut library = Library::new();
         library.largest_buffer = 100;
         assert!(library.load_all(&document)[0].contains("too much detail"));
-        assert_eq!(library.scene(&document).objects.len(), 3);
+        assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
 
         std::fs::remove_dir_all(folder).unwrap();
         let mut library = Library::new();
         assert_eq!(library.load_all(&document).len(), 1);
-        assert_eq!(library.scene(&document).objects.len(), 3);
+        assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
         assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
     }
 
@@ -842,6 +991,26 @@ mod tests {
         assert!(Document::parse("{").is_err());
         assert!(Document::parse(r#"{"version": 99}"#).is_err());
         assert!(Document::parse(r#"{"version": 1, "objects": [{"scale": [1, 0, 1]}]}"#).is_err());
+        let with = |length: &str, keys: &str| {
+            Document::parse(&format!(
+                r#"{{"version": 1, "clips": [{{"id": 1, "length": {length}}}], "objects": [
+                    {{"tracks": [{{"clip": 1, "property": "scale", "keys": [{keys}]}},
+                                 {{"clip": 7, "property": "scale", "keys": []}}]}}]}}"#
+            ))
+        };
+        let (late, early) = (
+            r#"{"time": 1, "value": [1, 1, 1]}"#,
+            r#"{"time": 0, "value": [2, 2, 2]}"#,
+        );
+        assert!(with("0", late).is_err());
+        assert!(with("1", r#"{"time": -1, "value": [1, 1, 1]}"#).is_err());
+        assert!(with("1", r#"{"time": 1, "value": [1, 0, 1]}"#).is_err());
+        // Out of order, and with a track of a clip that doesn't exist.
+        let sorted = with("1", &format!("{late}, {early}")).unwrap();
+        let [track] = &sorted.objects[0].tracks[..] else {
+            panic!("{:?}", sorted.objects[0].tracks);
+        };
+        assert_eq!(track.keys[0].time, 0.0);
     }
 
     #[test]
@@ -872,7 +1041,7 @@ mod tests {
         (object.circling, object.circle_start) = (40.0, 25.0);
         object.rotation = vec3(20.0, 30.0, 40.0);
         let expected = object.transform_at(1.7);
-        let scene = Library::new().scene(&document);
+        let scene = Library::new().scene(&document, Moves::Game);
         let moving = scene.objects.iter().find(|object| object.motion.is_some());
         assert!(
             moving
@@ -892,7 +1061,7 @@ mod tests {
             let document = Document::from_example(&original, shapes);
             let names: HashSet<_> = document.objects.iter().map(|object| &object.name).collect();
             assert_eq!(names.len(), document.objects.len());
-            let copy = library.scene(&document);
+            let copy = library.scene(&document, Moves::Game);
             assert_eq!(copy.objects.len(), original.objects.len());
             // At the start and later, every object and lamp is where it is in the example.
             for time in [0.0, 1.7] {
@@ -904,8 +1073,8 @@ mod tests {
                 }
                 let mut lamps: Vec<_> = original.lights.iter().collect();
                 for light in &copy.lights {
-                    let place = light.position_at(time);
-                    let same = |other: &&Light| other.position_at(time).distance(place) < 1e-3;
+                    let place = light.at(time).position;
+                    let same = |other: &&Light| other.at(time).position.distance(place) < 1e-3;
                     let index = lamps.iter().position(same).expect(name);
                     let known = lamps.swap_remove(index);
                     assert!(

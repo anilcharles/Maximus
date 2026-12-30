@@ -17,10 +17,10 @@
 
 </div>
 
-Maximus is at an early stage. It has an editor where you build a scene, light it, save it and play
-it. It imports 3D models with their textures, and draws shadows, ambient occlusion and many lights, with automatic
-detail and upscaling. A rendering technique stays only after it is
-measured: how long it takes, and how close it brings the picture to a path-traced one.
+Maximus is at an early stage. It has an editor where you build a scene, light it, animate it
+with keyframes, save it and play it. It imports 3D models with their textures, and draws shadows,
+ambient occlusion and many lights, with automatic detail and upscaling. A rendering technique stays
+only after it is measured: how long it takes, and how close it brings the picture to a path-traced one.
 
 ## Run it
 
@@ -51,8 +51,8 @@ window. A file with several objects, such as a set of plants, becomes several ob
 remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
-- Left out for now: animations, glow, and light that shines through glass or leaves. Glass is drawn
-  solid, or cut out where its color image is mostly clear.
+- Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
+  Glass is drawn solid, or cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
@@ -69,14 +69,26 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Left click | Select |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
 | F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete |
+| Cmd or Ctrl D / Delete | Duplicate / delete the object, or the selected keys |
 | F2 / H | Rename / hide or show |
+| K | Add a key for the selected object, in the **Animation** tab |
+| Space | Preview the animation, while that tab is open |
 | F5 | Play in the viewport. Esc stops it and puts everything back |
 | Shift F5 | Play in the full window |
 | Drop a file on the window | Import a glTF model, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
+
+## Animation
+
+Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
+on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
+scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
+right-click them to choose how a value goes on to the next key. An imported model can move, turn and
+change its size, but keeps its colors.
+
+A scene can have several clips. Those with **In game** checked start when you play.
 
 ## Presets
 
@@ -126,6 +138,8 @@ Which rendering techniques are being tested, and the results so far:
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/animation.rs` | Clips, keys, and the values between them |
+| `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/mesh.rs` | Shapes, from cubes to trees |
 | `src/model.rs` | Reading glTF models and their textures |

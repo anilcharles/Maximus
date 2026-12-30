@@ -10,7 +10,7 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::Image,
-    scene::{Images, Scene},
+    scene::{Images, Light, Scene},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -121,8 +121,9 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
     scene
         .lights
         .iter()
+        .map(|light| light.at(time))
         .map(|light| LightData {
-            position: light.position_at(time).to_array(),
+            position: light.position.to_array(),
             range: light.range,
             color: light.color.to_array(),
             padding: 0.0,
@@ -139,9 +140,9 @@ fn image_numbers(images: &Images) -> [u32; 2] {
     ]
 }
 
-fn material_data(scene: &Scene) -> Vec<MaterialData> {
+fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
     scene
-        .materials
+        .materials_at(time)
         .iter()
         .map(|material| MaterialData {
             color: material.color.to_array(),
@@ -189,7 +190,7 @@ impl Changing {
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
-            materials: gfx::buffer(device, "materials", &material_data(scene), usage),
+            materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
             object_copy,
         }
@@ -266,7 +267,7 @@ impl SceneData {
             sources: scene.meshes.clone(),
             image_sources: scene.images.clone(),
             object_copy,
-            lights_move: scene.lights.iter().any(|light| light.motion.is_some()),
+            lights_move: scene.lights.iter().any(Light::changes),
         }
     }
 
@@ -288,7 +289,7 @@ impl SceneData {
         time: f32,
     ) -> Edit {
         self.moving = moving(scene);
-        self.lights_move = scene.lights.iter().any(|light| light.motion.is_some());
+        self.lights_move = scene.lights.iter().any(Light::changes);
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
@@ -311,7 +312,7 @@ impl SceneData {
             *data = object_data(scene, index, time, time);
         }
         queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
-        let materials = material_data(scene);
+        let materials = material_data(scene, time);
         queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
@@ -329,6 +330,10 @@ impl SceneData {
             let offset = (first * size_of::<ObjectData>()) as u64;
             let changed = bytemuck::cast_slice(&self.object_copy[first..=last]);
             queue.write_buffer(&self.objects, offset, changed);
+        }
+        if !scene.changing_materials.is_empty() {
+            let materials = material_data(scene, time);
+            queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
         }
         if self.lights_move {
             let lights = light_data(scene, time);
