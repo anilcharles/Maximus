@@ -746,7 +746,7 @@ impl Look {
                 let corners = mesh.corners();
                 [low.min(corners[0]), high.max(corners[1])]
             }),
-            outer_points: outer_points(parts().flat_map(|mesh| &mesh.vertices)),
+            outer_points: outer_points(parts().flat_map(|mesh| mesh.own_vertices())),
             meshes,
         }
     }
@@ -870,9 +870,18 @@ impl Library {
             let look = Look::new(meshes, &self.meshes);
             pieces.push((piece.name, piece.position, look));
         }
-        let bytes = self.meshes.iter().map(|mesh| mesh.bytes());
-        let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
-        if bytes.iter().any(|&bytes| bytes > self.largest_buffer) {
+        let too_large = |meshes: &[Arc<Mesh>]| {
+            let bytes = meshes.iter().map(|mesh| mesh.bytes());
+            let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
+            bytes.iter().any(|&bytes| bytes > self.largest_buffer)
+        };
+        if too_large(&self.meshes) {
+            // Better slow to draw than not at all. Counts for every model, because they share the room.
+            for mesh in &mut self.meshes[self.own_meshes..] {
+                *mesh = Arc::new(Mesh::clone(mesh).without_lods());
+            }
+        }
+        if too_large(&self.meshes) {
             self.meshes.truncate(first_mesh);
             return Err(format!(
                 "{} has too much detail for this graphics card",

@@ -11,6 +11,7 @@ mod editor;
 mod editor_ui;
 mod editor_windows;
 mod file_window;
+mod foliage;
 mod gfx;
 mod gpu;
 mod icons;
