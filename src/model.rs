@@ -37,6 +37,17 @@ pub struct Image {
 }
 
 impl Image {
+    /// Reads a PNG or JPEG file. All its channels are kept as they are.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let failed = |error: String| format!("Could not read {}: {error}", path.display());
+        let image = image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .map_err(|error| failed(error.to_string()))?
+            .decode()
+            .map_err(|error| failed(error.to_string()))?;
+        Ok(Self::new(image.into_rgba8(), true, 0.0))
+    }
+
     /// `is_color` is false for images that hold numbers, such as how rough a surface is. Where the
     /// alpha is less than `cutoff`, the image has holes.
     fn new(image: RgbaImage, is_color: bool, cutoff: f32) -> Self {
@@ -231,8 +242,8 @@ impl Known<'_> {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
             metallic: surface.metallic_factor(),
-            emission: 0.0,
             images,
+            ..Material::plain([0.0; 3], 0.0)
         })
     }
 }

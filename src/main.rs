@@ -10,6 +10,8 @@ mod editor_windows;
 mod gfx;
 mod gpu;
 mod icons;
+mod material_graph;
+mod materials;
 mod mesh;
 mod model;
 mod picture;

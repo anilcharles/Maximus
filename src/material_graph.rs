@@ -1,0 +1,1621 @@
+//! Materials made of connected nodes, and how they become shader code.
+//!
+//! Numbers, colors and images stay outside the code, so changing one doesn't need a new shader.
+//! Nodes, their inputs and their outputs are named by id, for the editor and for tools alike.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt::Write,
+};
+
+use serde::{Deserialize, Serialize};
+
+/// What the graphics card can tell apart in one material without getting slow.
+const MOST_IMAGES: usize = 8;
+const MOST_VALUES: usize = 64;
+
+/// A setting of a node.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Flag(bool),
+    Number(f32),
+    Color([f32; 3]),
+    Text(String),
+}
+
+impl Value {
+    pub fn number(&self) -> f32 {
+        match self {
+            Self::Number(number) => *number,
+            Self::Color([x, ..]) => *x,
+            Self::Flag(on) => f32::from(*on),
+            Self::Text(_) => 0.0,
+        }
+    }
+
+    pub fn color(&self) -> [f32; 3] {
+        match self {
+            Self::Color(color) => *color,
+            other => [other.number(); 3],
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            _ => "",
+        }
+    }
+
+    /// Whether it can take the place of another without breaking anything.
+    fn fits(&self, usual: &Self) -> bool {
+        let is_finite = match self {
+            Self::Number(number) => number.is_finite(),
+            Self::Color(color) => color.iter().all(|part| part.is_finite()),
+            _ => true,
+        };
+        is_finite && std::mem::discriminant(self) == std::mem::discriminant(usual)
+    }
+}
+
+/// The usual value of a setting, which can be written down in a constant.
+#[derive(Clone, Copy)]
+pub enum Usual {
+    Flag(bool),
+    Number(f32),
+    Color([f32; 3]),
+    Text(&'static str),
+}
+
+impl Usual {
+    pub fn value(self) -> Value {
+        match self {
+            Self::Flag(on) => Value::Flag(on),
+            Self::Number(number) => Value::Number(number),
+            Self::Color(color) => Value::Color(color),
+            Self::Text(text) => Value::Text(text.into()),
+        }
+    }
+}
+
+/// How many values something gives or takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Width {
+    /// As many as the others of the node.
+    Same,
+    /// As many as there are.
+    Free,
+    Exactly(u8),
+}
+
+pub struct Input {
+    pub id: &'static str,
+    pub name: &'static str,
+    width: Width,
+    /// What it is without a connection, unless that is a setting of the node.
+    free: Option<Free>,
+}
+
+/// What the shader knows about each point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Free {
+    Uv,
+    Position,
+    Time,
+    /// Straight out of the surface.
+    Flat,
+}
+
+pub struct Output {
+    pub id: &'static str,
+    pub name: &'static str,
+    width: Width,
+    part: &'static str,
+}
+
+/// Something that can be changed on a node. If an input has the same id, it only counts while
+/// nothing is connected there.
+pub struct Setting {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub usual: Usual,
+}
+
+/// What there is to know about a kind of node.
+pub struct Info {
+    pub kind: Kind,
+    pub name: &'static str,
+    pub group: &'static str,
+    /// Held while clicking, it adds one.
+    pub key: &'static str,
+    /// Other words that it can be found by.
+    pub words: &'static str,
+    pub about: &'static str,
+    pub inputs: &'static [Input],
+    pub outputs: &'static [Output],
+    pub settings: &'static [Setting],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum Kind {
+    Material,
+    TextureSample,
+    Constant,
+    Constant3Vector,
+    ScalarParameter,
+    VectorParameter,
+    TextureCoordinate,
+    Panner,
+    Multiply,
+    Add,
+    Lerp,
+    OneMinus,
+    Power,
+    Clamp,
+    ComponentMask,
+    Append,
+    Noise,
+    Fresnel,
+    Time,
+    Comment,
+}
+
+/// In the order of the palette.
+pub const GROUPS: [&str; 8] = [
+    "Texture",
+    "Constants",
+    "Parameters",
+    "Coordinates",
+    "Math",
+    "Vectors",
+    "Patterns",
+    "Notes",
+];
+
+const fn takes(id: &'static str, name: &'static str, width: Width) -> Input {
+    Input {
+        id,
+        name,
+        width,
+        free: None,
+    }
+}
+
+const fn knows(id: &'static str, name: &'static str, width: u8, free: Free) -> Input {
+    Input {
+        id,
+        name,
+        width: Width::Exactly(width),
+        free: Some(free),
+    }
+}
+
+const fn gives(id: &'static str, name: &'static str, width: Width, part: &'static str) -> Output {
+    Output {
+        id,
+        name,
+        width,
+        part,
+    }
+}
+
+const fn setting(id: &'static str, name: &'static str, usual: Usual) -> Setting {
+    Setting { id, name, usual }
+}
+
+const ONE: Width = Width::Exactly(1);
+const TWO: Width = Width::Exactly(2);
+const THREE: Width = Width::Exactly(3);
+const SAME: Width = Width::Same;
+
+const ANY: &[Output] = &[gives("out", "", SAME, "")];
+const NUMBER: &[Output] = &[gives("out", "", ONE, "")];
+
+pub const KINDS: [Info; 20] = [
+    Info {
+        kind: Kind::Material,
+        name: "Material",
+        group: "",
+        key: "",
+        words: "",
+        about: "What the surface looks like. Everything that should be seen has to reach this node.",
+        inputs: &[
+            takes("base_color", "Base Color", THREE),
+            takes("metallic", "Metallic", ONE),
+            takes("roughness", "Roughness", ONE),
+            takes("emissive_color", "Emissive Color", THREE),
+            takes("opacity_mask", "Opacity Mask", ONE),
+            knows("normal", "Normal", 3, Free::Flat),
+        ],
+        outputs: &[],
+        settings: &[
+            setting("base_color", "Base Color", Usual::Color([0.32; 3])),
+            setting("metallic", "Metallic", Usual::Number(0.0)),
+            setting("roughness", "Roughness", Usual::Number(0.5)),
+            setting("emissive_color", "Emissive Color", Usual::Color([0.0; 3])),
+            setting("opacity_mask", "Opacity Mask", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::TextureSample,
+        name: "Texture Sample",
+        group: "Texture",
+        key: "T",
+        words: "image picture",
+        about: "Reads an image. RGB is its color, and R, G, B and A are its single channels.",
+        inputs: &[knows("uvs", "UVs", 2, Free::Uv)],
+        outputs: &[
+            gives("rgb", "RGB", THREE, "xyz"),
+            gives("r", "R", ONE, "x"),
+            gives("g", "G", ONE, "y"),
+            gives("b", "B", ONE, "z"),
+            gives("a", "A", ONE, "w"),
+        ],
+        settings: &[
+            // The id of an image of the scene. 0 is none.
+            setting("image", "Image", Usual::Number(0.0)),
+            setting("read_as", "Read as", Usual::Text("Color")),
+        ],
+    },
+    Info {
+        kind: Kind::Constant,
+        name: "Constant",
+        group: "Constants",
+        key: "1",
+        words: "number value float",
+        about: "One number that stays the same.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[setting("value", "Value", Usual::Number(0.5))],
+    },
+    Info {
+        kind: Kind::Constant3Vector,
+        name: "Constant3Vector",
+        group: "Constants",
+        key: "3",
+        words: "color colour rgb",
+        about: "One color that stays the same.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[setting("value", "Color", Usual::Color([0.5; 3]))],
+    },
+    Info {
+        kind: Kind::ScalarParameter,
+        name: "Scalar Parameter",
+        group: "Parameters",
+        key: "S",
+        words: "number value",
+        about: "A number with a name. Material Instances can change it.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[
+            setting("name", "Name", Usual::Text("Value")),
+            setting("value", "Default", Usual::Number(0.5)),
+            setting("least", "Slider Min", Usual::Number(0.0)),
+            setting("most", "Slider Max", Usual::Number(1.0)),
+            setting("group", "Group", Usual::Text("")),
+        ],
+    },
+    Info {
+        kind: Kind::VectorParameter,
+        name: "Vector Parameter",
+        group: "Parameters",
+        key: "V",
+        words: "color colour",
+        about: "A color with a name. Material Instances can change it.",
+        inputs: &[],
+        outputs: &[gives("out", "RGB", THREE, "")],
+        settings: &[
+            setting("name", "Name", Usual::Text("Color")),
+            setting("value", "Default", Usual::Color([0.5; 3])),
+            setting("group", "Group", Usual::Text("")),
+        ],
+    },
+    Info {
+        kind: Kind::TextureCoordinate,
+        name: "Texture Coordinate",
+        group: "Coordinates",
+        key: "U",
+        words: "uv texcoord tiling",
+        about: "Where on an image each point lies. Tiling repeats the image.",
+        inputs: &[],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[
+            setting("u_tiling", "U Tiling", Usual::Number(1.0)),
+            setting("v_tiling", "V Tiling", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::Panner,
+        name: "Panner",
+        group: "Coordinates",
+        key: "P",
+        words: "move scroll",
+        about: "Moves an image over the surface.",
+        inputs: &[
+            knows("coordinate", "Coordinate", 2, Free::Uv),
+            knows("time", "Time", 1, Free::Time),
+        ],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[
+            setting("speed_x", "Speed X", Usual::Number(0.1)),
+            setting("speed_y", "Speed Y", Usual::Number(0.0)),
+        ],
+    },
+    Info {
+        kind: Kind::Multiply,
+        name: "Multiply",
+        group: "Math",
+        key: "M",
+        words: "times *",
+        about: "A times B.",
+        inputs: &[takes("a", "A", SAME), takes("b", "B", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("a", "A", Usual::Number(0.0)),
+            setting("b", "B", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::Add,
+        name: "Add",
+        group: "Math",
+        key: "A",
+        words: "plus +",
+        about: "A plus B.",
+        inputs: &[takes("a", "A", SAME), takes("b", "B", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("a", "A", Usual::Number(0.0)),
+            setting("b", "B", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::Lerp,
+        name: "Lerp",
+        group: "Math",
+        key: "L",
+        words: "linear interpolate mix blend",
+        about: "Mixes A and B. Alpha 0 gives A, 1 gives B.",
+        inputs: &[
+            takes("a", "A", SAME),
+            takes("b", "B", SAME),
+            takes("alpha", "Alpha", SAME),
+        ],
+        outputs: ANY,
+        settings: &[
+            setting("a", "A", Usual::Number(0.0)),
+            setting("b", "B", Usual::Number(1.0)),
+            setting("alpha", "Alpha", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::OneMinus,
+        name: "One Minus",
+        group: "Math",
+        key: "O",
+        words: "invert 1-x",
+        about: "1 minus the input. Turns black into white.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Power,
+        name: "Power",
+        group: "Math",
+        key: "E",
+        words: "contrast exponent",
+        about: "Base to the power of Exp. More Exp gives more contrast.",
+        inputs: &[takes("base", "Base", SAME), takes("exp", "Exp", SAME)],
+        outputs: ANY,
+        settings: &[setting("exp", "Exp", Usual::Number(2.0))],
+    },
+    Info {
+        kind: Kind::Clamp,
+        name: "Clamp",
+        group: "Math",
+        key: "",
+        words: "limit saturate",
+        about: "Keeps the input between Min and Max.",
+        inputs: &[
+            takes("input", "Input", SAME),
+            takes("min", "Min", SAME),
+            takes("max", "Max", SAME),
+        ],
+        outputs: ANY,
+        settings: &[
+            setting("min", "Min", Usual::Number(0.0)),
+            setting("max", "Max", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::ComponentMask,
+        name: "Component Mask",
+        group: "Vectors",
+        key: "Shift C",
+        words: "channel swizzle",
+        about: "Lets only the ticked channels through.",
+        inputs: &[takes("input", "Input", Width::Free)],
+        outputs: ANY,
+        settings: &[
+            setting("r", "R", Usual::Flag(true)),
+            setting("g", "G", Usual::Flag(true)),
+            setting("b", "B", Usual::Flag(false)),
+            setting("a", "A", Usual::Flag(false)),
+        ],
+    },
+    Info {
+        kind: Kind::Append,
+        name: "Append",
+        group: "Vectors",
+        key: "",
+        words: "appendvector combine join",
+        about: "Joins A and B, for example two single values to a pair.",
+        inputs: &[takes("a", "A", Width::Free), takes("b", "B", Width::Free)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Noise,
+        name: "Noise",
+        group: "Patterns",
+        key: "",
+        words: "random cloud",
+        about: "Soft random spots. They follow the place in the scene, so objects side by side match.",
+        inputs: &[knows("position", "Position", 3, Free::Position)],
+        outputs: NUMBER,
+        settings: &[
+            setting("scale", "Scale", Usual::Number(1.0)),
+            setting("levels", "Levels", Usual::Number(4.0)),
+            setting("output_min", "Output Min", Usual::Number(-1.0)),
+            setting("output_max", "Output Max", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::Fresnel,
+        name: "Fresnel",
+        group: "Patterns",
+        key: "",
+        words: "edge rim",
+        about: "0 where you look straight at the surface, 1 at its edges.",
+        inputs: &[
+            takes("exponent", "ExponentIn", ONE),
+            takes("base_reflect", "BaseReflectFractionIn", ONE),
+        ],
+        outputs: NUMBER,
+        settings: &[
+            setting("exponent", "Exponent", Usual::Number(5.0)),
+            setting("base_reflect", "Base Reflect", Usual::Number(0.04)),
+        ],
+    },
+    Info {
+        kind: Kind::Time,
+        name: "Time",
+        group: "Patterns",
+        key: "",
+        words: "animate seconds",
+        about: "Counts the seconds. Use it to make things move.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Comment,
+        name: "Comment",
+        group: "Notes",
+        key: "C",
+        words: "note box group",
+        about: "A box with a title around nodes. Moving it moves what is inside.",
+        inputs: &[],
+        outputs: &[],
+        settings: &[
+            setting("text", "Text", Usual::Text("Comment")),
+            setting("width", "Width", Usual::Number(320.0)),
+            setting("height", "Height", Usual::Number(160.0)),
+        ],
+    },
+];
+
+/// How the numbers of an image can be understood.
+pub const READINGS: [&str; 3] = ["Color", "Linear", "Normal"];
+
+impl Kind {
+    pub fn info(self) -> &'static Info {
+        let known = KINDS.iter().find(|info| info.kind == self);
+        known.expect("every kind is described")
+    }
+
+    pub fn is_parameter(self) -> bool {
+        matches!(self, Self::ScalarParameter | Self::VectorParameter)
+    }
+}
+
+impl Info {
+    pub fn input(&self, id: &str) -> Option<&'static Input> {
+        self.inputs.iter().find(|input| input.id == id)
+    }
+
+    pub fn output(&self, id: &str) -> Option<&'static Output> {
+        self.outputs.iter().find(|output| output.id == id)
+    }
+
+    fn usual(&self, id: &str) -> Option<Usual> {
+        let known = self.settings.iter().find(|setting| setting.id == id);
+        known.map(|setting| setting.usual)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Node {
+    pub id: u32,
+    pub kind: Kind,
+    /// Its top left corner in the graph, in points.
+    #[serde(default)]
+    pub place: [f32; 2],
+    /// Only what is not as usual.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Value>,
+}
+
+impl Node {
+    pub fn get(&self, id: &str) -> Value {
+        let known = self.settings.get(id).cloned();
+        let usual = || self.kind.info().usual(id).map(Usual::value);
+        known.or_else(usual).unwrap_or(Value::Number(0.0))
+    }
+
+    pub fn title(&self) -> String {
+        let named = match self.kind {
+            Kind::Comment => self.get("text"),
+            kind if kind.is_parameter() => self.get("name"),
+            _ => return self.kind.info().name.into(),
+        };
+        named.text().into()
+    }
+}
+
+/// From an output of a node to an input of another. Each input has at most one.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Wire {
+    pub from: u32,
+    pub output: String,
+    pub to: u32,
+    pub input: String,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Graph {
+    /// There is nothing where the opacity mask is less than `clip`.
+    pub masked: bool,
+    pub clip: f32,
+    pub nodes: Vec<Node>,
+    pub wires: Vec<Wire>,
+}
+
+impl Default for Graph {
+    /// Only the node that everything has to reach.
+    fn default() -> Self {
+        Self {
+            masked: false,
+            clip: 0.333,
+            nodes: vec![Node {
+                id: 1,
+                kind: Kind::Material,
+                place: [0.0; 2],
+                settings: BTreeMap::new(),
+            }],
+            wires: Vec::new(),
+        }
+    }
+}
+
+/// Something about a graph that a person should know.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Problem {
+    pub node: u32,
+    pub text: String,
+    pub is_error: bool,
+}
+
+const WORDS: [&str; 5] = [
+    "no values",
+    "one value",
+    "two values",
+    "three values",
+    "four values",
+];
+
+impl Graph {
+    pub fn node(&self, id: u32) -> Option<&Node> {
+        self.nodes.iter().find(|node| node.id == id)
+    }
+
+    fn node_mut(&mut self, id: u32) -> Result<&mut Node, String> {
+        let known = self.nodes.iter_mut().find(|node| node.id == id);
+        known.ok_or_else(|| format!("There is no node {id}."))
+    }
+
+    /// The node that everything has to reach.
+    pub fn main(&self) -> &Node {
+        let mut nodes = self.nodes.iter();
+        let main = nodes.find(|node| node.kind == Kind::Material);
+        main.expect("a graph always has its main node")
+    }
+
+    pub fn wire_to(&self, node: u32, input: &str) -> Option<&Wire> {
+        let mut wires = self.wires.iter();
+        wires.find(|wire| wire.to == node && wire.input == input)
+    }
+
+    fn free_id(&self) -> u32 {
+        self.nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1
+    }
+
+    /// A name that no other parameter has.
+    fn free_name(&self, name: &str, except: Option<u32>) -> String {
+        let taken = |name: &str| {
+            let mut others = self.nodes.iter();
+            others.any(|node| {
+                node.kind.is_parameter() && Some(node.id) != except && node.title() == name
+            })
+        };
+        if !taken(name) {
+            return name.into();
+        }
+        (2..)
+            .map(|number| format!("{name} {number}"))
+            .find(|name| !taken(name))
+            .expect("there are more numbers than parameters")
+    }
+
+    /// Adds a node and returns its id. There is only one main node, so another can't be added.
+    pub fn add(&mut self, kind: Kind, place: [f32; 2]) -> Result<u32, String> {
+        if kind == Kind::Material {
+            return Err("A material has only one Material node.".into());
+        }
+        let id = self.free_id();
+        let mut node = Node {
+            id,
+            kind,
+            place,
+            settings: BTreeMap::new(),
+        };
+        if kind.is_parameter() {
+            let name = self.free_name(&node.title(), None);
+            node.settings.insert("name".into(), Value::Text(name));
+        }
+        self.nodes.push(node);
+        Ok(id)
+    }
+
+    /// Removes nodes with all their wires. The main node stays.
+    pub fn remove(&mut self, ids: &[u32]) {
+        let main = self.main().id;
+        let gone = |id: u32| id != main && ids.contains(&id);
+        self.nodes.retain(|node| !gone(node.id));
+        self.wires.retain(|wire| !gone(wire.from) && !gone(wire.to));
+    }
+
+    /// Adds copies of nodes, with the wires between them, and returns the ids of the copies.
+    pub fn paste(&mut self, from: &Self, moved: [f32; 2]) -> Vec<u32> {
+        let mut ids = HashMap::new();
+        for node in &from.nodes {
+            if node.kind == Kind::Material {
+                continue;
+            }
+            let mut node = node.clone();
+            let id = self.free_id();
+            ids.insert(node.id, id);
+            node.id = id;
+            node.place = [node.place[0] + moved[0], node.place[1] + moved[1]];
+            if node.kind.is_parameter() {
+                let name = self.free_name(&node.title(), None);
+                node.settings.insert("name".into(), Value::Text(name));
+            }
+            self.nodes.push(node);
+        }
+        for wire in &from.wires {
+            if let (Some(&from), Some(&to)) = (ids.get(&wire.from), ids.get(&wire.to)) {
+                self.wires.push(Wire {
+                    from,
+                    to,
+                    ..wire.clone()
+                });
+            }
+        }
+        let mut new: Vec<_> = ids.into_values().collect();
+        new.sort_unstable();
+        new
+    }
+
+    /// Only some of the nodes, and the wires between them.
+    pub fn part(&self, ids: &[u32]) -> Self {
+        let nodes = self.nodes.iter().filter(|node| ids.contains(&node.id));
+        let wires = self.wires.iter();
+        let wires = wires.filter(|wire| ids.contains(&wire.from) && ids.contains(&wire.to));
+        Self {
+            nodes: nodes.cloned().collect(),
+            wires: wires.cloned().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Changes a setting of a node.
+    pub fn set(&mut self, node: u32, setting: &str, value: Value) -> Result<(), String> {
+        let kind = self.node_mut(node)?.kind;
+        let name = kind.info().name;
+        let usual = kind.info().usual(setting);
+        let usual = usual.ok_or_else(|| format!("{name} has no setting {setting:?}."))?;
+        // A number can stand for a gray.
+        let value = match (usual, value) {
+            (Usual::Color(_), Value::Number(gray)) => Value::Color([gray; 3]),
+            (_, value) => value,
+        };
+        if !value.fits(&usual.value()) {
+            return Err(format!("That is not a value for {setting:?} of {name}."));
+        }
+        if setting == "read_as" && !READINGS.contains(&value.text()) {
+            return Err(format!(
+                "An image is read as one of {}.",
+                READINGS.join(", ")
+            ));
+        }
+        let value = match value {
+            Value::Text(text) if setting == "name" => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err("A parameter needs a name.".into());
+                }
+                Value::Text(self.free_name(text, Some(node)))
+            }
+            value => value,
+        };
+        let node = self.node_mut(node)?;
+        if value == usual.value() {
+            node.settings.remove(setting);
+        } else {
+            node.settings.insert(setting.into(), value);
+        }
+        Ok(())
+    }
+
+    /// Connects an output to an input, in place of what was connected there. Says why if they
+    /// don't fit.
+    pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<(), String> {
+        let (source, target) = (
+            self.node_mut(from)?.kind.info(),
+            self.node_mut(to)?.kind.info(),
+        );
+        let missing = |info: &Info, what, id| format!("{} has no {what} {id:?}.", info.name);
+        source
+            .output(output)
+            .ok_or_else(|| missing(source, "output", output))?;
+        target
+            .input(input)
+            .ok_or_else(|| missing(target, "input", input))?;
+        let mut next = self.clone();
+        next.disconnect(to, input);
+        let before = next.check().problems;
+        next.wires.push(Wire {
+            from,
+            output: output.into(),
+            to,
+            input: input.into(),
+        });
+        let mut after = next.check().problems.into_iter();
+        if let Some(new) = after.find(|problem| problem.is_error && !before.contains(problem)) {
+            return Err(new.text);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Removes the wire to an input. Returns false if there was none.
+    pub fn disconnect(&mut self, node: u32, input: &str) -> bool {
+        let count = self.wires.len();
+        self.wires
+            .retain(|wire| wire.to != node || wire.input != input);
+        self.wires.len() < count
+    }
+
+    /// Makes a constant into a parameter of the same value, for instances to change.
+    pub fn make_parameter(&mut self, id: u32) -> Result<(), String> {
+        let node = self.node_mut(id)?;
+        let (kind, name) = match node.kind {
+            Kind::Constant => (Kind::ScalarParameter, "Value"),
+            Kind::Constant3Vector => (Kind::VectorParameter, "Color"),
+            _ => return Err("Only a constant can become a parameter.".into()),
+        };
+        let value = node.get("value");
+        node.kind = kind;
+        if kind == Kind::ScalarParameter {
+            let number = value.number();
+            for (id, number) in [("least", number.min(0.0)), ("most", number.max(1.0))] {
+                node.settings.insert(id.into(), Value::Number(number));
+            }
+        }
+        let name = self.free_name(name, Some(id));
+        self.set(id, "name", Value::Text(name))
+    }
+
+    /// Repairs what a file says, or tells what is wrong with it.
+    pub fn repair(&mut self) -> Result<(), String> {
+        let mut ids = HashSet::new();
+        if !self.nodes.iter().all(|node| ids.insert(node.id)) {
+            return Err("two nodes have the same id".into());
+        }
+        let mains = self.nodes.iter();
+        if mains.filter(|node| node.kind == Kind::Material).count() != 1 {
+            return Err("it doesn't have exactly one Material node".into());
+        }
+        if !self.clip.is_finite()
+            || !self
+                .nodes
+                .iter()
+                .all(|n| n.place.iter().all(|x| x.is_finite()))
+        {
+            return Err("it has a number that is too large".into());
+        }
+        for node in &mut self.nodes {
+            let info = node.kind.info();
+            node.settings.retain(|id, value| {
+                let usual = info.usual(id);
+                usual.is_some_and(|usual| value.fits(&usual.value()))
+            });
+        }
+        let known = |id| self.nodes.iter().find(|node| node.id == id);
+        let mut inputs = HashSet::new();
+        self.wires.retain(|wire| {
+            let from = known(wire.from).and_then(|node| node.kind.info().output(&wire.output));
+            let to = known(wire.to).and_then(|node| node.kind.info().input(&wire.input));
+            from.is_some() && to.is_some() && inputs.insert((wire.to, wire.input.clone()))
+        });
+        Ok(())
+    }
+
+    /// The parameters that change the material, in the order of their groups and names.
+    pub fn parameters(&self) -> Vec<&Node> {
+        let used = self.compile(None).used;
+        let nodes = self.nodes.iter();
+        let mut found: Vec<_> = nodes
+            .filter(|node| node.kind.is_parameter() && used.contains(&node.id))
+            .collect();
+        found.sort_by_key(|node| {
+            let group = node.get("group").text().to_owned();
+            (group.is_empty(), group, node.title())
+        });
+        found
+    }
+
+    /// Looks at every node, also those that don't reach the main node.
+    pub fn check(&self) -> Checked {
+        let mut builder = Builder::new(self);
+        for node in &self.nodes {
+            if !matches!(node.kind, Kind::Material | Kind::Comment) {
+                builder.visit(node);
+            }
+        }
+        let main = self.main();
+        for input in main.kind.info().inputs {
+            if self.wire_to(main.id, input.id).is_some() {
+                builder.input(main, input);
+            }
+        }
+        let widths = builder.widths();
+        Checked {
+            problems: builder.problems,
+            widths,
+        }
+    }
+
+    /// Makes shader code. With `shown`, the material is the plain first output of that node.
+    pub fn compile(&self, shown: Option<u32>) -> Compiled {
+        let mut builder = Builder::new(self);
+        let main = self.main();
+        let mut results = Vec::new();
+        let shown = shown.and_then(|id| self.node(id));
+        if let Some(node) = shown {
+            if let Some(found) = builder.visit(node) {
+                results.push(("shown", found.output(node, 0).cast(3)));
+            }
+        } else {
+            for input in main.kind.info().inputs {
+                if let Some(found) = builder.input(main, input) {
+                    results.push((input.id, found));
+                }
+            }
+        }
+        let mut names = HashSet::new();
+        for id in &builder.used {
+            let node = self.node(*id).expect("only known nodes are used");
+            if node.kind.is_parameter() && !names.insert(node.title()) {
+                builder.problems.push(Problem {
+                    node: *id,
+                    text: format!(
+                        "Two parameters are called {}. Give each its own name.",
+                        node.title()
+                    ),
+                    is_error: true,
+                });
+            }
+        }
+        if !self.masked && self.wire_to(main.id, "opacity_mask").is_some() {
+            builder.problems.push(Problem {
+                node: main.id,
+                text: "Opacity Mask does nothing while Blend Mode is Opaque. Choose Masked in \
+                       Details."
+                    .into(),
+                is_error: false,
+            });
+        }
+        if builder.slots.len() > MOST_VALUES {
+            builder.error(
+                main,
+                "This graph has too many values for one material.".into(),
+            );
+        }
+        let masked = self.masked && shown.is_none();
+        let is_right = !builder.problems.iter().any(|problem| problem.is_error);
+        let code = if is_right {
+            builder.code(&results, masked)
+        } else {
+            String::new()
+        };
+        Compiled {
+            code,
+            slots: builder.slots,
+            masked,
+            glows: self.wire_to(main.id, "emissive_color").is_some()
+                || main.get("emissive_color").color() != [0.0; 3],
+            changes: builder.changes,
+            used: builder.used,
+            problems: builder.problems,
+        }
+    }
+}
+
+/// What is wrong in a graph, and how many values each output gives.
+pub struct Checked {
+    pub problems: Vec<Problem>,
+    widths: HashMap<(u32, &'static str), u8>,
+}
+
+impl Checked {
+    pub fn width(&self, node: u32, output: &str) -> u8 {
+        let mut known = self.widths.iter();
+        let known = known.find(|((id, name), _)| *id == node && *name == output);
+        known.map_or(1, |(_, width)| *width)
+    }
+}
+
+/// A value that the code reads from outside: a setting of a node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Slot {
+    pub node: u32,
+    pub setting: &'static str,
+}
+
+/// A graph as shader code.
+pub struct Compiled {
+    /// Functions whose names have `#` where the number of the graph goes. Empty if there is an
+    /// error.
+    pub code: String,
+    pub slots: Vec<Slot>,
+    pub masked: bool,
+    /// It has an emissive color.
+    pub glows: bool,
+    /// It looks different as time passes.
+    pub changes: bool,
+    pub used: Vec<u32>,
+    pub problems: Vec<Problem>,
+}
+
+/// A piece of code that gives `width` values.
+#[derive(Clone)]
+struct Part {
+    width: u8,
+    code: String,
+    /// It depends on an image.
+    has_image: bool,
+}
+
+impl Part {
+    fn new(width: u8, code: impl Into<String>) -> Self {
+        Self {
+            width,
+            code: code.into(),
+            has_image: false,
+        }
+    }
+
+    /// One value becomes many alike. Of too many, the first ones stay.
+    fn cast(self, width: u8) -> Self {
+        let code = match self.width {
+            own if own == width => return self,
+            1 => format!("vec{width}f({})", self.code),
+            own if own > width => format!("{}.{}", self.code, &"xyzw"[..width as usize]),
+            _ => format!("vec3f({}, 0.0)", self.code),
+        };
+        Self {
+            width,
+            code,
+            has_image: self.has_image,
+        }
+    }
+
+    fn output(&self, node: &Node, index: usize) -> Self {
+        let output = &node.kind.info().outputs[index];
+        match output.width {
+            Width::Exactly(width) if !output.part.is_empty() => Self {
+                width,
+                code: format!("{}.{}", self.code, output.part),
+                has_image: self.has_image,
+            },
+            _ => self.clone(),
+        }
+    }
+}
+
+struct Builder<'a> {
+    graph: &'a Graph,
+    lines: Vec<String>,
+    /// Functions that say where images are read, to know how far that moves within a pixel.
+    places: Vec<String>,
+    known: HashMap<u32, Option<Part>>,
+    /// The nodes that are being looked at, to find loops.
+    open: Vec<u32>,
+    slots: Vec<Slot>,
+    images: Vec<u32>,
+    used: Vec<u32>,
+    problems: Vec<Problem>,
+    changes: bool,
+}
+
+impl<'a> Builder<'a> {
+    fn new(graph: &'a Graph) -> Self {
+        Self {
+            graph,
+            lines: Vec::new(),
+            places: Vec::new(),
+            known: HashMap::new(),
+            open: Vec::new(),
+            slots: Vec::new(),
+            images: Vec::new(),
+            used: Vec::new(),
+            problems: Vec::new(),
+            changes: false,
+        }
+    }
+
+    fn error(&mut self, node: &Node, text: String) {
+        let problem = Problem {
+            node: node.id,
+            text,
+            is_error: true,
+        };
+        if !self.problems.contains(&problem) {
+            self.problems.push(problem);
+        }
+    }
+
+    fn widths(&self) -> HashMap<(u32, &'static str), u8> {
+        let mut widths = HashMap::new();
+        for node in &self.graph.nodes {
+            for (index, output) in node.kind.info().outputs.iter().enumerate() {
+                let width = match (self.known.get(&node.id), output.width) {
+                    (_, Width::Exactly(width)) => width,
+                    (Some(Some(part)), _) => part.output(node, index).width,
+                    _ => 1,
+                };
+                widths.insert((node.id, output.id), width);
+            }
+        }
+        widths
+    }
+
+    /// Reads a setting from outside the code.
+    fn slot(&mut self, node: &Node, setting: &'static str) -> Part {
+        let slot = Slot {
+            node: node.id,
+            setting,
+        };
+        let known = self.slots.iter().position(|known| *known == slot);
+        let index = known.unwrap_or_else(|| {
+            self.slots.push(slot);
+            self.slots.len() - 1
+        });
+        // The first place says where the material is cut out.
+        let place = index + 1;
+        match node.get(setting) {
+            Value::Color(_) => Part::new(3, format!("parameters[v + {place}u].xyz")),
+            _ => Part::new(1, format!("parameters[v + {place}u].x")),
+        }
+    }
+
+    fn input(&mut self, node: &'a Node, input: &'static Input) -> Option<Part> {
+        let found = if let Some(wire) = self.graph.wire_to(node.id, input.id) {
+            let source = self.graph.node(wire.from)?;
+            let outputs = source.kind.info().outputs;
+            let index = outputs.iter().position(|o| o.id == wire.output)?;
+            self.visit(source)?.output(source, index)
+        } else if let Some(free) = input.free {
+            self.changes |= free == Free::Time;
+            match free {
+                Free::Uv => Part::new(2, "p.uv"),
+                Free::Position => Part::new(3, "p.position"),
+                Free::Time => Part::new(1, "p.time"),
+                Free::Flat => Part::new(3, "vec3f(0.0, 0.0, 1.0)"),
+            }
+        } else if node.kind.info().usual(input.id).is_some() {
+            self.slot(node, input.id)
+        } else {
+            let text = format!("{}: {} has no connection.", node.title(), input.name);
+            self.error(node, text);
+            return None;
+        };
+        let Width::Exactly(width) = input.width else {
+            return Some(found);
+        };
+        if found.width == width || found.width == 1 || (width, found.width) == (3, 4) {
+            return Some(found.cast(width));
+        }
+        let what = WORDS[found.width as usize].split(' ').next().unwrap_or("");
+        let help = match width {
+            1 => "Connect a single channel such as R, or add a Component Mask.",
+            2 => "Add a Component Mask with R and G ticked.",
+            _ => "Use Append to add the missing ones.",
+        };
+        let takes = WORDS[width as usize];
+        let text = format!(
+            "{} takes {takes}, but this gives {what}. {help}",
+            input.name
+        );
+        self.error(node, text);
+        None
+    }
+
+    fn visit(&mut self, node: &'a Node) -> Option<Part> {
+        if let Some(known) = self.known.get(&node.id) {
+            return known.clone();
+        }
+        if self.open.contains(&node.id) {
+            self.error(node, format!("{} is part of a loop.", node.title()));
+            return None;
+        }
+        self.open.push(node.id);
+        self.used.push(node.id);
+        let part = self.build(node);
+        self.open.pop();
+        self.known.insert(node.id, part.clone());
+        part
+    }
+
+    fn build(&mut self, node: &'a Node) -> Option<Part> {
+        let info = node.kind.info();
+        let mut inputs = Vec::new();
+        // All of them, so that every problem is found at once.
+        for input in info.inputs {
+            inputs.push(self.input(node, input));
+        }
+        let mut inputs: Vec<Part> = inputs.into_iter().collect::<Option<_>>()?;
+        if info.inputs.iter().any(|input| input.width == Width::Same) {
+            let most = inputs.iter().map(|part| part.width).max().unwrap_or(1);
+            let wrong = |part: &Part| part.width != 1 && part.width != most;
+            if let Some(b) = inputs.iter().position(wrong) {
+                let a = inputs.iter().position(|part| part.width == most)?;
+                let (a, b) = (a.min(b), a.max(b));
+                let what = |index: usize| {
+                    let width = WORDS[inputs[index].width as usize];
+                    format!("{width} in {}", info.inputs[index].name)
+                };
+                let text = format!(
+                    "{} can't combine {} with {}. Both need the same number, or one of them a \
+                     single value.",
+                    info.name,
+                    what(a),
+                    what(b)
+                );
+                self.error(node, text);
+                return None;
+            }
+            inputs = inputs.into_iter().map(|part| part.cast(most)).collect();
+        }
+        let has_image =
+            node.kind == Kind::TextureSample || inputs.iter().any(|part| part.has_image);
+        let part = self.formula(node, &inputs)?;
+        let name = format!("n{}", node.id);
+        self.lines.push(format!("let {name} = {};", part.code));
+        Some(Part {
+            width: part.width,
+            code: name,
+            has_image,
+        })
+    }
+
+    fn formula(&mut self, node: &'a Node, inputs: &[Part]) -> Option<Part> {
+        let code = |index: usize| inputs[index].code.as_str();
+        let width = inputs.first().map_or(1, |part| part.width);
+        Some(match node.kind {
+            Kind::Material | Kind::Comment => return None,
+            Kind::Constant
+            | Kind::Constant3Vector
+            | Kind::ScalarParameter
+            | Kind::VectorParameter => self.slot(node, "value"),
+            Kind::TextureSample => return self.image(node, &inputs[0]),
+            Kind::TextureCoordinate => {
+                let (u, v) = (self.slot(node, "u_tiling"), self.slot(node, "v_tiling"));
+                Part::new(2, format!("p.uv * vec2f({}, {})", u.code, v.code))
+            }
+            Kind::Panner => {
+                let (x, y) = (self.slot(node, "speed_x"), self.slot(node, "speed_y"));
+                let speed = format!("vec2f({}, {})", x.code, y.code);
+                Part::new(2, format!("{} + {} * {speed}", code(0), code(1)))
+            }
+            Kind::Multiply => Part::new(width, format!("{} * {}", code(0), code(1))),
+            Kind::Add => Part::new(width, format!("{} + {}", code(0), code(1))),
+            Kind::Lerp => {
+                let text = format!("mix({}, {}, {})", code(0), code(1), code(2));
+                Part::new(width, text)
+            }
+            Kind::OneMinus => Part::new(width, format!("1.0 - {}", code(0))),
+            Kind::Power => {
+                // The power of something below zero is not a number.
+                let zero = Part::new(1, "0.0").cast(width).code;
+                Part::new(width, format!("pow(max({}, {zero}), {})", code(0), code(1)))
+            }
+            Kind::Clamp => {
+                let text = format!("min(max({}, {}), {})", code(0), code(1), code(2));
+                Part::new(width, text)
+            }
+            Kind::ComponentMask => {
+                let ids = ["r", "g", "b", "a"];
+                let on: Vec<_> = (0..4)
+                    .filter(|&i| node.get(ids[i]) == Value::Flag(true))
+                    .collect();
+                let Some(&last) = on.last() else {
+                    let text = "Component Mask has no channel ticked. Tick at least one in \
+                                Details.";
+                    self.error(node, text.into());
+                    return None;
+                };
+                if last >= width as usize {
+                    let text = format!(
+                        "Component Mask needs channel {}, but its input has only {}.",
+                        ["R", "G", "B", "A"][last],
+                        WORDS[width as usize]
+                    );
+                    self.error(node, text);
+                    return None;
+                }
+                if width == 1 {
+                    return Some(inputs[0].clone());
+                }
+                let parts: String = on.iter().map(|&i| &"xyzw"[i..=i]).collect();
+                Part::new(on.len() as u8, format!("{}.{parts}", code(0)))
+            }
+            Kind::Append => {
+                let sum = width + inputs[1].width;
+                if sum > 4 {
+                    let text = "Append would give more than four values.";
+                    self.error(node, text.into());
+                    return None;
+                }
+                Part::new(sum, format!("vec{sum}f({}, {})", code(0), code(1)))
+            }
+            Kind::Noise => {
+                let [scale, least, most] =
+                    ["scale", "output_min", "output_max"].map(|id| self.slot(node, id).code);
+                // It decides how long the loop is, so it is part of the code.
+                let levels = node.get("levels").number().round().clamp(1.0, 8.0) as u32;
+                let noise = format!("graph_noise({} * {scale}, {levels}u)", code(0));
+                Part::new(1, format!("mix({least}, {most}, {noise})"))
+            }
+            Kind::Fresnel => {
+                let edge = "1.0 - saturate(dot(p.normal, p.view))";
+                let power = format!("pow({edge}, max({}, 0.001))", code(0));
+                Part::new(1, format!("mix({power}, 1.0, {})", code(1)))
+            }
+            Kind::Time => {
+                self.changes = true;
+                Part::new(1, "p.time")
+            }
+        })
+    }
+
+    fn image(&mut self, node: &'a Node, uv: &Part) -> Option<Part> {
+        let image = node.get("image").number() as u32;
+        if image == 0 {
+            self.error(node, "Texture Sample: no image is chosen.".into());
+            return None;
+        }
+        if !self.images.contains(&image) {
+            self.images.push(image);
+        }
+        if self.images.len() > MOST_IMAGES {
+            let text = format!("A material can use at most {MOST_IMAGES} different images.");
+            self.error(node, text);
+            return None;
+        }
+        // How far the place on the image moves within a pixel decides which size is read.
+        let sizes = if uv.code == "p.uv" || uv.has_image {
+            "p.uv_x, p.uv_y".into()
+        } else {
+            let name = format!("graph_#_place_{}", node.id);
+            let mut own = Builder {
+                slots: std::mem::take(&mut self.slots),
+                ..Builder::new(self.graph)
+            };
+            let input = &node.kind.info().inputs[0];
+            let found = own.input(node, input);
+            self.slots = own.slots;
+            self.places.push(format!(
+                "fn {name}(p: GraphPlace, v: u32) -> vec2f {{\n{}\nreturn {};\n}}\n",
+                own.lines.join("\n"),
+                found?.code
+            ));
+            let at = |side| format!("{name}(graph_beside_{side}(p), v) - {}", uv.code);
+            format!("{}, {}", at("x"), at("y"))
+        };
+        let reading = node.get("read_as");
+        let mut readings = READINGS.iter();
+        let reading = readings.position(|known| *known == reading.text());
+        let number = self.slot(node, "image").code;
+        Some(Part::new(
+            4,
+            format!(
+                "graph_image({}u, u32({number}), {}, {sizes})",
+                reading.unwrap_or(0),
+                uv.code
+            ),
+        ))
+    }
+
+    fn code(&self, results: &[(&str, Part)], masked: bool) -> String {
+        let find = |id: &str| results.iter().find(|(known, _)| *known == id);
+        let mut out = self.places.concat();
+        let start = |out: &mut String, name: &str, result: &str| {
+            let _ = writeln!(
+                out,
+                "fn graph_#{name}(p: GraphPlace, v: u32) -> {result} {{"
+            );
+            for line in &self.lines {
+                let _ = writeln!(out, "{line}");
+            }
+        };
+        start(&mut out, "", "GraphResult");
+        out += "var out: GraphResult;\n";
+        for (field, id) in [
+            ("color", "base_color"),
+            ("metallic", "metallic"),
+            ("roughness", "roughness"),
+            ("glow", "emissive_color"),
+            ("normal", "normal"),
+            ("color", "shown"),
+        ] {
+            if let Some((_, part)) = find(id) {
+                let _ = writeln!(out, "out.{field} = {};", part.code);
+            }
+        }
+        if find("shown").is_some() {
+            out += "out.is_flat = true;\n";
+        }
+        out += "return out;\n}\n";
+        if masked && let Some((_, part)) = find("opacity_mask") {
+            start(&mut out, "_mask", "f32");
+            let _ = writeln!(out, "return {};\n}}", part.code);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A graph with every kind of node, which all count.
+    pub fn everything(image: u32) -> Graph {
+        let mut graph = Graph {
+            masked: true,
+            ..Graph::default()
+        };
+        let mut add = |kind| graph.add(kind, [0.0; 2]).unwrap();
+        let [
+            tiling,
+            panner,
+            texture,
+            tint,
+            times,
+            noise,
+            amount,
+            sum,
+            clamp,
+            power,
+        ] = [
+            Kind::TextureCoordinate,
+            Kind::Panner,
+            Kind::TextureSample,
+            Kind::VectorParameter,
+            Kind::Multiply,
+            Kind::Noise,
+            Kind::ScalarParameter,
+            Kind::Add,
+            Kind::Clamp,
+            Kind::Power,
+        ]
+        .map(&mut add);
+        let [
+            lerp,
+            gray,
+            green,
+            fresnel,
+            time,
+            flip,
+            part,
+            join,
+            pair,
+            note,
+            bumps,
+        ] = [
+            Kind::Lerp,
+            Kind::Constant,
+            Kind::Constant3Vector,
+            Kind::Fresnel,
+            Kind::Time,
+            Kind::OneMinus,
+            Kind::ComponentMask,
+            Kind::Append,
+            Kind::Append,
+            Kind::Comment,
+            Kind::TextureSample,
+        ]
+        .map(&mut add);
+        let mut set = |node, setting: &str, value| graph.set(node, setting, value).unwrap();
+        for texture in [texture, bumps] {
+            set(texture, "image", Value::Number(image as f32));
+        }
+        set(bumps, "read_as", Value::Text("Normal".into()));
+        set(tiling, "u_tiling", Value::Number(3.0));
+        set(note, "text", Value::Text("Everything".into()));
+        for (from, output, to, input) in [
+            (tiling, "out", panner, "coordinate"),
+            (panner, "out", texture, "uvs"),
+            (texture, "rgb", times, "a"),
+            (tint, "out", times, "b"),
+            (noise, "out", sum, "a"),
+            (amount, "out", sum, "b"),
+            (sum, "out", clamp, "input"),
+            (clamp, "out", power, "base"),
+            (times, "out", lerp, "a"),
+            (green, "out", lerp, "b"),
+            (power, "out", lerp, "alpha"),
+            (lerp, "out", 1, "base_color"),
+            (gray, "out", 1, "metallic"),
+            (fresnel, "out", flip, "input"),
+            (flip, "out", 1, "roughness"),
+            (texture, "rgb", part, "input"),
+            (part, "out", join, "a"),
+            (time, "out", join, "b"),
+            (join, "out", 1, "emissive_color"),
+            (texture, "a", 1, "opacity_mask"),
+            (texture, "r", pair, "a"),
+            (texture, "g", pair, "b"),
+            // Images move other images.
+            (pair, "out", bumps, "uvs"),
+            (bumps, "rgb", 1, "normal"),
+        ] {
+            graph.connect(from, output, to, input).unwrap();
+        }
+        graph
+    }
+
+    #[test]
+    fn every_kind_of_node_becomes_valid_code() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let graph = everything(1);
+        let mut graphs = crate::materials::Graphs::default();
+        let mut shown = vec![None];
+        // Each node can also be looked at on its own.
+        let nodes = graph.nodes.iter();
+        shown.extend(
+            nodes
+                .filter(|n| !n.kind.info().outputs.is_empty())
+                .map(|n| Some(n.id)),
+        );
+        for node in &shown {
+            let compiled = graph.compile(*node);
+            assert_eq!(compiled.problems.iter().filter(|p| p.is_error).count(), 0);
+            graphs.add_code(&compiled).unwrap();
+        }
+        let used = graph.compile(None);
+        assert!(used.changes && used.glows && used.masked);
+        // All but the comment, and the main node itself.
+        assert_eq!(used.used.len(), KINDS.len() - 2 + 2);
+        for shader in [
+            include_str!("shaders/gbuffer.wgsl"),
+            include_str!("shaders/shadow.wgsl"),
+            include_str!("shaders/path_trace.wgsl"),
+        ] {
+            let source = crate::gfx::full_source(&graphs.shader_code(), shader);
+            let module = wgpu::naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+            let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
+            if let Err(error) = validator.validate(&module) {
+                panic!("{}", error.emit_to_string(&source));
+            }
+        }
+    }
+
+    #[test]
+    fn wires_that_dont_fit_are_refused() {
+        let mut graph = Graph::default();
+        let mut add = |kind| graph.add(kind, [0.0; 2]).unwrap();
+        let color = add(Kind::Constant3Vector);
+        let place = add(Kind::TextureCoordinate);
+        let sum = add(Kind::Add);
+        let times = add(Kind::Multiply);
+        let refused = |graph: &mut Graph, from, to, input| {
+            let before = graph.clone();
+            let why = graph.connect(from, "out", to, input).unwrap_err();
+            assert!(*graph == before);
+            why
+        };
+        assert!(refused(&mut graph, color, 1, "roughness").contains("Component Mask"));
+        assert!(refused(&mut graph, place, 1, "base_color").contains("three values"));
+        graph.connect(color, "out", sum, "a").unwrap();
+        assert!(refused(&mut graph, place, sum, "b").contains("can't combine"));
+        graph.connect(sum, "out", times, "a").unwrap();
+        assert!(refused(&mut graph, times, sum, "b").contains("loop"));
+        assert!(refused(&mut graph, sum, sum, "b").contains("loop"));
+        assert_eq!(graph.check().width(times, "out"), 3);
+        // One value fits everything.
+        let gray = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        graph.connect(gray, "out", 1, "base_color").unwrap();
+        // An input has only one wire.
+        graph.connect(color, "out", 1, "base_color").unwrap();
+        assert_eq!(graph.wires.iter().filter(|w| w.to == 1).count(), 1);
+        graph.remove(&[1, color]);
+        assert_eq!(graph.main().id, 1);
+        assert!(graph.wires.iter().all(|w| w.from != color));
+    }
+
+    #[test]
+    fn parameters_have_different_names() {
+        let mut graph = Graph::default();
+        let a = graph.add(Kind::ScalarParameter, [0.0; 2]).unwrap();
+        let b = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        graph.set(b, "value", Value::Number(4.0)).unwrap();
+        graph.make_parameter(b).unwrap();
+        let title = |graph: &Graph, id| graph.node(id).unwrap().title();
+        assert_eq!(title(&graph, a), "Value");
+        assert_eq!(title(&graph, b), "Value 2");
+        assert_eq!(graph.node(b).unwrap().get("most"), Value::Number(4.0));
+        graph.set(a, "name", Value::Text("Value 2".into())).unwrap();
+        assert_eq!(title(&graph, a), "Value 2 2");
+        let copy = graph.part(&[a, b]);
+        assert_eq!(graph.paste(&copy, [10.0; 2]).len(), 2);
+        assert!(graph.set(a, "name", Value::Text(" ".into())).is_err());
+        assert!(graph.set(a, "value", Value::Number(f32::NAN)).is_err());
+        assert!(graph.set(a, "color", Value::Number(1.0)).is_err());
+    }
+
+    #[test]
+    fn a_broken_file_is_repaired_or_refused() {
+        let mut graph = everything(1);
+        let text = serde_json::to_string(&graph).unwrap();
+        let mut read: Graph = serde_json::from_str(&text).unwrap();
+        assert!(read == graph);
+        read.repair().unwrap();
+        assert!(read == graph);
+        read.nodes[1]
+            .settings
+            .insert("u_tiling".into(), Value::Text("a".into()));
+        read.wires[0].input = "nothing".into();
+        read.repair().unwrap();
+        assert!(read.nodes[1].settings.is_empty() && read.wires.len() == graph.wires.len() - 1);
+        graph.nodes.remove(0);
+        assert!(graph.repair().is_err());
+    }
+}

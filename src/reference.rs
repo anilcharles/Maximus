@@ -17,6 +17,7 @@ use wgpu::BufferUsages as Usage;
 use crate::{
     gfx::{self, view},
     gpu::Gpu,
+    materials::Graphs,
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
     scene_data::{self, Edit},
@@ -46,6 +47,8 @@ impl Part {
 
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
+    /// The code of the materials that `pipeline` knows.
+    graphs: String,
     meshes: wgpu::Buffer,
     part: wgpu::Buffer,
     /// The light of every pixel, from all samples so far.
@@ -54,6 +57,8 @@ pub struct Reference {
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
     blases: Vec<wgpu::Blas>,
+    /// Which of them have parts cut out.
+    cutouts: Vec<bool>,
     tlas: wgpu::Tlas,
 }
 
@@ -72,12 +77,7 @@ impl Reference {
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = create_tlas(device, &renderer.scene);
 
-        let module = gfx::shader(
-            device,
-            "path trace",
-            include_str!("shaders/path_trace.wgsl"),
-        );
-        let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
+        let pipeline = create_pipeline(device, &renderer.scene.graphs);
         let starts: Vec<[u32; 2]> = data
             .meshes
             .iter()
@@ -92,8 +92,10 @@ impl Reference {
             total,
             hdr: renderer.hdr().clone(),
             pipeline,
+            graphs: renderer.scene.graphs.shader_code(),
             meshes,
             part,
+            cutouts: data.meshes.iter().map(|mesh| mesh.cutout).collect(),
             blases,
             tlas,
         })
@@ -101,6 +103,11 @@ impl Reference {
 
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        let graphs = &renderer.scene.graphs;
+        if self.graphs != graphs.shader_code() {
+            self.graphs = graphs.shader_code();
+            self.pipeline = create_pipeline(device, graphs);
+        }
         self.bindings = bind(
             device,
             renderer,
@@ -126,7 +133,14 @@ impl Reference {
             if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
                 continue;
             }
-            let glows = materials[object.material].emission > 0.0;
+            let material = &materials[object.material];
+            let glows = material.emission > 0.0;
+            // The mesh was prepared for its own material, but the object can have another.
+            let flags = match (self.cutouts[object.mesh], material.is_cut_out()) {
+                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
+                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
+            };
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh],
@@ -134,7 +148,7 @@ impl Reference {
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
                 0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
+                flags,
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
@@ -175,6 +189,12 @@ impl Reference {
         gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/path_trace.wgsl");
+    let module = gfx::shader_with(device, "path trace", &graphs.shader_code(), source);
+    gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
 /// Room for all objects of a scene, which still have to be placed.
@@ -225,6 +245,7 @@ fn bind(
             (12, view(&data.colors)),
             (13, view(&data.values)),
             (14, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (15, data.parameters.as_entire_binding()),
         ],
     )
 }

@@ -8,6 +8,7 @@
 @group(0) @binding(5) var colors: texture_2d_array<f32>;
 @group(0) @binding(6) var values: texture_2d_array<f32>;
 @group(0) @binding(7) var image_sampler: sampler;
+@group(0) @binding(8) var<storage, read> parameters: array<vec4f>;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -36,7 +37,7 @@ fn vs_main(
     out.material = (*object).material;
     out.now = clip.xyw;
     out.before = previous.xyw;
-    out.uv = uvs[vertex];
+    out.uv = image_place(*object, uvs[vertex], position, normal);
     return out;
 }
 
@@ -47,6 +48,15 @@ struct FragmentOutput {
     @location(1) normal: vec4f,
     // How far the surface moved since the previous frame, as a fraction of the picture.
     @location(2) motion: vec2f,
+    // Light that it gives off, in addition to what it reflects. Only if a material does that.
+    //#glow @location(3) glow: vec4f,
+}
+
+fn graph_place(in: VertexOutput, normal: vec3f, place: Place) -> GraphPlace {
+    let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
+    return GraphPlace(
+        place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
+        normalize(frame.camera_position.xyz - position), frame.jitter.z);
 }
 
 fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
@@ -56,14 +66,27 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     surface.color = material.color;
     surface.roughness = material.roughness;
     surface.metallic = material.metallic;
-    if any(material.images != vec2u(0u)) {
+    var emission = material.emission;
+    var glow = vec3f(0.0);
+    if material.graph != 0u {
+        let made = run_graph(
+            material.graph, material.parameters, graph_place(in, surface.normal, place));
+        surface.color = saturate(made.color);
+        surface.roughness = clamp(made.roughness, 0.03, 1.0);
+        surface.metallic = saturate(made.metallic);
+        emission = select(0.0, 1.0, made.is_flat);
+        glow = max(made.glow, vec3f(0.0));
+        let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
+        surface.normal = bumpy_normal(surface.normal, bump.xy * 0.5 + 0.5, place);
+    } else if any(material.images != vec2u(0u)) {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(
             surface, material, place, sizes, colors, values, image_sampler);
     }
     var out: FragmentOutput;
     out.color = vec4f(surface.color, surface.metallic);
-    out.normal = vec4f(encode_direction(surface.normal), surface.roughness, material.emission);
+    out.normal = vec4f(encode_direction(surface.normal), surface.roughness, emission);
+    //#glow out.glow = vec4f(glow, 0.0);
     let now = in.now.xy / in.now.z - frame.jitter.xy;
     out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
     return out;
@@ -85,10 +108,19 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
 fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     let place = place_of(in);
     let material = materials[in.material];
-    let image = max(material.images.x & 0xffffu, 1u) - 1u;
-    let alpha = textureSampleGrad(colors, image_sampler, place.uv, image, place.uv_x, place.uv_y).a;
-    if alpha < cutoff(material) {
-        discard;
+    if material.graph != 0u {
+        let normal = normalize(in.normal) * select(-1.0, 1.0, front);
+        if !graph_is_solid(
+            material.graph, material.parameters, graph_place(in, normal, place)) {
+            discard;
+        }
+    } else {
+        let image = max(material.images.x & 0xffffu, 1u) - 1u;
+        let alpha = textureSampleGrad(
+            colors, image_sampler, place.uv, image, place.uv_x, place.uv_y).a;
+        if alpha < cutoff(material) {
+            discard;
+        }
     }
     return draw(in, front, place);
 }

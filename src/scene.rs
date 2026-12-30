@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, mesh::Mesh, model::Image};
+use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -47,6 +47,10 @@ pub struct Material {
     /// light inside it.
     pub emission: f32,
     pub images: Images,
+    /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
+    /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
+    pub graph: u32,
+    pub parameters: u32,
 }
 
 impl Material {
@@ -58,7 +62,14 @@ impl Material {
             metallic: 0.0,
             emission: 0.0,
             images: Images::NONE,
+            graph: 0,
+            parameters: 0,
         }
+    }
+
+    /// Parts of it are not there.
+    pub fn is_cut_out(&self) -> bool {
+        self.images.cutoff > 0.0
     }
 
     pub const fn metal(color: [f32; 3], roughness: f32) -> Self {
@@ -70,11 +81,8 @@ impl Material {
 
     pub fn glowing(color: Vec3, emission: f32) -> Self {
         Self {
-            color,
-            roughness: 1.0,
-            metallic: 0.0,
             emission,
-            images: Images::NONE,
+            ..Self::plain(color.to_array(), 1.0)
         }
     }
 }
@@ -262,9 +270,11 @@ pub struct Scene {
     pub materials: Vec<Material>,
     /// These are shared too.
     pub images: Vec<Arc<Image>>,
+    pub graphs: Graphs,
     /// The materials that are different at other times, each only once.
     pub changing_materials: Vec<(usize, MaterialKeys)>,
-    /// In order of mesh, so that all objects with one mesh are drawn together.
+    /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
+    /// cut out come last.
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky>,
@@ -285,6 +295,7 @@ impl Scene {
         a == b
             || self.objects.iter().all(same_object)
                 && self.lights.iter().all(same_light)
+                && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
     }
@@ -308,6 +319,7 @@ impl Scene {
             meshes: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
             lights: Vec::new(),
@@ -338,7 +350,9 @@ impl Scene {
 
     /// Call once everything has been added.
     pub fn finish(mut self) -> Self {
-        self.objects.sort_by_key(|object| object.mesh);
+        let materials = &self.materials;
+        self.objects
+            .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
         self
     }
 

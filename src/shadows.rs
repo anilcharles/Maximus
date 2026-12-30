@@ -7,8 +7,8 @@ use glam::{Mat4, Vec3, camera::rh};
 use wgpu::TextureUsages as Usage;
 
 use crate::{
-    camera::Camera, gfx, mesh::Vertex, profiler::Profiler, scene_data::SceneData,
-    visibility::Visibility,
+    camera::Camera, gfx, materials::Graphs, mesh::Vertex, profiler::Profiler,
+    scene_data::SceneData, visibility::Visibility,
 };
 
 /// Must match `CASCADES` in common.wgsl.
@@ -78,7 +78,13 @@ pub struct Shadows {
 }
 
 impl Shadows {
-    pub fn new(device: &wgpu::Device, data: &SceneData, visibility: &Visibility) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
+        data: &SceneData,
+        visibility: &Visibility,
+        graphs: &Graphs,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadows"),
             size: wgpu::Extent3d {
@@ -94,8 +100,8 @@ impl Shadows {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let pipeline = create_pipeline(device, false);
-        let cutout_pipeline = create_pipeline(device, true);
+        let pipeline = create_pipeline(device, false, graphs);
+        let cutout_pipeline = create_pipeline(device, true, graphs);
         Self {
             map: texture.create_view(&Default::default()),
             parts: std::array::from_fn(|index| {
@@ -106,9 +112,15 @@ impl Shadows {
                     ..Default::default()
                 })
             }),
-            bindings: bind(device, &pipeline, data, visibility, false),
+            bindings: bind(device, &pipeline, data, visibility, None),
             pipeline,
-            cutout_bindings: bind(device, &cutout_pipeline, data, visibility, true),
+            cutout_bindings: bind(
+                device,
+                &cutout_pipeline,
+                data,
+                visibility,
+                Some(frame_buffer),
+            ),
             cutout_pipeline,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
@@ -120,15 +132,22 @@ impl Shadows {
         }
     }
 
+    /// Call when the scene has other graphs, before `objects_replaced`.
+    pub fn graphs_replaced(&mut self, device: &wgpu::Device, graphs: &Graphs) {
+        self.cutout_pipeline = create_pipeline(device, true, graphs);
+    }
+
     /// Call when `data` and `visibility` have new buffers.
     pub fn objects_replaced(
         &mut self,
         device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
     ) {
-        self.bindings = bind(device, &self.pipeline, data, visibility, false);
-        self.cutout_bindings = bind(device, &self.cutout_pipeline, data, visibility, true);
+        self.bindings = bind(device, &self.pipeline, data, visibility, None);
+        let frame = Some(frame_buffer);
+        self.cutout_bindings = bind(device, &self.cutout_pipeline, data, visibility, frame);
     }
 
     pub fn draw(
@@ -162,12 +181,13 @@ impl Shadows {
     }
 }
 
+/// With `cutout`, for meshes with holes. They need to know the frame, too.
 fn bind(
     device: &wgpu::Device,
     pipeline: &wgpu::RenderPipeline,
     data: &SceneData,
     visibility: &Visibility,
-    cutout: bool,
+    cutout: Option<&wgpu::Buffer>,
 ) -> [wgpu::BindGroup; CASCADES] {
     std::array::from_fn(|index| {
         let mut resources = vec![
@@ -175,20 +195,24 @@ fn bind(
             (2, visibility.visible()),
             (3, visibility.view(index + 1)),
         ];
-        if cutout {
+        if let Some(frame_buffer) = cutout {
             resources.extend([
+                (0, frame_buffer.as_entire_binding()),
                 (4, data.materials.as_entire_binding()),
                 (5, data.uvs.as_entire_binding()),
                 (6, gfx::view(&data.colors)),
                 (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                (8, gfx::view(&data.values)),
+                (9, data.parameters.as_entire_binding()),
             ]);
         }
         gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
     })
 }
 
-fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {
-    let module = gfx::shader(device, "shadow", include_str!("shaders/shadow.wgsl"));
+fn create_pipeline(device: &wgpu::Device, cutout: bool, graphs: &Graphs) -> wgpu::RenderPipeline {
+    let source = include_str!("shaders/shadow.wgsl");
+    let module = gfx::shader_with(device, "shadow", &graphs.shader_code(), source);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: None,
@@ -199,7 +223,7 @@ fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline 
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
             })],
         },
         primitive: Default::default(),
