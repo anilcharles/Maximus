@@ -7,7 +7,7 @@ name: Website
 # Publishing needs one setting, once: Settings → Pages → Source: GitHub Actions.
 on:
   pull_request:
-    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'README.md', '.github/workflows/pages.yml']
+    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'src/editor_windows.rs', 'README.md', '.github/workflows/pages.yml']
   push:
     branches: [main]
     paths: *paths

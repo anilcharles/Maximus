@@ -44,11 +44,12 @@ test('every scene has its pictures', () => {
     for (const width of [960, 1920]) assert.ok(isFile(`${BASE}img/scenes/${scene}-high-${width}.webp`), `${scene} ${width}`);
 });
 
-test('the docs list every control of the README, and only options the engine has', () => {
+test('the docs list every control of the editor, and only options the engine has', () => {
   const docs = text(pages.get(BASE + 'docs/'));
-  const controls = read('README.md').split('## Controls')[1].split('\n## ')[0];
-  const keys = [...controls.matchAll(/^\| ([^|]+?) \| /gm)].map((m) => m[1]).filter((key) => key !== 'Input');
-  assert.ok(keys.length > 5);
+  const controls = read('src/editor_windows.rs').split('const CONTROLS')[1].split('\n];')[0];
+  const keys = [...controls.matchAll(/\(\s*"([^"]*)",\s*"[^"]*",?\s*\)/g)]
+    .map((m) => m[1].replaceAll('⌘ ', 'Cmd or Ctrl ').replaceAll('⇧ ', 'Shift '));
+  assert.ok(keys.length > 50);
   for (const key of keys) assert.ok(docs.includes(key), key);
   const main = read('src/main.rs');
   for (const [option] of docs.matchAll(/(?<= )--[a-z][a-z-]+/g)) {
