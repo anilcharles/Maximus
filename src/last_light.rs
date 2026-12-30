@@ -1,5 +1,5 @@
-//! Last Light, walked through: the camera follows the traveller through the maze that
-//! docs/last_light_game.py builds. The rules are those of the game, in last_light/rules.rs.
+//! Last Light, walked through: the camera follows the traveller through a maze that is new every
+//! time, built from the pieces of docs/last_light_game.py. The rules are in last_light/rules.rs.
 
 mod maze;
 mod rules;
@@ -140,6 +140,15 @@ impl Game {
             library.cache = TextureCache::of_this_computer();
             if let Some(error) = library.load_all(&kit).into_iter().next() {
                 return Err(error.into());
+            }
+            if !kit
+                .objects
+                .iter()
+                .any(|object| object.name.starts_with("core|"))
+            {
+                return Err(
+                    format!("{SCENE} is old. Run python3 docs/last_light_game.py again.").into(),
+                );
             }
             self.kit = Some((kit, library));
         }

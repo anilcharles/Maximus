@@ -27,7 +27,7 @@ certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
 ```sh
 python3 docs/last_light_game.py
 cargo run --release -- --last-light          # W A S D or arrows to walk, Space throws a flare
-                                             # Enter starts a new maze, Esc quits
+                                             # After a game, Enter starts a new maze; Esc quits
 ```
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
@@ -103,7 +103,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
-| `docs/last_light_game.py` | Building the maze that Last Light is played in |
+| `docs/last_light_game.py` | Making the pieces that the mazes of Last Light are built from |
 | `site` | The website |
 
 ## The website

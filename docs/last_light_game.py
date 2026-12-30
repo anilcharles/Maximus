@@ -1,5 +1,5 @@
-"""Makes target/last_light/game.json, what the walkable Last Light is played in: the maze of
-assets/last_light/level.json built from modelled stones, the traveller, the embers and the shades.
+"""Makes target/last_light/game.json: the pieces that the mazes of Last Light are built from, the floor,
+the traveller, the embers and the shades.
 
     python3 docs/last_light_game.py
     cargo run --release -- --last-light
@@ -299,8 +299,8 @@ def make_arch():
 group("arch", make_arch)
 objs.append(dict(name="Moon", shape="sun", rotation=[-55,35,0], color=[.45,.58,1], power=.3, group=""))
 
-# Join everything that looks the same and moves the same, as Join does in a modeling tool. Walls
-# and floor stay in tiles, so that what is out of sight can be left out.
+# Join everything that looks the same and moves the same, as Join does in a modeling tool. The
+# ground and floor stay in tiles, so that what is out of sight can be left out.
 def turn(p, r):
     x, y, z = p
     for axis, degrees in zip("xyz", r):
