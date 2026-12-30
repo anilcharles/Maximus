@@ -939,6 +939,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a graphics card, like the test above"]
     fn path_tracing_follows_its_settings() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !Live::is_possible(&gpu) {

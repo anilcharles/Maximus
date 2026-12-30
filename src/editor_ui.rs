@@ -1410,7 +1410,13 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
             let mut shown = *value as f32;
             let fine = *limits.end() > 100;
             let limits = *limits.start() as f32..=*limits.end() as f32;
-            if slider(ui, &mut shown, limits, fine, "").changed() {
+            let before = shown;
+            let response = slider(ui, &mut shown, limits, fine, "");
+            if response.changed() {
+                // An arrow key moves less than one, which must not be rounded away.
+                if !response.dragged() && shown.round() == before && shown != before {
+                    shown = before + (shown - before).signum();
+                }
                 *value = shown.round() as u32;
             }
         }
@@ -1548,5 +1554,36 @@ mod tests {
         for (name, _) in TECHNIQUES {
             assert_eq!(technique(name).name, *name);
         }
+    }
+
+    #[test]
+    fn arrow_keys_change_whole_numbers_by_one() {
+        let context = egui::Context::default();
+        let option = OPTIONS.iter().find(|option| option.name == "Bounces");
+        let option = option.expect("the option is known");
+        let mut paths = PathSettings::default();
+        let mut press = |key: Option<egui::Key>| {
+            let event = |key| Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let input = egui::RawInput {
+                events: key.map(event).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| path_value(ui, option, &mut paths));
+            output.textures_delta.clear();
+            paths.bounces
+        };
+        press(None);
+        // To the slider.
+        press(Some(egui::Key::Tab));
+        press(None);
+        assert_eq!(press(Some(egui::Key::ArrowRight)), 9);
+        assert_eq!(press(Some(egui::Key::ArrowRight)), 10);
+        assert_eq!(press(Some(egui::Key::ArrowLeft)), 9);
     }
 }

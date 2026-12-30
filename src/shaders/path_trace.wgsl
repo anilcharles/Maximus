@@ -1,7 +1,7 @@
 enable wgpu_ray_query;
 //#body
-// Follows light through the scene without shortcuts, for the reference pictures and for the
-// editor's viewport while it is path tracing. Far too slow for a game.
+// Follows light through the scene, for the reference pictures and for the editor's viewport while
+// it is path tracing. Takes no shortcuts, unless `Paths` asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
 // pictures comes from the engine's techniques.
 
