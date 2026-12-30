@@ -254,24 +254,42 @@ from earlier frames, follows it as surfaces move, and blurs what is still rough 
 edges, after [SVGF](https://cwyman.org/papers/hpg17_svgf.pdf). Matte and glossy light are kept apart, without
 the color of the surface.
 
+In a picture that starts from one path for a block of pixels, as while a large window plays, the blur only looks at every other pixel of every other
+row, and the picture is made whole again along the edges of the surfaces. Mirrors stay sharp.
+
 The difference from the path-traced reference, from 0 to 255, after playing 20 frames with a moving
 camera and moving lamps. At 320×180, against 64 samples, on a software graphics card:
 
 | Scene | Paths | Without | With |
 |---|---|---|---|
 | indoor | 1 for each pixel | 48.7 | 15.8 |
-| indoor | 1 for each 4×4 pixels | 52.0 | 17.7 |
+| indoor | 1 for each 4×4 pixels | 52.0 | 17.6 |
 | night | 1 for each pixel | 20.9 | 10.2 |
-| night | 1 for each 4×4 pixels | 25.0 | 11.5 |
+| night | 1 for each 4×4 pixels | 25.0 | 11.6 |
+
+How much the blotches in `indoor` change from one frame to the next, from 0 to 255: how much the
+difference from the reference, averaged over squares of 8×8 pixels, changes. Same setup:
+
+| Paths | Blur at full size | Blur at half size |
+|---|---|---|
+| 1 for each pixel | 1.67 | 1.67, as it stays at full size |
+| 1 for each 4×4 pixels | 2.71 | 2.37 |
+
+Giving the history what the first blur found, as SVGF does, was tried and left out. It calmed the
+blotches by about 4% more, and took the difference from the reference in `night` from 12.1 to 13.0 with 4×4 blocks in that trial.
+
+The blur at half size also costs some accuracy in busy scenes (about 4 to 5% in `outdoor` and `stress` in
+a trial with 4×4 blocks) and in a paused picture until the exact one takes over (`night` after 66 frames:
+8.3 instead of 7.7).
 
 Its textures take about 340 MiB more graphics memory at 2560×1440, by calculation.
 
-The reference still has noise of its own, which is part of every number. The M1 Max gives the same
-numbers, to within 0.1.
+The reference still has noise of its own, which is part of every number. The values with 4×4 blocks were measured on the software card only. Before the blur was made half as large, the M1 Max gave the same numbers, to within 0.1.
 
-**On the M1 Max it takes 11.7 ms** of graphics card time for each frame at 2560×1440, in five runs from
-11.72 to 11.77 ms on 30 December 2026. That is without following paths, which may take another 12 ms while
-something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
+**On the M1 Max it takes 5.4 ms** of graphics card time for each frame at 2560×1440 that starts from blocks, the middle of five
+runs from 5.29 to 5.45 ms on 30 December 2026. With the blur at full size it took 11.9 ms (11.82 to
+12.10 ms). Firefox and a virtual machine were running. That is without following paths, which may take
+another 12 ms while something moves. Walls still look blotchy while `indoor` plays. How smoothly it moves was not measured.
 To measure it again:
 
 ```sh

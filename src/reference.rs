@@ -1094,6 +1094,63 @@ mod tests {
         assert!(denoised.difference(&expected) < finished.difference(&expected));
     }
 
+    /// Noise that changes from frame to frame shows as blotches that crawl over the walls.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_blotches_of_a_playing_room_stay_calm() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        for block in [1, 4] {
+            let change = flicker(&gpu, block);
+            println!("indoor, blocks of {block}: the blotches change by {change:.2}");
+            // Before the blur was made half as large, it was 1.67 and 2.71.
+            let most = if block == 1 { 1.75 } else { 2.55 };
+            assert!(change < most, "blocks of {block}");
+        }
+    }
+
+    /// Plays the room, and returns how much the error of the denoised picture, averaged over
+    /// squares of 8 x 8 pixels, changes from one frame to the next. What really moves is in
+    /// the reference too, so it doesn't count.
+    fn flicker(gpu: &Gpu, block: u32) -> f32 {
+        let scene = scenes::by_name("indoor").unwrap();
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(gpu, &renderer).unwrap();
+        let canvas = Canvas::new(gpu, SIZE);
+        let mut reference = Reference::new(gpu, &renderer).unwrap();
+        let mut reference_renderer = Renderer::new(
+            gpu,
+            scenes::by_name("indoor").unwrap(),
+            picture::FORMAT,
+            SIZE,
+        );
+        let exact = Canvas::new(gpu, SIZE);
+        let mut errors: Vec<Vec<f32>> = Vec::new();
+        for number in 30..56 {
+            let frame = frame(&renderer, number);
+            set_block(gpu, &mut live, block, MOVING_BUDGET);
+            live.draw(gpu, &mut renderer, &canvas.view, &frame, usual());
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            if number < 48 {
+                continue;
+            }
+            let mut last = frame;
+            last.settings = last.settings.path_traced();
+            reference
+                .draw(gpu, &mut reference_renderer, &exact.view, &last, 64)
+                .unwrap();
+            let picture = canvas.read(gpu).unwrap();
+            errors.push(picture.coarse_error(&exact.read(gpu).unwrap(), 8));
+        }
+        let changes = errors.windows(2).flat_map(|pair| {
+            (pair[0].iter().zip(&pair[1])).map(|(before, after)| (after - before).powi(2))
+        });
+        let count = (errors.len() - 1) * errors[0].len();
+        (changes.sum::<f32>() / count as f32).sqrt()
+    }
+
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn a_static_picture_is_cleaned_up() {

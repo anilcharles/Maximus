@@ -10,7 +10,8 @@ use crate::{
     renderer::{HDR_FORMAT, Renderer},
 };
 
-/// The gaps between the pixels that each pass blurs with.
+/// The gaps between the pixels that each pass blurs with. For a picture that starts from blocks of
+/// pixels, the passes work at half the size and leave out the first.
 const GAPS: [u32; 5] = [1, 2, 4, 8, 16];
 
 /// Must match `Work` in denoise.wgsl, which explains it.
@@ -56,9 +57,11 @@ pub struct Denoiser {
     work: wgpu::Buffer,
     /// Each for writing to one half of the history, and reading the other.
     accumulate_bindings: [wgpu::BindGroup; 2],
-    estimate_bindings: [wgpu::BindGroup; 2],
+    /// Also one for each of the two places where the first pass to run may read from.
+    estimate_bindings: [[wgpu::BindGroup; 2]; 2],
     smooth_bindings: Vec<wgpu::BindGroup>,
-    compose_bindings: wgpu::BindGroup,
+    /// Each for one half of the history, which has what is still sharp.
+    compose_bindings: [wgpu::BindGroup; 2],
     /// The half of the history that is written next.
     next: usize,
 }
@@ -114,21 +117,23 @@ impl Denoiser {
                 ],
             )
         });
-        let estimate_bindings = history.each_ref().map(|known| {
-            bind(
-                &estimate,
-                &[
-                    frame.clone(),
-                    work_binding.clone(),
-                    (4, view(normal)),
-                    (5, view(depth)),
-                    (9, view(&known[0])),
-                    (10, view(&known[1])),
-                    (11, view(&known[2])),
-                    (12, view(&smoothed[0][0])),
-                    (13, view(&smoothed[0][1])),
-                ],
-            )
+        let estimate_bindings = smoothed.each_ref().map(|to| {
+            history.each_ref().map(|known| {
+                bind(
+                    &estimate,
+                    &[
+                        frame.clone(),
+                        work_binding.clone(),
+                        (4, view(normal)),
+                        (5, view(depth)),
+                        (9, view(&known[0])),
+                        (10, view(&known[1])),
+                        (11, view(&known[2])),
+                        (12, view(&to[0])),
+                        (13, view(&to[1])),
+                    ],
+                )
+            })
         });
         let smooth_bindings = GAPS
             .iter()
@@ -154,26 +159,31 @@ impl Denoiser {
             })
             .collect();
         let result = &smoothed[GAPS.len() % 2];
-        let compose_bindings = bind(
-            &compose,
-            &[
-                frame.clone(),
-                work_binding.clone(),
-                (3, view(color)),
-                (4, view(normal)),
-                (5, view(depth)),
-                (9, view(&result[0])),
-                (10, view(&result[1])),
-                (12, view(renderer.hdr())),
-                (15, total.as_entire_binding()),
-                (16, view(renderer.glow())),
-                (20, view(&renderer.panorama().view)),
-                (
-                    21,
-                    wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
-                ),
-            ],
-        );
+        let compose_bindings = history.each_ref().map(|known| {
+            bind(
+                &compose,
+                &[
+                    frame.clone(),
+                    work_binding.clone(),
+                    (3, view(color)),
+                    (4, view(normal)),
+                    (5, view(depth)),
+                    (9, view(&result[0])),
+                    (10, view(&result[1])),
+                    (11, view(&known[2])),
+                    (12, view(renderer.hdr())),
+                    (15, total.as_entire_binding()),
+                    (16, view(renderer.glow())),
+                    (17, view(&known[0])),
+                    (18, view(&known[1])),
+                    (20, view(&renderer.panorama().view)),
+                    (
+                        21,
+                        wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
+                    ),
+                ],
+            )
+        });
         Self {
             accumulate_bindings,
             estimate_bindings,
@@ -198,8 +208,14 @@ impl Denoiser {
         profiler: &mut Option<&mut Profiler>,
     ) {
         queue.write_buffer(&self.work, 0, bytemuck::bytes_of(&work));
-        let size = renderer.size().into();
-        let mut run = |name, pipeline, bindings| {
+        let size: (u32, u32) = renderer.size().into();
+        // As `spacing` in denoise.wgsl.
+        let first = usize::from(work.preview_block > 1);
+        let blurred = match first {
+            0 => size,
+            _ => (size.0.div_ceil(2), size.1.div_ceil(2)),
+        };
+        let mut run = |name, pipeline, bindings, size| {
             gfx::compute(encoder, profiler, name, pipeline, bindings, size);
         };
         let next = self.next;
@@ -207,12 +223,14 @@ impl Denoiser {
             "accumulate",
             &self.accumulate,
             &self.accumulate_bindings[next],
+            size,
         );
-        run("estimate", &self.estimate, &self.estimate_bindings[next]);
-        for bindings in &self.smooth_bindings {
-            run("smooth", &self.smooth, bindings);
+        let bindings = &self.estimate_bindings[first][next];
+        run("estimate", &self.estimate, bindings, blurred);
+        for bindings in &self.smooth_bindings[first..] {
+            run("smooth", &self.smooth, bindings, blurred);
         }
-        run("compose", &self.compose, &self.compose_bindings);
+        run("compose", &self.compose, &self.compose_bindings[next], size);
         self.next = 1 - next;
     }
 
@@ -228,7 +246,8 @@ impl Denoiser {
             ..Work::zeroed()
         };
         queue.write_buffer(&self.work, 0, bytemuck::bytes_of(&work));
-        let (pipeline, bindings) = (&self.compose, &self.compose_bindings);
+        // Only the exact picture is seen, so either half of the history will do.
+        let (pipeline, bindings) = (&self.compose, &self.compose_bindings[0]);
         let size = renderer.size().into();
         gfx::compute(encoder, &mut None, "compose", pipeline, bindings, size);
     }
