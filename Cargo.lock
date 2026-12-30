@@ -1500,6 +1500,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libloading",
  "log",
  "meshopt",
  "nv-flip",

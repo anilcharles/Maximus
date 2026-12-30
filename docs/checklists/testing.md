@@ -4,13 +4,15 @@ Every pull request is checked automatically: formatting, clippy, tests, a secret
 audit, builds for macOS and Windows, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
-screen too.
+screen too. The denoiser for static pictures cleans up a small pattern on Linux and Windows, without a
+graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
 different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+the game is paused, shows surfaces from behind and ends at the exact picture. The one for static pictures
+is only checked after `./get-denoiser.sh`. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -24,8 +26,9 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
-   Play should go on in the mode from before. Try M in the full window.
+   path tracing setting starts it again, except turning Denoise off, or on in Static. Choose Static while playing: the game should pause, and
+   Play should go on in the mode from before. After `./get-denoiser.sh`, the static picture should get
+   clean at 4 samples, and turning Denoise off should show the exact one at once. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
    open it again from the start screen, and quit with unsaved changes. Render choices should still

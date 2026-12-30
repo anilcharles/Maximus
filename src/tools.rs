@@ -561,6 +561,12 @@ const PATHS: &[Field] = &[
         "Hides noise in the mode path_traced. Pictures of take_picture never use it.",
     ),
     field(
+        "denoise_static",
+        Kind::Flag,
+        "Removes noise in the mode static, with Open Image Denoise if that is installed. Pictures of \
+         take_picture never use it.",
+    ),
+    field(
         "seed",
         Kind::Whole(0, 9999),
         "Chooses another pattern of noise.",
@@ -1040,7 +1046,7 @@ struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static does that for one moment, more exactly, and pauses the game.
+    /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]

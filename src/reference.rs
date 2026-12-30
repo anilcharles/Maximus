@@ -26,6 +26,7 @@ use crate::{
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
     scene_data::{self, Edit},
+    still_denoiser::{self, StillDenoiser},
 };
 
 /// What rays can hit. Must match the masks in path_trace.wgsl.
@@ -304,6 +305,10 @@ pub struct Live {
     denoiser: Option<Denoiser>,
     /// The denoiser was there for all of the picture. It can't start in the middle.
     is_denoiser_ready: bool,
+    /// Cleans the picture up now and then, if it is a static one and that is turned on.
+    still: Option<StillDenoiser>,
+    /// What went wrong, for the person to know.
+    pub problem: Option<String>,
     /// How many whole pictures the denoiser got, to follow other paths in each.
     previews: u32,
     /// How many of them since something changed.
@@ -333,6 +338,8 @@ impl Live {
             paths: PathSettings::default(),
             denoiser: None,
             is_denoiser_ready: false,
+            still: None,
+            problem: None,
             previews: 0,
             settled: 0,
             preview_block: 1,
@@ -361,6 +368,12 @@ impl Live {
     /// The samples in the picture, and how many it will get.
     pub fn samples(&self) -> (u32, u32) {
         (self.samples, self.paths.samples)
+    }
+
+    /// True if a static picture has all of its samples, but they are still being denoised.
+    pub fn is_cleaning(&self) -> bool {
+        let is_done = |still: &StillDenoiser| still.is_done(self.samples);
+        self.samples >= self.paths.samples && !self.still.as_ref().is_none_or(is_done)
     }
 
     /// Does the next part of the picture, and shows it in `output`, which must still have what
@@ -421,6 +434,7 @@ impl Live {
                 *cost *= change;
             }
         }
+        self.update_still(gpu, renderer, output, paths);
         // Work must not pile up, and `output` still has a whole picture, unless it is new.
         if self.timer.is_busy() && !resized {
             return;
@@ -446,6 +460,16 @@ impl Live {
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
         let moved = known.is_none();
+        if let Some(still) = &mut self.still {
+            if moved {
+                still.restart();
+            } else if self.part.first_row == 0
+                && self.part.block == 1
+                && still.is_due(self.samples, paths.samples)
+            {
+                still.send(gpu, renderer, &self.reference.total, self.samples);
+            }
+        }
         let (uniform, rows) = match known {
             Some(_) if self.samples >= paths.samples => return,
             Some((_, uniform)) => {
@@ -533,7 +557,14 @@ impl Live {
             };
             denoiser.draw(&gpu.queue, &mut encoder, renderer, work, &mut None);
         }
-        renderer.tonemap(&mut encoder, output, &mut None);
+        // The denoised picture stays until there is a better one.
+        if self
+            .still
+            .as_ref()
+            .is_none_or(|still| still.shown().is_none())
+        {
+            renderer.tonemap(&mut encoder, output, &mut None);
+        }
         if timed {
             self.timer.finish(&mut encoder);
         }
@@ -559,6 +590,48 @@ impl Live {
                 self.samples += 1;
             } else {
                 self.part.block /= 2;
+            }
+        }
+    }
+
+    /// Turns the denoiser for static pictures on or off, and shows what it has done.
+    fn update_still(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        output: &wgpu::TextureView,
+        paths: PathSettings,
+    ) {
+        if !paths.denoise_static {
+            let was_shown = self
+                .still
+                .take()
+                .is_some_and(|still| still.shown().is_some());
+            if was_shown && self.shown.is_some() {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap(&mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
+            }
+            return;
+        }
+        if self.still.is_none() && still_denoiser::library().is_some() {
+            self.still = Some(StillDenoiser::new(gpu));
+        }
+        let Some(still) = &mut self.still else { return };
+        match still.receive(gpu, renderer) {
+            Ok(false) => {}
+            Ok(true) => {
+                if let Some(picture) = still.shown() {
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    renderer.tonemap_from(picture, &mut encoder, output, &mut None);
+                    gpu.queue.submit([encoder.finish()]);
+                }
+            }
+            Err(error) => {
+                self.problem = Some(format!("Static pictures can't be denoised: {error}"));
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap(&mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
             }
         }
     }
@@ -1051,6 +1124,56 @@ mod tests {
         let denoised = draw(1024, true, 4);
         let expected = expected(&gpu, "indoor");
         assert!(denoised.difference(&expected) < finished.difference(&expected));
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_static_picture_is_cleaned_up() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) || still_denoiser::library().is_none() {
+            return;
+        }
+        for name in ["indoor", "night"] {
+            let expected = expected(&gpu, name);
+            let scene = scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, SIZE);
+            let frame = frame(&renderer, 59);
+            let mut draw = |samples, denoise_static| {
+                let paths = PathSettings {
+                    samples,
+                    denoise: false,
+                    denoise_static,
+                    ..PathSettings::default()
+                };
+                for _ in 0..10_000 {
+                    live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                    (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                    assert_eq!(live.problem, None);
+                    let is_clean = (live.still.as_ref())
+                        .is_none_or(|still| still.is_done(samples) && still.shown().is_some());
+                    if live.samples().0 >= samples && is_clean {
+                        return canvas.read(&gpu).unwrap();
+                    }
+                    if live.samples().0 >= samples {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                panic!("the picture was never finished");
+            };
+            let exact = draw(16, false);
+            let clean = draw(16, true);
+            let [before, after] = [&exact, &clean].map(|picture| picture.difference(&expected));
+            println!("{name}: {before:.1} without, {after:.1} with");
+            assert!(after < before * 0.7, "{name}");
+            assert!(
+                draw(16, false) == exact,
+                "turning it off shows the exact picture"
+            );
+            // More samples go on from there.
+            assert!(draw(24, true).difference(&expected) < before);
+        }
     }
 
     fn frame(renderer: &Renderer, number: u32) -> Frame {
