@@ -8,6 +8,9 @@ A 3D game engine in Rust. How to build, test and release it:
 Follow [.claude/skills/how-we-work/SKILL.md](.claude/skills/how-we-work/SKILL.md): the size of the
 process, the steps to a merge, and who does what. Merge finished pull requests once every check has
 passed.
+Turn on auto-merge (squash), never on a release pull request. After every push, check the pull
+request's checks yourself until it is merged: fix failures and conflicts, and don't end your turn to
+wait for a notification.
 
 **Claude merges changes into `main`. Only the owner merges release pull requests**
 (`chore: release ...`, `chore(main): release ...`).
