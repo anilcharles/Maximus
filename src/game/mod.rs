@@ -6,6 +6,7 @@ mod events;
 mod files;
 mod input;
 mod prefabs;
+pub(crate) mod project;
 mod states;
 mod steps;
 mod window;

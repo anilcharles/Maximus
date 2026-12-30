@@ -19,6 +19,16 @@ cargo run --release</code></pre>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 
+  <section class="wrap block split"><div><h2 id="games">Write a game</h2></div>
+    <div class="prose">
+      <p>A game is written in Rust, as plain data and plain functions. This makes one to start from, in which you walk around and collect coins:</p>
+      <pre tabindex="0"><code>cargo run --release -- new ../my_game
+cd ../my_game
+cargo run</code></pre>
+      <p>Numbers in <code>assets/game.toml</code> can be changed while the game runs. Three more games come with the engine: <code>cargo run --example hello_cube</code>, <code>shooter</code> and <code>boss_fight</code>.</p>
+      <p>Read <a href={REPO + '/blob/main/docs/WRITING_GAMES.md'}>how to write games</a>. For AI agents there is <a href={REPO + '/blob/main/AGENTS.md'}>AGENTS.md</a>.</p>
+    </div></section>
+
   <section class="wrap block split"><div><h2 id="controls">Controls</h2></div>
     <table><tbody>{controls.map(([key, what]) => <tr><th><kbd>{key}</kbd></th><td>{what}</td></tr>)}</tbody></table></section>
 

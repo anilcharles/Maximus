@@ -44,6 +44,39 @@ This forest is path traced by Maximus. Its plants, rocks and ground are free mod
 [Poly Haven](https://polyhaven.com) (CC0). To build the scene yourself, run `python3 docs/forest.py`,
 which needs [Pillow](https://pypi.org/project/pillow/), and open `target/forest/forest.json`.
 
+## Write a game
+
+A game is written in Rust, as plain data and plain functions:
+
+```rust
+use maximus::prelude::*;
+
+fn setup(mut world: Commands) {
+    world.spawn((Model::cube(), Material::color(1.0, 0.45, 0.1)));
+    world.spawn(PointLight::new(800.0));
+}
+
+fn turn(time: Res<Time>, mut cubes: Query<&mut Transform, With<Model>>) {
+    for mut cube in &mut cubes {
+        cube.turn(45.0 * time.delta());
+    }
+}
+
+fn main() {
+    Game::new("Hello Cube").on_start(setup).on_update(turn).run();
+}
+```
+
+```bash
+cargo run --release -- new ../my_game   # make a game of your own
+cargo run --example hello_cube          # or try one of the three examples
+cargo run --example shooter
+cargo run --example boss_fight
+```
+
+[docs/WRITING_GAMES.md](docs/WRITING_GAMES.md) shows how, and [AGENTS.md](AGENTS.md) has the rules for AI
+agents. Why it works this way, with measurements: [docs/API_DECISION.md](docs/API_DECISION.md).
+
 ## 3D models
 
 **File > Import 3D Model** adds a `.gltf` or `.glb` file to the scene, and so does dropping it on the
@@ -168,6 +201,9 @@ Which rendering techniques are being tested, and the results so far:
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
+| `src/game` | What games are written with: prefabs, events, states and files that reload |
+| `macros` | `#[derive(Event)]` and `#[tuning]` |
+| `examples` | Three small games |
 | `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |
 

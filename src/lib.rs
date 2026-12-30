@@ -9,7 +9,7 @@ mod editor;
 mod editor_ui;
 mod editor_windows;
 mod frame_timer;
-pub mod game;
+mod game;
 mod gfx;
 mod gpu;
 mod icons;
@@ -43,3 +43,12 @@ pub use {bevy_ecs, serde};
 
 // So that the derives of `maximus_macros` also work in here, where they say `::maximus`.
 extern crate self as maximus;
+
+/// Runs the examples in the guides as tests, so that they stay right.
+#[cfg(doctest)]
+mod guides {
+    #[doc = include_str!("../AGENTS.md")]
+    struct Agents;
+    #[doc = include_str!("../docs/WRITING_GAMES.md")]
+    struct WritingGames;
+}

@@ -69,3 +69,26 @@ impl Steps {
         self.schedule.run(world);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    #[test]
+    fn one_system_can_use_all_cores() {
+        fn sink(mut all: Query<&mut Transform>) {
+            all.par_iter_mut().for_each(|mut at| at.position.y -= 1.0);
+        }
+        let mut game = Game::new("test")
+            .on_update(sink)
+            .on_start(|mut world: Commands| {
+                for _ in 0..5_000 {
+                    world.spawn(Transform::default());
+                }
+            });
+        game.advance(0.1);
+        let all = game.all::<Transform>();
+        assert_eq!(all.len(), 5_000);
+        assert!(all.iter().all(|at| at.position.y == -1.0));
+    }
+}

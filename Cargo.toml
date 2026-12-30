@@ -29,6 +29,15 @@ toml = "1.2.3"
 wgpu = "31"
 winit = "0.30"
 
+# Lets `cargo test` play these games too.
+[[example]]
+name = "shooter"
+test = true
+
+[[example]]
+name = "boss_fight"
+test = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-metal = "0.3"

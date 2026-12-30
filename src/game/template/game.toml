@@ -1,0 +1,4 @@
+# Change these while the game runs: it reads them again.
+
+speed = 6.0
+coins = 8

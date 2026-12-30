@@ -363,6 +363,7 @@ Usage: maximus [COMMAND] [OPTION]...
 
 Commands:
   (none)               open the start screen of the editor
+  new NAME             make a new game in a folder of this name
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
@@ -521,6 +522,18 @@ impl Arguments {
 /// Runs Maximus with the options on the command line.
 pub fn run() {
     env_logger::init();
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("new") {
+        let path = args.next().unwrap_or_default();
+        match crate::game::project::create(path.as_ref()) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {

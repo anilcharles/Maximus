@@ -1,0 +1,93 @@
+//! Collect all coins. Walk with W A S D or the arrow keys.
+
+use maximus::prelude::*;
+
+/// The values in assets/game.toml.
+#[tuning]
+struct Balance {
+    speed: f32,
+    coins: u32,
+}
+
+#[derive(Component)]
+struct Coin;
+
+#[derive(Component)]
+struct ScoreText;
+
+#[derive(Event)]
+struct Collected;
+
+fn setup(balance: Res<Balance>, mut world: Commands) {
+    let floor = Transform::default().scaled(30.0, 1.0, 30.0);
+    world.spawn((Model::plane(), floor, Material::color(0.3, 0.35, 0.3)));
+    world.spawn(PointLight::new(1500.0));
+    world.spawn(Player);
+    world.spawn(Camera::following_player(0.0, 9.0, 8.0));
+    world.spawn((ScoreText, Text::new("Coins: 0")));
+    for index in 0..balance.coins {
+        let (z, x) = (index as f32 * 2.4).sin_cos();
+        let distance = 3.0 + index as f32 * 0.8;
+        world.spawn((
+            Coin,
+            Model::torus(),
+            Material::metal(1.0, 0.75, 0.2),
+            Transform::at(x * distance, 0.6, z * distance).scaled(0.4, 0.4, 0.4),
+        ));
+    }
+}
+
+fn set_speed(balance: Res<Balance>, mut walk: Single<&mut Walk>) {
+    walk.speed = balance.speed;
+}
+
+fn collect(
+    time: Res<Time>,
+    player: Single<&Transform, (With<Player>, Without<Coin>)>,
+    mut coins: Query<(Entity, &mut Transform), With<Coin>>,
+    mut collected: EventWriter<Collected>,
+    mut world: Commands,
+) {
+    for (coin, mut at) in &mut coins {
+        at.turn(120.0 * time.delta());
+        if at.position.distance(player.position) < 1.0 {
+            world.entity(coin).despawn();
+            collected.send(Collected);
+        }
+    }
+}
+
+fn count(
+    mut collected: EventReader<Collected>,
+    mut score: Local<usize>,
+    mut text: Single<&mut Text, With<ScoreText>>,
+) {
+    *score += collected.read().count();
+    text.text = format!("Coins: {}", *score);
+}
+
+fn game() -> Game {
+    Game::new("GAME_TITLE")
+        .tuning::<Balance>("assets/game.toml")
+        .on_start(setup)
+        .on_update((set_speed, collect, count))
+}
+
+fn main() {
+    game().run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walking_to_a_coin_collects_it() {
+        let mut game = game();
+        game.hold(Key::D);
+        for _ in 0..120 {
+            game.advance(1.0 / 60.0);
+        }
+        assert_eq!(game.all::<Text>()[0].text, "Coins: 1");
+    }
+}
