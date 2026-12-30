@@ -1,35 +1,61 @@
 # Results of milestone 1
 
-**The times on the M1 Max are not measured yet, so no speed target is confirmed.** Pictures, tests and
-the check for late pipelines were done on Linux with a software graphics card. It draws the same
-pictures, but its times say nothing about a real one, so none are given here.
+Measured on 30 December 2026 on an M1 Max with 32 GPU cores (macOS 27.4, on the charger, High Power), at
+commit `6ffb9d7`. The pictures were compared on Linux with a software graphics card.
+
+**Both kinds of bounced light run at about 130 frames per second. Two targets were missed:** a few frames took
+longer than 16.6 ms, and a small change takes 9.5 s to run instead of 2 s.
 
 ## Targets
 
-| Target, on an M1 Max at 1920×1080 | Result |
+| Target | Result |
 |---|---|
-| No frame over 16.6 ms in 10 minutes | **Not measured** |
-| Bounced light reacts smoothly when the light moves | In a test at 160×90, the floor's brightness changes by less than 2% from one frame to the next, with both methods. **Not seen on a real screen** |
+| No frame over 16.6 ms in 10 minutes | **Missed by both.** A: 12 of 78,274 frames, the worst 40.0 ms. B: 3 of 79,268, the worst 23.6 ms |
+| Bounced light reacts smoothly when the light moves | In a test at 160×90, the floor's brightness changes by less than 2% from one frame to the next, with both methods. Nobody has judged it by eye on a real screen yet |
 | A red wall visibly tints nearby objects | Yes, with both methods. See the pictures, and the test `walls_tint_what_is_near_them` |
-| A small change to the code runs in under 2 s | **Not measured** |
-| Nothing is compiled while playing | None of the engine's own pipelines, also when the scene or the technique changes. The same test checks it. What MetalFX does inside is Apple's and can't be counted |
+| A small change to the code runs in under 2 s | **Missed.** 9.5 to 9.9 s in a release build, 8.6 s in a debug build |
+| Nothing is compiled while playing | None of the engine's own pipelines in any run. What MetalFX does inside is Apple's and can't be counted |
+
+**The slow frames.** All 12 of A came between 135 and 153 s, in bursts about 2.5 s apart. In the ten worst, the
+graphics card's time for the frame was normal. Something else on the Mac may have caused them: a virtual machine used about
+half a processor core, Firefox was open, and the Mac had started 10 minutes before. That is a guess. A second
+run on a quiet Mac has to show it.
+
+**The slow rebuild.** In a release build, compiling takes about 8.8 s and starting 0.7 s. The engine is one
+crate, so most of it is compiled again after every change. A debug build compiles in 1.6 s, but then takes 7 s to
+show its first frame.
 
 ## Speed and memory
 
-| Method | Frame average | Slowest 1% | Worst | GPU time | GPU memory |
-|---|---|---|---|---|---|
-| A: `probes` | not measured | not measured | not measured | not measured | not measured |
-| B: `screengi` | not measured | not measured | not measured | not measured | not measured |
+The room at 1920×1080 for 10 minutes each, in ms, without a window. The preset `high` draws at 67% of that,
+1286×723, and MetalFX makes it larger. **Drawing at the full 1920×1080 was not measured.**
 
-To fill this in, on the Mac, plugged in and with other apps closed:
+| Method | Frame average | Slowest 1% | Worst | GPU average | GPU slowest 1% | GPU worst | CPU average | GPU memory |
+|---|---|---|---|---|---|---|---|---|
+| A: `probes` | 7.67 | 9.38 | 40.02 | 6.50 | 7.52 | 19.82 | 0.75 | 291 MiB |
+| B: `screengi` | 7.57 | 9.75 | 23.59 | 6.41 | 8.41 | 9.43 | 0.75 | 295 MiB |
+
+What each step adds, from 30 seconds each:
+
+| Techniques | GPU average | GPU slowest 1% | GPU memory |
+|---|---|---|---|
+| `high` | 3.06 | 4.05 | 224 MiB |
+| `high+lampshadows` | 4.09 | 5.09 | 275 MiB |
+| `high+lampshadows+probes` | 6.42 | 7.23 | 296 MiB |
+| `high+lampshadows+screengi` | 6.42 | 8.44 | 300 MiB |
+
+So either kind of bounced light costs about 2.3 ms on the graphics card, and shadows for lamps about 1 ms.
+
+**In a window** with method A, run twice for a minute, leaving out the first 2 seconds. One run held 120 frames
+per second, with no frame over 9.7 ms. In the other, 1,383 of 3,881 frames took longer than 16.6 ms, and one took
+1.47 s. Half of its frames drew nothing, which happens when the window is hidden. The cause is not known.
+
+To repeat it, on the Mac, plugged in and with other apps closed:
 
 ```sh
 cargo run --release -- --long-run 600                      # both methods, 10 minutes each
-cargo run --release -- --demo --frame-log target/demo.csv  # with the window, MetalFX and the screen
+cargo run --release -- --demo --frame-log target/demo.csv  # with the window and the screen
 ```
-
-The first one writes `target/long-run/report.md`, with a file of every frame's times for each method.
-For the time of a small change, touch `src/probes.rs`, then run `time cargo build --release`.
 
 ## Pictures
 
@@ -59,13 +85,14 @@ After 8 seconds:
 
 ## Which one to keep
 
-**Keep A, the probes, unless the M1 Max shows that it is too slow.** It is the closer one at both moments,
-and its light doesn't depend on where the camera looks. This rests on the pictures alone. B stays behind the
-same interface until the times are known, and should then be removed if A meets the target.
+**Keep A, the probes.** Both cost the same on the M1 Max, and A is closer to the path-traced picture at both
+moments. Its light doesn't depend on where the camera looks, and its slowest 1% on the graphics card is lower. A had more
+slow frames, 12 against 3, but nothing so far links them to the method. If a second run does, this has to be decided
+again. B can be removed once that is known.
 
 ## Known limits
 
-- Bounced light and lamp shadows are in no preset yet, because their cost is unknown. `--demo` switches them on.
+- Bounced light and lamp shadows are in no preset yet, because the presets have to be measured again with them. `--demo` switches them on.
 - Only the two strongest lamps cast shadows.
 - Shiny things show the average light around them, not a reflection.
 - Rays ignore objects with holes, such as leaves, and see each object in the average color of its image.
@@ -78,7 +105,8 @@ same interface until the times are known, and should then be removed if A meets 
 
 ## The next three tasks
 
-1. **Measure both methods on the M1 Max**, keep one, and put it and lamp shadows into the presets.
-2. **Spread the probes' work over several frames, and place fewer of them in empty space.** It is the simplest
-   way to make A cheaper, and it allows larger scenes.
+1. **Find the slow frames.** Run A again on a quiet Mac, at 67% and at 100%, and look into the hitch in the window. Then put
+   the probes and lamp shadows into the presets.
+2. **Make small changes show up faster**, by splitting the engine into several crates and reloading shaders
+   while it runs.
 3. **Reflections that fall back to the probes**, so that metal looks right in rooms.
