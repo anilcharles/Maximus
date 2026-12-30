@@ -6,13 +6,23 @@ use crate::{profiler::Profiler, settings::Settings};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    shader_with(device, label, "", source)
+}
+
+/// The same, with `extra` code before `source`.
+pub fn shader_with(
+    device: &wgpu::Device,
+    label: &str,
+    extra: &str,
+    source: &str,
+) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+        source: wgpu::ShaderSource::Wgsl(full_source(extra, source).into()),
     })
 }
 
-fn full_source(source: &str) -> String {
+pub fn full_source(extra: &str, source: &str) -> String {
     // Extensions have to be named before anything else.
     let (extensions, source) = match source.split_once("//#body\n") {
         Some((extensions, body)) => (extensions, body),
@@ -20,7 +30,7 @@ fn full_source(source: &str) -> String {
     };
     let common = include_str!("shaders/common.wgsl");
     format!(
-        "{extensions}{}{common}{source}",
+        "{extensions}{}{common}{extra}{source}",
         Settings::shader_constants()
     )
 }
@@ -130,6 +140,7 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::materials::Graphs;
 
     /// Also shows what is wrong and where, which `wgpu` leaves out.
     #[test]
@@ -137,10 +148,17 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
-            if path.ends_with("common.wgsl") {
+            if path.ends_with("common.wgsl") || path.ends_with("graph.wgsl") {
                 continue;
             }
-            let source = full_source(&std::fs::read_to_string(&path).unwrap());
+            let source = std::fs::read_to_string(&path).unwrap();
+            let graphs = Graphs::default().shader_code();
+            let extra = if source.contains("run_graph(") || source.contains("graph_is_solid(") {
+                &graphs
+            } else {
+                ""
+            };
+            let source = full_source(extra, &source);
             if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
                 let name = path.display().to_string();
                 panic!("{}", error.emit_to_string_with_path(&source, &name));

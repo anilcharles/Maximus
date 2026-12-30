@@ -26,6 +26,9 @@
 // The exact picture so far.
 @group(0) @binding(15) var<storage, read> total: array<vec4f>;
 
+// The light that surfaces give off, or a single pixel if none does.
+@group(0) @binding(16) var glow_texture: texture_2d<f32>;
+
 // Must match `Work` in denoiser.rs.
 struct Work {
     // The rows that have new samples.
@@ -74,7 +77,7 @@ fn load_pixel(place: vec2i) -> Pixel {
     let depth = textureLoad(depth_texture, place, 0);
     let normal = textureLoad(normal_texture, place, 0);
     var pixel: Pixel;
-    pixel.is_lit = depth > 0.0 && normal.w == 0.0;
+    pixel.is_lit = depth > 0.0 && normal.w <= 0.0;
     pixel.normal = decode_direction(normal.xy);
     pixel.roughness = normal.z;
     pixel.distance = view_distance(depth);
@@ -400,15 +403,19 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
         let color = textureLoad(color_texture, place, 0);
         let normal = textureLoad(normal_texture, place, 0);
         light = color.rgb * normal.w;
-        if normal.w == 0.0 {
+        if normal.w <= 0.0 {
             var surface: Surface;
             surface.normal = decode_direction(normal.xy);
             surface.view = view;
             surface.color = color.rgb;
             surface.roughness = normal.z;
             surface.metallic = color.a;
+            surface.dull = unpack_leaf(normal.w).y;
             light = textureLoad(matte_texture, place, 0).rgb * matte_color(surface)
                 + textureLoad(glossy_texture, place, 0).rgb * glossy_color(surface);
+            if all(vec2u(place) < textureDimensions(glow_texture)) {
+                light += textureLoad(glow_texture, place, 0).rgb;
+            }
         }
         light = fog(light, -view, distance(frame.camera_position.xyz, world_position(uv, depth)));
     }

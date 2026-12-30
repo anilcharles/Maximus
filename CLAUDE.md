@@ -4,8 +4,9 @@ A 3D game engine in Rust. The website is in `site`.
 
 ## Workflow
 
-One agent does everything: this session. Never start subagents. For every change, do these steps in
-order. Questions and read-only work skip this.
+One session does one change from start to finish. Never start subagents. Several sessions run side by
+side only when the owner asks for that. For every change, do these steps in order. Questions and
+read-only work skip this.
 
 1. **Plan, shown visually.** Before writing code, show the plan as a picture: a mockup for anything
    a person sees, a simple diagram for everything else. Wait for the owner's OK.
@@ -17,14 +18,41 @@ order. Questions and read-only work skip this.
 4. **Pull request** to `main`. The title starts with `feat:`, `fix:`, `docs:`, `ci:`, `test:`,
    `refactor:` or `chore:`, because it decides the next version. Put `Closes #<issue>` in the text.
 5. **Watch CI** with `gh pr checks <number> --watch`, in the background.
-   - **Passed:** squash and merge to `main`.
+   - **Passed:** squash and merge to `main`. Don't wait to be asked, and don't tell another session
+     not to merge unless the owner said so. Right before merging, look for a newer message from the
+     owner that says to stop or wait. If a pull request can't be merged, say why.
    - **Failed:** read the log with `gh run view <run> --log-failed`, fix the cause, push and watch
      again. Never skip or weaken a check to make it pass. If the same check still fails after three
      fixes, stop and tell the owner.
-6. **Shut down.** Stop everything this session started, give the pull request link in one or two
+6. **Shut down.** If the engine changed, update the app in Applications (`update-app`), or say that
+   it is still old. Stop everything this session started, give the pull request link in one or two
    lines, and end. Start nothing new.
 
-Only the owner merges release pull requests (`chore: release ...`, `chore(main): release ...`).
+**Claude merges changes into `main`. Only the owner merges release pull requests**
+(`chore: release ...`, `chore(main): release ...`).
+
+## Working with the owner
+
+- **Write short and plain.** Say first what is done and what the owner has to do, in a few everyday
+  sentences.
+- **Ask only what blocks the work,** one question at a time, and carry on with everything else while
+  you wait. The OK for a plan in step 1 is still needed.
+- **Do git and command line work yourself.** Never ask the owner to commit or push a folder that has
+  other uncommitted changes in it.
+- **Stop means now.** Interrupt every running session and what it started. Sending a message and
+  waiting for an answer is not stopping. Pass "stop" or "nothing new" on to every session at once.
+- **More tasks means start them.** Start as many as won't edit the same files, and say in one line if
+  that is fewer than asked.
+
+## Measuring on the Mac
+
+There is one Mac, and timed runs keep it busy for everyone.
+
+- One session measures at a time. Say how long it will take before you start.
+- Measure only what the pull request has to show. Use `--quick` while choosing, and one full run at
+  the end.
+- Copy the commands from [docs/rendering-experiments.md](docs/rendering-experiments.md), including
+  the `--samples` for `--reference`. More samples than written there cost hours.
 
 ## What the owner wants
 
@@ -43,7 +71,7 @@ Every feature:
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
-- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`), by numbers and
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`), by numbers and
   names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene
   has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` (in `src/editor_windows.rs`)
