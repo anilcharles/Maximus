@@ -1942,4 +1942,34 @@ mod tests {
             assert!(difference < 0.02, "{name}: {difference}");
         }
     }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn too_little_room_for_clusters_leaves_no_holes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // Enough for a coarser picture, and too little for any.
+        for room in [200_000, 100] {
+            let scene = crate::scenes::by_name("outdoor").unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
+            renderer.draw(&canvas.view, &frame, None);
+            let whole = canvas.read(&gpu).unwrap();
+            frame.settings.switch("virtualizedgeometry", true);
+            renderer.prepare_clusters();
+            let virtualized = renderer.shared.virtualized.as_mut().unwrap();
+            virtualized.limit(room);
+            let mut last = None;
+            for _ in 0..30 {
+                renderer.number = 0;
+                renderer.draw(&canvas.view, &frame, None);
+                last = Some(canvas.read(&gpu).unwrap());
+            }
+            let last = last.unwrap();
+            let difference = whole.sum().abs_diff(last.sum()) as f64 / whole.sum() as f64;
+            assert!(difference < 0.02, "room for {room}: {difference}");
+        }
+    }
 }

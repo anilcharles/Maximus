@@ -113,7 +113,11 @@ fn cull_clusters(
     let at_index = first_index
         + atomicAdd(&arguments.draws[chunk.kind].index_count, triangles * 3u);
     if at_index + triangles * 3u > end {
-        atomicSub(&arguments.draws[chunk.kind].index_count, triangles * 3u);
+        // The draw goes on to the end, so what is left of its part gets triangles of no size.
+        // Taking the count back instead could leave gaps that show what an earlier frame drew.
+        for (var i = at_index; i < end; i++) {
+            indices[i] = place * 256u;
+        }
         atomicAdd(&arguments.lost, 1u);
         return;
     }
@@ -126,4 +130,18 @@ fn cull_clusters(
         }
     }
     atomicAdd(&arguments.triangles, triangles);
+}
+
+// Keeps each draw within its own part of `indices`, also when more was asked for.
+@compute @workgroup_size(1)
+fn clamp_draws() {
+    for (var kind = 0u; kind < 3u; kind++) {
+        var end = arrayLength(&indices);
+        if kind < 2u {
+            end = arguments.draws[kind + 1u].first_index;
+        }
+        let room = end - arguments.draws[kind].first_index;
+        let asked = atomicLoad(&arguments.draws[kind].index_count);
+        atomicStore(&arguments.draws[kind].index_count, min(asked, room));
+    }
 }

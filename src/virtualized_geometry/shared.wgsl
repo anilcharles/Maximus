@@ -4,8 +4,6 @@
 const CHUNK = 64u;
 // The most groups of chunks in one row of a dispatch.
 const ROW = 32768u;
-// The most triangles in a cluster. Must match `TRIANGLES` in virtualized_geometry.rs.
-const TRIANGLES = 128u;
 
 // Must match `ClusterData` in virtualized_geometry.rs. Balls have their radius in w.
 struct Cluster {
@@ -64,7 +62,7 @@ struct Draw {
 // Must match `ARGUMENTS` in virtualized_geometry.rs.
 struct Arguments {
     draws: array<Draw, 3>,
-    // How many clusters of each kind are drawn.
+    // How many places of each kind in the list of chosen clusters are taken.
     clusters: array<atomic<u32>, 3>,
     chunk_count: atomic<u32>,
     triangles: atomic<u32>,

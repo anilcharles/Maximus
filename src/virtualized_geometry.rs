@@ -32,7 +32,7 @@ use crate::{
     visibility,
 };
 
-/// The most triangles, and vertices, of a cluster. Must match `TRIANGLES` in shared.wgsl.
+/// The most triangles, and vertices, of a cluster.
 const TRIANGLES: usize = 128;
 /// Must match `CHUNK` in shared.wgsl.
 const CHUNK: usize = 64;
@@ -48,6 +48,8 @@ const ARGUMENTS: usize = 21;
 const MOST_TRIANGLES: [u64; 3] = [8 << 20, 8 << 20, 32 << 20];
 /// How much coarser everything gets each time there was no room for some clusters.
 const COARSER: f32 = 1.5;
+/// Coarser than this looks worse than whole meshes, which are drawn then.
+const COARSEST: f32 = 8.0;
 
 /// Must match `Cluster` in shared.wgsl.
 #[repr(C)]
@@ -297,13 +299,15 @@ const MAPPED: usize = 3;
 
 /// What depends on what is in the scene.
 struct Buffers {
-    /// `cull_objects`, `count_chunks` and `cull_clusters`.
-    cull: [wgpu::BindGroup; 3],
+    /// `cull_objects`, `count_chunks`, `cull_clusters` and `clamp_draws`.
+    cull: [wgpu::BindGroup; 4],
     draw: [wgpu::BindGroup; 3],
     /// Where the list of each kind of cluster starts, and how long each is.
     first: [u32; 4],
     /// The corners of the chosen triangles, which the clusters are drawn with.
     indices: wgpu::Buffer,
+    /// How many indices there is room for, of each kind.
+    room: [u64; 3],
     arguments: wgpu::Buffer,
     empty_arguments: [u32; ARGUMENTS],
     /// How many groups of `cull_clusters` to run.
@@ -312,7 +316,7 @@ struct Buffers {
 
 pub struct VirtualizedGeometry {
     /// `cull_objects`, `count_chunks` and `cull_clusters`.
-    cull: [wgpu::ComputePipeline; 3],
+    cull: [wgpu::ComputePipeline; 4],
     /// For clusters seen from the front only, from both sides, and with holes.
     draw: [wgpu::RenderPipeline; 3],
     params: wgpu::Buffer,
@@ -321,17 +325,22 @@ pub struct VirtualizedGeometry {
     too_large: bool,
     /// How many times the usual error clusters may have, so that all of them fit.
     coarseness: f32,
-    /// Gets the number of clusters that there was no room for.
+    /// Even the coarsest clusters didn't fit, so whole meshes are drawn.
+    gave_up: bool,
+    /// The most triangles of each kind that there is room for.
+    most: [u64; 3],
+    /// Gets a copy of the numbers of `Arguments`, to see whether there was room.
     lost: wgpu::Buffer,
-    /// Where `lost` is on its way back from the graphics card.
+    /// Where that copy is on its way back from the graphics card.
     reading: Arc<AtomicUsize>,
 }
 
 /// The bindings of each entry of cull.wgsl.
-const CULL_BINDINGS: [(&str, &[u32]); 3] = [
+const CULL_BINDINGS: [(&str, &[u32]); 4] = [
     ("cull_objects", &[1, 2, 3, 4, 5, 9]),
     ("count_chunks", &[4, 5, 8]),
     ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
+    ("clamp_draws", &[5, 11]),
 ];
 
 /// The shader that chooses clusters.
@@ -362,9 +371,11 @@ impl VirtualizedGeometry {
             buffers: None,
             too_large: false,
             coarseness: 1.0,
+            gave_up: false,
+            most: MOST_TRIANGLES,
             lost: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("lost clusters"),
-                size: 4,
+                size: ARGUMENTS as u64 * 4,
                 usage: Usage::MAP_READ | Usage::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -382,11 +393,12 @@ impl VirtualizedGeometry {
     pub fn objects_replaced(&mut self) {
         self.buffers = None;
         self.too_large = false;
-        self.coarseness = 1.0;
+        self.gave_up = false;
     }
 
     /// Finds out whether the last frames had room for all clusters. If not, the next ones are
-    /// coarser, because leaving clusters out would leave holes. Call after submitting a frame.
+    /// coarser, because leaving clusters out would leave holes, and finer again once there is room
+    /// for that. Call after submitting a frame.
     pub fn check_room(&mut self) {
         match self.reading.load(Ordering::Acquire) {
             COPIED => {
@@ -398,22 +410,40 @@ impl VirtualizedGeometry {
                 });
             }
             MAPPED => {
-                let lost = match self.lost.get_mapped_range(..) {
-                    Ok(bytes) => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-                    Err(_) => 0,
-                };
+                let numbers: Option<Vec<u32>> = (self.lost.get_mapped_range(..).ok())
+                    .map(|bytes| bytemuck::pod_collect_to_vec(&bytes));
                 self.lost.unmap();
                 self.reading.store(FREE, Ordering::Release);
-                if lost > 0 {
-                    self.coarseness *= COARSER;
-                    log::error!(
-                        "virtualized geometry: no room for {lost} clusters, so everything gets {} \
-                         times as coarse",
-                        self.coarseness
-                    );
+                if let (Some(numbers), Some(buffers)) = (numbers, &self.buffers) {
+                    let room = buffers.room;
+                    self.adjust(&numbers, room);
                 }
             }
             _ => {}
+        }
+    }
+
+    fn adjust(&mut self, numbers: &[u32], room: [u64; 3]) {
+        let lost = numbers[ARGUMENTS - 1];
+        if lost > 0 && self.coarseness * COARSER > COARSEST {
+            self.gave_up = true;
+            log::error!(
+                "virtualized geometry: there is no room for this view, so whole meshes are drawn"
+            );
+        } else if lost > 0 {
+            self.coarseness *= COARSER;
+            log::error!(
+                "virtualized geometry: no room for {lost} clusters, so everything gets {} times \
+                 as coarse",
+                self.coarseness
+            );
+        } else if self.coarseness > 1.0
+            // About as many more triangles as it gets finer, with some to spare.
+            && (0..3).all(|kind| {
+                (f64::from(numbers[kind * 5]) * f64::from(COARSER) * 1.2) <= room[kind] as f64
+            })
+        {
+            self.coarseness = (self.coarseness / COARSER).max(1.0);
         }
     }
 
@@ -433,10 +463,10 @@ impl VirtualizedGeometry {
             self.buffers = self.create_buffers(device, scene, data, frame_buffer, &clusters);
             self.too_large = self.buffers.is_none();
             if self.too_large {
-                log::warn!("virtualized geometry: the scene is too large for this graphics card");
+                log::error!("virtualized geometry: the scene is too large for this graphics card");
             }
         }
-        self.buffers.is_some()
+        self.buffers.is_some() && !self.gave_up
     }
 
     fn create_buffers(
@@ -517,7 +547,7 @@ impl VirtualizedGeometry {
         // can have a few more triangles than the mesh, so there is some room to spare.
         let mut room: [u64; 3] = std::array::from_fn(|kind| {
             let most = most_triangles[kind];
-            (most + most / 8 + 128).min(MOST_TRIANGLES[kind])
+            (most + most / 8 + 128).min(self.most[kind])
         });
         let wanted: u64 = room.iter().sum::<u64>() * 12;
         if wanted > largest {
@@ -622,6 +652,7 @@ impl VirtualizedGeometry {
             draw,
             first,
             indices,
+            room: room.map(|triangles| triangles * 3),
             arguments,
             empty_arguments,
             dispatch,
@@ -666,14 +697,14 @@ impl VirtualizedGeometry {
             pass.set_bind_group(0, bindings, &[]);
             match step {
                 0 => pass.dispatch_workgroups(choice.object_count.div_ceil(64), 1, 1),
-                1 => pass.dispatch_workgroups(1, 1, 1),
+                1 | 3 => pass.dispatch_workgroups(1, 1, 1),
                 _ => pass.dispatch_workgroups_indirect(&buffers.dispatch, 0),
             }
         }
         drop(pass);
         if self.reading.load(Ordering::Acquire) == FREE {
-            let at = (ARGUMENTS as u64 - 1) * 4;
-            encoder.copy_buffer_to_buffer(&buffers.arguments, at, &self.lost, 0, 4);
+            let size = self.lost.size();
+            encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &self.lost, 0, size);
             self.reading.store(COPIED, Ordering::Release);
         }
     }
@@ -689,6 +720,13 @@ impl VirtualizedGeometry {
             pass.set_bind_group(0, bindings, &[]);
             pass.draw_indexed_indirect(&buffers.arguments, kind as u64 * 20);
         }
+    }
+
+    /// Makes room for fewer triangles of each kind.
+    #[cfg(test)]
+    pub fn limit(&mut self, triangles: u64) {
+        self.most = [triangles; 3];
+        self.objects_replaced();
     }
 
     /// The clusters and triangles that the last frame drew.
