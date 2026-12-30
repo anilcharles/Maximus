@@ -18,6 +18,7 @@ use crate::{
     editor::{Command, Editor, Level},
     editor_ui::grouped,
     editor_windows::short,
+    file_window::Purpose,
     icons,
     pictures::{MOST_TIMES, Screen, Shot, WIDTHS, free_file},
     widgets::*,
@@ -198,7 +199,8 @@ impl Editor {
             });
         // A click next to the window must not stop what may have taken long already.
         let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        let leaves = modal.should_close() && self.alert.is_none() && !Popup::is_any_open(ctx);
+        let asks = self.alert.is_some() || self.file_window.is_some();
+        let leaves = modal.should_close() && !asks && !Popup::is_any_open(ctx);
         if screen == Screen::Rendering {
             if escaped && self.alert.is_none() {
                 self.commands.push(Command::StopRendering);
@@ -396,7 +398,7 @@ impl Editor {
                 self.pictures.output.folder.clone_from(&usual.folder);
             }
             if asks {
-                self.choose_folder();
+                self.ask_for_file(Purpose::Folder);
             }
             let changed = self.pictures.output.format != usual.format;
             let reset = wide_property(ui, "File Name Format", NAMES, changed, |ui| {
@@ -476,20 +478,6 @@ impl Editor {
                 ));
             }
         });
-    }
-
-    fn choose_folder(&mut self) {
-        let start = self.pictures.output.folder();
-        let chosen = self.ask_for_file(&("Folder", &[]), |dialog| {
-            let dialog = match start.is_dir() {
-                true => dialog.set_directory(start),
-                false => dialog,
-            };
-            dialog.pick_folder()
-        });
-        if let Some(folder) = chosen {
-            self.pictures.output.folder = short(&folder);
-        }
     }
 
     fn rendering(&mut self, ui: &mut Ui, rect: Rect, foot: Rect) -> bool {
@@ -615,7 +603,7 @@ impl Editor {
                         self.show_in_folder(&path);
                     }
                     if ui.button("Save As…").clicked() {
-                        self.save_copy(&path);
+                        self.ask_for_file(Purpose::Copy(path.clone()));
                     }
                     close
                 })
@@ -625,16 +613,11 @@ impl Editor {
         })
     }
 
-    fn save_copy(&mut self, picture: &Path) {
-        let name = picture.file_name().unwrap_or_default().to_string_lossy();
-        let chosen = self.ask_for_file(&("PNG picture", &["png"]), |dialog| {
-            dialog.set_file_name(name).save_file()
-        });
-        let Some(to) = chosen else { return };
+    pub fn save_copy(&mut self, picture: &Path, to: &Path) {
         if to == picture {
             return;
         }
-        match std::fs::copy(picture, &to) {
+        match std::fs::copy(picture, to) {
             Ok(_) => self.say(Level::Info, format!("Saved {}", to.display())),
             Err(error) => self.fail(format!("Could not save {}: {error}", to.display())),
         }

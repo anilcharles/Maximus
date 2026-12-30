@@ -843,6 +843,7 @@ mod tests {
     use super::*;
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
+        camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
@@ -937,6 +938,39 @@ mod tests {
         edit(&|document| document.objects.clear());
         edit(&|document| document.objects.push(Object::new(Shape::Cube)));
         documents
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn simpler_meshes_cast_no_shadows_on_themselves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let mut document = Document::default();
+        // Far enough apart that none is in the shadow of another.
+        document.objects = (0..8)
+            .map(|index| {
+                let mut ball = Object::new(Shape::Sphere);
+                let far = index as f32 * 5.0;
+                ball.position = Vec3::new(far * 0.7 - 4.0, 0.0, -far);
+                ball
+            })
+            .collect();
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut draw = |settings: &str| {
+            renderer.number = 0;
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 2.0, 9.0), Vec3::new(4.0, 0.0, -10.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let lit = draw("none+sun+lod");
+        let shadowed = draw("none+sun+lod+shadows");
+        assert_eq!(shadowed.darker_parts(&lit, 25), 0);
     }
 
     #[test]
@@ -1046,6 +1080,79 @@ mod tests {
         };
         assert!(trace(few) != expected);
         assert!(trace(usual) == expected);
+    }
+
+    /// As in the editor, where models are imported into a scene that is already being drawn.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_model_imported_later_has_its_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let new = |scene| Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut document = Document::default();
+        let mut edited = new(library.scene(&document, Moves::Game));
+        let mut live = Live::is_possible(&gpu).then(|| Live::new(&gpu, &edited).unwrap());
+        draw(&gpu, &mut edited, 0.0);
+        let file = crate::model::tests::write_square("later", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let Ok(edit) = edited.edit(library.scene(&document, Moves::Game), 0.0) else {
+            panic!("the import needed a new renderer");
+        };
+        let mut fresh = new(library.scene(&document, Moves::Game));
+        let expected = draw(&gpu, &mut fresh, 0.0);
+        assert!(draw(&gpu, &mut edited, 0.0).difference(&expected) < 0.1);
+        if let Some(live) = &mut live {
+            live.scene_changed(&gpu, &edited, edit);
+            let mut fresh_live = Live::new(&gpu, &fresh).unwrap();
+            let expected = trace(&gpu, &mut fresh, &mut fresh_live, 0.0);
+            assert!(trace(&gpu, &mut edited, live, 0.0).difference(&expected) < 0.1);
+        }
+    }
+
+    /// Turns block compression off, for graphics cards that can't read compressed images.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_look_the_same_without_block_compression() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let features = gpu.device.features();
+        let compression = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        assert!(features.contains(compression));
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("plain", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let mut document = Document::default();
+        let without = document.clone();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let picture = |gpu: &Gpu, document| {
+            let scene = library.scene(document, Moves::Game);
+            draw(
+                gpu,
+                &mut Renderer::new(gpu, scene, picture::FORMAT, SIZE),
+                0.0,
+            )
+        };
+        let expected = picture(&gpu, &document);
+        assert!(picture(&gpu, &without).difference(&expected) > 1.0);
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: features - compression,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(gpu.adapter.request_device(&descriptor)).unwrap();
+        let plain = Gpu {
+            device,
+            queue,
+            ..gpu
+        };
+        assert!(picture(&plain, &document).difference(&expected) < 0.1);
     }
 
     /// A scene that moved for a while, next to one that was made the way it is then.

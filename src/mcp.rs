@@ -40,7 +40,7 @@ use crate::{preferences::Preferences, tools};
 
 /// Where the server listens if nothing else is chosen. Any free number would do.
 const PORT: u16 = 47823;
-/// How long a call waits for the editor, which stands still while a file window is open.
+/// How long a call waits for the editor, which lets a person finish typing or moving something.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -289,8 +289,8 @@ impl Remote {
             Ok(started) => started.map_err(|_| closed(()))?,
             Err(_) => {
                 return Err(
-                    "The editor is busy, so nothing was done. The person may have a file \
-                            window open, or be typing or moving something. Try again."
+                    "The editor is busy, so nothing was done. The person may be typing or \
+                            moving something. Try again."
                         .into(),
                 );
             }

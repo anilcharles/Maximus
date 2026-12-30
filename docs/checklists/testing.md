@@ -9,8 +9,10 @@ screen too.
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, and path-traced pictures with
-different settings. Others check the denoiser: that it comes closer to the reference, doesn't jump when
-the game is paused, shows surfaces from behind and ends at the exact picture. They also work with a software graphics card.
+different settings. One draws textures with and without block compression. Others check the denoiser:
+that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind
+and ends at the exact picture. One checks that simpler meshes cast no shadows on themselves. They also
+work with a software graphics card.
 
 Do these by hand:
 
@@ -27,8 +29,8 @@ Do these by hand:
    path tracing setting starts it again, except turning Denoise off. Choose Static while playing: the game should pause, and
    Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
-   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene,
-   open it again from the start screen, and quit with unsaved changes. Render choices should still
+   with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
+   it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
@@ -44,8 +46,8 @@ Do these by hand:
    save. Undo what it did, then turn it off: the tool should lose its connection.
 11. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
-   cameras from the Render Queue, once in realtime and once path traced, and cancel one. The
-   pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
+   folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
 12. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide

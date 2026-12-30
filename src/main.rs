@@ -10,6 +10,7 @@ mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
+mod file_window;
 mod foliage;
 mod gfx;
 mod gpu;
@@ -36,6 +37,7 @@ mod scenes;
 mod settings;
 mod shadows;
 mod solid;
+mod texture_cache;
 mod timeline;
 mod tools;
 mod ui_painter;
@@ -397,6 +399,7 @@ impl ApplicationHandler for App {
             self.editor.say(Level::Warning, text);
         }
         self.target = Some(target);
+        self.editor.window = Some(window.clone());
         self.window = Some(window);
         self.last_frame = Instant::now();
     }
@@ -642,6 +645,7 @@ impl Arguments {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
+                editor.set_cache(texture_cache::TextureCache::of_this_computer());
                 editor.show_start = self.file.is_none() && self.scenes.is_empty();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));

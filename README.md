@@ -53,6 +53,11 @@ window. A file with several objects, such as a set of plants, becomes several ob
 remembers where the file is, so keep the two together. It also remembers where you looked from.
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
+- Textures are compressed when a model is read (BC7), so they take a quarter of the graphics memory
+  and look about the same. That takes a moment for each, but only the first time: the result is kept in
+  `~/Library/Caches/Maximus` on macOS, `%LOCALAPPDATA%\Maximus\cache` on Windows and `~/.cache/maximus`
+  on Linux (or in `$XDG_CACHE_HOME`).
+  That folder takes up to 2 GiB and can be deleted at any time. Graphics cards that can't read BC7 get plain pixels. Those larger than 2048 pixels are made smaller first.
 - Left out for now: the file's own animations, glow, and light that shines through glass or leaves.
   Glass is drawn solid, or cut out where its color image is mostly clear.
 - In the distance, plants whose leaves are cut out by alpha are drawn with fewer and larger leaves, which saves most of a forest's
@@ -213,6 +218,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent scenes and settings |
@@ -234,6 +240,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
+| `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |

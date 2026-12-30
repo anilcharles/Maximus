@@ -34,6 +34,11 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
     let edge = 0.06;
     var light = 0.0;
     var weight = 1.0;
+    // How far below the real surface a simpler mesh can be here, which the shadow map may show.
+    var error = 0.0;
+    if uses(USE_LOD) {
+        error = views[0].detail.x * distance(position, frame.camera_position.xyz);
+    }
     for (var i = 0u; i < CASCADES; i++) {
         let view = &views[i + 1u].view_projection;
         // The size of a texel in the world.
@@ -41,7 +46,7 @@ fn sun_visibility(position: vec3f, normal: vec3f) -> f32 {
         let texel = 2.0 / (length(row) * f32(textureDimensions(shadow_map).x));
         // Look a little above the surface, or it would cast a shadow on itself.
         let slope = 1.0 - saturate(dot(normal, frame.sun_direction.xyz));
-        let start = position + normal * texel * (1.0 + 2.0 * slope);
+        let start = position + normal * (texel * (1.0 + 2.0 * slope) + error);
         let clip = (*view * vec4f(start, 1.0)).xyz;
         let place = vec3f(clip.xy * vec2f(0.5, -0.5) + 0.5, clip.z);
         let inside = 0.5 - max(abs(place.x - 0.5), abs(place.y - 0.5));
