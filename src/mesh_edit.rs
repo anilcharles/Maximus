@@ -323,7 +323,7 @@ impl Editor {
         let is_same =
             object.is_some_and(|object| object.mesh.is_some() || object.shape == editing.shape);
         let mesh = self.current_mesh().filter(|_| is_same);
-        let is_here = self.selected == Some(editing.index) && self.example.is_none();
+        let is_here = self.selected == [editing.index] && self.example.is_none();
         let Some(mesh) = mesh.filter(|_| is_here) else {
             self.editing = None;
             return;
@@ -341,7 +341,7 @@ impl Editor {
         if self.editing.take().is_some() {
             return;
         }
-        let (Some(index), Some(object)) = (self.selected, self.selected_object()) else {
+        let (Some(&index), Some(object)) = (self.selected.last(), self.selected_object()) else {
             return;
         };
         let shape = object.shape;
@@ -361,6 +361,7 @@ impl Editor {
                 }
             },
         };
+        self.selected = vec![index];
         self.editing = Some(MeshEdit {
             index,
             shape,
@@ -1060,9 +1061,12 @@ impl Editor {
         true
     }
 
-    /// True if a drag in the viewport draws a box around what to select.
-    pub fn selects_with_box(&self) -> bool {
-        self.modelling().is_some_and(|editing| !editing.cutting) && self.tool == Tool::Select
+    /// True if a drag in the viewport draws a box around what to select. With Shift that works with
+    /// every tool, except on its handles.
+    pub fn selects_with_box(&self, shift: bool, from: Option<Pos2>) -> bool {
+        let is_free = || from.is_some_and(|from| self.handle_at(from).is_none());
+        self.modelling().is_some_and(|editing| !editing.cutting)
+            && (self.tool == Tool::Select || shift && is_free())
     }
 }
 
@@ -1211,10 +1215,13 @@ mod tests {
             assert!(!editor.is_unsaved());
         }
         editor.start_drag(Handle::Axis(1), from, false);
-        editor.drag_to(from + vec2(0.0, -50.0), false);
+        editor.drag_to(from + vec2(0.0, -50.0), true);
         editor.end_drag(true);
         editor.finish_frame(false);
         assert!(editor.can_undo());
+        // The points snap to the grid, not the middle of the object.
+        let place = editor.middle_of_selection().unwrap();
+        assert!(place.y > 1.0 && (place.y / 0.25).fract() < 1e-3, "{place}");
     }
 
     #[test]
@@ -1452,5 +1459,32 @@ mod tests {
                 assert!(again.is_ok(), "{:?}", again.err());
             }
         }
+    }
+
+    #[test]
+    fn choosing_a_shape_replaces_the_meshes_of_all_selected_objects() {
+        let mut editor = editor();
+        editor.click_mesh(window(&editor, TOP), false);
+        run(&mut editor, MeshCommand::Delete);
+        let before = editor.document.objects[1].clone();
+        let mut copy = before.clone();
+        let after = Object {
+            mesh: None,
+            ..before.clone()
+        };
+        copy.take_changes(&before, &before);
+        assert_eq!(copy, before);
+        copy.take_changes(&before, &after);
+        assert_eq!(copy, after);
+        // With several selected, the main one is modelled alone.
+        run_any(&mut editor, Command::SelectAll);
+        assert!(editor.selected == [1] && !selected(&editor).is_empty());
+        run(&mut editor, MeshCommand::Toggle);
+        run_any(&mut editor, Command::Select(Some(0)));
+        run_any(&mut editor, Command::ToggleSelected(1));
+        run(&mut editor, MeshCommand::Toggle);
+        assert!(editor.selected == [1] && editor.editing.is_some());
+        run_any(&mut editor, Command::ToggleSelected(0));
+        assert!(editor.editing.is_none());
     }
 }

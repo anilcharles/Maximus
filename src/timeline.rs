@@ -287,6 +287,7 @@ impl Editor {
             Action::Preview => {
                 let clip = self.need_clip();
                 self.timeline.playing = !self.timeline.playing;
+                self.still &= !self.timeline.playing;
                 if !self.timeline.playing {
                     self.go_to_time(self.timeline.time);
                 } else if self.timeline.time >= self.length(clip) {
@@ -298,7 +299,9 @@ impl Editor {
                 self.timeline.recording = !self.timeline.recording;
             }
             Action::AddKeys => {
-                let Some(index) = self.selected else { return };
+                let Some(&index) = self.selected.last() else {
+                    return;
+                };
                 let clip = self.need_clip();
                 let object = &self.document.objects[index];
                 let own = object.tracks.iter().filter(|track| track.clip == clip);
@@ -315,7 +318,9 @@ impl Editor {
                 }
             }
             Action::ToggleKey(property) => {
-                let Some(index) = self.selected else { return };
+                let Some(&index) = self.selected.last() else {
+                    return;
+                };
                 let clip = self.need_clip();
                 self.pause();
                 let time = self.shown_time();
@@ -552,7 +557,7 @@ impl Editor {
 
     pub fn animation_menu(&mut self, ui: &mut Ui) {
         let editable = self.can_edit();
-        let selected = editable && self.selected.is_some();
+        let selected = editable && !self.selected.is_empty();
         let keys = editable && self.timeline.has_selected_keys();
         let open = self.previewed_clip().is_some();
         let mut item = |ui: &mut Ui, name: &str, keys: &str, on: bool, enabled, action| {
@@ -716,7 +721,7 @@ impl Editor {
                 }
             }
             separator(ui);
-            let selected = editable && self.selected.is_some();
+            let selected = editable && !self.selected.is_empty();
             let hint = "Add a key for the selected object  K";
             button(ui, icons::KEY, hint, Look::Plain, selected, Action::AddKeys);
             let easing = self.selected_easing();
@@ -952,7 +957,7 @@ impl Editor {
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
         let (left, right) = row.split_left_right_at_x(row.left() + NAMES);
         let object = &self.document.objects[index];
-        let selected = self.selected == Some(index);
+        let selected = self.selected.contains(&index);
         let id = Id::unique(("lane", index, property.map(Property::name)));
         let response = ui.interact(left, id, Sense::click());
         let (fill, color, small) = match property {
@@ -1170,7 +1175,7 @@ impl Editor {
         } else {
             selected.push(id);
         }
-        self.selected = Some(id.object);
+        self.selected = vec![id.object];
     }
 
     /// Whether a property of the selected object has a key at the current time, or at least at
@@ -1270,7 +1275,11 @@ impl Scale {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::Clip, document::Document, editor::Handle};
+    use crate::{
+        animation::Clip,
+        document::Document,
+        editor::{Handle, Mode, Tool},
+    };
     use glam::vec3;
 
     fn run(editor: &mut Editor, command: Command) {
@@ -1358,6 +1367,28 @@ mod tests {
     }
 
     #[test]
+    fn several_objects_are_recorded_together() {
+        let mut editor = recorded();
+        let start = editor.document.clone();
+        assert!(editor.is_recording());
+        editor.go_to_time(0.5);
+        editor.selected = vec![2, 1];
+        editor.tool = Tool::Move;
+        let seen = |editor: &Editor| {
+            [1, 2].map(|index| editor.shown(&editor.document.objects[index]).position)
+        };
+        let before = seen(&editor);
+        editor.start_drag(Handle::Middle, Pos2::ZERO, false);
+        editor.drag_to(pos2(40.0, 0.0), false);
+        let after = seen(&editor);
+        let moved = [0, 1].map(|index| after[index] - before[index]);
+        assert!(moved[0].length() > 0.1 && moved[0].abs_diff_eq(moved[1], 1e-4));
+        assert!((1..3).all(|index| !editor.document.objects[index].tracks.is_empty()));
+        editor.end_drag(false);
+        assert_eq!(editor.document, start);
+    }
+
+    #[test]
     fn keys_can_be_moved_copied_and_deleted() {
         let mut editor = recorded();
         let before = editor.document.clone();
@@ -1393,7 +1424,7 @@ mod tests {
     fn delete_takes_away_what_was_selected_last() {
         use crate::mesh_edit::MeshCommand;
         let mut editor = recorded();
-        editor.selected = Some(1);
+        editor.selected = vec![1];
         run(&mut editor, Command::Mesh(MeshCommand::Toggle));
         run(&mut editor, Command::Mesh(MeshCommand::SelectAll));
         editor.timeline.selected = editor.all_keys();
@@ -1536,6 +1567,16 @@ mod tests {
         editor.advance(5.0);
         assert!(!editor.timeline.playing && editor.shown_time() == 2.0);
         assert_eq!(editor.time, 0.0);
+        // It stands still for a static picture, and goes on without it.
+        editor.can_path_trace = true;
+        for expected in [Mode::Realtime, Mode::Static] {
+            editor.timeline.playing = false;
+            editor.set_mode(Mode::Static);
+            run(&mut editor, Command::Animate(Action::Preview));
+            assert!(editor.timeline.playing && editor.mode() == Mode::Realtime);
+            editor.set_mode(expected);
+            assert_eq!(editor.timeline.playing, expected == Mode::Realtime);
+        }
     }
 
     #[test]

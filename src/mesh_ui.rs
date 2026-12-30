@@ -48,7 +48,7 @@ impl Editor {
             || self.is_asking()
             || Popup::is_any_open(context)
             || !self.can_edit()
-            || self.selected.is_none()
+            || self.selected.is_empty()
         {
             return;
         }
@@ -198,7 +198,7 @@ impl Editor {
         }
         if response.drag_started_by(PointerButton::Primary)
             && !modifiers.alt
-            && self.selects_with_box()
+            && self.selects_with_box(modifiers.shift, pointer.press_origin())
         {
             self.set_box(pointer.press_origin());
             return true;
@@ -217,7 +217,7 @@ impl Editor {
                 let command = MeshCommand::SelectLoop(edge);
                 self.commands.push(Command::Mesh(command));
             } else {
-                self.click_mesh(point, modifiers.shift);
+                self.click_mesh(point, modifiers.shift || modifiers.command);
             }
         }
         false
@@ -378,7 +378,7 @@ impl Editor {
                 )
             }
             _ if editing.cutting => "Click an edge to cut around the mesh, Esc to stop".into(),
-            _ if editing.selection.is_empty() && self.selects_with_box() => {
+            _ if editing.selection.is_empty() && self.selects_with_box(false, None) => {
                 "Click or drag a box to select, Alt and drag to turn around".into()
             }
             _ if editing.selection.is_empty() => {
