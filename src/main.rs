@@ -473,7 +473,14 @@ impl Arguments {
     fn run(&self) -> Result<(), Box<dyn Error>> {
         match self.command.as_deref() {
             Some("--help") => {
-                println!("{USAGE}\n\nScenes:");
+                println!("{USAGE}");
+                #[cfg(feature = "virtualized-geometry")]
+                println!(
+                    "\nIn this build only:\n  --virtualized-geometry  measure a prototype next to \
+                     today's drawing, with --open or\n                       --scene. Knows --out \
+                     (default: target/virtualized) and --quick"
+                );
+                println!("\nScenes:");
                 for (name, about, _) in scenes::SCENES {
                     println!("  {name:<8} {about}");
                 }

@@ -1,7 +1,8 @@
 name: CI
 
 # Every pull request, and every push to main:
-#   Secret scan; Checks: rustfmt, clippy and tests; Dependency vulnerabilities:
+#   Secret scan; Checks: rustfmt, clippy and tests, also of the
+#   virtualized geometry prototype; Dependency vulnerabilities:
 #   cargo audit; It runs: the engine starts on Linux and keeps drawing;
 #   Build: macOS and Windows.
 # The downloads of a release are built by release.yml.

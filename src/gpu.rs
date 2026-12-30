@@ -48,7 +48,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::EXPERIMENTAL_MESH_SHADER,
         "mesh shaders",
-        "virtualized geometry",
+        "virtualized geometry, on newer graphics cards",
     ),
     (
         Features::EXPERIMENTAL_RAY_QUERY,
