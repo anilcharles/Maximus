@@ -922,17 +922,24 @@ impl Editor {
         }
         let center = self.camera.position + self.camera.forward() * self.distance;
         let mut place = Vec3::new(center.x.round(), above, center.z.round());
-        let taken = |place: Vec3| {
-            let mut others = self.document.objects.iter();
-            others.any(|other| {
-                let room = match other.shape {
-                    Shape::Plane => return false,
-                    // Things can stand in grass, which can be everywhere.
-                    Shape::Grass => 0.1,
-                    _ => 0.9,
+        // Where the others are seen now, which their keys and motions can change.
+        let others = self.document.objects.iter();
+        let others = others.filter(|other| other.shape != Shape::Plane);
+        let others: Vec<_> = others
+            .map(|other| {
+                let place = self.shown(other).transform_at(self.time).w_axis.truncate();
+                // Things can stand in grass, which can be everywhere.
+                let room = if other.shape == Shape::Grass {
+                    0.1
+                } else {
+                    0.9
                 };
-                (other.position - place).with_y(0.0).length() < room
+                (place, room)
             })
+            .collect();
+        let taken = |place: Vec3| {
+            let mut others = others.iter();
+            others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
         while shape != Shape::Plane && taken(place) {
             place.x += 1.5;
