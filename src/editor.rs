@@ -13,6 +13,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 
 use crate::{
     animation::{Moves, nearest_angles},
+    bounced_light,
     camera::{Camera, NEAR},
     document::{self, Document, Library, Object, Shape},
     path_settings::PathSettings,
@@ -105,25 +106,18 @@ pub enum Page {
 pub enum Mode {
     /// With the techniques, as fast as possible.
     Realtime,
-    /// By following light, also while the scene moves.
+    /// By following light. The game stands still for it.
     PathTraced,
-    /// By following light, for one moment that stands still.
-    Static,
 }
 
 impl Mode {
-    pub const ALL: [Self; 3] = [Self::Realtime, Self::PathTraced, Self::Static];
+    pub const ALL: [Self; 2] = [Self::Realtime, Self::PathTraced];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Realtime => "Realtime",
             Self::PathTraced => "Path Traced",
-            Self::Static => "Static",
         }
-    }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 }
 
@@ -283,8 +277,8 @@ pub struct Editor {
     /// Follows light through the scene instead of using the techniques. Slow, but it shows light
     /// that bounces.
     pub path_tracing: bool,
-    /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
-    pub still: bool,
+    /// The same while the game is paused. Playing on ends it.
+    path_tracing_pause: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
     pub can_upscale: bool,
@@ -364,7 +358,7 @@ impl Editor {
             library,
             remember_settings: settings.is_none(),
             path_tracing: preferences.path_tracing && settings.is_none(),
-            still: preferences.still && settings.is_none(),
+            path_tracing_pause: false,
             path_settings: preferences.path_settings.checked(),
             settings: settings.or(known).unwrap_or_default(),
             can_path_trace: false,
@@ -440,7 +434,6 @@ impl Editor {
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
-            known.still = self.still;
             known.path_settings = self.path_settings;
         }
         if known == self.preferences {
@@ -646,7 +639,7 @@ impl Editor {
                     Play::Stopped => Play::Stopped,
                     Play::Playing => Play::Paused,
                     Play::Paused => {
-                        self.still = false;
+                        self.path_tracing_pause = false;
                         Play::Playing
                     }
                 }
@@ -767,49 +760,59 @@ impl Editor {
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
-        self.still = false;
+        self.path_tracing_pause = false;
         self.play = Play::Playing;
         self.full_window = full_window;
         self.flying = full_window;
     }
 
-    /// How the scene is drawn now.
+    /// How the scene is drawn now. A game always plays in real time.
     pub fn mode(&self) -> Mode {
-        match self.can_path_trace {
-            true if self.still => Mode::Static,
-            true if self.path_tracing => Mode::PathTraced,
-            _ => Mode::Realtime,
+        let path_tracing = match self.play {
+            Play::Stopped => self.path_tracing,
+            Play::Playing => false,
+            Play::Paused => self.path_tracing_pause,
+        };
+        match path_tracing && self.can_path_trace {
+            true => Mode::PathTraced,
+            false => Mode::Realtime,
         }
     }
 
+    /// Path tracing pauses the game. After it stops, the mode is the one from before.
     pub fn set_mode(&mut self, mode: Mode) {
-        if mode != Mode::Realtime && !self.can_path_trace {
+        let path_tracing = mode == Mode::PathTraced;
+        if path_tracing && !self.can_path_trace {
             let text = "Path tracing needs a graphics card with ray queries and timers.";
             self.alert = Some(text.into());
-            return;
-        }
-        self.still = mode == Mode::Static;
-        match mode {
-            Mode::Static => {
-                if self.play == Play::Playing {
-                    self.play = Play::Paused;
-                }
-                // The preview of an animation too.
-                self.pause();
+        } else if self.play == Play::Stopped {
+            self.path_tracing = path_tracing;
+        } else {
+            self.path_tracing_pause = path_tracing;
+            if path_tracing {
+                self.play = Play::Paused;
             }
-            _ => self.path_tracing = mode == Mode::PathTraced,
         }
     }
 
-    /// Changes to the mode after this one, in the full window. There is no other way to go on
-    /// playing there.
-    pub fn next_mode(&mut self) {
-        if self.can_path_trace {
-            self.set_mode(self.mode().next());
-            if !self.still {
-                self.play = Play::Playing;
-            }
+    /// Pauses the game for a path-traced picture, or goes on playing. For the full window, which
+    /// has no other way to do that.
+    pub fn switch_mode(&mut self) {
+        if self.mode() == Mode::PathTraced {
+            self.start(true);
+        } else if self.can_path_trace {
+            self.set_mode(Mode::PathTraced);
         }
+    }
+
+    /// The settings that the scene is drawn with. A game always has bounced light: from probes,
+    /// unless another way to find it is on.
+    pub fn drawn_settings(&self) -> Settings {
+        let mut settings = self.settings;
+        if self.play != Play::Stopped && bounced_light::method(settings).is_none() {
+            settings.switch("probes", true);
+        }
+        settings
     }
 
     /// Ends playing, and puts everything back as it was.
@@ -1514,35 +1517,68 @@ mod tests {
     }
 
     #[test]
-    fn nothing_moves_in_a_static_picture() {
+    fn a_game_plays_in_real_time_and_pauses_for_path_tracing() {
         let mut editor = editor();
-        editor.set_mode(Mode::Static);
+        editor.set_mode(Mode::PathTraced);
         assert_eq!(editor.mode(), Mode::Realtime, "it can't trace rays");
         editor.can_path_trace = true;
-        editor.set_mode(Mode::PathTraced);
-        run(&mut editor, Command::Play);
-        editor.set_mode(Mode::Static);
-        assert_eq!((editor.play, editor.mode()), (Play::Paused, Mode::Static));
-        run(&mut editor, Command::Step);
-        assert_eq!((editor.play, editor.mode()), (Play::Paused, Mode::Static));
-        // Playing goes on as before.
-        for command in [Command::Pause, Command::Play] {
-            editor.set_mode(Mode::Static);
-            run(&mut editor, command);
-            let now = (editor.play, editor.mode());
-            assert_eq!(now, (Play::Playing, Mode::PathTraced));
+        for before in Mode::ALL {
+            editor.set_mode(before);
+            for command in [Command::Play, Command::PlayFullWindow] {
+                run(&mut editor, command);
+                assert_eq!(
+                    (editor.play, editor.mode()),
+                    (Play::Playing, Mode::Realtime)
+                );
+                run(&mut editor, Command::Pause);
+                assert_eq!((editor.play, editor.mode()), (Play::Paused, Mode::Realtime));
+                run(&mut editor, Command::Pause);
+                editor.set_mode(Mode::PathTraced);
+                assert_eq!(
+                    (editor.play, editor.mode()),
+                    (Play::Paused, Mode::PathTraced)
+                );
+                // The next moment is path traced too.
+                run(&mut editor, Command::Step);
+                assert_eq!(
+                    (editor.play, editor.mode()),
+                    (Play::Paused, Mode::PathTraced)
+                );
+                run(&mut editor, Command::Pause);
+                assert_eq!(
+                    (editor.play, editor.mode()),
+                    (Play::Playing, Mode::Realtime)
+                );
+                editor.set_mode(Mode::PathTraced);
+                run(&mut editor, Command::Stop);
+                assert_eq!((editor.play, editor.mode()), (Play::Stopped, before));
+            }
         }
+        // M in the full window.
         run(&mut editor, Command::PlayFullWindow);
-        let modes = [(); 3].map(|()| {
-            editor.next_mode();
-            (editor.mode(), editor.play)
-        });
-        let expected = [
-            (Mode::Static, Play::Paused),
-            (Mode::Realtime, Play::Playing),
-            (Mode::PathTraced, Play::Playing),
-        ];
-        assert_eq!(modes, expected);
+        for now in [
+            (Play::Paused, Mode::PathTraced),
+            (Play::Playing, Mode::Realtime),
+        ] {
+            editor.switch_mode();
+            assert_eq!((editor.play, editor.mode()), now);
+            assert!(editor.full_window && editor.flying);
+        }
+    }
+
+    #[test]
+    fn a_game_has_bounced_light() {
+        let mut editor = editor();
+        let chosen = editor.settings;
+        assert_eq!(editor.drawn_settings(), chosen);
+        run(&mut editor, Command::Play);
+        assert!(editor.drawn_settings().has("probes"));
+        assert_eq!(editor.settings, chosen, "it is not remembered");
+        editor.settings.switch("screengi", true);
+        assert!(!editor.drawn_settings().has("probes"));
+        editor.settings = chosen;
+        run(&mut editor, Command::Stop);
+        assert_eq!(editor.drawn_settings(), chosen);
     }
 
     #[test]

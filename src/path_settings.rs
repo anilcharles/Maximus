@@ -79,7 +79,7 @@ pub const OPTIONS: [PathOption; 10] = [
         name: "Denoise",
         about: "Hides noise in Path Traced, also while things move.",
         more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
-               come in, and Static never uses it.",
+               come in, and the finished picture is exact.",
         value: |paths| Value::Switch(&mut paths.denoise),
     },
     PathOption {

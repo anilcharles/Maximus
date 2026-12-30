@@ -16,10 +16,9 @@ use winit::{
 
 use crate::{
     bench,
-    editor::{Command, Editor, Level, Mode, Play, Request},
+    editor::{Command, Editor, Level, Play, Request},
     gpu::Gpu,
     long_run,
-    path_settings::PathSettings,
     preferences::Preferences,
     renderer::Frame,
     scene_file, scenes,
@@ -153,15 +152,11 @@ impl App {
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
-            settings: self.editor.settings,
+            settings: self.editor.drawn_settings(),
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
-        let path_trace = path_trace.then(|| PathSettings {
-            // A static picture is exact.
-            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
-            ..self.editor.path_settings
-        });
+        let path_trace = path_trace.then_some(self.editor.path_settings);
         let shown = target.show(now, &frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
@@ -222,7 +217,7 @@ impl App {
         } else if key == KeyCode::KeyP {
             settings.next_preset();
         } else if key == KeyCode::KeyM {
-            self.editor.next_mode();
+            self.editor.switch_mode();
         } else if let Some(index) = technique_key(key) {
             settings.toggle(index);
         } else {

@@ -71,7 +71,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("1 to 9 in the full window", "Switch a technique on or off"),
             (
                 "M in the full window",
-                "Next of Realtime, Path Traced and Static",
+                "Pause for a path-traced picture, or go on",
             ),
         ],
     ),
@@ -373,11 +373,8 @@ impl Editor {
                                 continue;
                             }
                             self.option(ui, index + 3, |editor, ui| {
-                                let mut on = editor.settings.has(technique.name);
                                 let start = ui.cursor().left();
-                                if check(ui, &mut on, technique.title).changed() {
-                                    editor.settings.switch(technique.name, on);
-                                }
+                                editor.technique_check(ui, technique.name, technique.title);
                                 ui.add_space(start + 176.0 - ui.cursor().left());
                                 ui.label(soft(technique.about));
                             });
@@ -429,9 +426,7 @@ impl Editor {
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
-                    true => {
-                        "These change the picture while Rendering is set to Path Traced or Static."
-                    }
+                    true => "These change the picture while Rendering is set to Path Traced.",
                     false => "Path tracing needs a graphics card with ray queries and timers.",
                 }));
             });
@@ -612,9 +607,9 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         ),
         1 => (
             "Rendering",
-            "Realtime is for working and playing.",
-            "Path Traced follows light, and gets better while nothing moves. Static does that for \
-             one moment and pauses the game. Below, only Sun, Lamps and Sky change them.",
+            "Realtime is for working, and what a game always plays in.",
+            "Path Traced follows light, and gets better while nothing moves. It pauses the game. \
+             Below, only Sun, Lamps and Sky change it.",
         ),
         2 => (
             "Drawn at",

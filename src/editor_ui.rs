@@ -90,7 +90,10 @@ impl Editor {
         let mode = self.mode();
         let mut text = mode.name().to_string();
         if self.can_path_trace {
-            text += &format!("     M for {}", mode.next().name());
+            text += match mode {
+                Mode::Realtime => "     M to pause for a path-traced picture",
+                Mode::PathTraced => "     M to go on",
+            };
         }
         text += "     Esc to stop";
         let place = rect.left_top() + vec2(12.0, 10.0);
@@ -105,15 +108,9 @@ impl Editor {
     fn path_progress(&self) -> Option<String> {
         let (samples, enough) = self.path_samples?;
         Some(match samples >= enough {
-            true if self.still => "Static picture, done".into(),
             true => format!("Path traced, {}", count(samples as usize, "sample")),
             false => format!(
-                "{}: {} of {} samples",
-                if self.still {
-                    "Static picture"
-                } else {
-                    "Path tracing"
-                },
+                "Path tracing: {} of {} samples",
                 grouped(samples),
                 grouped(enough)
             ),
@@ -336,7 +333,6 @@ impl Editor {
         Popup::menu(&drop_button(ui, name)).show(|ui| self.modes(ui));
     }
 
-    /// Also for a static picture.
     pub fn is_path_tracing(&self) -> bool {
         self.mode() != Mode::Realtime
     }
@@ -1047,19 +1043,16 @@ impl Editor {
             self.path_sections(ui);
         }
         section(ui, "Techniques", |ui| {
-            for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
-                let mut on = self.settings.has(name);
-                let text = technique(name).title;
-                if check(ui, &mut on, text).on_hover_text(*about).changed() {
-                    self.settings.toggle(index);
-                }
+            for (name, about) in TECHNIQUES {
+                self.technique_check(ui, name, technique(name).title)
+                    .on_hover_text(*about);
             }
         });
         Frame::new()
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 if self.is_path_tracing() {
-                    let text = "A path-traced or static picture only follows Sun, Lamps and Sky.";
+                    let text = "A path-traced picture only follows Sun, Lamps and Sky.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
@@ -1067,6 +1060,20 @@ impl Editor {
                     self.commands.push(Command::ShowSettings(Page::Render));
                 }
             });
+    }
+
+    /// Switches a technique on or off. What only the game being played needs can't be switched off.
+    pub fn technique_check(&mut self, ui: &mut Ui, name: &str, title: &str) -> Response {
+        let mut on = self.drawn_settings().has(name);
+        let is_free = on == self.settings.has(name);
+        let response = ui
+            .add_enabled_ui(is_free, |ui| check(ui, &mut on, title))
+            .inner
+            .on_disabled_hover_text("Always on while playing, unless bounced light: screen is on.");
+        if response.changed() {
+            self.settings.switch(name, on);
+        }
+        response
     }
 
     /// How the path-traced picture is made.
@@ -1495,7 +1502,8 @@ pub const EXPLAINED: [Technique; 12] = [
         name: "probes",
         title: "Bounced light: probes",
         about: "Light that bounces off walls and objects, from a grid of probes.",
-        more: "Also keeps the sky out of closed rooms. Replaces the plain light from the sky.",
+        more: "Also keeps the sky out of closed rooms. Always on while playing, unless the other kind \
+               of bounced light is.",
         is_light: true,
     },
     Technique {

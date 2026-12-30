@@ -111,7 +111,7 @@ Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves
 | Shift F5 | Play in the full window |
 | Drop a file on the window | Import a glTF model, or open a scene |
 | P, 1 to 9 | In the full window: next preset, switch a technique on or off |
-| M | In the full window: next of Realtime, Path Traced and Static |
+| M | In the full window: pause for a path-traced picture, or go on |
 
 The full list is in **Help > Keys and Mouse**. Y is up.
 
@@ -139,6 +139,9 @@ another one without changing what is remembered: `cargo run --release -- --with 
 
 Upscaling uses MetalFX, so on Windows and Linux every preset draws at 100%.
 
+In the editor, the game always plays in **Realtime** and with bounced light: from `probes`, or from
+`screengi` if only that is on. Its cost is not in the table above.
+
 Not in a preset yet, but in the **Render** tab next to the Inspector:
 
 | Technique | What it does |
@@ -149,14 +152,15 @@ Not in a preset yet, but in the **Render** tab next to the Inspector:
 
 They work with every preset, such as `--with high+lampshadows+probes`.
 
-**Render > Path Traced** follows light as it bounces through the scene. The picture gets better while
-nothing moves, up to 1,024 samples for each pixel. A denoiser hides most of the noise, also while the
-game plays. It is a little soft, and quick changes of light leave a short trail. It fades out as
-samples come in, and **Denoise** in the **Render** tab turns it off. **Static** draws one moment
-without it: the game pauses, and Play goes on in the mode from before. The samples, bounces, clamping
+**Render > Path Traced** is for editing and for clean pictures. It follows light as it bounces through
+the scene. The picture gets better while nothing moves, up to 1,024 samples for each pixel. A denoiser
+hides most of the noise until then. It is a little soft, and quick changes of light leave a short
+trail. It fades out as samples come in, and **Denoise** in the **Render** tab turns it off. For a
+picture of a moment in the game, choose **Path Traced** while it plays or is paused: the game waits, and
+goes on in Realtime. Stop brings back the mode from before. The samples, bounces, clamping
 and more can be changed in the **Render** tab next to the Inspector, and are remembered. They work like
 the ones of [Cycles](https://docs.blender.org/manual/en/latest/render/cycles/render_settings/index.html)
-in Blender. Both modes need a graphics card with ray queries and timers. The one in an M1 Max works
+in Blender. It needs a graphics card with ray queries and timers. The one in an M1 Max works
 from about 10 ms on a sample in a new scene to about a second in `outdoor`.
 
 ## Measure it
@@ -229,7 +233,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/frame_timer.rs` | The times of every frame, without slowing it down |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
-| `src/denoiser.rs` | Hiding the noise of path tracing while playing |
+| `src/denoiser.rs` | Hiding the noise of path tracing |
 | `src/picture.rs` | Saving and comparing pictures |
 | `src/shaders` | What runs on the graphics card |
 | `scenes` | Scene files that come with Maximus |

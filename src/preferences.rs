@@ -17,7 +17,6 @@ pub struct Preferences {
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
     pub path_tracing: bool,
-    pub still: bool,
     pub path_settings: PathSettings,
     pub snapping: bool,
 }
