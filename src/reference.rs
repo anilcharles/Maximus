@@ -926,7 +926,7 @@ mod tests {
                 };
                 let frame = frame(&renderer, 0);
                 for _ in 0..10_000 {
-                    // Sometimes it is turned off half way, as when changing to Static.
+                    // Sometimes it is turned off half way.
                     paths.denoise = live.samples().0 < denoised;
                     world.update(frame.time);
                     live.draw(
@@ -1016,7 +1016,7 @@ mod tests {
         canvas.read(gpu).unwrap()
     }
 
-    /// When a game is paused, the picture should only get better.
+    /// When what moved stands still, the picture should only get better.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn pausing_does_not_make_the_picture_jump() {

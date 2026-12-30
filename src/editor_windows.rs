@@ -315,6 +315,8 @@ impl Editor {
                             if page == Page::Render && ui.button("Reset to High").clicked() {
                                 self.settings = Settings::default();
                                 self.set_mode(Mode::Realtime);
+                                // Also for after the game, if it is on.
+                                self.path_tracing = false;
                             }
                             if page == Page::PathTracing
                                 && ui.button("Reset to usual values").clicked()

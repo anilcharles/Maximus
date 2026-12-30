@@ -266,16 +266,6 @@ impl Renderer {
                 LampShadows::new(&self.device, caster, data, &shared.visibility, on);
             self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
         }
-        let method = bounced_light::method(settings);
-        if method != shared.bounced.as_ref().map(|(name, _)| *name) {
-            shared.bounced = method.and_then(|name| {
-                let pipelines = &shared.bounced_pipelines;
-                let made = bounced_light::create(name, &self.device, pipelines, &self.scene);
-                Some((name, made?))
-            });
-            self.bounced_for = None;
-            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
-        }
         let known = self.targets.settings;
         if known.scale != settings.scale || known.has("upscaling") != settings.has("upscaling") {
             self.targets = Targets::new(&self.device, self.output_size, settings, &self.shared);
@@ -443,6 +433,7 @@ impl Renderer {
         mut profiler: Option<&mut Profiler>,
     ) {
         self.fit(frame.settings);
+        self.choose_bounced_light(frame.settings);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         self.prepare(frame, snapshot);
         self.follow_bounced_light(frame, snapshot);
@@ -526,6 +517,22 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+    }
+
+    /// Makes the way to find bounced light that is asked for. This isn't part of `fit`, so that
+    /// probes still know the light when a game goes on after a path-traced picture.
+    fn choose_bounced_light(&mut self, settings: Settings) {
+        let shared = &mut self.shared;
+        let method = bounced_light::method(settings);
+        if method != shared.bounced.as_ref().map(|(name, _)| *name) {
+            shared.bounced = method.and_then(|name| {
+                let pipelines = &shared.bounced_pipelines;
+                let made = bounced_light::create(name, &self.device, pipelines, &self.scene);
+                Some((name, made?))
+            });
+            self.bounced_for = None;
+            self.targets.lighting = self.targets.bind_lighting(&self.device, shared);
+        }
     }
 
     /// Gets the way to find bounced light ready for a frame.

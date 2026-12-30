@@ -1,5 +1,5 @@
-//! Makes a smooth picture from very few paths of light, so that a scene can be played while it is
-//! path traced. See denoise.wgsl for how.
+//! Makes a smooth picture from very few paths of light, so that path tracing can be used
+//! while something moves. See denoise.wgsl for how.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::{BufferUsages, TextureUsages};
