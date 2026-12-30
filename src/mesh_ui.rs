@@ -103,6 +103,11 @@ impl Editor {
     fn smaller_tools(&mut self, ui: &mut Ui, enabled: bool) {
         for (name, key, command) in [
             ("Subdivide", "", MeshCommand::Subdivide),
+            ("Subdivide Smooth", "", MeshCommand::SubdivideSmooth),
+            ("Symmetrize X", "", MeshCommand::Symmetrize(0)),
+            ("Symmetrize Y", "", MeshCommand::Symmetrize(1)),
+            ("Symmetrize Z", "", MeshCommand::Symmetrize(2)),
+            ("Bridge", "", MeshCommand::Bridge),
             ("Connect Points", "J", MeshCommand::Connect),
             ("Merge Points", "M", MeshCommand::Merge),
             ("Fill Hole", "", MeshCommand::Fill),

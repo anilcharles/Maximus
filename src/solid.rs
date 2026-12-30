@@ -841,6 +841,222 @@ impl Solid {
     }
 
     /// Turns faces around, so that they are seen from the other side.
+    /// Replaces one half of the mesh with the mirror image of the other, along x, y or z from
+    /// the object's middle. The half on the positive side is kept, if there is one. Faces across
+    /// the middle are cut there.
+    pub fn symmetrize(&self, axis: usize) -> Self {
+        const NEAR: f32 = 1e-4;
+        let positive = self.points.iter().any(|point| point[axis] > NEAR);
+        let side = if positive { 1.0 } else { -1.0 };
+        let height = |point: Vec3| match point[axis] * side {
+            height if height.abs() <= NEAR => 0.0,
+            height => height,
+        };
+        let mut solid = self.clone();
+        for point in &mut solid.points {
+            if height(*point) == 0.0 {
+                point[axis] = 0.0;
+            }
+        }
+        // Where edges cross the middle. Faces on both sides of an edge use the same point.
+        let mut crossings: HashMap<Edge, u32> = HashMap::new();
+        let mut kept = Vec::new();
+        for face in &self.faces {
+            let mut left = Vec::new();
+            for (a, b) in sides(face) {
+                let [from, to] = [a, b].map(|point| height(self.points[point as usize]));
+                if from >= 0.0 {
+                    left.push(a);
+                }
+                if from * to < 0.0 {
+                    let crossing = *crossings.entry(edge(a, b)).or_insert_with(|| {
+                        let [low, high] = edge(a, b).map(|point| self.points[point as usize]);
+                        let [h0, h1] = [low, high].map(height);
+                        let mut place = low.lerp(high, h0 / (h0 - h1));
+                        place[axis] = 0.0;
+                        solid.points.push(place);
+                        solid.points.len() as u32 - 1
+                    });
+                    left.push(crossing);
+                }
+            }
+            // A face that lies in the middle would end up inside.
+            let is_flat = left
+                .iter()
+                .all(|&point| solid.points[point as usize][axis] == 0.0);
+            if left.len() >= 3 && !is_flat {
+                kept.push(left);
+            }
+        }
+        let mut images: HashMap<u32, u32> = HashMap::new();
+        let mut mirrored = Vec::new();
+        for face in &kept {
+            let image = face.iter().rev().map(|&point| {
+                let mut place = solid.points[point as usize];
+                if place[axis] == 0.0 {
+                    return point;
+                }
+                *images.entry(point).or_insert_with(|| {
+                    place[axis] = -place[axis];
+                    solid.points.push(place);
+                    solid.points.len() as u32 - 1
+                })
+            });
+            mirrored.push(image.collect());
+        }
+        kept.append(&mut mirrored);
+        solid.faces = kept;
+        solid.tidy();
+        solid
+    }
+
+    /// Splits every face into squares and rounds the whole shape. Catmull and Clark, "Recursively
+    /// generated B-spline surfaces on arbitrary topological meshes" (1978). The border of an open
+    /// surface only follows itself.
+    pub fn subdivide_smooth(&self) -> Self {
+        let links = self.links();
+        let count = self.points.len();
+        let mut solid = self.clone();
+        let centers: Vec<Vec3> = (self.faces.iter())
+            .map(|face| self.center(face.iter().copied()))
+            .collect();
+        let middle = |[a, b]: Edge| (self.points[a as usize] + self.points[b as usize]) / 2.0;
+        // The other ends of the edges at each point, and of those that stay sharp.
+        let mut ends = vec![Vec::new(); count];
+        let mut sharp = vec![Vec::new(); count];
+        let mut on_edge: HashMap<Edge, u32> = HashMap::new();
+        for (&known, faces) in &links.edges {
+            let [a, b] = known;
+            let place = match faces[..] {
+                [left, right] => {
+                    (middle(known) * 2.0 + centers[left as usize] + centers[right as usize]) / 4.0
+                }
+                _ => {
+                    sharp[a as usize].push(b);
+                    sharp[b as usize].push(a);
+                    middle(known)
+                }
+            };
+            ends[a as usize].push(b);
+            ends[b as usize].push(a);
+            on_edge.insert(known, solid.points.len() as u32);
+            solid.points.push(place);
+        }
+        for point in 0..count {
+            let old = self.points[point];
+            let at = |other: &u32| self.points[*other as usize];
+            solid.points[point] = match sharp[point][..] {
+                [] if !links.around[point].is_empty() => {
+                    let faces = &links.around[point];
+                    let valence = ends[point].len() as f32;
+                    let of_faces: Vec3 = faces.iter().map(|&f| centers[f as usize]).sum::<Vec3>()
+                        / faces.len() as f32;
+                    let of_edges: Vec3 = (ends[point].iter())
+                        .map(|other| (old + at(other)) / 2.0)
+                        .sum::<Vec3>()
+                        / valence;
+                    (of_faces + of_edges * 2.0 + old * (valence - 3.0)) / valence
+                }
+                [a, b] => old * 0.75 + (at(&a) + at(&b)) * 0.125,
+                // A corner where borders or surfaces meet stays.
+                _ => old,
+            };
+        }
+        solid.faces = Vec::new();
+        for (index, face) in self.faces.iter().enumerate() {
+            let center = solid.points.len() as u32;
+            solid.points.push(centers[index]);
+            for (at, &point) in face.iter().enumerate() {
+                let before = face[(at + face.len() - 1) % face.len()];
+                let after = face[(at + 1) % face.len()];
+                solid.faces.push(vec![
+                    point,
+                    on_edge[&edge(point, after)],
+                    center,
+                    on_edge[&edge(before, point)],
+                ]);
+            }
+        }
+        solid.tidy();
+        solid
+    }
+
+    /// The holes that some edges go around, each as its points in the order that new faces there
+    /// have to use them.
+    fn holes(&self, edges: &BTreeSet<Edge>) -> Option<Vec<Vec<u32>>> {
+        let links = self.links();
+        let mut next: BTreeMap<u32, u32> = BTreeMap::new();
+        for known in edges {
+            let [face] = links.edges.get(known)?[..] else {
+                return None;
+            };
+            let (a, b) = sides(&self.faces[face as usize]).find(|&(a, b)| edge(a, b) == *known)?;
+            // The other way than the face that is there.
+            if next.insert(b, a).is_some() {
+                return None;
+            }
+        }
+        loops(next)
+    }
+
+    /// Joins two openings with a ring of squares: two selected parts of the surface, which are
+    /// taken away, or the edges around two holes. Both need the same number of points.
+    pub fn bridge(
+        &self,
+        faces: &BTreeSet<u32>,
+        edges: &BTreeSet<Edge>,
+    ) -> Result<(Self, BTreeSet<u32>), &'static str> {
+        const WHAT: &str = "Select two faces, or the edges around two holes, to bridge.";
+        let ends = if faces.is_empty() {
+            self.holes(edges)
+        } else {
+            loops(self.border(faces).into_iter().collect())
+        };
+        let Some([first, second]) = ends.as_deref() else {
+            return Err(WHAT);
+        };
+        let count = first.len();
+        if second.len() != count {
+            return Err("Both sides of a bridge need the same number of points.");
+        }
+        if first.iter().any(|point| second.contains(point)) {
+            return Err("The two sides of a bridge can't touch.");
+        }
+        let place = |point: u32| self.points[point as usize];
+        // The second goes around the other way. Where it starts decides how twisted it is.
+        let partner = |start: usize, at: usize| second[(start + count - at % count) % count];
+        let length = |start: usize| -> f32 {
+            (0..count)
+                .map(|at| place(first[at]).distance_squared(place(partner(start, at))))
+                .sum()
+        };
+        // Looking at every start takes too long for very long borders.
+        if count > 2000 {
+            return Err("A bridge can have up to 2000 points on each side.");
+        }
+        let start = (0..count)
+            .min_by(|&a, &b| length(a).total_cmp(&length(b)))
+            .ok_or(WHAT)?;
+        let mut solid = self.clone();
+        solid.faces = (self.faces.iter().enumerate())
+            .filter(|(index, _)| !faces.contains(&(*index as u32)))
+            .map(|(_, face)| face.clone())
+            .collect();
+        let before = solid.faces.len();
+        for at in 0..count {
+            solid.faces.push(vec![
+                first[at],
+                first[(at + 1) % count],
+                partner(start, at + 1),
+                partner(start, at),
+            ]);
+        }
+        solid.tidy();
+        let added = solid.faces.len().saturating_sub(before);
+        let all = solid.faces.len() as u32;
+        Ok((solid, (all - added as u32..all).collect()))
+    }
+
     pub fn flip(&self, faces: &BTreeSet<u32>) -> Self {
         let mut solid = self.clone();
         for &face in faces {
@@ -964,6 +1180,20 @@ impl Solid {
         }
         mesh.with_lods()
     }
+}
+
+/// Closed lines, from where each point goes next.
+fn loops(mut next: BTreeMap<u32, u32>) -> Option<Vec<Vec<u32>>> {
+    let mut found = Vec::new();
+    while let Some((start, mut at)) = next.pop_first() {
+        let mut line = vec![start];
+        while at != start {
+            line.push(at);
+            at = next.remove(&at)?;
+        }
+        found.push(line);
+    }
+    Some(found)
 }
 
 /// The side of a box that a face is most like, counted from 1: x, -x, y, -y, z and -z. All corners
@@ -1470,6 +1700,80 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert_closed(&post);
         assert!(volume(&post) > 2.9);
+    }
+
+    #[test]
+    fn symmetrizing_mirrors_one_half() {
+        // Cut in the middle, the same shape.
+        let halved = cube().symmetrize(0);
+        assert_closed(&halved);
+        assert_eq!((halved.points.len(), halved.faces.len()), (12, 10));
+        assert!((volume(&halved) - volume(&cube())).abs() < 1e-4);
+        // A change on the kept side appears on the other.
+        let right = face_towards(&cube(), Vec3::X);
+        let longer = cube().extrude(&BTreeSet::from([right])).unwrap().at(1.0);
+        let both = longer.symmetrize(0);
+        assert_closed(&both);
+        assert!((volume(&both) - volume(&cube()) * 3.0).abs() < 1e-3);
+        // A shape on one side gets a second one, also from the negative side.
+        for side in [2.0, -2.0] {
+            let away = cube().scaled(Vec3::ONE);
+            let points = (0..away.points.len() as u32).collect();
+            let away = away.moved(&points, Mat4::from_translation(Vec3::Y * side));
+            let two = away.symmetrize(1);
+            assert_closed(&two);
+            assert!((volume(&two) - volume(&cube()) * 2.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn smooth_subdivision_rounds_and_stays_closed() {
+        let round = cube().subdivide_smooth();
+        assert_closed(&round);
+        assert_eq!((round.points.len(), round.faces.len()), (26, 24));
+        assert!(volume(&round) < volume(&cube()) && volume(&round) > volume(&cube()) * 0.4);
+        // The border of an open surface stays a border.
+        let open = cube().without(&BTreeSet::from([0])).subdivide_smooth();
+        assert_eq!(open.faces.len(), 20);
+        let links = open.links();
+        assert_eq!(links.edges.values().filter(|f| f.len() == 1).count(), 8);
+    }
+
+    #[test]
+    fn a_bridge_joins_two_faces_or_two_holes() {
+        let mut two = cube();
+        let other = cube();
+        let first = two.points.len() as u32;
+        two.points
+            .extend(other.points.iter().map(|&p| p + Vec3::Y * 3.0));
+        two.faces.extend(
+            (other.faces.iter()).map(|face| face.iter().map(|&p| p + first).collect::<Vec<_>>()),
+        );
+        let top = face_towards(&cube(), Vec3::Y);
+        let bottom = face_towards(&cube(), Vec3::NEG_Y) + cube().faces.len() as u32;
+        let ends = BTreeSet::from([top, bottom]);
+        let (joined, new) = two.bridge(&ends, &BTreeSet::new()).unwrap();
+        assert_closed(&joined);
+        assert_eq!(new.len(), 4);
+        // Three times as high as it is wide, with two cubes and the piece between them.
+        let height = 3.0 + cube_size();
+        assert!((volume(&joined) - cube_size().powi(2) * height).abs() < 1e-3);
+        // The same from the edges around the holes.
+        let open = two.without(&ends);
+        let links = open.links();
+        let around = (links.edges.iter())
+            .filter(|(_, faces)| faces.len() == 1)
+            .map(|(edge, _)| *edge)
+            .collect();
+        let (joined, _) = open.bridge(&BTreeSet::new(), &around).unwrap();
+        assert_closed(&joined);
+        let touching = BTreeSet::from([0, 1]);
+        assert!(cube().bridge(&touching, &BTreeSet::new()).is_err());
+    }
+
+    fn cube_size() -> f32 {
+        let xs = cube().points.iter().map(|p| p.x).collect::<Vec<_>>();
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
     }
 
     #[test]

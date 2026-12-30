@@ -176,6 +176,11 @@ pub enum MeshCommand {
     /// Across this edge, and how far along it.
     Cut(Edge, f32),
     Subdivide,
+    /// Splits every face and rounds the whole shape.
+    SubdivideSmooth,
+    /// Along x, y or z, counted from 0.
+    Symmetrize(usize),
+    Bridge,
     Connect,
     Merge,
     Fill,
@@ -303,6 +308,30 @@ pub fn change(
                 Ok((solid, Selection::of_faces(new)))
             }
         },
+        MeshCommand::SubdivideSmooth | MeshCommand::Symmetrize(_) => {
+            let corners: usize = mesh.faces.iter().map(Vec::len).sum();
+            let most = match command {
+                MeshCommand::Symmetrize(_) => mesh.points.len() * 2 + corners,
+                // A point for each old one, each edge and each face.
+                _ => mesh.points.len() + corners * 2,
+            };
+            if most > MOST_POINTS {
+                return Err("The mesh would get too large.");
+            }
+            let solid = match command {
+                MeshCommand::Symmetrize(axis) => mesh.symmetrize(*axis),
+                _ => mesh.subdivide_smooth(),
+            };
+            Ok((solid, Selection::nothing(kind)))
+        }
+        MeshCommand::Bridge => {
+            let (faces, edges) = match kind {
+                Kind::Faces => (faces(), BTreeSet::new()),
+                _ => (BTreeSet::new(), selection.to(Kind::Edges, mesh).edges),
+            };
+            let bridged = mesh.bridge(&faces, &edges);
+            bridged.map(|(solid, new)| (solid, Selection::of_faces(new)))
+        }
         MeshCommand::Connect => {
             let edges = mesh.connect(&selection.all_points(mesh));
             edges.map(|(solid, new)| (solid, Selection::of_edges(new)))

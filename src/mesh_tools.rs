@@ -107,12 +107,22 @@ struct Step {
     segments: Option<u32>,
     /// For one cut: where along the edge, from 0.01 at its first point to 0.99. 0.5 if left out.
     place: Option<f32>,
+    /// For symmetrize: "x", "y" or "z".
+    axis: Option<Axis>,
     /// For move: how far, in meters.
     by: Option<[f32; 3]>,
     /// For move: turns around x, y and z in degrees, around the middle of what moves.
     turn: Option<[f32; 3]>,
     /// For move: how many times as large along x, y and z, from the middle of what moves.
     scale: Option<[f32; 3]>,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Axis {
+    X,
+    Y,
+    Z,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize, JsonSchema)]
@@ -134,6 +144,13 @@ enum MeshTool {
     Cut,
     /// Splits faces into smaller squares.
     Subdivide,
+    /// Splits every face into squares and rounds the whole mesh (Catmull-Clark).
+    SubdivideSmooth,
+    /// Keeps the half of the mesh on the positive side of `axis` and mirrors it to the other,
+    /// through the object's position and along its own axes.
+    Symmetrize,
+    /// Joins two faces, or the edges around two holes, with a ring of squares.
+    Bridge,
     /// Puts edges between points of the same face.
     Connect,
     /// Joins points into one.
@@ -404,7 +421,8 @@ impl Step {
         before: Selection,
     ) -> Result<(SharedSolid, Selection), String> {
         let selection = self.choose(object, mesh, before)?;
-        if selection.is_empty() {
+        let whole = matches!(self.tool, MeshTool::SubdivideSmooth | MeshTool::Symmetrize);
+        if selection.is_empty() && !whole {
             return Err("say what it works on: points, edges, faces, facing or all.".into());
         }
         self.check_numbers()?;
@@ -446,6 +464,12 @@ impl Step {
                 (solid, Selection::of_edges(lines))
             }
             MeshTool::Subdivide => at_once(MeshCommand::Subdivide)?,
+            MeshTool::SubdivideSmooth => at_once(MeshCommand::SubdivideSmooth)?,
+            MeshTool::Symmetrize => {
+                let axis = self.axis.ok_or("it needs an axis: x, y or z.")?;
+                at_once(MeshCommand::Symmetrize(axis as usize))?
+            }
+            MeshTool::Bridge => at_once(MeshCommand::Bridge)?,
             MeshTool::Connect => at_once(MeshCommand::Connect)?,
             MeshTool::Merge => at_once(MeshCommand::Merge)?,
             MeshTool::Fill => at_once(MeshCommand::Fill)?,
@@ -468,6 +492,7 @@ impl Step {
             ),
             ("segments", self.segments.is_some(), &[Bevel, Cut]),
             ("place", self.place.is_some(), &[Cut]),
+            ("axis", self.axis.is_some(), &[Symmetrize]),
             ("by", self.by.is_some(), &[Move]),
             ("turn", self.turn.is_some(), &[Move]),
             ("scale", self.scale.is_some(), &[Move]),
@@ -648,6 +673,8 @@ mod tests {
             { "tool": "cut", "edges": [[face[0], face[1]]], "segments": 2 },
             { "tool": "cut", "edges": [[face[1], face[2]]], "place": 0.2 },
             { "tool": "merge" },
+            { "tool": "symmetrize", "axis": "x" },
+            { "tool": "subdivide_smooth" },
         ]);
         edit(&mut editor, steps).unwrap();
         let text = serde_json::to_string(&editor.document.objects[1]).unwrap();
