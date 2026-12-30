@@ -737,9 +737,13 @@ impl Editor {
         let taken = |place: Vec3| {
             let mut others = self.document.objects.iter();
             others.any(|other| {
-                // Things can stand in grass, which can be everywhere.
-                !matches!(other.shape, Shape::Plane | Shape::Grass)
-                    && (other.position - place).with_y(0.0).length() < 0.9
+                let room = match other.shape {
+                    Shape::Plane => return false,
+                    // Things can stand in grass, which can be everywhere.
+                    Shape::Grass => 0.1,
+                    _ => 0.9,
+                };
+                (other.position - place).with_y(0.0).length() < room
             })
         };
         while shape != Shape::Plane && taken(place) {
@@ -1409,6 +1413,14 @@ mod tests {
         run(&mut editor, Command::Add(Shape::Cube, None));
         let cube = editor.document.objects.last().unwrap();
         assert!((cube.position - center).with_y(0.0).length() < 5.0);
+        // But two tufts are never in the same place.
+        for _ in 0..2 {
+            run(&mut editor, Command::Add(Shape::Grass, None));
+        }
+        let [.., first, second] = &editor.document.objects[..] else {
+            panic!("two were added")
+        };
+        assert!(first.position.distance(second.position) > 1.0);
     }
 
     #[test]
