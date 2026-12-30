@@ -1,5 +1,6 @@
 //! What a scene is made of. The same time always gives the same scene.
 
+use crate::environment::Environment;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
@@ -298,6 +299,18 @@ pub struct Sky {
     pub fog: f32,
     /// Everything is multiplied by this before it is shown.
     pub exposure: f32,
+    /// Shows `Scene::environment` instead of `zenith` and `horizon`.
+    pub map: Option<SkyMap>,
+}
+
+/// How an HDRI is shown.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SkyMap {
+    /// Around the upright axis, in radians.
+    pub turn: f32,
+    pub strength: f32,
+    /// Whether it is seen behind the scene. Without that, `zenith` and `horizon` are.
+    pub background: bool,
 }
 
 impl Sky {
@@ -345,6 +358,8 @@ pub struct Scene {
     pub objects: Vec<Object>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky>,
+    /// The HDRI of `Sky::map`.
+    pub environment: Option<Arc<Environment>>,
     /// Where the camera is at each moment when measuring.
     pub path: fn(f32) -> Camera,
 }
@@ -397,6 +412,7 @@ impl Scene {
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
+            environment: None,
             path,
         }
     }
@@ -452,6 +468,7 @@ mod tests {
             fog: 0.0,
             haze: 0.0,
             exposure: 1.0,
+            map: None,
         };
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");

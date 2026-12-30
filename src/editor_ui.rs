@@ -66,6 +66,8 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
         Shape::Camera => icons::CAMERA,
+        Shape::Sun => icons::SUN,
+        Shape::Sky => icons::SKY,
         Shape::Model => icons::CUBE,
     }
 }
@@ -373,9 +375,14 @@ impl Editor {
                     menu_line(ui);
                     "Create Camera Here".into()
                 }
+                Shape::Sun => {
+                    menu_line(ui);
+                    format!("Add {name}")
+                }
                 _ => format!("Add {name}"),
             };
-            self.item(ui, &name, "", enabled, Command::Add(shape, None));
+            let free = !shape.is_far() || self.far_object(shape).is_none();
+            self.item(ui, &name, "", enabled && free, Command::Add(shape, None));
         }
     }
 
@@ -537,10 +544,16 @@ impl Editor {
         line(ui);
         let wanted = self.searches[0].to_lowercase();
         let objects = self.document.objects.iter().enumerate();
-        let found: Vec<usize> = objects
+        let mut found: Vec<usize> = objects
             .filter(|(_, object)| wanted.is_empty() || object.name.to_lowercase().contains(&wanted))
             .map(|(index, _)| index)
             .collect();
+        // The sun and the sky are at the top, where they are always found.
+        found.sort_by_key(|&index| match self.document.objects[index].shape {
+            Shape::Sun => 0,
+            Shape::Sky => 1,
+            _ => 2,
+        });
         // Only the rows that are seen, because there can be thousands.
         ScrollArea::vertical()
             .auto_shrink(false)
@@ -691,6 +704,7 @@ impl Editor {
         self.set_viewport(rect);
         if self.can_edit() {
             self.paint_cameras(&ui.painter_at(rect));
+            self.paint_sun(&ui.painter_at(rect));
             self.paint_selection(ui);
         }
         self.viewport_menu(ui, &response);
@@ -982,7 +996,7 @@ impl Editor {
     }
 
     /// The button that adds a key for a property, or removes it.
-    fn mark(&self, ui: &mut Ui, property: Property, clicked: &mut Option<Property>) {
+    pub(crate) fn mark(&self, ui: &mut Ui, property: Property, clicked: &mut Option<Property>) {
         if key_button(ui, property, self.key_state(property)) {
             *clicked = Some(property);
         }
@@ -1057,18 +1071,27 @@ impl Editor {
             speed: 0.01,
             unit: "Drag, or click and type.",
         };
-        section(ui, "Transform", |ui| {
-            let zero = glam::Vec3::ZERO;
-            self.mark(ui, Property::Location, &mut key);
-            vector(ui, "Location", &mut object.position, zero, &meters);
-            self.mark(ui, Property::Rotation, &mut key);
-            vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
-            if object.shape != Shape::Camera {
-                self.mark(ui, Property::Scale, &mut key);
-                vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
-            }
-        });
-        if object.shape == Shape::Camera {
+        if object.shape == Shape::Sun {
+            self.sun_sections(ui, object, &mut key);
+        } else if object.shape == Shape::Sky {
+            self.sky_sections(ui, object);
+        }
+        if !object.shape.is_far() {
+            section(ui, "Transform", |ui| {
+                let zero = glam::Vec3::ZERO;
+                self.mark(ui, Property::Location, &mut key);
+                vector(ui, "Location", &mut object.position, zero, &meters);
+                self.mark(ui, Property::Rotation, &mut key);
+                vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
+                if object.shape != Shape::Camera {
+                    self.mark(ui, Property::Scale, &mut key);
+                    vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+                }
+            });
+        }
+        if object.shape.is_far() {
+            // Their sections are above.
+        } else if object.shape == Shape::Camera {
             self.camera_section(ui, index, object);
         } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
@@ -1124,12 +1147,13 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else if object.shape != Shape::Camera {
+            } else if object.shape != Shape::Camera && !object.shape.is_far() {
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         let shapes = SHAPES.into_iter();
                         // A camera is something else.
-                        let shapes = shapes.filter(|(_, shape)| *shape != Shape::Camera);
+                        let shapes =
+                            shapes.filter(|(_, shape)| *shape != Shape::Camera && !shape.is_far());
                         for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
@@ -1152,7 +1176,7 @@ impl Editor {
             });
         });
         // Both are only seen while the scene plays.
-        let moves = object.shape != Shape::Camera;
+        let moves = object.shape != Shape::Camera && !object.shape.is_far();
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Grass {
                 ui.label(soft("Everything goes through grass."));
@@ -1243,55 +1267,7 @@ impl Editor {
     fn world_tab(&mut self, ui: &mut Ui) {
         let world = &mut self.document.world;
         let usual = World::default();
-        section(ui, "Sun", |ui| {
-            number(
-                ui,
-                "Height",
-                &mut world.sun_height,
-                usual.sun_height,
-                -10.0..=90.0,
-                false,
-            );
-            let direction = &mut world.sun_direction;
-            number(
-                ui,
-                "Direction",
-                direction,
-                usual.sun_direction,
-                0.0..=360.0,
-                false,
-            );
-            // What the sky decides is not shown, as it would do nothing.
-            if world.physical_sky {
-                return;
-            }
-            let strength = &mut world.sun_strength;
-            number(
-                ui,
-                "Strength",
-                strength,
-                usual.sun_strength,
-                0.0..=20.0,
-                true,
-            );
-            color(ui, "Color", &mut world.sun_color, usual.sun_color);
-        });
-        section(ui, "Sky", |ui| {
-            let physical = &mut world.physical_sky;
-            let changed = *physical != usual.physical_sky;
-            let undo = property(ui, "Physical", changed, |ui| {
-                check(ui, physical, "").on_hover_text(
-                    "The light of a clear day. It only depends on how high the sun is.",
-                );
-            });
-            if undo {
-                *physical = usual.physical_sky;
-            }
-            if !world.physical_sky {
-                color(ui, "Above", &mut world.zenith, usual.zenith);
-                color(ui, "Horizon", &mut world.horizon, usual.horizon);
-                number(ui, "Sun haze", &mut world.haze, usual.haze, 0.0..=1.0, true);
-            }
+        section(ui, "Air", |ui| {
             number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
         });
         section(ui, "Camera", |ui| {
@@ -1406,7 +1382,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 5] = ["All", "Shapes", "Materials", "Images", "Examples"];
+        const FOLDERS: [&str; 6] = ["All", "Shapes", "Materials", "Images", "Examples", "Skies"];
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 11.0, |ui| {
             ui.label("Assets");
@@ -1437,10 +1413,13 @@ impl Editor {
                 Some(_) => (0, 0),
                 None => (self.document.materials.len(), self.document.images.len()),
             };
-            let parts = [SHAPES.len(), materials, images, SCENES.len()];
-            let [shapes, materials, images, scenes] = parts;
-            let all = parts.iter().sum();
-            let sizes: [usize; 5] = [all, shapes, materials, images, scenes];
+            let sky = self.far_object(Shape::Sky);
+            let file =
+                sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
+            let skies = usize::from(file.is_some() && self.example.is_none());
+            let (shapes, scenes) = (SHAPES.len(), SCENES.len());
+            let all = shapes + materials + images + scenes + skies;
+            let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
             for (index, name) in FOLDERS.into_iter().enumerate() {
                 let row = Row {
                     icon: Some(icons::FOLDER),
@@ -1465,6 +1444,7 @@ impl Editor {
                         if self.folder > 1 || !found(name) {
                             continue;
                         }
+                        let adds = adds && !(shape.is_far() && self.far_object(shape).is_some());
                         let response = tile(ui, name, Some(shape_icon(shape)), adds);
                         if response.clicked() {
                             self.commands.push(Command::Add(shape, None));
@@ -1489,6 +1469,9 @@ impl Editor {
                         });
                     }
                     self.material_tiles(ui, &found);
+                    if matches!(self.folder, 0 | 5) {
+                        self.sky_tiles(ui, &found, editable);
+                    }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
                         if !matches!(self.folder, 0 | 4) || !found(&name) {

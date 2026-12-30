@@ -1022,7 +1022,7 @@ impl Editor {
     pub fn asset_inspector(&mut self, ui: &mut Ui, asset: Asset) {
         let rename = std::mem::take(&mut self.rename);
         match asset {
-            Asset::Shape(_) => {}
+            Asset::Shape(_) | Asset::Hdri => {}
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
                     return;
@@ -1242,7 +1242,7 @@ impl Editor {
         let hovered = response.dnd_hover_payload::<Asset>();
         let dropped = response.dnd_release_payload::<Asset>();
         let Some(point) = point else { return };
-        let is_material = |asset: &Asset| !matches!(asset, Asset::Shape(_));
+        let is_material = |asset: &Asset| matches!(asset, Asset::Material(_) | Asset::Image(_));
         if hovered.as_ref().is_some_and(|asset| !is_material(asset)) {
             let stroke = Stroke::new(2.0, FOCUS);
             ui.painter()
@@ -1273,6 +1273,11 @@ impl Editor {
                 self.commands.push(Command::Select(Some(index)));
             }
             (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, vec![index])),
+            (Asset::Hdri, _) => {
+                if let Some(file) = self.sky_file() {
+                    self.commands.push(Command::SetHdri(file));
+                }
+            }
             (_, None) => {}
         }
     }

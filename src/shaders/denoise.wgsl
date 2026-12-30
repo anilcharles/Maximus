@@ -482,7 +482,7 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
     let uv = (vec2f(place) + 0.5) * frame.size.zw;
     let to_camera = frame.camera_position.xyz - world_position(uv, max(depth, 1e-4));
     let view = normalize(to_camera);
-    var light = sky(-view);
+    var light = background(-view);
     if depth > 0.0 {
         let color = textureLoad(color_texture, place, 0);
         let normal = textureLoad(normal_texture, place, 0);

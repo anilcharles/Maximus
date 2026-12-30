@@ -155,7 +155,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             textureStore(output, pixel, vec4f(0.0));
             return;
         }
-        textureStore(output, pixel, vec4f(sky(-view), 1.0));
+        textureStore(output, pixel, vec4f(background(-view), 1.0));
         return;
     }
 
@@ -180,7 +180,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             if surface.translucent > 0.0 {
                 diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
             }
-            let mirrored = sky(reflect(-view, surface.normal));
+            let mirrored = sky_reflection(reflect(-view, surface.normal), surface.roughness);
             var reflected = mix(mirrored, front / PI, surface.roughness * surface.roughness);
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;

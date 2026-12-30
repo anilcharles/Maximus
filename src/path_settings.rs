@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct PathSettings {
     /// How many paths of light are followed for each pixel.
     pub samples: u32,
+    /// A pixel that is less noisy than this gets no more samples. 0 gives every pixel all of them.
+    pub noise_threshold: f32,
     /// Hides noise until there are enough samples. The pictures to compare with never use it.
     pub denoise: bool,
     /// Removes noise from a static picture with Open Image Denoise, also when it is done.
@@ -35,6 +37,7 @@ impl Default for PathSettings {
     fn default() -> Self {
         Self {
             samples: 1024,
+            noise_threshold: 0.0,
             denoise: true,
             denoise_static: true,
             seed: 0,
@@ -72,13 +75,21 @@ pub const DENOISE: &str = "Denoise";
 pub const DENOISE_STATIC: &str = "Denoise Static";
 
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 11] = [
+pub const OPTIONS: [PathOption; 12] = [
     PathOption {
         group: GROUPS[0],
         name: "Samples",
         about: "Paths of light for each pixel. More give less noise.",
         more: "The picture is done after this many. Twice as many take twice as long.",
         value: |paths| Value::Whole(&mut paths.samples, 1..=16384),
+    },
+    PathOption {
+        group: GROUPS[0],
+        name: "Noise Threshold",
+        about: "Clean pixels get no more samples. 0 is off.",
+        more: "The time goes to the noisy ones. Lower is cleaner and slower, and 0.01 is a good \
+               start. Samples stays the most that a pixel gets.",
+        value: |paths| Value::Number(&mut paths.noise_threshold, 0.0..=1.0),
     },
     PathOption {
         group: GROUPS[0],
@@ -186,6 +197,9 @@ pub struct PathUniform {
     filter: f32,
     direct_limit: f32,
     indirect_limit: f32,
+    noise_threshold: f32,
+    minimum_samples: u32,
+    padding: [u32; 2],
 }
 
 impl PathSettings {
@@ -216,6 +230,12 @@ impl PathSettings {
         self
     }
 
+    /// How many samples every pixel gets before it may count as clean. With only a few, a pixel
+    /// that rarely finds a small light would look free of noise. As many as Cycles takes.
+    pub fn minimum_samples(self) -> u32 {
+        (16.0 / self.noise_threshold.powf(0.3)).ceil() as u32
+    }
+
     /// What the random numbers of a sample start from. Must match path_trace.wgsl.
     pub fn seed_of(self, sample: u32) -> u32 {
         sample ^ self.seed.wrapping_mul(0x9e37_79b9)
@@ -231,6 +251,9 @@ impl PathSettings {
             filter: self.filter,
             direct_limit: self.direct_limit,
             indirect_limit: self.indirect_limit,
+            noise_threshold: self.noise_threshold,
+            minimum_samples: self.minimum_samples(),
+            padding: [0; 2],
         }
     }
 }
