@@ -172,10 +172,8 @@ impl Game {
             if let Some(mesh) = &object.mesh {
                 let drawn = &mesh.drawn().mesh;
                 for (at, instance) in scene.objects.iter().enumerate() {
-                    if Arc::ptr_eq(&scene.meshes[instance.mesh], drawn) {
-                        if !group.is_empty() {
-                            self.groups[index].objects.push(at);
-                        }
+                    if Arc::ptr_eq(&scene.meshes[instance.mesh], drawn) && !group.is_empty() {
+                        self.groups[index].objects.push(at);
                     }
                 }
             } else if object.shape == crate::document::Shape::Lamp {
