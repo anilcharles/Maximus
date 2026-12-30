@@ -21,6 +21,74 @@ Everything else works without it.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
+## Code
+
+| File | Purpose |
+|---|---|
+| `src/main.rs` | Window, input and main loop |
+| `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
+| `src/editor_ui.rs` | The editor's menus and panels |
+| `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/file_window.rs` | Asking for a file while the editor goes on drawing |
+| `src/widgets.rs` | The editor's colors, fonts and controls |
+| `src/icons.rs` | The editor's icons |
+| `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/update.rs` | Finding, downloading and checking a new version |
+| `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
+| `src/update_ui.rs` | How updates look |
+| `src/document.rs` | A scene as it is edited and saved |
+| `src/materials.rs` | Materials and images that objects share |
+| `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
+| `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
+| `src/graph_ui.rs` | The nodes in the Material Editor |
+| `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
+| `src/material_tools.rs` | What AI tools can do with materials |
+| `src/physics.rs` | Objects that fall and collide while a scene plays |
+| `src/animation.rs` | Clips, keys, and the values between them |
+| `src/mcp.rs` | The server that AI tools connect to |
+| `src/tools.rs` | What AI tools can do in the editor |
+| `src/mesh_tools.rs` | How AI tools model |
+| `src/timeline.rs` | The Animation tab: recording and editing keys |
+| `src/camera.rs` | The camera: flying, and turning around a point |
+| `src/cameras.rs` | Cameras in a scene: lens, piloting, previews |
+| `src/camera_ui.rs` | The camera's menu, frame, previews and properties |
+| `src/pictures.rs` | Screenshots and the Render Queue |
+| `src/picture_ui.rs` | The windows for them |
+| `src/mesh.rs` | Shapes, from cubes to trees |
+| `src/foliage.rs` | Simpler versions of imported plants |
+| `src/solid.rs` | A mesh that can be modelled, and what the tools do to it |
+| `src/mesh_edit.rs` | Modelling in the editor: selecting parts of a mesh, and using the tools |
+| `src/mesh_ui.rs` | How modelling looks |
+| `src/model.rs` | Reading glTF models and their textures |
+| `src/texture_cache.rs` | Compressed textures from earlier starts |
+| `src/random.rs` | Repeatable random numbers |
+| `src/scene.rs` | What a scene is made of |
+| `src/scenes.rs` | The demo and the test scenes |
+| `src/sky.rs` | The sun and the sky, and reading HDRI pictures |
+| `src/sky_ui.rs` | How they look in the editor |
+| `src/scene_data.rs` | A scene's data on the graphics card |
+| `src/gpu.rs` | Connecting to the graphics card and listing its features |
+| `src/gfx.rs` | Short ways to create `wgpu` things |
+| `src/settings.rs` | Which techniques are on |
+| `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
+| `src/renderer.rs` | Drawing the scene with `wgpu` |
+| `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/shadows.rs` | The sun's shadow |
+| `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
+| `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
+| `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
+| `src/bench.rs` | Benchmark |
+| `src/profiler.rs` | Timing each pass on the graphics card |
+| `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
+| `src/denoiser.rs` | Hiding the noise of path tracing while playing |
+| `src/still_denoiser.rs` | Cleaning up static pictures with Open Image Denoise |
+| `src/picture.rs` | Saving and comparing pictures |
+| `get-denoiser.sh` | Downloading Open Image Denoise |
+| `src/shaders` | What runs on the graphics card |
+| `docs/forest.py` | Building the forest in the picture at the top |
+| `site` | The website |
+
 ## The website
 
 The website is in `site`, made with [Astro](https://astro.build). You need Node.js 22.
