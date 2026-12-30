@@ -49,7 +49,7 @@ remembers where the file is, so keep the two together. It also remembers where y
 
 - Used: color, normal, roughness and metal textures, and holes cut out by alpha, such as between leaves.
 - Left out for now: animations, glow, and light that shines through glass or leaves. Glass is drawn
-  solid, or not at all where it is very clear.
+  solid, or cut out where its color image is mostly clear.
 - Models with holes have no simpler versions for the distance, so many of them are slow to draw.
 
 Poly Haven's glTF downloads of plants leave out the alpha image, so their leaves look like solid cards.
