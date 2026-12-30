@@ -168,6 +168,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/picture.rs` | Saving and comparing pictures |
+| `src/virtualized_geometry.rs` | A [prototype](docs/virtualized-geometry.md), only in builds that ask for it |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture above |
 | `site` | The website |

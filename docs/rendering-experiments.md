@@ -58,7 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
-| Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
+| Mesh shaders | Reported | Of little use for virtualized geometry: the graphics card can't decide how many to run on an M1, see [virtualized geometry](virtualized-geometry.md). Not tried |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |
 | Variable rate shading | wgpu 31's Metal backend has no support | Needs Metal calls outside wgpu, or lower-resolution passes instead |
@@ -95,8 +95,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
-12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** Virtualized geometry needs
-    a design without 64-bit atomics on the M1 Max.
+12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.** For virtualized geometry
+    there is a [prototype without 64-bit atomics](virtualized-geometry.md), apart from the engine.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -249,8 +249,9 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **GI, reflections, impostors, many-light sampling, virtual shadow maps, virtualized geometry,
+- **GI, reflections, impostors, many-light sampling, virtual shadow maps,
   virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtualized geometry:** a [prototype](virtualized-geometry.md) works, but its speed is not measured yet.
 
 ## How it is measured
 

@@ -28,6 +28,8 @@ mod shadows;
 mod timeline;
 mod ui_painter;
 mod upscaler;
+#[cfg(feature = "virtualized-geometry")]
+mod virtualized_geometry;
 mod visibility;
 mod widgets;
 mod window_target;
@@ -427,6 +429,8 @@ impl Arguments {
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
                 "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                #[cfg(feature = "virtualized-geometry")]
+                "--virtualized-geometry" => parsed.command = Some(arg),
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
@@ -505,6 +509,15 @@ impl Arguments {
                 pictures_only: self.pictures_only,
                 quick: self.quick,
             })?,
+            #[cfg(feature = "virtualized-geometry")]
+            Some("--virtualized-geometry") => {
+                virtualized_geometry::run(&virtualized_geometry::Options {
+                    file: self.file.clone().map(Into::into),
+                    scenes: self.scenes(),
+                    dir: self.out.clone().into(),
+                    quick: self.quick,
+                })?;
+            }
             Some("--reference") => {
                 if let Some(file) = &self.file {
                     return bench::picture_of(file.as_ref(), self.settings()?, self.samples);

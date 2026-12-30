@@ -28,7 +28,7 @@ use crate::{
 };
 
 const SIZE: UVec2 = uvec2(2560, 1440);
-const RUNS: usize = 3;
+pub const RUNS: usize = 3;
 /// Other programs can only make a run slower. So runs are repeated, up to this many times,
 /// until `RUNS` of them agree.
 const MOST_RUNS: usize = 10;
@@ -48,14 +48,14 @@ const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
 #[derive(Debug, PartialEq)]
-struct Stats {
-    average: f64,
-    p99: f64,
+pub struct Stats {
+    pub average: f64,
+    pub p99: f64,
 }
 
 impl Stats {
     /// `None` if there is nothing to summarize.
-    fn new(mut times: Vec<f64>) -> Option<Self> {
+    pub fn new(mut times: Vec<f64>) -> Option<Self> {
         times.sort_by(f64::total_cmp);
         // Nearest rank: the smallest time that at least 99% of frames don't exceed.
         let rank = (times.len() * 99).div_ceil(100);
@@ -188,11 +188,11 @@ impl Bench<'_> {
 }
 
 /// From the start of the first pass to the end of the last.
-fn frame_time(passes: &[PassTime]) -> f64 {
+pub fn frame_time(passes: &[PassTime]) -> f64 {
     passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
 }
 
-fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
+pub fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
     let mut totals: Vec<(&'static str, f64)> = Vec::new();
     for pass in frames.iter().flatten() {
         let time = pass.end - pass.start;
@@ -217,6 +217,17 @@ fn compare(picture: &Picture, reference: &Path) -> Result<Option<(f32, Picture)>
 
 #[cfg(not(feature = "flip"))]
 fn compare(_: &Picture, _: &Path) -> Result<Option<(f32, Picture)>, Box<dyn Error>> {
+    Ok(None)
+}
+
+/// How different two pictures look, if this was built to tell.
+#[cfg(all(feature = "virtualized-geometry", feature = "flip"))]
+pub fn difference(picture: &Picture, reference: &Picture) -> Result<Option<f32>, Box<dyn Error>> {
+    picture.flip(reference).map(|(score, _)| Some(score))
+}
+
+#[cfg(all(feature = "virtualized-geometry", not(feature = "flip")))]
+pub fn difference(_: &Picture, _: &Picture) -> Result<Option<f32>, Box<dyn Error>> {
     Ok(None)
 }
 

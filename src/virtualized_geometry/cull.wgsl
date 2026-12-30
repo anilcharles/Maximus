@@ -1,0 +1,96 @@
+// Chooses the clusters to draw: first the objects in view, then the clusters of each. A cluster is
+// drawn if it is exact enough and the simpler ones made from it are not. From "A Deep Dive into
+// Nanite Virtualized Geometry" (Karis et al., 2021).
+
+@group(0) @binding(1) var<storage, read> objects: array<Object>;
+@group(0) @binding(2) var<storage, read> meshes: array<ClusteredMesh>;
+@group(0) @binding(3) var<uniform> params: Params;
+@group(0) @binding(4) var<storage, read_write> chunks: array<Chunk>;
+@group(0) @binding(5) var<storage, read_write> arguments: Arguments;
+@group(0) @binding(6) var<storage, read> clusters: array<Cluster>;
+@group(0) @binding(7) var<storage, read_write> visible: array<VisibleCluster>;
+// Apart from `arguments`, because a buffer can't be written by the dispatch that it starts.
+@group(0) @binding(8) var<storage, read_write> dispatch: vec3u;
+
+fn in_view(center: vec3f, radius: f32) -> bool {
+    for (var i = 0u; i < 6u; i++) {
+        if dot(params.planes[i], vec4f(center, 1.0)) < -radius {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn largest_scale(model: array<vec4f, 3>) -> f32 {
+    let axes = transpose(mat3x3f(model[0].xyz, model[1].xyz, model[2].xyz));
+    return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
+}
+
+@compute @workgroup_size(64)
+fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= arrayLength(&objects) {
+        return;
+    }
+    let object = objects[id.x];
+    let mesh = meshes[object.mesh];
+    let center = transform_point(object.model, mesh.bounds.xyz);
+    if !in_view(center, mesh.bounds.w * largest_scale(object.model)) {
+        return;
+    }
+    let count = (mesh.cluster_count + CHUNK - 1u) / CHUNK;
+    let first = atomicAdd(&arguments.chunk_count, count);
+    for (var i = 0u; i < count; i++) {
+        if first + i < arrayLength(&chunks) {
+            chunks[first + i] = Chunk(id.x, mesh.first_cluster + i * CHUNK);
+        }
+    }
+}
+
+// How many groups of `cull_clusters` to run.
+@compute @workgroup_size(1)
+fn count_chunks() {
+    let count = min(atomicLoad(&arguments.chunk_count), arrayLength(&chunks));
+    dispatch = vec3u(count, 1u, 1u);
+}
+
+// True if a surface that is this far from the real one looks different. All clusters of a group get
+// the same answer, because they have the same ball. Otherwise there would be cracks.
+fn is_too_coarse(ball: vec4f, error: f32, model: array<vec4f, 3>, scale: f32) -> bool {
+    let center = transform_point(model, ball.xyz);
+    let distance = length(center - frame.camera_position.xyz) - ball.w * scale;
+    return error * scale > params.error_per_meter * max(distance, frame.slopes.z);
+}
+
+@compute @workgroup_size(CHUNK)
+fn cull_clusters(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let chunk = chunks[group.x];
+    let object = objects[chunk.object];
+    let mesh = meshes[object.mesh];
+    let number = chunk.first_cluster + index;
+    if number >= mesh.first_cluster + mesh.cluster_count {
+        return;
+    }
+    let cluster = clusters[number];
+    let scale = largest_scale(object.model);
+    if is_too_coarse(cluster.own_ball, cluster.own_error, object.model, scale)
+        || !is_too_coarse(cluster.parent_ball, cluster.parent_error, object.model, scale) {
+        return;
+    }
+    let center = transform_point(object.model, cluster.bounds.xyz);
+    if !in_view(center, cluster.bounds.w * scale) {
+        return;
+    }
+    // Solid clusters are listed in the first half, and those seen from both sides in the second.
+    let half = arrayLength(&visible) / 2u;
+    let slot = atomicAdd(&arguments.draws[mesh.kind].instance_count, 1u);
+    if slot >= half {
+        atomicSub(&arguments.draws[mesh.kind].instance_count, 1u);
+        atomicAdd(&arguments.lost, 1u);
+        return;
+    }
+    visible[mesh.kind * half + slot] = VisibleCluster(chunk.object, number);
+    atomicAdd(&arguments.triangles, cluster.counts >> 16u);
+}

@@ -12,7 +12,7 @@ pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderM
     })
 }
 
-fn full_source(source: &str) -> String {
+pub fn full_source(source: &str) -> String {
     // Extensions have to be named before anything else.
     let (extensions, source) = match source.split_once("//#body\n") {
         Some((extensions, body)) => (extensions, body),

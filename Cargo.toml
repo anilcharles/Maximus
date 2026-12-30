@@ -6,6 +6,9 @@ edition = "2024"
 [features]
 # Lets --bench compare its pictures with the references. Only needed for measuring.
 flip = ["dep:nv-flip"]
+# Adds --virtualized-geometry, a prototype that is measured next to the renderer. It changes
+# nothing about how the engine draws: docs/virtualized-geometry.md.
+virtualized-geometry = []
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }

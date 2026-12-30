@@ -50,6 +50,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The prototype of virtualized geometry, which is not in a normal build.
+      - run: cargo clippy --locked --all-targets --features virtualized-geometry -- -D warnings
+      - run: cargo test --locked --features virtualized-geometry virtualized_geometry
 
   vulnerabilities:
     name: Dependency vulnerabilities
