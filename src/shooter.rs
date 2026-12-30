@@ -191,6 +191,13 @@ impl Game {
             far -= 0.1;
         }
         self.camera.position = pivot + back * far;
+        // From higher up once shot down, or the character falls out of view.
+        if self.phase == Phase::Lost {
+            let forward = self.camera.forward();
+            let ahead = vec3(forward.x, 0.0, forward.z).normalize_or_zero();
+            let body = vec3(self.at.x, height(self.at.x, self.at.y) + 0.3, self.at.y);
+            self.camera = Camera::new(body - ahead * 2.8 + Vec3::Y * 2.4, body - ahead * 0.5);
+        }
     }
 
     fn chest(&self) -> Vec3 {
