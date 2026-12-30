@@ -10,7 +10,7 @@ use egui::{
 use crate::{
     editor::{Command, Editor, Page, Request},
     editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture},
-    icons,
+    icons, mcp,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
     widgets::*,
@@ -263,7 +263,11 @@ impl Editor {
                 });
                 inside(ui, left.shrink2(vec2(0.0, 6.0)), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (name, other) in [("Render", Page::Render), ("Controls", Page::Controls)] {
+                    for (name, other) in [
+                        ("Render", Page::Render),
+                        ("Controls", Page::Controls),
+                        ("AI Tools", Page::AiTools),
+                    ] {
                         let row = Row {
                             icon: None,
                             text: name,
@@ -279,6 +283,7 @@ impl Editor {
                 match page {
                     Page::Render => self.render_page(ui, main),
                     Page::Controls => controls_page(ui, main),
+                    Page::AiTools => self.ai_tools_page(ui, main),
                 }
                 close
                     | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
@@ -374,6 +379,64 @@ impl Editor {
                 job.append(&text, 0.0, egui::TextFormat::simple(font, color));
             }
             ui.label(job);
+        });
+    }
+
+    fn ai_tools_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let settings = &mut self.ai_tools;
+        inside(ui, rect.shrink2(vec2(20.0, 12.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().button_padding = vec2(12.0, 5.0);
+            check(ui, &mut settings.on, "Let AI tools use the editor");
+            ui.label(soft(
+                "An AI tool such as Claude Code can then look at the open scene, change it, play \
+                 it, take pictures of it, and open and save scenes. You see everything it does, \
+                 and can undo it. Only programs on this computer that have the key can connect.",
+            ));
+            ui.add_space(14.0);
+            let (address, key) = match &settings.state {
+                mcp::State::Off => return,
+                mcp::State::Failed(error) => {
+                    ui.label(egui::RichText::new(error).color(HALT));
+                    ui.add_space(6.0);
+                    port(ui, &mut settings.port);
+                    if ui.button("Try Again").clicked() {
+                        settings.attempt += 1;
+                    }
+                    return;
+                }
+                mcp::State::On { address, key } => (address, key),
+            };
+            heading(ui, "Claude Code");
+            ui.label(soft(
+                "Paste this command in a terminal once. It has the key in it.",
+            ));
+            if ui.button("Copy Command").clicked() {
+                ui.copy_text(mcp::claude_command(address, key));
+            }
+            ui.add_space(14.0);
+            heading(ui, "Other tools");
+            ui.label(soft(
+                "Any tool that speaks MCP over HTTP works. Most read these settings from a file.",
+            ));
+            if ui.button("Copy Settings").clicked() {
+                ui.copy_text(mcp::settings_text(address, key));
+            }
+            ui.add_space(14.0);
+            heading(ui, "Connection");
+            ui.horizontal(|ui| {
+                setting_name(ui, "Address");
+                ui.label(address);
+            });
+            port(ui, &mut settings.port);
+            ui.horizontal(|ui| {
+                setting_name(ui, "Key");
+                if ui.button("Make a New Key").clicked() {
+                    settings.new_key = true;
+                    settings.attempt += 1;
+                }
+                ui.label(soft("Connected tools need the new one."));
+            });
         });
     }
 
@@ -488,6 +551,18 @@ fn heading(ui: &mut Ui, text: &str) {
 fn setting_name(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
     text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
+}
+
+fn port(ui: &mut Ui, port: &mut u16) {
+    ui.horizontal(|ui| {
+        setting_name(ui, "Port");
+        // Only typed, because every number on the way would start the server again.
+        let field = egui::DragValue::new(port)
+            .speed(0.0)
+            .range(1024..=65535)
+            .update_while_editing(false);
+        ui.add(field).on_hover_text("Click and type");
+    });
 }
 
 fn controls_page(ui: &mut Ui, rect: Rect) {

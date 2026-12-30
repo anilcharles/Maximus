@@ -144,6 +144,18 @@ impl Object {
         object
     }
 
+    /// Says what is wrong with it, if it can't be drawn.
+    pub fn check(&self) -> Result<(), String> {
+        let numbers = [self.position, self.rotation, self.scale];
+        if !numbers.iter().all(|vector| vector.is_finite()) {
+            return Err(format!("{:?} has a number that is too large", self.name));
+        }
+        if self.scale.min_element() <= 0.0 {
+            return Err(format!("{:?} has a scale of zero or less", self.name));
+        }
+        Ok(())
+    }
+
     pub fn turn(&self) -> Quat {
         let [x, y, z] = self.rotation.to_array().map(f32::to_radians);
         Quat::from_euler(EulerRot::YXZ, y, x, z)
@@ -359,15 +371,7 @@ impl Document {
         if document.version > VERSION {
             return Err("it was saved by a newer version of Maximus".into());
         }
-        for object in &document.objects {
-            let numbers = [object.position, object.rotation, object.scale];
-            if !numbers.iter().all(|vector| vector.is_finite()) {
-                return Err(format!("{:?} has a number that is too large", object.name));
-            }
-            if object.scale.min_element() <= 0.0 {
-                return Err(format!("{:?} has a scale of zero or less", object.name));
-            }
-        }
+        document.objects.iter().try_for_each(Object::check)?;
         Ok(document)
     }
 

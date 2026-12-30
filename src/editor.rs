@@ -14,6 +14,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use crate::{
     camera::{Camera, NEAR},
     document::{Document, Library, Object, Shape},
+    mcp::AiTools,
     preferences::Preferences,
     scene::Scene,
     scenes,
@@ -82,6 +83,7 @@ pub enum Tab {
 pub enum Page {
     Render,
     Controls,
+    AiTools,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -286,6 +288,8 @@ pub struct Editor {
     preferences_file: Option<PathBuf>,
     /// Settings from the command line are only for this time.
     remember_settings: bool,
+    /// Whether AI tools can connect, and how.
+    pub ai_tools: AiTools,
 }
 
 impl Editor {
@@ -350,6 +354,7 @@ impl Editor {
             commands: Vec::new(),
             changed: false,
             triangles: 0,
+            ai_tools: AiTools::new(&preferences),
             preferences,
             preferences_file,
         };
@@ -383,6 +388,8 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.ai_tools = self.ai_tools.on;
+        known.ai_port = self.ai_tools.unusual_port();
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
             known.path_tracing = self.path_tracing;
@@ -522,6 +529,12 @@ impl Editor {
             return None;
         }
         self.run_now(command)
+    }
+
+    /// Does something for an AI tool, without asking the person about unsaved changes. The tool
+    /// has to look out for those itself.
+    pub fn run_for_tool(&mut self, command: Command) {
+        self.run_now(command);
     }
 
     /// Goes on with what was waiting for an answer about unsaved changes.
@@ -711,7 +724,7 @@ impl Editor {
 
     /// Where a new object goes: standing on what is at a point in the window, or on the floor in
     /// the middle of the view, next to what is there.
-    fn free_place(&self, shape: Shape, point: Option<Pos2>) -> Vec3 {
+    pub fn free_place(&self, shape: Shape, point: Option<Pos2>) -> Vec3 {
         let object = Object::new(shape);
         let [low, _] = self.library.corners(shape);
         // Lamps hang above.
@@ -752,7 +765,7 @@ impl Editor {
         place
     }
 
-    fn add(&mut self, mut object: Object) {
+    pub fn add(&mut self, mut object: Object) {
         object.name = self.document.free_name(&object.name);
         self.document.objects.push(object);
         self.selected = Some(self.document.objects.len() - 1);
@@ -818,14 +831,22 @@ impl Editor {
     }
 
     fn open(&mut self, path: &Path) {
-        match Document::open(path) {
-            Ok(document) => {
-                self.show_document(document, Some(path.into()));
-                self.used(path);
-                self.say(Level::Info, format!("Opened {}", path.display()));
-            }
-            Err(error) => self.fail(error),
+        if let Err(error) = self.open_file(path) {
+            self.fail(error);
         }
+    }
+
+    pub fn open_file(&mut self, path: &Path) -> Result<(), String> {
+        let document = Document::open(path)?;
+        self.show_document(document, Some(path.into()));
+        self.used(path);
+        self.say(Level::Info, format!("Opened {}", path.display()));
+        Ok(())
+    }
+
+    /// The file that the scene is saved in, if it has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Returns false if nothing was saved.
@@ -838,19 +859,18 @@ impl Editor {
             _ => self.ask_where_to_save(),
         };
         let Some(path) = path else { return false };
-        match self.document.save(&path) {
-            Ok(()) => {
-                self.saved = self.document.clone();
-                self.used(&path);
-                self.say(Level::Info, format!("Saved {}", path.display()));
-                self.path = Some(path);
-                true
-            }
-            Err(error) => {
-                self.fail(error);
-                false
-            }
-        }
+        self.save_file(path)
+            .inspect_err(|error| self.fail(error.clone()))
+            .is_ok()
+    }
+
+    pub fn save_file(&mut self, path: PathBuf) -> Result<(), String> {
+        self.document.save(&path)?;
+        self.saved = self.document.clone();
+        self.used(&path);
+        self.say(Level::Info, format!("Saved {}", path.display()));
+        self.path = Some(path);
+        Ok(())
     }
 
     /// Shows the system's window to choose a file.
@@ -899,6 +919,18 @@ impl Editor {
     fn look_at(&mut self, center: Vec3, size: f32) {
         self.distance = size * 2.6;
         self.camera.position = center - self.camera.forward() * self.distance;
+    }
+
+    /// Looks from one place at another.
+    pub fn look_from(&mut self, position: Vec3, target: Vec3) {
+        self.camera = Camera::new(position, target);
+        self.distance = position.distance(target).clamp(0.2, 500.0);
+        self.view = View::Perspective;
+    }
+
+    /// The point that the camera turns around.
+    pub fn looks_at(&self) -> Vec3 {
+        self.camera.position + self.camera.forward() * self.distance
     }
 
     pub fn set_viewport(&mut self, rect: Rect) {
@@ -1125,7 +1157,7 @@ impl Editor {
 
 /// Not every system adds the ending to a name typed without it, and then the scene would not be
 /// listed when opening one.
-fn with_ending(path: &Path) -> PathBuf {
+pub fn with_ending(path: &Path) -> PathBuf {
     let has_ending = path
         .extension()
         .is_some_and(|ending| ending.eq_ignore_ascii_case("json"));

@@ -16,6 +16,9 @@ pub struct Preferences {
     pub rendering: Option<String>,
     pub path_tracing: bool,
     pub snapping: bool,
+    /// AI tools may connect to the editor, at this port if it isn't the usual one.
+    pub ai_tools: bool,
+    pub ai_port: Option<u16>,
 }
 
 impl Preferences {

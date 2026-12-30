@@ -1,6 +1,6 @@
 //! Shows the editor in a window, with the scene in its viewport.
 
-use std::sync::Arc;
+use std::{error::Error, sync::Arc};
 
 use glam::UVec2;
 use wgpu::CurrentSurfaceTexture as Current;
@@ -8,7 +8,8 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
     gpu::Gpu,
-    reference::Live,
+    picture::{self, Canvas},
+    reference::{Live, Reference},
     renderer::{Frame, Renderer},
     scene::Scene,
     ui_painter::{Picture, UiPainter},
@@ -107,6 +108,38 @@ impl WindowTarget {
     /// How many samples the picture has, and how many it will get. `None` if not path tracing.
     pub fn path_samples(&self) -> Option<(u32, u32)> {
         self.path_tracer.as_ref().map(Live::samples)
+    }
+
+    /// Draws a scene to a picture instead of the window, and waits until it is done. With
+    /// `samples`, it follows that many paths of light for each pixel.
+    pub fn picture(
+        &self,
+        scene: Scene,
+        frame: &Frame,
+        size: UVec2,
+        samples: Option<u32>,
+    ) -> Result<picture::Picture, Box<dyn Error>> {
+        let gpu = &self.gpu;
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(gpu, size);
+        if let Some(samples) = samples {
+            let frame = Frame {
+                settings: frame.settings.path_traced(),
+                grid: false,
+                ..*frame
+            };
+            renderer.fit(frame.settings);
+            let mut path_tracer = Reference::new(gpu, &renderer)?;
+            path_tracer.draw(gpu, &mut renderer, &canvas.view, &frame, samples)?;
+        } else {
+            // Upscaling gets sharper with every frame.
+            let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
+            for _ in 0..if upscales { 32 } else { 1 } {
+                renderer.draw(&canvas.view, frame, None);
+                gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            }
+        }
+        canvas.read(gpu)
     }
 
     fn viewport_size(&self) -> UVec2 {

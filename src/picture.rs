@@ -1,6 +1,6 @@
 //! Drawing to a file instead of a window, and comparing the results.
 
-use std::{error::Error, fs, path::Path};
+use std::{error::Error, fs, io::Write, path::Path};
 
 use glam::UVec2;
 
@@ -86,7 +86,12 @@ impl Picture {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let mut png = png::Encoder::new(fs::File::create(path)?, self.size.x, self.size.y);
+        self.write(fs::File::create(path)?)
+    }
+
+    /// Writes it as a PNG file.
+    pub fn write(&self, to: impl Write) -> Result<(), Box<dyn Error>> {
+        let mut png = png::Encoder::new(to, self.size.x, self.size.y);
         png.set_color(png::ColorType::Rgb);
         png.set_depth(png::BitDepth::Eight);
         png.write_header()?.write_image_data(&self.rgb)?;
