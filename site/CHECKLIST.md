@@ -16,6 +16,6 @@ Go through this for every change to the website before calling it done.
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
-4. **Pictures.** The editor pictures come from `assets`, the forest from `docs/images`. If the engine
+4. **Pictures.** The home page's big editor picture is `src/assets/editor-forest.jpg`, the material editor comes from `assets`, the forest from `docs/images`. If the engine
    draws the gallery differently, make it again: see `pictures.mjs`.
 5. **Say what you did not check.**
