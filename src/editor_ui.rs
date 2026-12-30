@@ -11,7 +11,7 @@ use egui::{
 use crate::{
     animation::Property,
     camera_ui::note_at,
-    document::{Object, SHAPES, Shape, World},
+    document::{Body, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
@@ -1114,9 +1114,57 @@ impl Editor {
                 object.hidden = !visible;
             });
         });
-        // Seen while the scene plays.
+        // Both are only seen while the scene plays.
         let moves = object.shape != Shape::Camera;
+        let physics = |ui: &mut Ui| {
+            if object.shape == Shape::Grass {
+                ui.label(soft("Everything goes through grass."));
+                return;
+            }
+            const BODIES: [(&str, Body, &str); 3] = [
+                ("None", Body::None, "Others go through"),
+                ("Fixed", Body::Fixed, "Stays in place"),
+                ("Moving", Body::Moving, "Falls and collides"),
+            ];
+            property(ui, "Body", false, |ui| {
+                let name = BODIES.iter().find(|(_, body, _)| *body == object.body);
+                Popup::menu(&drop_button(ui, name.map_or("", |(name, ..)| name))).show(|ui| {
+                    for (name, body, about) in BODIES {
+                        if menu_item(ui, name, about, object.body == body, true) {
+                            object.body = body;
+                        }
+                    }
+                });
+            });
+            if object.shape == Shape::Tree && object.body != Body::None {
+                ui.label(soft("Others only hit the trunk."));
+            }
+            if (object.shape == Shape::Model || object.mesh.is_some())
+                && object.body == Body::Moving
+            {
+                ui.label(soft("Collides without its dents and holes."));
+            }
+            if object.body == Body::Moving {
+                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
+            }
+            if object.body != Body::None {
+                number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);
+            }
+        };
+        if moves {
+            section(ui, "Physics", physics);
+        }
         let motion = |ui: &mut Ui| {
+            if object.body == Body::Moving && object.shape != Shape::Grass {
+                ui.label(soft(match object.tracks.is_empty() {
+                    true => "Physics moves this object.",
+                    false => {
+                        "Physics moves this object in the game, instead of its keys for location, \
+                         rotation and scale."
+                    }
+                }));
+                return;
+            }
             let [width, depth] = &mut object.circle;
             for (name, value, limits) in [
                 ("Turning", &mut object.turning, -360.0..=360.0),
@@ -1468,8 +1516,17 @@ impl Editor {
     fn status(&mut self, ui: &mut Ui) {
         let time = self.time;
         let left = match self.play {
-            Play::Playing => format!("Playing {time:.1} s. Stop puts everything back."),
-            Play::Paused => format!("Paused at {time:.1} s. Stop puts everything back."),
+            Play::Playing | Play::Paused => {
+                let state = match self.play {
+                    Play::Paused => "Paused at",
+                    _ => "Playing",
+                };
+                let physics = self.physics.as_ref().map_or(String::new(), |physics| {
+                    let cost = physics.cost().as_secs_f32() * 1000.0;
+                    format!(", physics {cost:.2} ms a step")
+                });
+                format!("{state} {time:.1} s{physics}. Stop puts everything back.")
+            }
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();
                 format!("Recording at {time:.2} s. Changes to an object become keys.")

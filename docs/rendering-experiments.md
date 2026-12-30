@@ -77,6 +77,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
 | `png` 0.18 | MIT or Apache-2.0 | In use, for every picture that is saved or shown |
+| `rapier3d` 0.36 | Apache-2.0 | In use, for objects that fall and collide |
 | `objc2-metal` 0.3 and `objc2` 0.6 | Zlib, Apache-2.0 or MIT | In use on macOS, to read GPU memory and for MetalFX |
 
 No Unreal Engine source code is used.

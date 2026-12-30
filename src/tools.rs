@@ -21,6 +21,7 @@ use crate::{
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     path_settings::PathSettings,
+    physics::Physics,
     pictures::{Output, WIDTHS},
     renderer::Frame,
     scene::Scene,
@@ -46,9 +47,12 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in two ways. The simple motions of an object, such as turning, are properties of it. \
-Everything else is keyframes: a clip has a name and a length, and objects have keys in it, which \
-say what a property is at a time. A property with keys follows them instead of its own value.
+Things move in three ways. The simple motions of an object, such as turning, are properties of it. \
+Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
+at a time. A property with keys follows them instead of its own value. Physics: while the scene \
+plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
+for location, rotation and scale say. get_scene and get_objects always give the places from before \
+playing, so take a picture to see where things fell.
 
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
@@ -343,7 +347,7 @@ const TOOLS: &[Tool] = &[
         PlayScene,
         play,
         "Plays, pauses, steps or stops the scene in the editor. While it plays, objects move and \
-         can't be changed. Stopping puts everything back."
+         fall, and can't be changed. Stopping puts everything back."
     ),
     tool!(
         "change_view_settings",
@@ -485,6 +489,7 @@ enum Kind {
     Text,
     Flag,
     Shape,
+    Body,
     Filmback,
     Color,
     Number(f32, f32),
@@ -497,6 +502,9 @@ enum Kind {
 const fn field(name: &'static str, kind: Kind, about: &'static str) -> Field {
     Field { name, kind, about }
 }
+
+/// As `Body` is saved.
+const BODIES: [&str; 3] = ["none", "fixed", "moving"];
 
 /// Every property of an object, with the limits that the inspector has.
 const OBJECT: &[Field] = &[
@@ -560,6 +568,24 @@ const OBJECT: &[Field] = &[
         "Where on the circle it starts, in degrees.",
     ),
     field(
+        "body",
+        Kind::Body,
+        "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
+         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         grass. A model or an edited mesh that falls has no dents or \
+         holes.",
+    ),
+    field(
+        "mass",
+        Kind::Number(0.01, 1000.0),
+        "How heavy it is if its body is moving, in kilograms.",
+    ),
+    field(
+        "bounce",
+        Kind::Number(0.0, 1.0),
+        "How much it bounces off others, from 0 to 1.",
+    ),
+    field(
         "power",
         Kind::Number(0.0, 1000.0),
         "How strong a lamp is. 8 is usual.",
@@ -592,8 +618,12 @@ const NOT_FOR_MODELS: [&str; 7] = [
     "reach",
 ];
 
+/// How far a picture of the game can be from its start, in seconds, because physics has to go
+/// through all of it.
+const LONGEST_FALL: f32 = 60.0;
+
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 13] = [
+const NOT_FOR_CAMERAS: [&str; 16] = [
     "shape",
     "scale",
     "color",
@@ -605,6 +635,9 @@ const NOT_FOR_CAMERAS: [&str; 13] = [
     "circling",
     "circle",
     "circle_start",
+    "body",
+    "mass",
+    "bounce",
     "power",
     "reach",
 ];
@@ -711,6 +744,7 @@ impl Kind {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
                 json!({ "type": "string", "enum": names })
             }
+            Self::Body => json!({ "type": "string", "enum": BODIES }),
             Self::Filmback => {
                 let names = FILMBACKS.map(|(filmback, ..)| shown(&filmback));
                 json!({ "type": "string", "enum": names })
@@ -749,6 +783,10 @@ impl Kind {
                     .as_str()
                     .is_some_and(|name| names.iter().any(|n| n == name));
                 (known, format!("one of {}", names.join(", ")))
+            }
+            Self::Body => {
+                let known = value.as_str().is_some_and(|name| BODIES.contains(&name));
+                (known, format!("one of {}", BODIES.join(", ")))
             }
             Self::Filmback => {
                 let known = serde_json::from_value::<Filmback>(value.clone()).is_ok();
@@ -897,7 +935,7 @@ struct TakePicture {
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
-    /// the editor shows now if left out.
+    /// the editor shows now if left out. Up to 60 for the game if something falls.
     time: Option<f32>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
@@ -1562,6 +1600,9 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
         Some(_) => 0.0,
         None => editor.shown_time(),
     });
+    if !(0.0..=1e5).contains(&time) {
+        return Err("The time should be from 0 to 100000 seconds.".into());
+    }
     let document = &editor.document;
     let mut moves = None;
     let scene = match (&given.clip, given.time) {
@@ -1573,13 +1614,24 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
         }
         (None, Some(_)) if editor.example.is_none() => {
             moves = Some(Moves::Game);
-            editor.library.scene(document, Moves::Game)
+            match Physics::new(document, &editor.library) {
+                Some(_) if time > LONGEST_FALL => {
+                    return Err(format!(
+                        "With objects that fall, the time should be up to {LONGEST_FALL} seconds."
+                    ));
+                }
+                Some(mut physics) => {
+                    physics.advance(time);
+                    let library = &editor.library;
+                    let mut scene = library.scene_in_play(document, Moves::Game, Some(&physics));
+                    physics.place(&mut scene, time);
+                    scene
+                }
+                None => editor.library.scene(document, Moves::Game),
+            }
         }
         _ => editor.scene(),
     };
-    if !(0.0..=1e5).contains(&time) {
-        return Err("The time should be from 0 to 100000 seconds.".into());
-    }
     let camera = match (view_from(given.position, given.target)?, camera) {
         (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
         (Some((position, target)), None) => Camera::new(position, target),
@@ -2406,6 +2458,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 pub mod tests {
     use super::*;
     use crate::{
+        document::Body,
         mesh_edit::MeshCommand,
         path_settings::{self, OPTIONS},
     };
@@ -2523,6 +2576,9 @@ pub mod tests {
             circling: _,
             circle: _,
             circle_start: _,
+            body: _,
+            mass: _,
+            bounce: _,
             power: _,
             reach: _,
             filmback: _,
@@ -3025,6 +3081,28 @@ pub mod tests {
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
         assert_eq!(editor.document.objects.len(), 3);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_shows_what_fell() {
+        let mut editor = editor();
+        let ball = json!({ "name": "High", "shape": "sphere", "position": [9, 8, 9],
+            "body": "moving", "mass": 2, "bounce": 0.5 });
+        call(&mut editor, "add_objects", json!({ "objects": [ball] })).unwrap();
+        assert_eq!(editor.document.objects.last().unwrap().body, Body::Moving);
+        let mut height = |time: f32| {
+            let given = json!({ "time": time }).as_object().cloned().unwrap();
+            let mut found = 0.0;
+            run(&mut editor, "take_picture", given, |order| {
+                let ball = order.scene.objects.iter().rfind(|o| o.motion.is_some());
+                found = ball.unwrap().transform_at(order.frame.time).w_axis.y;
+                Ok(Vec::new())
+            })?;
+            Ok::<f32, String>(found)
+        };
+        assert!((height(0.0).unwrap() - 8.0).abs() < 0.01);
+        assert!((height(20.0).unwrap() - 1.0).abs() < 0.05);
+        assert!(height(61.0).is_err());
     }
 
     #[test]
