@@ -58,7 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
 | Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
-| Block compression (BC7) | Expected, because Apple lists it for all Macs, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
+| Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
 | Mesh shaders | Reported | Virtualized geometry could use them. Not tried |
 | Timers at pass boundaries | Yes | Every pass can be timed |
 | Timers inside a pass | No | A single draw can't be timed, only a whole pass |

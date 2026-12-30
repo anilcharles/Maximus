@@ -122,7 +122,10 @@ fn compress(pixels: &[u8]) -> Vec<u8> {
     let mut size = (pixels.len() / 4).isqrt();
     let mut pixels = Cow::from(pixels);
     if size < 4 {
-        pixels = repeated::<4>(&pixels, size, 4 / size).into();
+        // Graphics cards only look at the first pixels of the block.
+        let places = (0..16).map(|index| index / 4 % size * size + index % 4 % size);
+        let block = places.flat_map(|place| pixels.as_chunks::<4>().0[place]);
+        pixels = block.collect::<Vec<_>>().into();
         size = 4;
     }
     // Slower settings gain less than 1 dB.
@@ -172,11 +175,9 @@ pub fn decompress(blocks: &[u8], size: usize) -> Vec<u8> {
         bcdec_rs::bc7(block, &mut pixels[start..], whole * 4);
     }
     if size < whole {
-        // The pixels were repeated to fill the block.
-        let step = whole / size;
-        let at = |x, y| pixels.as_chunks::<4>().0[(y * whole + x) * step];
-        let places = (0..size).flat_map(|y| (0..size).map(move |x| (x, y)));
-        return places.flat_map(|(x, y)| at(x, y)).collect();
+        // The rest only fills the block.
+        let rows = pixels.chunks(whole * 4).take(size);
+        return rows.flat_map(|row| &row[..size * 4]).copied().collect();
     }
     pixels
 }
@@ -292,7 +293,8 @@ impl Known<'_> {
             // The holes are in the color image.
             _ if surface.base_color_texture().is_none() => 0.0,
             AlphaMode::Opaque => 0.0,
-            AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5),
+            // Compressing can make solid pixels a little less solid.
+            AlphaMode::Mask => material.alpha_cutoff().unwrap_or(0.5).min(0.95),
             AlphaMode::Blend => 0.5,
         };
         let mut place = |texture: Option<gltf::Texture>, is_color| {
@@ -591,6 +593,28 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn tiny_images_start_in_the_corner_of_their_block() {
+        // Where graphics cards read them.
+        let pixels = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255; 4],
+        ];
+        let blocks = compress(pixels.as_flattened());
+        let block = decompress(&blocks, 4);
+        let block = block.as_chunks::<4>().0;
+        for (place, pixel) in [0, 1, 4, 5].into_iter().zip(pixels) {
+            let pairs = block[place].into_iter().zip(pixel);
+            assert!(
+                pairs.into_iter().all(|(a, b)| a.abs_diff(b) <= 8),
+                "{place}"
+            );
+        }
+        assert_eq!(decompress(&blocks, 2)[4..8], block[1]);
     }
 
     #[test]
