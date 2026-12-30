@@ -6,8 +6,14 @@
 use glam::UVec2;
 
 use crate::{
-    camera::Camera, probes::Probes, profiler::Profiler, scene::Scene, scene_data::SceneData,
-    settings::Settings, simulation::Snapshot,
+    camera::Camera,
+    probes::{self, Probes},
+    profiler::Profiler,
+    scene::Scene,
+    scene_data::SceneData,
+    screen_light::{self, ScreenLight},
+    settings::Settings,
+    simulation::Snapshot,
 };
 
 /// The textures that a method can look at. They belong to the renderer.
@@ -15,6 +21,9 @@ pub struct Views<'a> {
     pub size: UVec2,
     pub normal: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
+    pub motion: &'a wgpu::TextureView,
+    /// The lit picture. While a method runs, it still shows the frame before.
+    pub lit: &'a wgpu::TextureView,
     pub frame_buffer: &'a wgpu::Buffer,
     pub data: &'a SceneData,
 }
@@ -46,22 +55,30 @@ pub trait BouncedLight {
 }
 
 /// Makes a method ready for a scene.
-type Maker = fn(&wgpu::Device, &wgpu::Queue, &Pipelines, &Scene) -> Box<dyn BouncedLight>;
+type Maker = fn(&wgpu::Device, &Pipelines, &Scene) -> Box<dyn BouncedLight>;
 
 /// Every method, by the name of its technique. If several are on, the first counts.
-const METHODS: [(&str, Maker); 1] = [("probes", |device, queue, pipelines, scene| {
-    Box::new(Probes::new(device, queue, &pipelines.probes, scene))
-})];
+const METHODS: [(&str, Maker); 2] = [
+    ("probes", |device, pipelines, scene| {
+        Box::new(Probes::new(device, &pipelines.probes, scene))
+    }),
+    ("screengi", |device, pipelines, _| {
+        Box::new(ScreenLight::new(device, &pipelines.screen))
+    }),
+];
 
 /// The pipelines of all methods. They are made at the start, whichever method is used.
+#[derive(Clone)]
 pub struct Pipelines {
-    probes: crate::probes::Pipelines,
+    probes: probes::Pipelines,
+    screen: screen_light::Pipelines,
 }
 
 impl Pipelines {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            probes: crate::probes::Pipelines::new(device),
+            probes: probes::Pipelines::new(device),
+            screen: screen_light::Pipelines::new(device),
         }
     }
 }
@@ -75,10 +92,9 @@ pub fn method(settings: Settings) -> Option<&'static str> {
 pub fn create(
     name: &str,
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     pipelines: &Pipelines,
     scene: &Scene,
 ) -> Option<Box<dyn BouncedLight>> {
     let (_, make) = METHODS.iter().find(|(known, _)| *known == name)?;
-    Some(make(device, queue, pipelines, scene))
+    Some(make(device, pipelines, scene))
 }

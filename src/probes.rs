@@ -112,6 +112,7 @@ impl Volume {
     }
 }
 
+#[derive(Clone)]
 pub struct Pipelines {
     rays: wgpu::ComputePipeline,
     light: wgpu::ComputePipeline,
@@ -176,24 +177,8 @@ pub struct Probes {
     bound: Option<Bound>,
 }
 
-impl Clone for Pipelines {
-    fn clone(&self) -> Self {
-        Self {
-            rays: self.rays.clone(),
-            light: self.light.clone(),
-            distance: self.distance.clone(),
-            pixels: self.pixels.clone(),
-        }
-    }
-}
-
 impl Probes {
-    pub fn new(
-        device: &wgpu::Device,
-        _: &wgpu::Queue,
-        pipelines: &Pipelines,
-        scene: &Scene,
-    ) -> Self {
+    pub fn new(device: &wgpu::Device, pipelines: &Pipelines, scene: &Scene) -> Self {
         let atlas = |label, tile| {
             let size = (MOST.x * MOST.z * tile, MOST.y * tile);
             gfx::texture(device, label, size, FORMAT, Usage::STORAGE_BINDING)

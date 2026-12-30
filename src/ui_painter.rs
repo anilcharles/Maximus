@@ -52,6 +52,7 @@ impl UiPainter {
         let module = &gfx::shader(device, "interface", include_str!("shaders/ui.wgsl"));
         let pipeline = crate::gfx::render_pipeline(
             device,
+            &format!("{format:?}"),
             &wgpu::RenderPipelineDescriptor {
                 label: Some("interface"),
                 layout: None,

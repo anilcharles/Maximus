@@ -181,10 +181,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             )?;
         }
         let csv = options.dir.join(format!("{text}.csv"));
+        let pipelines = gfx::pipelines_made(&stage.gpu.device);
         for number in 0..WARM_UP {
             draw(&mut stage, number, settings, None)?;
         }
-        let pipelines = gfx::pipelines_made();
         let mut timer = FrameTimer::new(&stage.gpu, Some(&csv), true)?;
         let start = Instant::now();
         let mut number = WARM_UP;
@@ -194,7 +194,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         }
         let end = start.elapsed().as_secs_f64();
         let frames = timer.finish(&stage.gpu);
-        let made = gfx::pipelines_made() - pipelines;
+        let made = gfx::pipelines_made(&stage.gpu.device) - pipelines;
         let lengths = lengths(&frames, end);
         let late = lengths.iter().filter(|length| **length > LIMIT).count();
         let memory = stage
@@ -287,5 +287,48 @@ mod tests {
         };
         let lengths = lengths(&[frame(0.0), frame(0.25)], 0.75);
         assert_eq!(lengths, [250.0, 500.0]);
+    }
+
+    /// The room with only the light of its lamp, and what `more` adds, for a few frames.
+    fn room(more: &str) -> Vec<picture::Picture> {
+        let mut stage = Stage::new("room", UVec2::new(160, 90), false).unwrap();
+        let device = stage.gpu.device.clone();
+        let pipelines = gfx::pipelines_made(&device);
+        let settings = Settings::parse(&format!("none+lights{more}")).unwrap();
+        let pictures = (0..60).map(|number| {
+            draw(&mut stage, number, settings, None).unwrap();
+            stage.canvas.read(&stage.gpu).unwrap()
+        });
+        let pictures = pictures.collect();
+        // Another scene needs a renderer of its own, but nothing new has to be compiled.
+        let scene = scene_file::load(&stage.gpu, "indoor").unwrap();
+        Renderer::new(&stage.gpu, scene, picture::FORMAT, UVec2::ONE);
+        assert_eq!(gfx::pipelines_made(&device), pipelines, "{more}");
+        pictures
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn walls_tint_what_is_near_them() {
+        // How much redder the back wall is next to the red wall than next to the green one.
+        let tint = |pictures: &[picture::Picture]| {
+            let last = pictures.last().unwrap();
+            let [red, green] = [[0.28, 0.33], [0.71, 0.76]].map(|x| last.average(x, [0.22, 0.32]));
+            (red.x / red.y) / (green.x / green.y)
+        };
+        let plain = tint(&room(""));
+        for method in ["+probes", "+screengi"] {
+            let pictures = room(method);
+            let tint = tint(&pictures);
+            assert!(tint > plain * 1.05, "{method} {tint}, without it {plain}");
+            // The lamp moves all the time, but the light it gives must not jump.
+            let floor = |picture: &picture::Picture| {
+                (picture.average([0.35, 0.5], [0.85, 0.95])).element_sum()
+            };
+            for frames in pictures[30..].windows(2) {
+                let change = floor(&frames[1]) / floor(&frames[0]);
+                assert!((change - 1.0).abs() < 0.02, "{method} {change}");
+            }
+        }
     }
 }

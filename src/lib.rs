@@ -30,6 +30,7 @@ mod scene;
 mod scene_data;
 mod scene_file;
 mod scenes;
+mod screen_light;
 mod settings;
 mod shadows;
 mod simulation;

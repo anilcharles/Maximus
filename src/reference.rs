@@ -80,12 +80,7 @@ impl Reference {
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = create_tlas(device, &renderer.scene);
 
-        let module = gfx::shader(
-            device,
-            "path trace",
-            include_str!("shaders/path_trace.wgsl"),
-        );
-        let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
+        let pipeline = pipeline(device);
         let starts: Vec<[u32; 2]> = data
             .meshes
             .iter()
@@ -224,6 +219,13 @@ fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
     })
 }
 
+/// Compiling it takes a while, so a window does this when it opens.
+fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/path_trace.wgsl");
+    let module = gfx::shader(device, "path trace", source);
+    gfx::compute_pipeline(device, "path trace", &module, "main")
+}
+
 fn bind(
     device: &wgpu::Device,
     renderer: &Renderer,
@@ -294,6 +296,13 @@ impl Live {
         // Without timers there is no telling how much fits in a frame.
         let needed = wgpu::Features::EXPERIMENTAL_RAY_QUERY | wgpu::Features::TIMESTAMP_QUERY;
         gpu.device.features().contains(needed)
+    }
+
+    /// Compiles what is needed, so that starting later doesn't stutter.
+    pub fn get_ready(gpu: &Gpu) {
+        if Self::is_possible(gpu) {
+            pipeline(&gpu.device);
+        }
     }
 
     pub fn new(gpu: &Gpu, renderer: &Renderer) -> Result<Self, Box<dyn Error>> {

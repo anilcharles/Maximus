@@ -21,6 +21,22 @@ impl Picture {
     pub fn sum(&self) -> u64 {
         self.rgb.iter().map(|part| u64::from(*part)).sum()
     }
+
+    /// The average red, green and blue of an area, whose sides are parts of the picture.
+    pub fn average(&self, x: [f32; 2], y: [f32; 2]) -> glam::Vec3 {
+        let range = |[from, to]: [f32; 2], side: u32| {
+            (from * side as f32) as u32..(to * side as f32) as u32
+        };
+        let mut sum = glam::Vec4::ZERO;
+        for row in range(y, self.size.y) {
+            for column in range(x, self.size.x) {
+                let at = (row * self.size.x + column) as usize * 3;
+                let color = [0, 1, 2].map(|part| f32::from(self.rgb[at + part]));
+                sum += glam::Vec3::from(color).extend(1.0);
+            }
+        }
+        sum.truncate() / sum.w
+    }
 }
 
 /// A texture to draw to, that can be saved as a picture.

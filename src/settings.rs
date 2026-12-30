@@ -23,6 +23,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     ("lampshadows", "shadows for the two strongest lamps"),
     ("probes", "bounced light from a grid of probes"),
+    ("screengi", "bounced light from what is in the picture"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

@@ -1,33 +1,63 @@
 //! Short ways to create the `wgpu` things that every technique needs.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError},
+};
 
 use wgpu::TextureUsages as Usage;
 
 use crate::{profiler::Profiler, settings::Settings};
 
-/// Counts every pipeline that is made. Making one can take long enough to be seen, so none should
-/// be made while playing.
-static PIPELINES: AtomicU32 = AtomicU32::new(0);
-
-pub fn pipelines_made() -> u32 {
-    PIPELINES.load(Ordering::Relaxed)
+/// Everything that was compiled for a graphics card, by its name.
+///
+/// Compiling takes long enough to be seen as a stutter. So it happens once, when the program
+/// starts, and whoever needs the same thing again later gets it from here.
+#[derive(Default)]
+struct Compiled {
+    shaders: HashMap<String, wgpu::ShaderModule>,
+    render: HashMap<String, wgpu::RenderPipeline>,
+    compute: HashMap<String, wgpu::ComputePipeline>,
 }
 
-/// Every pipeline for drawing is made here, so that it is counted.
+static COMPILED: LazyLock<Mutex<HashMap<wgpu::Device, Compiled>>> = LazyLock::new(Default::default);
+
+fn compiled<T>(device: &wgpu::Device, work: impl FnOnce(&mut Compiled) -> T) -> T {
+    let mut all = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    work(all.entry(device.clone()).or_default())
+}
+
+/// How many pipelines were made so far. This must not grow while playing.
+pub fn pipelines_made(device: &wgpu::Device) -> usize {
+    compiled(device, |all| all.render.len() + all.compute.len())
+}
+
+/// Every pipeline for drawing comes from here. All that have the same label must differ in
+/// `variant`.
 pub fn render_pipeline(
     device: &wgpu::Device,
+    variant: &str,
     description: &wgpu::RenderPipelineDescriptor,
 ) -> wgpu::RenderPipeline {
-    PIPELINES.fetch_add(1, Ordering::Relaxed);
-    device.create_render_pipeline(description)
+    let name = format!("{} {variant}", description.label.unwrap_or_default());
+    compiled(device, |all| {
+        (all.render.entry(name))
+            .or_insert_with(|| device.create_render_pipeline(description))
+            .clone()
+    })
 }
 
-/// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
+/// Compiles a shader, which must have a `label` of its own. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+    compiled(device, |all| {
+        let compile = || {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+            })
+        };
+        let shader = all.shaders.entry(label.into());
+        shader.or_insert_with(compile).clone()
     })
 }
 
@@ -54,20 +84,25 @@ fn full_source(source: &str) -> String {
     )
 }
 
+/// Every pipeline for calculating comes from here. Each needs a `label` of its own.
 pub fn compute_pipeline(
     device: &wgpu::Device,
     label: &str,
     module: &wgpu::ShaderModule,
     entry_point: &str,
 ) -> wgpu::ComputePipeline {
-    PIPELINES.fetch_add(1, Ordering::Relaxed);
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let description = wgpu::ComputePipelineDescriptor {
         label: Some(label),
         layout: None,
         module,
         entry_point: Some(entry_point),
         compilation_options: Default::default(),
         cache: None,
+    };
+    compiled(device, |all| {
+        (all.compute.entry(label.into()))
+            .or_insert_with(|| device.create_compute_pipeline(&description))
+            .clone()
     })
 }
 

@@ -17,7 +17,7 @@
 @group(0) @binding(14) var bounced_texture: texture_2d<f32>;
 
 // The techniques that fill it. Each also has the light of the sky, where that gets in.
-const USE_BOUNCED = USE_PROBES;
+const USE_BOUNCED = USE_PROBES | USE_SCREENGI;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.

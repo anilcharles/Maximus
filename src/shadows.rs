@@ -240,6 +240,7 @@ fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline 
     let module = gfx::shader(device, "shadow", include_str!("shaders/shadow.wgsl"));
     crate::gfx::render_pipeline(
         device,
+        if cutout { "cutout" } else { "solid" },
         &wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
             layout: None,

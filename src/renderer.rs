@@ -270,8 +270,7 @@ impl Renderer {
         if method != shared.bounced.as_ref().map(|(name, _)| *name) {
             shared.bounced = method.and_then(|name| {
                 let pipelines = &shared.bounced_pipelines;
-                let made =
-                    bounced_light::create(name, &self.device, &self.queue, pipelines, &self.scene);
+                let made = bounced_light::create(name, &self.device, pipelines, &self.scene);
                 Some((name, made?))
             });
             self.bounced_for = None;
@@ -533,6 +532,8 @@ impl Renderer {
                     size: self.targets.size,
                     normal: &self.targets.gbuffer[1],
                     depth: &self.targets.depth,
+                    motion: &self.targets.gbuffer[2],
+                    lit: &self.targets.hdr,
                     frame_buffer: &shared.frame_buffer,
                     data: &shared.data,
                 },
@@ -827,6 +828,7 @@ fn create_gbuffer_pipeline(
 ) -> wgpu::RenderPipeline {
     crate::gfx::render_pipeline(
         device,
+        &format!("{cull_mode:?} {entry_point}"),
         &wgpu::RenderPipelineDescriptor {
             label: Some("gbuffer"),
             layout: None,
@@ -874,6 +876,7 @@ fn create_picture_pipeline(
     let module = &gfx::shader(device, name, source);
     crate::gfx::render_pipeline(
         device,
+        &format!("{:?}", target.format),
         &wgpu::RenderPipelineDescriptor {
             label: Some(name),
             layout: None,
