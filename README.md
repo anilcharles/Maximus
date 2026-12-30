@@ -49,7 +49,7 @@ with one of them.
 | Left click | Select |
 | Q / W / E / R | Select / move / rotate / scale. Hold Cmd or Ctrl while dragging to snap |
 | F | Look at the selected object, or at everything |
-| Cmd or Ctrl D / Delete | Duplicate / delete |
+| Cmd or Ctrl D / Delete | Duplicate / delete the object, or the selected keys |
 | F2 / H | Rename / hide or show |
 | K | Add a key for the selected object, in the **Animation** tab |
 | Space | Preview the animation, while that tab is open |
@@ -62,7 +62,7 @@ The full list is in **Help > Keys and Mouse**. Y is up.
 ## Animation
 
 Open the **Animation** tab below the viewport and select an object. Press the red button, choose a time
-on the ruler, and move, turn or change the object: every change becomes a key. Location, rotation,
+on the ruler, and move, turn or recolor the object. That makes keys. Location, rotation,
 scale, color, roughness, glow and the light of lamps can have keys. Drag keys to another time, and
 right-click them to choose how a value goes on to the next key.
 

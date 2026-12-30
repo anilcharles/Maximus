@@ -679,11 +679,12 @@ impl Editor {
             // Without the ground, which is usually much larger than what stands on it.
             let objects = || {
                 let objects = self.document.objects.iter();
-                objects.filter(|object| object.shape != Shape::Plane)
+                let objects = objects.filter(|object| object.shape != Shape::Plane);
+                objects.map(|object| self.shown(object))
             };
             let count = objects().count().max(1) as f32;
             let center = objects().map(|object| object.position).sum::<Vec3>() / count;
-            let reach = |object: &Object| object.position.distance(center) + self.size_of(object);
+            let reach = |object: Object| object.position.distance(center) + self.size_of(&object);
             let size = objects().map(reach).fold(1.0, f32::max);
             self.look_at(center, size);
         }
@@ -695,6 +696,7 @@ impl Editor {
             self.end_key_drag(false);
             self.timeline.playing = false;
             self.timeline.recording = false;
+            self.timeline.select_nothing();
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
         }
@@ -768,6 +770,7 @@ impl Editor {
     fn add(&mut self, mut object: Object) {
         object.name = self.document.free_name(&object.name);
         self.document.objects.push(object);
+        self.timeline.select_nothing();
         self.selected = Some(self.document.objects.len() - 1);
         self.tab = Tab::Inspector;
     }
@@ -1029,6 +1032,7 @@ impl Editor {
     }
 
     pub fn start_drag(&mut self, handle: Handle, start: Pos2) {
+        self.pause();
         let (Some(index), Some(before)) = (self.selected, self.handled()) else {
             return;
         };

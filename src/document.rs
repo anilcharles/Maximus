@@ -296,7 +296,9 @@ impl Document {
 
     /// Adds an empty clip and returns its id.
     pub fn add_clip(&mut self) -> u32 {
-        let id = self.clips.iter().map(|clip| clip.id + 1).max().unwrap_or(1);
+        let id = (1..)
+            .find(|id| self.clip(*id).is_none())
+            .expect("there are more numbers than clips");
         let mut number = self.clips.len() + 1;
         let name = loop {
             let name = format!("Clip {number}");

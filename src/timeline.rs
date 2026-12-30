@@ -88,13 +88,13 @@ impl Timeline {
     }
 }
 
-fn track_of(tracks: &[Track], clip: u32, property: Property) -> Option<&Track> {
+pub fn track_of(tracks: &[Track], clip: u32, property: Property) -> Option<&Track> {
     let mut tracks = tracks.iter();
     tracks.find(|track| track.clip == clip && track.property == property)
 }
 
 /// Adds a key, or changes the one that is there.
-fn set_key(tracks: &mut Vec<Track>, clip: u32, property: Property, key: Key) {
+pub fn set_key(tracks: &mut Vec<Track>, clip: u32, property: Property, key: Key) {
     let known = |track: &Track| track.clip == clip && track.property == property;
     let index = tracks.iter().position(known).unwrap_or_else(|| {
         tracks.push(Track {
@@ -111,7 +111,7 @@ fn set_key(tracks: &mut Vec<Track>, clip: u32, property: Property, key: Key) {
 }
 
 /// Removes a key, and its track if that was the last one.
-fn take_key(tracks: &mut Vec<Track>, clip: u32, property: Property, time: f32) -> Option<Key> {
+pub fn take_key(tracks: &mut Vec<Track>, clip: u32, property: Property, time: f32) -> Option<Key> {
     let known = |track: &Track| track.clip == clip && track.property == property;
     let index = tracks.iter().position(known)?;
     let keys = &mut tracks[index].keys;
@@ -191,6 +191,12 @@ impl Editor {
             return;
         };
         let shown = self.shown(&self.document.objects[index]);
+        if Property::ALL
+            .iter()
+            .any(|property| property.of(&shown) != property.of(&new))
+        {
+            self.pause();
+        }
         let time = self.shown_time();
         let recording = self.is_recording();
         let known = &self.document.objects[index];
@@ -205,7 +211,6 @@ impl Editor {
             if value == before {
                 continue;
             }
-            self.timeline.playing = false;
             let easing = Easing::default();
             if track.is_none() && time > 0.0 {
                 // So that it changes from how it was, instead of always being like this.
@@ -250,6 +255,7 @@ impl Editor {
     pub fn check_selected_keys(&mut self) {
         self.timeline.drag = None;
         let clip = self.chosen_clip();
+        self.timeline.recording &= clip.is_some();
         let objects = &self.document.objects;
         self.timeline.selected.retain(|key| {
             let object = objects.get(key.object);
@@ -311,7 +317,7 @@ impl Editor {
             Action::ToggleKey(property) => {
                 let Some(index) = self.selected else { return };
                 let clip = self.need_clip();
-                self.go_to_time(self.timeline.time);
+                self.pause();
                 let time = self.shown_time();
                 let object = &self.document.objects[index];
                 let track = track_of(&object.tracks, clip, property);
@@ -390,14 +396,21 @@ impl Editor {
     }
 
     /// Stops there, at the nearest step.
-    fn go_to_time(&mut self, time: f32) {
+    pub fn go_to_time(&mut self, time: f32) {
         let length = self.chosen_clip().map_or(0.0, |clip| self.length(clip));
         self.timeline.playing = false;
         self.timeline.time = snapped_time(time).clamp(0.0, length);
     }
 
+    /// Stops the preview, so that what is changed next has a time.
+    pub fn pause(&mut self) {
+        if self.timeline.playing {
+            self.go_to_time(self.timeline.time);
+        }
+    }
+
     fn add_key(&mut self, index: usize, clip: u32, property: Property) {
-        self.timeline.playing = false;
+        self.pause();
         let time = self.shown_time();
         let value = property.of(&self.shown(&self.document.objects[index]));
         let tracks = &mut self.document.objects[index].tracks;
@@ -669,7 +682,7 @@ impl Editor {
             let recording = self.is_recording();
             let hint = match recording {
                 true => "Stop recording",
-                false => "Record: every change to an object becomes a key",
+                false => "Record: changes to an object become keys",
             };
             let look = Look::Filled(HALT);
             button(ui, icons::RECORD, hint, look, editable, Action::Record);
@@ -773,7 +786,12 @@ impl Editor {
         let whole = ui.available_rect_before_wrap();
         let (left, right) = whole.split_left_right_at_x(whole.left() + NAMES);
         let length = self.length(clip);
-        let (start, seconds) = self.timeline.part.unwrap_or((0.0, length));
+        // The clip may have become shorter.
+        let part = self
+            .timeline
+            .part
+            .filter(|(start, seconds)| start + seconds <= length + 1e-3);
+        let (start, seconds) = part.unwrap_or((0.0, length));
         let scale = Scale {
             left: right.left() + 12.0,
             width: (right.width() - 28.0).max(50.0),
@@ -875,16 +893,7 @@ impl Editor {
         let Some(point) = point.filter(|_| zoom != 1.0 || moved != 0.0) else {
             return;
         };
-        let seconds = scale.seconds / zoom;
-        if seconds >= length {
-            self.timeline.part = None;
-            return;
-        }
-        let seconds = seconds.max(0.25);
-        // What is under the mouse stays there.
-        let part = (point.x - scale.left) / scale.width;
-        let start = scale.time(point.x) - part * seconds - moved / scale.width * seconds;
-        self.timeline.part = Some((start.clamp(0.0, length - seconds), seconds));
+        self.timeline.part = scale.zoomed(point.x, zoom, moved, length);
     }
 
     fn ruler(&mut self, ui: &mut Ui, rect: Rect, scale: &Scale, length: f32, editable: bool) {
@@ -1243,6 +1252,19 @@ impl Scale {
     fn time(&self, x: f32) -> f32 {
         self.start + (x - self.left) / self.width * self.seconds
     }
+
+    /// The part to show after zooming around a place and moving to the side. `None` for all of it.
+    fn zoomed(&self, x: f32, zoom: f32, moved: f32, length: f32) -> Option<(f32, f32)> {
+        let seconds = self.seconds / zoom;
+        if seconds >= length {
+            return None;
+        }
+        let seconds = seconds.max(length.min(0.25));
+        // What is under the mouse stays there.
+        let part = (x - self.left) / self.width;
+        let start = self.time(x) - (part + moved / self.width) * seconds;
+        Some((start.clamp(0.0, length - seconds), seconds))
+    }
 }
 
 #[cfg(test)]
@@ -1398,6 +1420,92 @@ mod tests {
         run(&mut editor, Command::Animate(Action::RemoveClip));
         let objects = &editor.document.objects;
         assert!(objects.iter().all(|object| object.tracks.is_empty()));
+    }
+
+    #[test]
+    fn a_held_object_only_gets_keys_for_what_is_dragged() {
+        let mut editor = recorded();
+        run(&mut editor, Command::Animate(Action::Record));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        editor.set_viewport(rect);
+        editor.tool = crate::editor::Tool::Scale;
+        editor.go_to_time(0.2);
+        run(&mut editor, Command::Animate(Action::Preview));
+        editor.advance(0.111);
+        editor.start_drag(Handle::Middle, pos2(400.0, 300.0));
+        editor.advance(0.1);
+        editor.drag_to(pos2(440.0, 300.0), false);
+        assert_eq!(times(&editor), [0.0, 1.0]);
+        assert!(editor.document.objects[1].scale.x > 1.0);
+        assert_eq!(editor.shown_time(), snapped_time(0.311));
+    }
+
+    #[test]
+    fn zooming_stays_in_the_clip() {
+        for length in [0.05, 0.3, 2.0, 100.0] {
+            let mut scale = Scale {
+                left: 10.0,
+                width: 500.0,
+                start: 0.0,
+                seconds: length,
+            };
+            for (zoom, moved) in [
+                (1.5, 0.0),
+                (3.0, 40.0),
+                (9.0, -900.0),
+                (1.0, 900.0),
+                (0.5, 0.0),
+            ] {
+                let under = scale.time(200.0);
+                let Some((start, seconds)) = scale.zoomed(200.0, zoom, moved, length) else {
+                    continue;
+                };
+                assert!(start >= 0.0 && start + seconds <= length * 1.001);
+                (scale.start, scale.seconds) = (start, seconds);
+                if length == 100.0 && zoom == 1.5 {
+                    assert!((scale.time(200.0) - under).abs() < 1e-3);
+                }
+            }
+            assert_eq!(scale.zoomed(200.0, 1e-3, 0.0, length), None);
+        }
+    }
+
+    #[test]
+    fn keys_between_steps_can_be_removed() {
+        let mut editor = recorded();
+        let last = editor.all_keys()[1];
+        editor.select_key(last, false);
+        editor.start_key_drag(1.0);
+        editor.drag_keys_to(0.92);
+        editor.end_key_drag(true);
+        editor.go_to_time(0.0);
+        run(&mut editor, Command::Animate(Action::NextKey));
+        assert_eq!(editor.key_state(Property::Location), Some(KeyState::Here));
+        let toggle = Action::ToggleKey(Property::Location);
+        run(&mut editor, Command::Animate(toggle));
+        assert_eq!(times(&editor), [0.0]);
+    }
+
+    #[test]
+    fn selected_keys_are_forgotten_when_something_else_is_done() {
+        let mut editor = recorded();
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Add(Shape::Tree, None));
+        run(&mut editor, Command::Delete);
+        assert!(editor.document.objects.len() == 3 && times(&editor).len() == 2);
+        editor.timeline.selected = editor.all_keys();
+        run(&mut editor, Command::Play);
+        assert!(!editor.timeline.has_selected_keys());
+    }
+
+    #[test]
+    fn undoing_the_clip_stops_recording() {
+        let mut editor = Editor::new(None, None);
+        run(&mut editor, Command::Animate(Action::Record));
+        assert!(editor.is_recording());
+        run(&mut editor, Command::Undo);
+        run(&mut editor, Command::Animate(Action::Record));
+        assert!(editor.is_recording());
     }
 
     #[test]

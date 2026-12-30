@@ -1,5 +1,6 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
-//! viewport in the middle, the inspector on the right, and assets and messages below.
+//! viewport in the middle, the inspector on the right, and assets, messages
+//! and animation below.
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Event, Frame, Id, Layout, Margin, MouseWheelUnit, Panel,
@@ -1206,7 +1207,7 @@ impl Editor {
             Play::Paused => format!("Paused at {time:.1} s. Stop puts everything back."),
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();
-                format!("Recording at {time:.2} s. Every change to an object becomes a key.")
+                format!("Recording at {time:.2} s. Changes to an object become keys.")
             }
             Play::Stopped => {
                 let selected = match self.selected_object() {
