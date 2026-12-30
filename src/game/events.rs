@@ -86,3 +86,37 @@ impl<E: Event> EventWriter<'_, '_, E> {
         self.writer.write(event);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    #[derive(Event)]
+    struct Rang(u32);
+
+    #[derive(Resource, Default)]
+    struct Heard([Vec<u32>; 2]);
+
+    #[test]
+    fn everyone_hears_each_event_once_whatever_the_order() {
+        fn before(mut rang: EventReader<Rang>, mut heard: ResMut<Heard>) {
+            heard.0[0].extend(rang.read().map(|event| event.0));
+        }
+        fn ring(mut count: Local<u32>, mut rang: EventWriter<Rang>) {
+            *count += 1;
+            rang.send(Rang(*count));
+        }
+        fn after(mut rang: EventReader<Rang>, mut heard: ResMut<Heard>) {
+            heard.0[1].extend(rang.read().map(|event| event.0));
+        }
+        let mut game = Game::new("test")
+            .insert(Heard::default())
+            .on_update((before, ring, after));
+        for _ in 0..4 {
+            game.advance(0.1);
+        }
+        let heard = &game.world().resource::<Heard>().0;
+        assert_eq!(heard[0], [1, 2, 3]);
+        assert_eq!(heard[1], [1, 2, 3, 4]);
+    }
+}

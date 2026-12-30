@@ -216,3 +216,98 @@ fn place(world: &mut World, entity: Entity, object: &Object) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use crate::{document::Document, prelude::*};
+
+    /// A file that is removed at the end of the test.
+    struct Temporary(PathBuf);
+
+    impl Temporary {
+        fn new(name: &str, text: &str) -> Self {
+            let name = format!("maximus-{}-{name}", std::process::id());
+            let file = Self(std::env::temp_dir().join(name));
+            file.write(text);
+            file
+        }
+
+        fn write(&self, text: &str) {
+            fs::write(&self.0, text).unwrap();
+        }
+    }
+
+    impl Drop for Temporary {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    #[tuning]
+    struct Balance {
+        speed: f32,
+    }
+
+    #[test]
+    fn values_change_with_their_file_but_not_to_nonsense() {
+        let file = Temporary::new("balance.toml", "speed = 5.0");
+        let mut game = Game::new("test").tuning::<Balance>(&file.0);
+        let speed = |game: &mut Game| game.world().resource::<Balance>().speed;
+        assert_eq!(speed(&mut game), 5.0);
+        file.write("speed = 12.5");
+        game.reload_files();
+        assert_eq!(speed(&mut game), 12.5);
+        file.write("speeed = 7.0");
+        game.reload_files();
+        assert_eq!(speed(&mut game), 12.5);
+        let files = game.world().resource::<super::Files>();
+        let problem = files.problems().next().unwrap().to_string();
+        assert!(
+            problem.contains("line 1") && problem.contains("speeed"),
+            "{problem}"
+        );
+        file.write("speed = 7.0");
+        game.reload_files();
+        assert_eq!(speed(&mut game), 7.0);
+        let files = game.world().resource::<super::Files>();
+        assert_eq!(files.problems().count(), 0);
+    }
+
+    #[test]
+    #[should_panic = "could not read nowhere.toml"]
+    fn a_missing_file_stops_the_start() {
+        let _ = Game::new("test").tuning::<Balance>("nowhere.toml");
+    }
+
+    #[test]
+    fn a_scene_changes_only_where_its_file_does() {
+        let text = |document: &Document| serde_json::to_string(document).unwrap();
+        let mut document = Document::default();
+        let file = Temporary::new("level.json", &text(&document));
+        let mut game = Game::new("test").scene(&file.0);
+        let place = |game: &mut Game, name: &str| {
+            let world = game.world();
+            let mut all = world.query::<(&Name, &Transform)>();
+            let mut known = all.iter(world).filter(|(known, _)| known.as_str() == name);
+            known.next().map(|(_, transform)| transform.position)
+        };
+        assert!(place(&mut game, "Ground").is_some());
+
+        // The game moves everything, and then one object is moved in the editor.
+        let world = game.world();
+        for mut transform in world.query::<&mut Transform>().iter_mut(world) {
+            transform.position = Vec3::ONE;
+        }
+        document.objects[1].position = vec3(7.0, 8.0, 9.0);
+        document.objects[2].name = "Moon".into();
+        file.write(&text(&document));
+        game.reload_files();
+        let moved = document.objects[1].name.clone();
+        assert_eq!(place(&mut game, &moved), Some(vec3(7.0, 8.0, 9.0)));
+        assert_eq!(place(&mut game, "Ground"), Some(Vec3::ONE));
+        assert!(place(&mut game, "Moon").is_some());
+        assert_eq!(place(&mut game, "Lamp"), None);
+    }
+}

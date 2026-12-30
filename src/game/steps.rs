@@ -2,7 +2,9 @@
 
 use bevy_ecs::{
     prelude::*,
-    schedule::{ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor, SystemSet},
+    schedule::{
+        IntoScheduleConfigs, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor, SystemSet,
+    },
     system::ScheduleSystem,
 };
 
@@ -11,6 +13,30 @@ struct Step(usize);
 
 #[derive(ScheduleLabel, Clone, PartialEq, Eq, Hash, Debug)]
 struct Label;
+
+/// One system or several, for `Game::on_update` and the like: `move_player`, or `(move_player, shoot)`.
+#[diagnostic::on_unimplemented(
+    message = "this is not a system, or one of its parameters is not something a system can ask for",
+    label = "not a system",
+    note = "a system is a function whose parameters are each one of these: `Commands`, `Query<..>`, \
+            `Single<..>`, `Res<..>`, `ResMut<..>`, `Local<..>`, `EventReader<..>`, `EventWriter<..>` or \
+            `State<..>`",
+    note = "a component is reached with a query: `mut players: Query<&mut Transform, With<Player>>` \
+            instead of `player: &mut Transform`",
+    note = "write the name of the function without `()`, and put several in brackets: \
+            `.on_update((walk, shoot))`"
+)]
+pub trait Systems<M> {
+    #[doc(hidden)]
+    fn configs(self) -> ScheduleConfigs<ScheduleSystem>;
+}
+
+#[diagnostic::do_not_recommend]
+impl<M, T: IntoScheduleConfigs<ScheduleSystem, M>> Systems<M> for T {
+    fn configs(self) -> ScheduleConfigs<ScheduleSystem> {
+        self.into_configs()
+    }
+}
 
 /// Systems that run in the order they were added in.
 pub struct Steps {

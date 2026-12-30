@@ -14,7 +14,7 @@ use std::path::Path;
 
 use bevy_ecs::{
     change_detection::Tick, error::FallbackErrorHandler, message::MessageRegistry, prelude::*,
-    schedule::IntoScheduleConfigs, system::ScheduleSystem,
+    schedule::IntoScheduleConfigs,
 };
 
 use crate::{camera::Camera, document, scene::Scene, simulation::Simulation};
@@ -23,7 +23,7 @@ use files::{Files, SceneFile, Tuning};
 use glam::Vec3;
 use input::{Input, Key};
 use states::{States, When};
-use steps::Steps;
+use steps::{Steps, Systems};
 
 /// Everything that a game needs: `use maximus::prelude::*;`
 pub mod prelude {
@@ -37,6 +37,7 @@ pub mod prelude {
             RemoveAfter, Text, Transform, Velocity, Walk,
         },
         states::{OnlyDuring, State, StateMachine, States},
+        steps::Systems,
     };
     pub use crate::document::World as Sky;
     // The derives need to find it by this name.
@@ -140,45 +141,33 @@ impl Game {
     }
 
     /// Runs systems once, before the first frame.
-    pub fn on_start<M>(mut self, systems: impl IntoScheduleConfigs<ScheduleSystem, M>) -> Self {
-        self.start.add(systems.into_configs());
+    pub fn on_start<M>(mut self, systems: impl Systems<M>) -> Self {
+        self.start.add(systems.configs());
         self
     }
 
     /// Runs systems in every frame.
-    pub fn on_update<M>(mut self, systems: impl IntoScheduleConfigs<ScheduleSystem, M>) -> Self {
-        self.update.add(systems.into_configs());
+    pub fn on_update<M>(mut self, systems: impl Systems<M>) -> Self {
+        self.update.add(systems.configs());
         self
     }
 
     /// Runs systems in every frame while the game is in a state.
-    pub fn during<S: States + Default, M>(
-        mut self,
-        state: S,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
-    ) -> Self {
-        let systems = states::only_during(self.world(), state, systems.into_configs());
+    pub fn during<S: States + Default, M>(mut self, state: S, systems: impl Systems<M>) -> Self {
+        let systems = states::only_during(self.world(), state, systems.configs());
         self.update.add(systems);
         self
     }
 
     /// Runs systems once, each time the game comes into a state.
-    pub fn on_enter<S: States + Default, M>(
-        mut self,
-        state: S,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
-    ) -> Self {
-        states::add(self.world(), When::Enter, state, systems.into_configs());
+    pub fn on_enter<S: States + Default, M>(mut self, state: S, systems: impl Systems<M>) -> Self {
+        states::add(self.world(), When::Enter, state, systems.configs());
         self
     }
 
     /// Runs systems once, each time the game leaves a state.
-    pub fn on_exit<S: States + Default, M>(
-        mut self,
-        state: S,
-        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
-    ) -> Self {
-        states::add(self.world(), When::Exit, state, systems.into_configs());
+    pub fn on_exit<S: States + Default, M>(mut self, state: S, systems: impl Systems<M>) -> Self {
+        states::add(self.world(), When::Exit, state, systems.configs());
         self
     }
 
@@ -232,8 +221,7 @@ impl Game {
     /// for _ in 0..60 {
     ///     game.advance(1.0 / 60.0);
     /// }
-    /// let mut players = game.world().query::<&Transform>();
-    /// assert!(players.single(game.world()).unwrap().position.x > 4.0);
+    /// assert!(game.all::<Transform>()[0].position.x > 4.0);
     /// ```
     pub fn advance(&mut self, seconds: f32) {
         let world = self.simulation.world();
@@ -282,6 +270,21 @@ impl Game {
     /// Everything in the game, to look at or change it in a test.
     pub fn world(&mut self) -> &mut World {
         self.simulation.world()
+    }
+
+    /// A copy of every component of a type. For tests.
+    ///
+    /// ```
+    /// # use maximus::prelude::*;
+    /// # let mut game = Game::new("Test").on_start(|mut world: Commands| {
+    /// #     world.spawn(Text::new("You lost"));
+    /// # });
+    /// game.advance(0.1);
+    /// assert!(game.all::<Text>().iter().any(|text| text.text == "You lost"));
+    /// ```
+    pub fn all<C: Component + Clone>(&mut self) -> Vec<C> {
+        let world = self.world();
+        world.query::<&C>().iter(world).cloned().collect()
     }
 
     /// Holds a key down, as if the player did it. For tests.

@@ -1,0 +1,18 @@
+# The values of examples/shooter.rs. Change them while the game runs: it reads them again.
+
+[player]
+health = 100.0
+speed = 6.0
+
+[gun]
+damage = 10.0
+speed = 28.0
+# Seconds between two shots.
+pause = 0.15
+
+[enemies]
+count = 24
+health = 30.0
+speed = 2.2
+# What one does to the player in a second, when it is next to them.
+damage = 15.0

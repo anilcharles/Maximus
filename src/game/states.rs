@@ -277,3 +277,88 @@ pub fn add<S: States + Default>(
     steps.add(systems);
     list.push((state, steps));
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    #[derive(Clone, PartialEq, Default, Debug)]
+    enum Phase {
+        #[default]
+        Menu,
+        Playing,
+    }
+
+    #[derive(Resource, Default)]
+    struct Log(Vec<&'static str>);
+
+    fn note(text: &'static str) -> impl Fn(ResMut<Log>) {
+        move |mut log| log.0.push(text)
+    }
+
+    #[test]
+    fn a_game_enters_leaves_and_stays() {
+        fn start(input: Res<Input>, mut phase: State<Phase>) {
+            if input.just_pressed(Key::Enter) {
+                phase.go(Phase::Playing);
+            }
+        }
+        let title = |mut world: Commands| {
+            world.spawn((Text::new("Title"), OnlyDuring(Phase::Menu)));
+        };
+        let mut game = Game::new("test")
+            .insert(Log::default())
+            .on_enter(Phase::Menu, (note("enter menu"), title))
+            .on_exit(Phase::Menu, note("exit menu"))
+            .on_enter(Phase::Playing, note("enter playing"))
+            .during(Phase::Menu, (note("menu"), start))
+            .during(Phase::Playing, note("playing"));
+        let texts = |game: &mut Game| {
+            let world = game.world();
+            world.query::<&Text>().iter(world).count()
+        };
+        game.advance(0.1);
+        assert_eq!(texts(&mut game), 1);
+        game.hold(Key::Enter);
+        game.advance(0.1);
+        game.advance(0.1);
+        assert_eq!(texts(&mut game), 0);
+        let log = &game.world().resource::<Log>().0;
+        let expected = "enter menu,menu,menu,exit menu,enter playing,playing";
+        assert_eq!(log.join(","), expected);
+    }
+
+    #[test]
+    fn a_machine_keeps_its_time_and_says_when_it_enters() {
+        #[derive(Resource, Default)]
+        struct Seen(Vec<(Phase, bool, f32)>);
+        fn think(mut machines: Query<&mut StateMachine<Phase>>, mut seen: ResMut<Seen>) {
+            for mut machine in &mut machines {
+                seen.0
+                    .push((machine.now().clone(), machine.entered(), machine.seconds()));
+                if *machine.now() == Phase::Menu && machine.seconds() >= 1.0 {
+                    machine.go(Phase::Playing);
+                }
+            }
+        }
+        let start = |mut world: Commands| {
+            world.spawn(StateMachine::new(Phase::Menu));
+        };
+        let mut game = Game::new("test")
+            .insert(Seen::default())
+            .on_start(start)
+            .on_update(think);
+        for _ in 0..5 {
+            game.advance(0.5);
+        }
+        let seen = &game.world().resource::<Seen>().0;
+        let expected = [
+            (Phase::Menu, true, 0.0),
+            (Phase::Menu, false, 0.5),
+            (Phase::Menu, false, 1.0),
+            (Phase::Playing, true, 0.0),
+            (Phase::Playing, false, 0.5),
+        ];
+        assert_eq!(seen[..], expected);
+    }
+}

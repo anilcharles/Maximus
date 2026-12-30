@@ -1,0 +1,18 @@
+# The values of examples/boss_fight.rs. Change them while the game runs: it reads them again.
+
+player_health = 100.0
+boss_health = 400.0
+# How much of its health the boss has left when it gets angry, from 0 to 1.
+angry_below = 0.5
+
+rest_seconds = 1.6
+aim_seconds = 0.8
+charge_seconds = 0.9
+charge_speed = 18.0
+# What the boss does to the player in a second, when it touches them.
+touch_damage = 60.0
+
+shots_in_a_ring = 18
+ring_pause = 0.35
+shot_speed = 9.0
+shot_damage = 8.0
