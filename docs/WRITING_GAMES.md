@@ -1,7 +1,8 @@
 # Writing games
 
 This page takes you from an empty folder to a small game. You need [Rust](https://rustup.rs), a C++
-compiler, and a little practice in Rust.
+compiler, and a little practice in Rust. On Linux you also need `libasound2-dev` (`alsa-lib-devel` on Fedora),
+and whoever plays your game needs the ALSA library, which most desktops have.
 
 ## Start
 

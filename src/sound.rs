@@ -75,6 +75,10 @@ pub struct Heard<'a> {
 }
 
 impl Heard<'_> {
+    fn is_out_of_reach(&self, camera: &Camera) -> bool {
+        self.place.distance(camera.position) >= self.reach
+    }
+
     /// How loud it is, and how far to the right, from -1 to 1.
     fn from(&self, camera: &Camera) -> (f32, f32) {
         if self.reach.is_infinite() {
@@ -84,8 +88,11 @@ impl Heard<'_> {
         let distance = way.length();
         let left = (1.0 - distance / self.reach.max(1e-3)).max(0.0);
         // Next to the ear it doesn't jump from side to side, and one ear never hears nothing.
-        let side = way.dot(camera.sides()[0]) / distance.max(1.0);
-        (self.volume.max(0.0) * left * left, side * 0.8)
+        let side = way.dot(camera.sides()[0]) / distance.max(1.0) * 0.8;
+        // `Panning` makes the nearer side louder than the file, which would distort. This way the
+        // other side is quieter instead.
+        let most = (1.0 + side.abs()).sqrt();
+        (self.volume.max(0.0) * left * left / most, side)
     }
 }
 
@@ -178,8 +185,11 @@ where
             match self.voices.get_mut(&sound.number) {
                 Some(Voice::Over) => {}
                 Some(voice) => voice.change(now),
-                // What starts during a pause would be heard.
-                None if !paused => self.start(sound, now),
+                // What starts during a pause would be heard. What repeats out of reach can wait, and
+                // leaves its place to others.
+                None if !paused && !(sound.repeats && sound.is_out_of_reach(camera)) => {
+                    self.start(sound, now)
+                }
                 None => {}
             }
         }
@@ -235,6 +245,7 @@ where
                 match thread.join().unwrap_or(Err("it stopped working".into())) {
                     Ok(device) => Device::Open(device.into()),
                     Err(error) => {
+                        let error = error.trim_end_matches('.');
                         self.say(format!(
                             "There is no sound, because no sound device could be opened: {error}. \
                              After connecting one, start again."
@@ -430,7 +441,12 @@ pub mod tests {
             place: Vec3::new(0.0, 0.0, -far),
             ..at(&file, 0.0)
         };
-        speakers.settle(&[ahead(20.0)]);
+        assert!(speakers.update(&camera(), &[ahead(20.0)], false).is_empty());
+        assert!(
+            matches!(speakers.device, Device::Closed),
+            "it is out of reach"
+        );
+        speakers.settle(&[ahead(19.0)]);
         // It is half as loud as possible at the ear, and out of reach it is silent.
         for (far, loud) in [(20.0, 0.0), (15.0, 0.031), (10.0, 0.125), (0.0, 0.5)] {
             speakers.update(&camera(), &[ahead(far)], false);
@@ -448,6 +464,8 @@ pub mod tests {
         speakers.settle(&[at(&file, 5.0)]);
         let [left, right] = speakers.listen();
         assert!(right > 2.0 * left && left > 0.0, "{left} {right}");
+        // As loud as straight ahead, and no louder.
+        assert!((right - 0.5 * 0.75 * 0.75).abs() < 0.003, "{right}");
         speakers.update(&camera(), &[at(&file, -5.0)], false);
         let [left, right] = speakers.listen();
         assert!(left > 2.0 * right && right > 0.0, "{left} {right}");

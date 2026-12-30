@@ -46,14 +46,14 @@ Do these by hand:
 9. After a change to `src/game`: play the three `examples`, listen to the shots in the shooter, and change `examples/assets/shooter.toml`
    while the shooter runs. Make a game with `cargo run -- new ../my_game` and start it.
 10. If the picture changed, retake the pictures at 2560×1440 with
-   `--bench --pictures-only --with none+sun+lights+sky,high,high+probes`, then
-   scale them down:
-   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
-   - `assets/examples`: frame 270 of `high+probes`, 480×300 with a palette of 128 colors and no
-     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
-   - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
-   - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
-     side, each 800 pixels wide
-   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
-     1600 pixels wide
-   - the website: [site/pictures.mjs](../../site/pictures.mjs)
+    `--bench --pictures-only --with none+sun+lights+sky,high,high+probes`, then
+    scale them down:
+    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
+    - `assets/examples`: frame 270 of `high+probes`, 480×300 with a palette of 128 colors and no
+      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+    - `docs/images/hero.jpg`: `outdoor`, frame 270, 1600 pixels wide
+    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
+      side, each 800 pixels wide
+    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+      1600 pixels wide
+    - the website: [site/pictures.mjs](../../site/pictures.mjs)

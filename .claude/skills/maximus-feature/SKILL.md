@@ -45,7 +45,7 @@ mockup. Keep to it.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime or
   Path Traced.
-- **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
+- **Inspector** on the right, full height: sections that fold (Transform, Material, Light, Object, Motion, Sound), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it.
 - **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene.
 - **Playing** happens inside the editor, always in Realtime. Realtime has bounced

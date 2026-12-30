@@ -163,6 +163,8 @@ impl App {
         let size = window.inner_size();
         let size = UVec2::new(size.width, size.height);
         if size.min_element() == 0 {
+            // The game stands still, and so do its sounds.
+            play_sounds(&mut self.speakers, self.game.world(), true);
             std::thread::sleep(Duration::from_millis(10));
             return;
         }
@@ -173,7 +175,7 @@ impl App {
         });
         self.game.world().resource_mut::<Input>().ray = ray;
         self.game.advance(delta);
-        for problem in play_sounds(&mut self.speakers, self.game.world()) {
+        for problem in play_sounds(&mut self.speakers, self.game.world(), false) {
             eprintln!("error: {problem}");
         }
 
@@ -254,7 +256,7 @@ impl ApplicationHandler for App {
 }
 
 /// Lets the sounds of the game be heard from the camera. Returns what went wrong.
-fn play_sounds(speakers: &mut Speakers, world: &mut World) -> Vec<String> {
+fn play_sounds(speakers: &mut Speakers, world: &mut World, paused: bool) -> Vec<String> {
     let camera = draw::camera(world);
     let mut sounds = world.query::<(&Sound, &Transform)>();
     let heard = sounds.iter(world).map(|(sound, transform)| Heard {
@@ -265,7 +267,7 @@ fn play_sounds(speakers: &mut Speakers, world: &mut World) -> Vec<String> {
         repeats: sound.repeats,
         place: transform.position,
     });
-    speakers.update(&camera, &heard.collect::<Vec<_>>(), false)
+    speakers.update(&camera, &heard.collect::<Vec<_>>(), paused)
 }
 
 /// All meshes, if the game uses some that the renderer doesn't know.

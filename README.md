@@ -35,8 +35,8 @@ cargo run --release
 This opens a start screen with your recent scenes and the examples. The examples are written in code
 and stay as they are. To change one, open it and choose **File > Edit a Copy**.
 
-On Linux, building also needs the headers of ALSA for sound (`libasound2-dev` on Debian and Ubuntu,
-`alsa-lib-devel` on Fedora). Opening and saving scenes needs `zenity` or `xdg-desktop-portal`. Most
+On Linux, Maximus needs the ALSA library to start, which most desktops have. Building it also needs
+its headers (`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora). Opening and saving scenes needs `zenity` or `xdg-desktop-portal`. Most
 desktops come with one of them.
 
 <img src="assets/screenshot.png" width="720" alt="The Maximus editor: a toolbar with Play on top, the objects on the left, a selected cube in the viewport, its properties on the right and assets below">
@@ -137,7 +137,7 @@ louder as the camera comes near, and comes from the side where the object is.
 - **Repeat** starts it again whenever it ends.
 - Hidden objects are silent. A saved scene remembers where the file is, so keep the two together.
 
-To hear it, open [scenes/sound.json](scenes/sound.json), press Play and fly closer to the ball. Without
+To hear it, open [scenes/sound.json](scenes/sound.json) from the source code, press Play and fly closer to the ball. Without
 a sound device everything else works, and the **Console** says that there is no sound.
 
 ## Presets
