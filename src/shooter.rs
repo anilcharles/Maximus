@@ -420,16 +420,15 @@ fn scene(largest_buffer: u64) -> Result<(Scene, Vec<Group>), Box<dyn Error>> {
     if let Some(error) = library.load_all(&document).into_iter().next() {
         return Err(error.into());
     }
-    let mut scene = library.scene(&document, Moves::Nothing);
+    // The scene sorts its objects, so what moves is told apart by where it is: each is put at a
+    // place of its own, far from everything, and found there again.
+    let mut document = document;
     let mut groups: Vec<Group> = Vec::new();
-    let (mut next, mut lamps) = (0, 0);
-    for object in &document.objects {
-        let is_lamp = object.shape == crate::document::Shape::Lamp;
-        // The sun and the sky are not among the objects of the scene.
-        let parts = library.parts(object);
-        let drawn = next..next + parts;
-        next += parts;
-        let lamp = is_lamp.then(|| {
+    let mut marks: Vec<(Vec3, Vec3, usize)> = Vec::new();
+    let mut lamps = 0;
+    let mut bulbs = Vec::new();
+    for object in &mut document.objects {
+        let lamp = (object.shape == crate::document::Shape::Lamp).then(|| {
             lamps += 1;
             lamps - 1
         });
@@ -444,24 +443,30 @@ fn scene(largest_buffer: u64) -> Result<(Scene, Vec<Group>), Box<dyn Error>> {
             });
             groups.len() - 1
         });
-        if let Some(lamp) = lamp {
-            groups[index].lamp = Some(lamp);
-            // A lamp would be drawn as a glowing ball.
-            for at in drawn {
-                scene.objects[at].transform = Mat4::from_scale(Vec3::ZERO);
-            }
-            continue;
-        }
-        for at in drawn {
-            groups[index]
-                .objects
-                .push((at, scene.objects[at].transform));
-            let placed = Placed::new(at, Vec3::ZERO, Mat4::from_scale(Vec3::ZERO));
-            scene.objects[at].motion = Some(Motion::Placed(Box::new(placed)));
+        let mark = vec3(5000.0 + 10.0 * marks.len() as f32, 0.0, 0.0);
+        marks.push((mark, object.position, index));
+        object.position = mark;
+        if lamp.is_some() {
+            groups[index].lamp = lamp;
+            bulbs.push(mark);
         }
     }
-    if next != scene.objects.len() {
-        return Err("the parts of the forest could not be told apart".into());
+    let mut scene = library.scene(&document, Moves::Nothing);
+    for at in 0..scene.objects.len() {
+        let transform = scene.objects[at].transform;
+        let place = transform.w_axis.truncate();
+        let Some(&(mark, own, index)) = marks.iter().find(|mark| mark.0 == place) else {
+            continue;
+        };
+        // A lamp would be drawn as a glowing ball.
+        if bulbs.contains(&mark) {
+            scene.objects[at].transform = Mat4::from_scale(Vec3::ZERO);
+            continue;
+        }
+        let own = Mat4::from_translation(own - mark) * transform;
+        groups[index].objects.push((at, own));
+        let placed = Placed::new(at, Vec3::ZERO, Mat4::from_scale(Vec3::ZERO));
+        scene.objects[at].motion = Some(Motion::Placed(Box::new(placed)));
     }
     // Lamps that move have to say so before the renderer is made.
     for group in &groups {

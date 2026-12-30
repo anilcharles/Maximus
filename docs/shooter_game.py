@@ -154,13 +154,13 @@ def main():
              if "tiny" not in name]
     grass += [("grass_medium_02", i) for i in range(len(pieces["grass_medium_02"]))]
     count = 0
-    while count < 11000:
+    while count < 13000:
         angle, far = chance.uniform(0, math.tau), (ARENA + 8) * math.sqrt(chance.random())
         x, z = far * math.cos(angle), far * math.sin(angle)
         if math.sin(x * 0.7 + 2) * math.cos(z * 0.6 + x * 0.3) + chance.uniform(-0.2, 1.4) < 0:
             continue
         count += 1
-        put(*chance.choice(grass), x, z, chance.uniform(0.6, 1.2), 0.01)
+        put(*chance.choice(grass), x, z, chance.uniform(1.2, 2.2), 0.02)
 
     # What moves is put around the middle of the world: the game places it from there.
     def prop(group, name, piece, position, scale=1.0, rotation=(0, 0, 0)):
