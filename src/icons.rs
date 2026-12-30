@@ -27,6 +27,13 @@ pub const PLAY: Icon = Icon("M4.5 2.8L13 8L4.5 13.2Z");
 pub const PAUSE: Icon = Icon("M5.2 3L5.2 13M10.8 3L10.8 13");
 pub const STEP: Icon = Icon("M3 3.2L10 8L3 12.8ZM12.8 3L12.8 13");
 pub const STOP: Icon = Icon("M3.5 3.5L12.5 3.5L12.5 12.5L3.5 12.5Z");
+pub const RECORD: Icon = Icon(
+    "M3.5 8C3.5 5.51 5.51 3.5 8 3.5C10.49 3.5 12.5 5.51 12.5 8 \
+     C12.5 10.49 10.49 12.5 8 12.5C5.51 12.5 3.5 10.49 3.5 8Z",
+);
+pub const BEFORE: Icon = Icon("M3.2 3L3.2 13M13 3.2L6 8L13 12.8Z");
+pub const AFTER: Icon = STEP;
+pub const KEY: Icon = Icon("M8 2.5L13.5 8L8 13.5L2.5 8Z");
 pub const SELECT: Icon = Icon("M3.5 2.5L12.5 7.5L8.5 8.7L6.7 12.7Z");
 pub const MOVE: Icon = Icon(
     "M8 1.8L8 14.2M1.8 8L14.2 8M6.3 3.5L8 1.8L9.7 3.5M6.3 12.5L8 14.2L9.7 12.5 \

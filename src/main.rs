@@ -1,5 +1,6 @@
 //! Maximus: a small 3D game engine.
 
+mod animation;
 mod bench;
 mod camera;
 mod document;
@@ -21,6 +22,7 @@ mod scene_data;
 mod scenes;
 mod settings;
 mod shadows;
+mod timeline;
 mod ui_painter;
 mod upscaler;
 mod visibility;
@@ -115,9 +117,7 @@ impl App {
         // Cap the step so a long pause does not fling the camera away.
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        if self.editor.play == Play::Playing {
-            self.editor.time += dt;
-        }
+        self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
                 self.axis(KeyCode::KeyD, KeyCode::KeyA),
@@ -145,13 +145,13 @@ impl App {
         };
         if let Some(scene) = self.editor.take_changed_scene() {
             self.editor.triangles = scene.triangles();
-            target.set_scene(scene, self.editor.time);
+            target.set_scene(scene, self.editor.shown_time());
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
         let frame = Frame {
             camera: self.editor.camera,
-            time: self.editor.time,
+            time: self.editor.shown_time(),
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
