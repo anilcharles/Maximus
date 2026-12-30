@@ -3,7 +3,8 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, and step 5 apart
-from many-light sampling. Next is global illumination (step 8).**
+from many-light sampling. Global illumination (step 8) is being worked on:
+two methods run, and are not measured on the M1 Max yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -16,7 +17,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Lighting | One sun with cascaded shadows, lamps, an even sky light with ambient occlusion, and fog. Switched off until they are measured on the M1 Max: shadows for two lamps, and bounced light from probes or from the picture |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models |
 
@@ -29,6 +30,7 @@ What the experiments need:
 |---|---|
 | Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass | `maximus --bench` |
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
+| Every single frame: average, slowest 1% and worst, and whether pipelines are compiled while it runs | `maximus --long-run`, or `--frame-log` in the window |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
 | Hardware feature report | `maximus --gpu-info` |
@@ -252,7 +254,8 @@ and ambient occlusion only sees what is close by. That is what GI has to solve.
 ## Known problems
 
 - Ghosting, flicker and light leaking have not been measured.
-- Lamps cast no shadows, except with path tracing. In the night scene this is the largest remaining difference.
+- Lamps cast no shadows in the presets. The technique `lampshadows` gives them to the two strongest lamps,
+  which is too few for the night scene.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.

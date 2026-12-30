@@ -387,7 +387,8 @@ Options:
                        commas
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
-                       --bench measures several, separated by commas
+                       --bench and --long-run measure several, separated by
+                       commas. The demo room has bounced light without it
   --frame-log FILE     write the time of every frame to a CSV file
   --size WIDTHxHEIGHT  of a screenshot or a long run (default: 1920x1080)
   --time SECONDS       the moment of a screenshot, since the scene started
@@ -398,6 +399,10 @@ Options:
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
+
+/// How the demo room is drawn, unless `--with` says otherwise: with both ways to find bounced
+/// light. Without one, the sky would light the closed room.
+const ROOM_SETTINGS: [&str; 2] = ["high+lampshadows+probes", "high+lampshadows+screengi"];
 
 fn seconds(text: &str) -> Result<f32, String> {
     let number = text.parse().ok();
@@ -500,9 +505,18 @@ impl Arguments {
     }
 
     fn settings(&self) -> Result<Settings, String> {
-        self.settings
-            .first()
-            .map_or(Ok(Settings::default()), |text| Settings::parse(text))
+        match self.settings.first() {
+            Some(text) => Settings::parse(text),
+            None if self.shows_room() => Settings::parse(ROOM_SETTINGS[0]),
+            None => Ok(Settings::default()),
+        }
+    }
+
+    /// True for the commands that show the demo room if no other scene is named.
+    fn shows_room(&self) -> bool {
+        let command = self.command.as_deref();
+        matches!(command, Some("--demo" | "--screenshot" | "--long-run"))
+            && self.one_scene() == "room"
     }
 
     /// The scene file or example that was named, or the demo room.
@@ -584,7 +598,12 @@ impl Arguments {
                 long_run::screenshot(&shot, self.settings()?, file)?;
             }
             Some("--long-run") => {
-                let usual = ["default".into()];
+                let usual = if self.shows_room() {
+                    &ROOM_SETTINGS[..]
+                } else {
+                    &["default"]
+                };
+                let usual: Vec<_> = usual.iter().map(|text| String::from(*text)).collect();
                 long_run::run(&long_run::Options {
                     scene: self.one_scene(),
                     settings: if self.settings.is_empty() {
@@ -599,9 +618,10 @@ impl Arguments {
             }
             _ => {
                 // Without a choice on the command line, it is the one from last time.
-                let settings = self.settings.first().map(|_| self.settings());
-                let mut editor = Editor::new(settings.transpose()?, Preferences::file());
                 let demo = self.command.is_some();
+                let chosen = !self.settings.is_empty() || self.shows_room();
+                let settings = chosen.then(|| self.settings()).transpose()?;
+                let mut editor = Editor::new(settings, Preferences::file());
                 editor.show_start = !demo && self.file.is_none() && self.scenes.is_empty();
                 let named = self.scenes.first();
                 if let Some(file) = &self.file {
