@@ -14,7 +14,14 @@ mod file_window;
 mod foliage;
 mod gfx;
 mod gpu;
+mod graph_ui;
 mod icons;
+mod material_editor;
+mod material_graph;
+mod material_preview;
+mod material_tools;
+mod material_ui;
+mod materials;
 mod mcp;
 mod mesh;
 mod mesh_edit;
@@ -61,6 +68,7 @@ use winit::{
 
 use editor::{Command, Editor, Level, Mode, Play, Request};
 use gpu::Gpu;
+use material_editor::{Act, is_image};
 use path_settings::PathSettings;
 use preferences::Preferences;
 use renderer::Frame;
@@ -260,6 +268,7 @@ impl App {
             self.editor.triangles = scene.triangles();
             target.set_scene(scene, self.editor.shown_time());
         }
+        target.draw_material_previews(self.editor.take_previews());
         if let Some(physics) = &mut self.editor.physics {
             physics.advance(self.editor.time);
             // Nothing may move in a picture while it gets clearer.
@@ -287,7 +296,7 @@ impl App {
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
+        let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
         // Each has a denoiser of its own.
         let is_static = self.editor.mode() == Mode::Static;
         let path_trace = path_trace.then_some(PathSettings {
@@ -329,6 +338,7 @@ impl App {
         for request in editor.run_commands().into_iter().chain(request) {
             match request {
                 Request::Quit => event_loop.exit(),
+                Request::Copy(text) => context.copy_text(text),
                 Request::ToggleFullscreen => {
                     let fullscreen = window.fullscreen().is_none();
                     window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
@@ -437,6 +447,8 @@ impl ApplicationHandler for App {
                 let is_scene = path.extension().is_some_and(|ending| ending == "json");
                 self.editor.commands.push(if is_scene {
                     Command::OpenFile(path)
+                } else if is_image(&path) {
+                    Command::Material(Act::ImportFile(path))
                 } else {
                     Command::ImportFile(path)
                 });

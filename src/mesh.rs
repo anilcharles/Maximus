@@ -24,6 +24,10 @@ pub struct Mesh {
     pub two_sided: bool,
     /// The color of its material has holes, such as the space between needles.
     pub cutout: bool,
+    /// Images repeat on it every meter, whatever its size, instead of being stretched over it.
+    /// Then `uvs` are either empty or have the side of a box that each vertex belongs to, as
+    /// `image_place` in common.wgsl reads them.
+    pub tiled: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
     /// How many vertices it had before it got simpler versions. Some of those add their own.
@@ -103,6 +107,8 @@ impl Mesh {
                 let (sin, cos) = around(side, sides);
                 let out = u * cos + v * sin;
                 self.vertex(center + out * radius, out);
+                let end = if center == to { 0.0 } else { 1.0 };
+                self.uvs.push([side as f32 / sides as f32, end]);
             }
         }
         self.grid(first, 1, sides);
@@ -183,6 +189,7 @@ impl Mesh {
                     let position = Vec3::from(vertex.position);
                     let larger = center + (position - center) * growth;
                     self.vertex(larger, vertex.normal.into());
+                    self.uvs.extend(self.uvs.get(i).copied());
                 }
                 let range = kept * indices_each..(kept + 1) * indices_each;
                 let moved = |index: &u32| index - old as u32 + first;
@@ -271,7 +278,10 @@ fn around(step: u32, steps: u32) -> (f32, f32) {
 
 /// A cube with sides of length 1.
 pub fn cube() -> Mesh {
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh {
+        tiled: true,
+        ..Default::default()
+    };
     for normal in [
         Vec3::X,
         Vec3::NEG_X,
@@ -287,7 +297,10 @@ pub fn cube() -> Mesh {
 
 /// A flat square with sides of length 1, facing up.
 pub fn plane() -> Mesh {
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh {
+        tiled: true,
+        ..Default::default()
+    };
     mesh.quad(Vec3::ZERO, Vec3::Y, 0.5);
     mesh
 }
@@ -321,6 +334,9 @@ pub fn bumpy_sphere(rings: u32, radius: impl Fn(Vec3) -> f32) -> Mesh {
             let along = point(r, c + 0.01) - point(r, c - 0.01);
             let normal = down.cross(along).normalize_or(position.normalize());
             mesh.vertex(position, normal);
+            // Twice around, or images would be stretched to the sides.
+            mesh.uvs
+                .push([c * 2.0 / columns as f32, row as f32 / rings as f32]);
         }
     }
     mesh.grid(0, rings, columns);
@@ -338,6 +354,9 @@ pub fn torus(rings: u32, thickness: f32) -> Mesh {
             let (side_sin, side_cos) = around(side, sides);
             let normal = out * side_cos + Vec3::Y * side_sin;
             mesh.vertex(out + normal * thickness, normal);
+            // It is about four times as long as it is around.
+            mesh.uvs
+                .push([ring as f32 * 4.0 / rings as f32, side as f32 / sides as f32]);
         }
     }
     mesh.grid(0, rings, sides);
@@ -423,6 +442,8 @@ fn leaf(mesh: &mut Mesh, center: Vec3, random: &mut Random) {
     let across = normal.cross(along) * 0.55;
     let [a, b, c, d] =
         [-along, -across, along, across].map(|offset| mesh.vertex(center + offset, normal));
+    mesh.uvs
+        .extend([[0.5, 1.0], [0.0, 0.5], [0.5, 0.0], [1.0, 0.5]]);
     mesh.indices.extend([a, b, c, a, c, d]);
 }
 
@@ -442,6 +463,7 @@ pub fn grass(random: &mut Random, blades: u32) -> Mesh {
         let side = random.direction().cross(Vec3::Y).normalize_or(Vec3::X) * 0.014;
         let normal = side.cross(tip - root).normalize();
         let [a, b, c] = [root - side, root + side, tip].map(|p| mesh.vertex(p, normal));
+        mesh.uvs.extend([[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]]);
         mesh.indices.extend([a, b, c]);
     }
     mesh

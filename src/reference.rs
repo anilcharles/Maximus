@@ -21,6 +21,7 @@ use crate::{
     denoiser::{self, Denoiser, Work},
     gfx::{self, view},
     gpu::Gpu,
+    materials::Graphs,
     mesh::Mesh,
     path_settings::{PathSettings, PathUniform},
     renderer::{Frame, FrameUniform, Renderer},
@@ -57,6 +58,8 @@ impl Part {
 
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
+    /// The code of the materials that `pipeline` knows.
+    graphs: String,
     meshes: wgpu::Buffer,
     part: wgpu::Buffer,
     /// The light of every pixel, from all samples so far.
@@ -66,6 +69,8 @@ pub struct Reference {
     bindings: wgpu::BindGroup,
     /// The texture in `bindings`. The renderer makes a new one for another size.
     hdr: wgpu::TextureView,
+    /// The same, for objects that start or stop to glow.
+    glow: wgpu::TextureView,
     blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
     tlas: wgpu::Tlas,
 }
@@ -84,12 +89,7 @@ impl Reference {
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let tlas = create_tlas(device, &renderer.scene);
 
-        let module = gfx::shader(
-            device,
-            "path trace",
-            include_str!("shaders/path_trace.wgsl"),
-        );
-        let pipeline = gfx::compute_pipeline(device, "path trace", &module, "main");
+        let pipeline = create_pipeline(device, &renderer.scene.graphs);
         let meshes = create_starts(device, renderer);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
@@ -111,7 +111,9 @@ impl Reference {
             total,
             for_denoiser,
             hdr: renderer.hdr().clone(),
+            glow: renderer.glow().clone(),
             pipeline,
+            graphs: renderer.scene.graphs.shader_code(),
             meshes,
             part,
             blases,
@@ -121,6 +123,11 @@ impl Reference {
 
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+        let graphs = &renderer.scene.graphs;
+        if self.graphs != graphs.shader_code() {
+            self.graphs = graphs.shader_code();
+            self.pipeline = create_pipeline(device, graphs);
+        }
         self.bindings = bind(
             device,
             renderer,
@@ -147,7 +154,14 @@ impl Reference {
             if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
                 continue;
             }
-            let glows = materials[object.material].emission > 0.0;
+            let material = &materials[object.material];
+            let glows = material.emission > 0.0;
+            // The mesh was prepared for its own material, but the object can have another.
+            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
+                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
+                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
+            };
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].1,
@@ -155,7 +169,7 @@ impl Reference {
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
                 0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
+                flags,
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
@@ -203,6 +217,12 @@ impl Reference {
         gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/path_trace.wgsl");
+    let module = gfx::shader_with(device, "path trace", &graphs.shader_code(), source);
+    gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
 /// Room for all objects of a scene, which still have to be placed.
@@ -255,6 +275,7 @@ fn bind(
             (12, view(&data.colors)),
             (13, view(&data.values)),
             (14, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (17, data.parameters.as_entire_binding()),
             (15, view(matte)),
             (16, view(glossy)),
         ],
@@ -419,10 +440,13 @@ impl Live {
             ..*frame
         };
         renderer.fit(frame.settings);
-        let resized = self.reference.hdr != *renderer.hdr();
+        let known = &self.reference;
+        // Objects that start or stop to glow change what the denoiser reads.
+        let resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();
         if resized {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
+            known.glow = renderer.glow().clone();
             known.total = create_total(&gpu.device, renderer);
         }
         if resized || paths.denoise != self.denoiser.is_some() {

@@ -12,6 +12,8 @@
 @group(0) @binding(10) var shadow_sampler: sampler_comparison;
 @group(0) @binding(11) var<storage, read> clusters: array<u32>;
 @group(0) @binding(12) var occlusion_texture: texture_2d<f32>;
+// Light that materials give off, or a single black pixel if none does.
+@group(0) @binding(13) var glow_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -145,6 +147,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let distance = length(to_camera);
     let view = to_camera / distance;
     if depth == 0.0 {
+        // Previews show only the thing itself.
+        if frame.jitter.w > 0.0 {
+            textureStore(output, pixel, vec4f(0.0));
+            return;
+        }
         textureStore(output, pixel, vec4f(sky(-view), 1.0));
         return;
     }
@@ -172,6 +179,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                     visible, saturate(dot(surface.normal, view)), surface.roughness);
             }
             light += ambient_light(surface, diffuse, reflected);
+        }
+        if all(pixel < textureDimensions(glow_texture)) {
+            light += textureLoad(glow_texture, pixel, 0).rgb;
         }
     }
     textureStore(output, pixel, vec4f(fog(light, -view, distance), 1.0));

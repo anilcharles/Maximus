@@ -20,7 +20,7 @@ gltf = { version = "1.4", default-features = false, features = ["import", "KHR_t
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 intel_tex_2 = "0.5"
 jiff = "1"
 libloading = "0.8"
@@ -33,7 +33,7 @@ rapier3d = "0.36.1"
 rfd = "0.18.0"
 rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = "1"
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 wgpu = "31"

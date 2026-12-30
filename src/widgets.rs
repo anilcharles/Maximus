@@ -463,8 +463,12 @@ pub fn menu_line(ui: &mut Ui) {
 }
 
 pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
+    search_for(ui, text, width, "Search");
+}
+
+pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
     let field = TextEdit::singleline(text)
-        .hint_text("Search")
+        .hint_text(hint)
         .margin(Margin {
             left: 26,
             right: 6,
@@ -476,6 +480,7 @@ pub fn search(ui: &mut Ui, text: &mut String, width: f32) {
     let middle = response.rect.left_center() + vec2(14.0, 0.0);
     let square = Rect::from_center_size(middle, Vec2::splat(14.0));
     icons::FIND.paint(ui.painter(), square, SOFT);
+    response
 }
 
 /// A part of the inspector that can be folded.
@@ -553,7 +558,7 @@ pub fn wide_property(
 }
 
 /// A number that can be dragged or typed, with a colored edge and a letter if it is one of three.
-fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
+pub fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragValue) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     ui.painter()
         .rect(rect, 3.0, FIELD, Stroke::new(1.0, LINE), StrokeKind::Inside);

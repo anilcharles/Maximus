@@ -402,7 +402,9 @@ impl Editor {
     }
 
     pub fn can_model(&self) -> bool {
-        self.can_edit() && self.selected_object().is_some_and(Object::can_be_modelled)
+        self.can_edit()
+            && self.is_scene_seen()
+            && self.selected_object().is_some_and(Object::can_be_modelled)
     }
 
     /// True while a click or a movement of the mouse belongs to a tool.
@@ -1050,7 +1052,7 @@ impl Editor {
         let Some(editing) = &mut self.editing else {
             return false;
         };
-        if self.play != Play::Stopped || self.drag.is_some() {
+        if self.play != Play::Stopped || self.drag.is_some() || self.materials.shown.is_some() {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;
