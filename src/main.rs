@@ -15,6 +15,7 @@ mod icons;
 mod material_editor;
 mod material_graph;
 mod material_preview;
+mod material_tools;
 mod material_ui;
 mod materials;
 mod mcp;

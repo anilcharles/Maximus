@@ -487,7 +487,7 @@ impl Renderer {
         profiler: &mut Option<&mut Profiler>,
         from_behind: bool,
     ) {
-        let glow = Some(&self.targets.glow).filter(|_| self.scene.graphs.glow);
+        let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
         let views = self.targets.gbuffer.iter().chain(glow);
         let color_attachments = views.map(|view| {
             Some(wgpu::RenderPassColorAttachment {
@@ -1124,7 +1124,7 @@ mod tests {
             assert!(found.largest_difference(&expected) <= 2);
         }
         if Live::is_possible(&gpu) {
-            let mut traced = |renderer: &mut Renderer| {
+            let traced = |renderer: &mut Renderer| {
                 let mut live = Live::new(&gpu, renderer).unwrap();
                 trace(&gpu, renderer, &mut live, 0.0)
             };

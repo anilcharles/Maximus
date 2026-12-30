@@ -1267,7 +1267,7 @@ impl Editor {
                 self.act(Act::Assign(vec![index], Some(id)));
                 self.commands.push(Command::Select(Some(index)));
             }
-            (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, index)),
+            (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, vec![index])),
             (_, None) => {}
         }
     }

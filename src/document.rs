@@ -1398,6 +1398,8 @@ mod tests {
             world: _,
             objects: _,
             clips: _,
+            materials: _,
+            images: _,
         } = Document::default();
     }
 }

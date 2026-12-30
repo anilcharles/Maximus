@@ -321,14 +321,8 @@ impl Editor {
         let graph = graph.clone();
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // The first time, everything is in it.
         if !self.materials.views.contains_key(&material) {
-            self.materials.views.insert(
-                material,
-                View {
-                    offset: Vec2::ZERO,
-                    zoom: 1.0,
-                },
-            );
             self.show_nodes(rect, &[], 0.6);
         }
         self.graph_rect = rect;

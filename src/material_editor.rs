@@ -27,8 +27,8 @@ use crate::{
 pub enum Act {
     /// Makes a material and opens it. Objects can get it at once.
     New(Vec<usize>),
-    /// Makes a material that shows an image, for an object.
-    FromImage(u32, usize),
+    /// Makes a material that shows an image, for objects.
+    FromImage(u32, Vec<usize>),
     /// Makes an instance of a material. Objects can get it at once.
     Instance(u32, Vec<usize>),
     Rename(u32, String),
@@ -135,6 +135,8 @@ pub struct MaterialTabs {
     pub turned: [f32; 2],
     pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
     pub previews: Shown,
+    /// The person goes on with something else, so nothing opens and nothing is chosen.
+    quiet: bool,
 }
 
 impl MaterialTabs {
@@ -381,6 +383,14 @@ impl Editor {
         }
     }
 
+    /// The same for an AI tool, which leaves alone what the person looks at.
+    pub fn act_quietly(&mut self, act: Act) -> Result<Option<u32>, String> {
+        self.materials.quiet = true;
+        let result = self.act_now(act);
+        self.materials.quiet = false;
+        result
+    }
+
     /// Does something with materials. Returns the id of what was made, if anything was.
     pub fn act_now(&mut self, act: Act) -> Result<Option<u32>, String> {
         let unknown = |id: u32| format!("There is no material {id}.");
@@ -395,7 +405,7 @@ impl Editor {
                 self.open_material(id);
                 return Ok(Some(id));
             }
-            Act::FromImage(image, object) => {
+            Act::FromImage(image, objects) => {
                 let known = self
                     .document
                     .image(image)
@@ -413,8 +423,12 @@ impl Editor {
                 graph.connect(node, output, 1, input)?;
                 let source = Source::Nodes { graph, draft: None };
                 let id = self.document.add_material(&name, source);
-                self.give(&[object], id)?;
-                self.commands.push(Command::Select(Some(object)));
+                self.give(&objects, id)?;
+                if let [object] = objects[..]
+                    && !self.materials.quiet
+                {
+                    self.commands.push(Command::Select(Some(object)));
+                }
                 return Ok(Some(id));
             }
             Act::Instance(parent, objects) => {
@@ -567,7 +581,9 @@ impl Editor {
 
     /// Gives objects a material that was just made. It is gone again if they can't have one.
     fn give(&mut self, objects: &[usize], id: u32) -> Result<(), String> {
-        self.folder = 2;
+        if !self.materials.quiet {
+            self.folder = 2;
+        }
         let given = self.document.assign(objects, Some(id));
         if given.is_err() {
             self.document.materials.pop();
@@ -654,7 +670,9 @@ impl Editor {
                 next.remove(&unused);
                 let nodes = if unused.len() == 1 { "node" } else { "nodes" };
                 let text = format!("{} unused {nodes} removed", unused.len());
-                self.materials.say(text, false);
+                if !self.materials.quiet {
+                    self.materials.say(text, false);
+                }
             }
         }
         let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
@@ -669,7 +687,7 @@ impl Editor {
         }
         if self.materials.shown == Some(id) {
             self.materials.check(&self.document);
-            if let Some(nodes) = selected {
+            if let Some(nodes) = selected.filter(|_| !self.materials.quiet) {
                 self.materials.nodes = nodes;
             }
         }
@@ -717,6 +735,9 @@ impl Editor {
     }
 
     fn open_material(&mut self, id: u32) {
+        if self.materials.quiet {
+            return;
+        }
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);
@@ -751,6 +772,9 @@ impl Editor {
 
     /// Shows something from the assets in the inspector.
     pub fn choose(&mut self, asset: Asset) {
+        if self.materials.quiet {
+            return;
+        }
         self.run_now(Command::Select(None));
         self.materials.asset = Some(asset);
         match asset {
@@ -781,8 +805,10 @@ impl Editor {
                 id
             }
         };
-        self.choose(Asset::Image(id));
-        self.folder = 3;
+        if !self.materials.quiet {
+            self.choose(Asset::Image(id));
+            self.folder = 3;
+        }
         Ok(id)
     }
 
