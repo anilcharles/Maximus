@@ -308,6 +308,52 @@ fn rgba(data: &gltf::image::Data) -> Result<RgbaImage, String> {
         .ok_or_else(|| "it has a broken image".into())
 }
 
+/// How much light shines through, from the extension `KHR_materials_diffuse_transmission`. Its image
+/// and its own color aren't used.
+fn translucent(material: &gltf::Material) -> f32 {
+    let known = material.extension_value("KHR_materials_diffuse_transmission");
+    let factor = known.and_then(|known| known.get("diffuseTransmissionFactor"));
+    let factor = factor.and_then(|factor| factor.as_f64()).unwrap_or(0.0);
+    factor.clamp(0.0, 1.0) as f32
+}
+
+/// How much weaker it mirrors than usual, from the extension `KHR_materials_specular`. Its images aren't
+/// used, and of its color only the brightness.
+fn dull(material: &gltf::Material) -> f32 {
+    let Some(known) = material.extension_value("KHR_materials_specular") else {
+        return 0.0;
+    };
+    let number = |value: &gltf::json::Value| value.as_f64().unwrap_or(1.0);
+    let factor = known.get("specularFactor").map_or(1.0, number);
+    let color = known.get("specularColorFactor");
+    let brightest = color
+        .and_then(|color| color.as_array())
+        .and_then(|color| color.iter().map(number).reduce(f64::max))
+        .unwrap_or(1.0);
+    (1.0 - factor * brightest).clamp(0.0, 1.0) as f32
+}
+
+/// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
+fn has_leaf_images(material: &gltf::Material) -> bool {
+    [
+        (
+            "KHR_materials_diffuse_transmission",
+            "diffuseTransmissionTexture",
+        ),
+        (
+            "KHR_materials_diffuse_transmission",
+            "diffuseTransmissionColorTexture",
+        ),
+        ("KHR_materials_specular", "specularTexture"),
+        ("KHR_materials_specular", "specularColorTexture"),
+    ]
+    .iter()
+    .any(|(extension, image)| {
+        let known = material.extension_value(extension);
+        known.is_some_and(|known| known.get(image).is_some())
+    })
+}
+
 /// The images that are used, each once.
 struct Known<'a> {
     data: &'a [gltf::image::Data],
@@ -366,6 +412,8 @@ impl Known<'_> {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
             metallic: surface.metallic_factor(),
+            translucent: translucent(material),
+            dull: dull(material),
             images,
             ..Material::plain([0.0; 3], 0.0)
         })
@@ -420,6 +468,9 @@ impl Model {
                     let material = primitive.material();
                     if material.alpha_mode() == AlphaMode::Blend {
                         note("Its see-through parts are either solid or left out.");
+                    }
+                    if has_leaf_images(&material) {
+                        note("Its images of what shines through or mirrors less are left out.");
                     }
                     if material.emissive_factor() != [0.0; 3] {
                         note("Its glow is left out.");
@@ -597,6 +648,24 @@ pub mod tests {
         assert_eq!(model.images[0].pixels(0)[1..4], [0, 0, 255]);
         assert!(mesh.cutout && material.images.cutoff == 0.5);
         assert!(model.notes.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn leaves_are_dull_and_let_light_through() {
+        let path = write_square("leaf", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(
+            r#""alphaMode": "MASK""#,
+            r#""alphaMode": "MASK", "extensions": {"KHR_materials_diffuse_transmission":
+                {"diffuseTransmissionFactor": 0.4}, "KHR_materials_specular":
+                {"specularTexture": {"index": 0}, "specularFactor": 0.5, "specularColorFactor": [0.5, 0.2, 0.2]}}"#,
+        );
+        fs::write(&path, text).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let leaf = model.pieces[0].parts[0].1;
+        assert_eq!((leaf.translucent, leaf.dull), (0.4, 0.75));
+        assert_eq!(model.notes.len(), 1);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog |
+| Lighting | One sun with cascaded shadows, lamps without shadows, an even sky light with ambient occlusion, and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF models and materials made of nodes |
 
@@ -359,7 +359,11 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
-- Leaves and grass let no light through, in the reference too.
+- Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
+- Outside of path tracing, thick things that let light through are too bright, because the sky lights
+  them from behind as if they were as thin as a leaf.
+- The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
+  real one, and so is fog.
 - The test scenes have no textures. Imported glTF models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

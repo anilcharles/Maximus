@@ -17,6 +17,7 @@ struct Frame {
     camera_position: vec4f,
     // Towards the sun, normalized. w: the sun's radius as an angle.
     sun_direction: vec4f,
+    // w: how much of it the air spreads around the sun
     sun_color: vec4f,
     // w: exposure
     zenith: vec4f,
@@ -69,9 +70,11 @@ struct Material {
     emission: f32,
     // Places in the array of images, counted from 1. 0 is none.
     // x: the color, and in the upper half the small bumps
-    // y: how rough and metallic it is, and in the upper half where it is cut out: 255 times the
-    // least alpha that is solid
+    // y: how rough and metallic it is, then a byte for where it is cut out: 255 times the least
+    // alpha that is solid, and one for how much light shines through it, also times 255
     images: vec2u,
+    // How much weaker it mirrors than most things, if it isn't metal.
+    dull: f32,
     // The nodes that it is made of, and where their settings start. 0 is none.
     graph: u32,
     parameters: u32,
@@ -94,6 +97,10 @@ struct Surface {
     color: vec3f,
     roughness: f32,
     metallic: f32,
+    // How much of the light that isn't mirrored shines through to the other side.
+    translucent: f32,
+    // How much weaker it mirrors than most things, if it isn't metal.
+    dull: f32,
 }
 
 fn uses(technique: u32) -> bool {
@@ -152,9 +159,22 @@ fn cluster_words() -> u32 {
     return max((frame.light_count + 31u) / 32u, 1u);
 }
 
-// Must match `Sky::color` in scene.rs.
+// How much of the light that the air spreads goes on nearly straight. 0 is all around.
+const FORWARD = 0.76;
+
+// Light that the air sends on from around the sun, from "Diffuse Radiation in the Galaxy" (Henyey
+// and Greenstein, 1941).
+fn haze(direction: vec3f) -> vec3f {
+    let c = dot(direction, frame.sun_direction.xyz);
+    let g2 = FORWARD * FORWARD;
+    let d = 1.0 + g2 - 2.0 * FORWARD * c;
+    return frame.sun_color.rgb * (frame.sun_color.w * (1.0 - g2) / (4.0 * PI * d * sqrt(d)));
+}
+
+// Without the haze, this must match `Sky::color` in scene.rs.
 fn sky(direction: vec3f) -> vec3f {
-    return mix(frame.horizon.rgb, frame.zenith.rgb, sqrt(max(direction.y, 0.0)));
+    let clear = mix(frame.horizon.rgb, frame.zenith.rgb, sqrt(max(direction.y, 0.0)));
+    return clear + haze(direction);
 }
 
 // All light from the sky on a surface, if nothing is in the way.
@@ -163,7 +183,12 @@ fn sky_irradiance(normal: vec3f) -> vec3f {
     let side = frame.sky_irradiance[1].rgb;
     let up = frame.sky_irradiance[2].rgb;
     let y = normal.y;
-    return side + (up - down) * 0.5 * y + ((up + down) * 0.5 - side) * y * y;
+    let clear = side + (up - down) * 0.5 * y + ((up + down) * 0.5 - side) * y * y;
+    // All light of `haze` on the surface: its first three spherical harmonics, each weakened as in
+    // "An Efficient Representation for Irradiance Environment Maps" (Ramamoorthi and Hanrahan, 2001).
+    let c = dot(normal, frame.sun_direction.xyz);
+    let spread = 0.25 + 0.5 * FORWARD * c + 0.3125 * FORWARD * FORWARD * (1.5 * c * c - 0.5);
+    return clear + frame.sun_color.rgb * (frame.sun_color.w * max(spread, 0.0));
 }
 
 // Hides distant things in the sky, so that the world has no visible edge.
@@ -179,11 +204,17 @@ fn falloff(distance: f32, range: f32) -> f32 {
 }
 
 fn reflectance(surface: Surface) -> vec3f {
-    return mix(vec3f(0.04), surface.color, surface.metallic);
+    return mix(vec3f(0.04 * (1.0 - surface.dull)), surface.color, surface.metallic);
 }
 
-fn fresnel(f0: vec3f, cosine: f32) -> vec3f {
-    return f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
+// The same for light that only grazes it.
+fn grazing_reflectance(surface: Surface) -> f32 {
+    return mix(1.0 - surface.dull, 1.0, surface.metallic);
+}
+
+fn fresnel(surface: Surface, cosine: f32) -> vec3f {
+    let f0 = reflectance(surface);
+    return f0 + (grazing_reflectance(surface) - f0) * pow(saturate(1.0 - cosine), 5.0);
 }
 
 // GGX, from "Microfacet Models for Refraction through Rough Surfaces" (Walter et al., 2007).
@@ -297,23 +328,44 @@ fn add_images(
 
 // The least alpha that is solid. 0 if nothing is cut out.
 fn cutoff(material: Material) -> f32 {
-    return f32(material.images.y >> 16u) / 255.0;
+    return f32((material.images.y >> 16u) & 0xffu) / 255.0;
+}
+
+fn translucency(material: Material) -> f32 {
+    return f32(material.images.y >> 24u) / 255.0;
+}
+
+// `translucent` and `dull` as one number that is 0 or less, for the G-buffer. `dull` gets 16 steps.
+fn pack_leaf(translucent: f32, dull: f32) -> f32 {
+    return -(2.0 * round(dull * 15.0) + translucent);
+}
+
+// x: translucent, y: dull
+fn unpack_leaf(packed: f32) -> vec2f {
+    let steps = floor(-packed * 0.5);
+    return vec2f(-packed - 2.0 * steps, steps / 15.0);
 }
 
 // How much light from `light` a surface sends to the camera, including the cosine.
 fn brdf(surface: Surface, light: vec3f) -> vec3f {
     let n_l = dot(surface.normal, light);
-    if n_l <= 0.0 {
+    if n_l <= 0.0 && surface.translucent <= 0.0 {
         return vec3f(0.0);
     }
     let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    if n_l <= 0.0 {
+        // From the other side, only what shines through.
+        let through = (1.0 - fresnel(surface, n_v)) * (1.0 - surface.metallic);
+        return through * surface.color * (surface.translucent * -n_l / PI);
+    }
     let half_way = normalize(light + surface.view);
     let n_h = saturate(dot(surface.normal, half_way));
     let v_h = saturate(dot(surface.view, half_way));
     let alpha = ggx_alpha(surface.roughness);
-    let f = fresnel(reflectance(surface), v_h);
+    let f = fresnel(surface, v_h);
     let specular = f * ggx(n_h, alpha) * ggx_visibility(n_l, n_v, alpha);
-    let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI;
+    let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
+        * (1.0 - surface.translucent);
     return (diffuse + specular) * n_l;
 }
 
@@ -329,7 +381,8 @@ fn glossy_color(surface: Surface) -> vec3f {
     let r = surface.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
     let table = vec2f(-1.04, 1.04) * a + r.zw;
-    return max(reflectance(surface) * table.x + table.y, vec3f(1e-3));
+    return max(reflectance(surface) * table.x + grazing_reflectance(surface) * table.y,
+        vec3f(1e-3));
 }
 
 // Stores a direction in two numbers, from "A Survey of Efficient Representations for

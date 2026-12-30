@@ -755,6 +755,12 @@ const WORLD: &[Field] = &[
         "Where the sun is around the horizon, in degrees: 0 is +z, 90 is +x.",
     ),
     field(
+        "physical_sky",
+        Kind::Flag,
+        "Makes the light that of a clear day, from sun_height alone. Then sun_strength, sun_color, \
+         zenith, horizon and haze do nothing.",
+    ),
+    field(
         "sun_strength",
         Kind::Number(0.0, 20.0),
         "How bright the sun is.",
@@ -765,6 +771,11 @@ const WORLD: &[Field] = &[
         "horizon",
         Kind::Color,
         "The sky at the horizon, and the fog.",
+    ),
+    field(
+        "haze",
+        Kind::Number(0.0, 1.0),
+        "How much the sky and the fog glow around the sun. 0 is usual, and 0.1 is a misty morning.",
     ),
     field(
         "fog",
