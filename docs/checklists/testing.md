@@ -6,10 +6,10 @@ software graphics card and only checks that the engine keeps running, not how it
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too.
 
-Two tests are left out of the automatic checks, because they draw. Run them yourself after a change to
-the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, and an
-animated scene with one that was built the way it looks at that time. They also work with a software
-graphics card.
+Three tests are left out of the automatic checks, because they draw. Run them yourself after a change to
+the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
+animated scene with one that was built the way it looks at that time, and path-traced pictures with
+different settings. They also work with a software graphics card.
 
 Do these by hand:
 
@@ -20,6 +20,9 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
+   Raise the samples in the Render tab: it should go on from the picture that is there. Any other
+   path tracing setting starts it again. Choose Static while playing: the game should pause, and
+   Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Undo and redo it
    all. Save the scene, open it again from the start screen, and quit with unsaved changes. Render
    choices should still be there after a restart.

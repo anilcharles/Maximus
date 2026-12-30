@@ -17,6 +17,7 @@ use wgpu::BufferUsages as Usage;
 use crate::{
     gfx::{self, view},
     gpu::Gpu,
+    path_settings::{PathSettings, PathUniform},
     renderer::{Frame, FrameUniform, Renderer},
     scene::Scene,
     scene_data::{self, Edit},
@@ -34,14 +35,18 @@ struct Part {
     /// Follows one path for each block of this many pixels on a side.
     block: u32,
     padding: [u32; 2],
+    paths: PathUniform,
 }
 
 impl Part {
-    const EVERYTHING: Self = Self {
-        first_row: 0,
-        block: 1,
-        padding: [0; 2],
-    };
+    fn everything(paths: PathSettings) -> Self {
+        Self {
+            first_row: 0,
+            block: 1,
+            padding: [0; 2],
+            paths: paths.uniform(),
+        }
+    }
 }
 
 pub struct Reference {
@@ -85,7 +90,9 @@ impl Reference {
             .collect();
         let meshes = gfx::buffer(device, "mesh starts", &starts, Usage::STORAGE);
         let part = Usage::UNIFORM | Usage::COPY_DST;
-        let part = gfx::buffer(device, "part", &[Part::EVERYTHING], part);
+        // The pictures to compare with always use these. A live one changes them.
+        let usual = Part::everything(PathSettings::default());
+        let part = gfx::buffer(device, "part", &[usual], part);
         let total = create_total(device, renderer);
         Ok(Self {
             bindings: bind(device, renderer, &pipeline, &tlas, &meshes, &part, &total),
@@ -237,8 +244,6 @@ const FIRST_COST: f32 = 0.0005;
 const STRIPS: usize = 32;
 /// The largest block of pixels that one path stands for in a preview.
 const LARGEST_BLOCK: u32 = 16;
-/// After this many samples the picture hardly changes, and the graphics card can rest.
-const ENOUGH: u32 = 1024;
 
 /// A picture for the editor, which gets better for as long as nothing changes.
 ///
@@ -256,6 +261,8 @@ pub struct Live {
     shown: Option<(Frame, FrameUniform)>,
     /// What the objects were last placed for. `None` if the scene itself changed.
     placed: Option<f32>,
+    /// How the picture is made.
+    paths: PathSettings,
     /// What to draw next.
     part: Part,
     samples: u32,
@@ -276,7 +283,8 @@ impl Live {
             timed: (0..0, 0.0),
             shown: None,
             placed: None,
-            part: Part::EVERYTHING,
+            paths: PathSettings::default(),
+            part: Part::everything(PathSettings::default()),
             samples: 0,
         })
     }
@@ -293,7 +301,7 @@ impl Live {
 
     /// The samples in the picture, and how many it will get.
     pub fn samples(&self) -> (u32, u32) {
-        (self.samples, ENOUGH)
+        (self.samples, self.paths.samples)
     }
 
     /// Does the next part of the picture, and shows it in `output`, which must still have what
@@ -304,7 +312,13 @@ impl Live {
         renderer: &mut Renderer,
         output: &wgpu::TextureView,
         frame: &Frame,
+        paths: PathSettings,
     ) {
+        // More samples go on from the ones that are there.
+        if !paths.looks_like(self.paths) {
+            self.shown = None;
+        }
+        self.paths = paths;
         let frame = Frame {
             settings: frame.settings.path_traced(),
             grid: false,
@@ -344,7 +358,7 @@ impl Live {
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
         let (uniform, rows) = match known {
-            Some(_) if self.samples == ENOUGH => return,
+            Some(_) if self.samples >= paths.samples => return,
             Some((_, uniform)) => (uniform, self.rows_in_budget(size)),
             None => {
                 let uniform = renderer.prepare(&frame);
@@ -364,7 +378,7 @@ impl Live {
                 // All of it at once, or it would show two moments.
                 self.part = Part {
                     block: self.first_block(size),
-                    ..Part::EVERYTHING
+                    ..Part::everything(paths)
                 };
                 (uniform, size.y)
             }

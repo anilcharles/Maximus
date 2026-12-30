@@ -12,6 +12,7 @@ mod gpu;
 mod icons;
 mod mesh;
 mod model;
+mod path_settings;
 mod picture;
 mod preferences;
 mod profiler;
@@ -171,7 +172,8 @@ impl App {
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.path_tracing && !self.editor.show_start;
+        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
+        let path_trace = path_trace.then_some(self.editor.path_settings);
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
@@ -231,6 +233,8 @@ impl App {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
             settings.next_preset();
+        } else if key == KeyCode::KeyM {
+            self.editor.next_mode();
         } else if let Some(index) = technique_key(key) {
             settings.toggle(index);
         } else {

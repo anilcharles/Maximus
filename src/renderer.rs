@@ -799,6 +799,7 @@ mod tests {
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
         document::{Document, Library, Object, SHAPES, Shape},
+        path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
     };
@@ -814,13 +815,27 @@ mod tests {
     }
 
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
+        let paths = PathSettings {
+            samples: 2,
+            ..PathSettings::default()
+        };
+        trace_with(gpu, renderer, live, time, paths)
+    }
+
+    fn trace_with(
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        live: &mut Live,
+        time: f32,
+        paths: PathSettings,
+    ) -> Picture {
         renderer.number = 0;
         let canvas = Canvas::new(gpu, SIZE);
         let frame = frame(renderer, time);
         for _ in 0..10_000 {
-            live.draw(gpu, renderer, &canvas.view, &frame);
+            live.draw(gpu, renderer, &canvas.view, &frame, paths);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
-            if live.samples().0 == 2 {
+            if live.samples().0 == paths.samples {
                 return canvas.read(gpu).unwrap();
             }
         }
@@ -921,6 +936,60 @@ mod tests {
         // Another library has meshes of its own.
         let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, like the test above"]
+    fn path_tracing_follows_its_settings() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        // Many shapes and lamps, with a floor and a mirror that throw light at each other.
+        let mut document = edits().swap_remove(2);
+        for (index, object) in document.objects.iter_mut().enumerate() {
+            object.roughness = 0.2;
+            object.metallic = index % 2 == 1;
+        }
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let usual = PathSettings {
+            samples: 8,
+            ..PathSettings::default()
+        };
+        let mut trace = |paths| trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);
+        let expected = trace(usual);
+        type Change = fn(&mut PathSettings);
+        let darker: [(&str, Change); 6] = [
+            ("bounces", |paths| paths.bounces = 0),
+            ("diffuse", |paths| paths.diffuse = 0),
+            ("glossy", |paths| paths.glossy = 0),
+            ("caustics", |paths| paths.caustics = false),
+            ("direct limit", |paths| paths.direct_limit = 0.1),
+            ("indirect limit", |paths| paths.indirect_limit = 0.01),
+        ];
+        for (name, change) in darker {
+            let mut paths = usual;
+            change(&mut paths);
+            assert!(trace(paths).sum() < expected.sum(), "{name}");
+        }
+        let others: [(&str, Change); 2] = [
+            ("seed", |paths| paths.seed = 1),
+            ("filter", |paths| paths.filter = 1.0),
+        ];
+        for (name, change) in others {
+            let mut paths = usual;
+            change(&mut paths);
+            assert!(trace(paths) != expected, "{name}");
+        }
+        // More samples go on from fewer, and end at the same picture.
+        let few = PathSettings {
+            samples: 3,
+            ..usual
+        };
+        assert!(trace(few) != expected);
+        assert!(trace(usual) == expected);
     }
 
     /// A scene that moved for a while, next to one that was made the way it is then.

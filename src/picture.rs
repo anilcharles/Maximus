@@ -15,6 +15,14 @@ pub struct Picture {
     rgb: Vec<u8>,
 }
 
+#[cfg(test)]
+impl Picture {
+    /// All of its light, to tell if a picture is darker than another.
+    pub fn sum(&self) -> u64 {
+        self.rgb.iter().map(|part| u64::from(*part)).sum()
+    }
+}
+
 /// A texture to draw to, that can be saved as a picture.
 pub struct Canvas {
     texture: wgpu::Texture,
