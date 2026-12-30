@@ -42,6 +42,21 @@ impl Picture {
             .sum::<u64>();
         (squares as f64 / self.rgb.len() as f64).sqrt() as f32
     }
+
+    /// How much brighter or darker this picture is than `other`, on average in each square of
+    /// `side` pixels, for each color.
+    pub fn coarse_error(&self, other: &Self, side: u32) -> Vec<f32> {
+        let squares = self.size.map(|length| length.div_ceil(side));
+        let mut sums = vec![(0.0, 0.0); (squares.element_product() * 3) as usize];
+        for (i, (a, b)) in self.rgb.iter().zip(&other.rgb).enumerate() {
+            let pixel = i as u32 / 3;
+            let at = UVec2::new(pixel % self.size.x, pixel / self.size.x) / side;
+            let sum = &mut sums[(at.y * squares.x + at.x) as usize * 3 + i % 3];
+            sum.0 += f32::from(*a) - f32::from(*b);
+            sum.1 += 1.0;
+        }
+        sums.into_iter().map(|(sum, count)| sum / count).collect()
+    }
 }
 
 /// A texture to draw to, that can be saved as a picture.

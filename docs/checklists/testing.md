@@ -14,7 +14,7 @@ one that has the same values, and path-traced pictures with
 different settings, and check that lamps cast shadows and bounced light follows edits. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
-ends at the exact picture. The one for static pictures is only checked after `./get-denoiser.sh`. One
+ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. They also
 work with a software graphics card.
 
