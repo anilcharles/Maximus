@@ -16,7 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{FILMBACKS, Filmback, LENSES},
-    document::{Document, Object, SHAPES, Shape, World},
+    document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     material_tools::*,
     mcp::Answer,
@@ -28,6 +28,7 @@ use crate::{
     scene::Scene,
     scenes::SCENES,
     settings::Settings,
+    sky::Lighting,
     timeline::{Action, set_key, take_key},
 };
 
@@ -577,6 +578,8 @@ struct Field {
 enum Kind {
     Text,
     Flag,
+    /// A file, or nothing.
+    Path,
     Shape,
     /// The name of one, or null.
     Material,
@@ -720,6 +723,50 @@ const NOT_FOR_MODELS: [&str; 7] = [
 const LONGEST_FALL: f32 = 60.0;
 
 /// What does nothing for a camera.
+/// What the sun and the sky have, besides their shape. The sky's look is changed with
+/// `change_world`.
+const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
+const FOR_SKIES: [&str; 2] = ["name", "hidden"];
+
+const NOT_FOR_SUNS: [&str; 7] = [
+    "scale",
+    "material",
+    "roughness",
+    "metallic",
+    "glow",
+    "reach",
+    "body",
+];
+const NOT_FOR_SKIES: [&str; 10] = [
+    "position",
+    "rotation",
+    "scale",
+    "material",
+    "color",
+    "roughness",
+    "metallic",
+    "glow",
+    "power",
+    "body",
+];
+
+/// Refuses what does nothing for the sun or the sky.
+fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
+    let allowed: &[&str] = match shape {
+        Shape::Sun => &FOR_SUNS,
+        Shape::Sky => &FOR_SKIES,
+        _ => return Ok(()),
+    };
+    let mut names = set.keys().map(String::as_str);
+    match names.find(|name| *name != "shape" && !allowed.contains(name)) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "{name} does nothing for the {}",
+            shape.name().to_lowercase()
+        )),
+    }
+}
+
 const NOT_FOR_CAMERAS: [&str; 17] = [
     "shape",
     "material",
@@ -755,17 +802,38 @@ const WORLD: &[Field] = &[
         "Where the sun is around the horizon, in degrees: 0 is +z, 90 is +x.",
     ),
     field(
-        "physical_sky",
-        Kind::Flag,
-        "Makes the light that of a clear day, from sun_height alone. Then sun_strength, sun_color, \
-         zenith, horizon and haze do nothing.",
-    ),
-    field(
         "sun_strength",
         Kind::Number(0.0, 20.0),
         "How bright the sun is.",
     ),
     field("sun_color", Kind::Color, "The color of the sun."),
+    field(
+        "sky_source",
+        Kind::Text,
+        "color: from zenith and horizon. physical: the light of a clear day, from sun_height alone, \
+         so that sun_strength, sun_color, zenith, horizon and haze do nothing. hdri: the picture in \
+         hdri.",
+    ),
+    field(
+        "hdri",
+        Kind::Path,
+        "The .hdr or .exr panorama of the sky, or null. Naming one shows it.",
+    ),
+    field(
+        "sky_turn",
+        Kind::Number(0.0, 360.0),
+        "How far the HDRI is turned, in degrees.",
+    ),
+    field(
+        "sky_strength",
+        Kind::Number(0.0, 20.0),
+        "How bright the sky is. 1 is usual.",
+    ),
+    field(
+        "sky_background",
+        Kind::Flag,
+        "Whether the HDRI is seen behind the scene, or only lights it.",
+    ),
     field("zenith", Kind::Color, "The sky straight above."),
     field(
         "horizon",
@@ -862,6 +930,7 @@ impl Kind {
         match self {
             Self::Text => json!({ "type": "string" }),
             Self::Flag => json!({ "type": "boolean" }),
+            Self::Path => json!({ "type": ["string", "null"] }),
             Self::Shape => {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
                 json!({ "type": "string", "enum": names })
@@ -900,6 +969,10 @@ impl Kind {
                 (filled, "some text".into())
             }
             Self::Flag => (value.is_boolean(), "true or false".into()),
+            Self::Path => (
+                value.is_string() || value.is_null(),
+                "a file or null".into(),
+            ),
             Self::Shape => {
                 let names = SHAPES.map(|(name, _)| name.to_lowercase());
                 let known = value
@@ -1161,7 +1234,9 @@ struct DuplicateObjects {
 #[serde(deny_unknown_fields)]
 struct ChangeWorld {
     #[schemars(schema_with = "world_schema")]
-    set: JsonObject,
+    set: Option<JsonObject>,
+    /// Turns the sun to the brightest place of the sky's HDRI, after `set`.
+    match_sun: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1610,7 +1685,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         });
         let listed: Vec<_> = listed.collect();
         let end = given.skip + listed.len();
-        answer["world"] = shown(&editor.document.world);
+        answer["world"] = shown(&editor.document.lighting());
         let clips = editor.document.clips.iter().map(|clip| {
             json!({
                 "name": clip.name,
@@ -1651,9 +1726,12 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
+            value.remove("sky");
             let useless: &[&str] = match object.shape {
                 Shape::Model => &NOT_FOR_MODELS,
                 Shape::Camera => &NOT_FOR_CAMERAS,
+                Shape::Sun => &NOT_FOR_SUNS,
+                Shape::Sky => &NOT_FOR_SKIES,
                 _ => &[],
             };
             value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
@@ -1897,11 +1975,22 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
         let object = object.and_then(|properties| new_object(&properties));
         objects.push(object.map_err(|error| format!("Object {}: {error}", number + 1))?);
     }
+    for shape in [Shape::Sun, Shape::Sky] {
+        let known = editor.far_object(shape).is_some();
+        let new = objects
+            .iter()
+            .filter(|object| object.shape == shape)
+            .count();
+        if new > 0 && new + usize::from(known) > 1 {
+            let name = shape.name().to_lowercase();
+            return Err(format!("A scene has only one {name}."));
+        }
+    }
     let mut names = Vec::new();
     // Added together, because each call looks at the names of all objects.
     let mut ready = Vec::new();
     for (mut object, properties) in objects.into_iter().zip(&given.objects) {
-        if !properties.contains_key("position") {
+        if !properties.contains_key("position") && !object.shape.is_far() {
             // The place depends on what is there.
             names.extend(add(editor, std::mem::take(&mut ready)));
             if object.shape == Shape::Camera {
@@ -1938,6 +2027,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     {
         return Err(format!("{name} does nothing for a camera"));
     }
+    only_for_far(shape, properties)?;
     let object = changed(&Object::new(shape), OBJECT, properties)?;
     can_have_its_material(&object)?;
     Ok(object)
@@ -2015,6 +2105,19 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
                 change.object
             ));
         }
+        only_for_far(old.shape, &change.set)
+            .map_err(|error| format!("{}: {error}", change.object))?;
+        if change
+            .set
+            .get("shape")
+            .is_some_and(|shape| shape == "sun" || shape == "sky")
+            || old.shape.is_far() && change.set.contains_key("shape")
+        {
+            return Err(format!(
+                "{}: the sun and the sky keep their shape, and nothing else becomes one.",
+                change.object
+            ));
+        }
         let set = with_ids(&document, &change.set);
         let object = set
             .and_then(|set| changed(old, OBJECT, &set))
@@ -2055,6 +2158,10 @@ fn duplicate_objects(editor: &mut Editor, given: DuplicateObjects) -> Result<Out
         return Err(format!("One call adds from 1 to {MOST} copies."));
     }
     let offset = point(given.offset.unwrap_or([1.0, 0.0, 0.0]))?;
+    let far = |&place: &usize| editor.document.objects[place].shape.is_far();
+    if places.iter().any(far) {
+        return Err("A scene has only one sun and one sky.".into());
+    }
     let mut added = Vec::new();
     for place in places {
         for number in 1..=copies {
@@ -2106,8 +2213,24 @@ fn delete_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String
 
 fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    let world: World = changed(&editor.document.world, WORLD, &given.set)?;
-    editor.document.world = world;
+    let mut set = given.set.unwrap_or_default();
+    // A file next to the scene can be named without its folder.
+    if let Some(file) = set.get("hdri").and_then(Value::as_str) {
+        let file = PathBuf::from(file);
+        let file = match file.is_absolute() {
+            true => file,
+            false => folder(editor)?.join(file),
+        };
+        editor.library.load_environment(&file)?;
+        set.insert("hdri".into(), json!(file));
+    }
+    let lighting: Lighting = changed(&editor.document.lighting(), WORLD, &set)?;
+    editor
+        .document
+        .set_lighting(&lighting, |name| set.contains_key(name));
+    if given.match_sun == Some(true) {
+        editor.run_for_tool(Command::MatchSun);
+    }
     Ok(Outcome::Done("Changed the world".into(), Value::Null))
 }
 
@@ -2654,6 +2777,7 @@ pub mod tests {
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
         Command::Import | Command::ImportFile(_) => "import_model",
+        Command::ChooseHdri | Command::SetHdri(_) | Command::MatchSun => "change_world",
         Command::Mesh(MeshCommand::Toggle) => "",
         Command::Mesh(MeshCommand::Choose(_) | MeshCommand::SelectAll) => "edit_mesh",
         Command::Mesh(MeshCommand::SelectLoop(_) | MeshCommand::Start(..)) => "edit_mesh",
@@ -2760,8 +2884,9 @@ pub mod tests {
             filmback: _,
             focal_length: _,
             tracks: _,
+            sky: _,
         } = Object::default();
-        assert_eq!(names(WORLD), known(shown(&World::default())));
+        assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
         let clip = known(shown(&Clip::default()));
         assert_eq!(clip, ["id", "in_game", "length", "name", "repeats"]);
@@ -2779,9 +2904,11 @@ pub mod tests {
         {
             let mut all = shown(object).as_object().cloned().unwrap();
             all.remove("tracks");
+            // Changed with `change_world`.
+            all.remove("sky");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
-        let world = World::default();
+        let world = Lighting::default();
         let all = shown(&world).as_object().cloned().unwrap();
         assert_eq!(changed(&world, WORLD, &all).unwrap(), world);
     }
@@ -3016,7 +3143,7 @@ pub mod tests {
             json!({ "objects": ["Lamp"] }),
         )
         .unwrap();
-        assert!(editor.selected.is_empty() && editor.document.objects.is_empty());
+        assert!(editor.selected.is_empty() && editor.document.objects.len() == 2);
     }
 
     #[test]
@@ -3046,7 +3173,7 @@ pub mod tests {
         // While its mesh is edited, all of the object is deleted.
         editor.run_for_tool(Command::Mesh(MeshCommand::SelectAll));
         call(&mut editor, "delete_objects", cube).unwrap();
-        assert!(editor.document.objects.len() == 2 && editor.editing.is_none());
+        assert!(editor.document.objects.len() == 4 && editor.editing.is_none());
     }
 
     #[test]
@@ -3062,7 +3189,7 @@ pub mod tests {
             json!({ "objects": ["Lamp"] }),
         )
         .unwrap();
-        assert_eq!(editor.document.objects.len(), 2);
+        assert_eq!(editor.document.objects.len(), 4);
         assert!(!editor.document.objects[1].tracks.is_empty());
     }
 
@@ -3081,7 +3208,7 @@ pub mod tests {
         let scene = call(&mut editor, "get_scene", json!({})).unwrap();
         assert_eq!(scene["selected"], json!(["Ground", "Lamp"]));
         call(&mut editor, "undo", json!({})).unwrap();
-        assert_eq!(editor.document.objects.len(), 3);
+        assert_eq!(editor.document.objects.len(), 5);
         call(&mut editor, "select_objects", json!({})).unwrap();
         assert!(editor.selected.is_empty());
     }
@@ -3205,7 +3332,7 @@ pub mod tests {
         assert_eq!(first["objects"].as_array().unwrap().len(), PAGE);
         assert!(first["more"].is_string());
         let rest = call(&mut editor, "get_scene", json!({ "skip": PAGE })).unwrap();
-        assert_eq!(rest["objects"].as_array().unwrap().len(), 3);
+        assert_eq!(rest["objects"].as_array().unwrap().len(), 5);
         assert!(rest["more"].is_null());
     }
 
@@ -3255,7 +3382,7 @@ pub mod tests {
         call(&mut editor, "save_scene", json!({ "file": "second" })).unwrap();
         assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.json")));
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
-        assert_eq!(editor.document.objects.len(), 3);
+        assert_eq!(editor.document.objects.len(), 5);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

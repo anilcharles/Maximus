@@ -56,6 +56,11 @@ pub enum Command {
     /// Asks for a file with a 3D model, and adds what is in it.
     Import,
     ImportFile(PathBuf),
+    /// Asks for an HDRI for the sky.
+    ChooseHdri,
+    SetHdri(PathBuf),
+    /// Turns the sun to the brightest place of the sky's HDRI.
+    MatchSun,
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
     Duplicate,
@@ -977,6 +982,10 @@ impl Editor {
                 self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::ChooseHdri => self.choose_hdri(),
+            Command::SetHdri(path) => self.set_hdri(&path),
+            Command::MatchSun => self.match_sun(),
+            Command::Add(shape, _) if shape.is_far() => self.add_far(shape),
             Command::Add(Shape::Camera, point) => self.add_camera(point),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
@@ -1008,6 +1017,8 @@ impl Editor {
             },
             Command::Duplicate => {
                 let copies = self.selected_objects();
+                // There is only one sun and one sky.
+                let copies = copies.filter(|object| !object.shape.is_far());
                 let copies = copies.map(|object| Self::moved_aside(object, Vec3::X));
                 let copies = copies.collect();
                 self.add(copies);
@@ -1074,7 +1085,9 @@ impl Editor {
         // Without cameras, and the ground, which is usually much larger than what stands on it.
         let all = || {
             let objects = self.document.objects.iter().enumerate();
-            objects.filter(|(_, object)| !matches!(object.shape, Shape::Plane | Shape::Camera))
+            objects.filter(|(_, object)| {
+                !matches!(object.shape, Shape::Plane | Shape::Camera) && !object.shape.is_far()
+            })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
             true => all().map(|(index, _)| index).collect(),
@@ -1216,7 +1229,7 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera => return None,
+                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky => return None,
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
@@ -1510,6 +1523,10 @@ impl Editor {
 
     /// The object at a point in the window that is closest to the camera.
     pub fn pick(&self, point: Pos2) -> Option<usize> {
+        // The sun's icon is drawn over everything.
+        if let Some(sun) = self.sun_at(point) {
+            return Some(sun);
+        }
         self.hit(point).map(|(index, _)| index)
     }
 
@@ -1602,7 +1619,8 @@ impl Editor {
         self.document.objects.get(index).is_some_and(|object| {
             !object.hidden
                 && self.piloted() != Some(index)
-                && (self.tool != Tool::Scale || object.shape != Shape::Camera)
+                && object.shape != Shape::Sky
+                && (self.tool != Tool::Scale || !matches!(object.shape, Shape::Camera | Shape::Sun))
         })
     }
 
@@ -2312,8 +2330,8 @@ mod tests {
             assert!(editor.document == start && !editor.can_undo());
         }
         run(&mut editor, Command::Duplicate);
-        assert_eq!(editor.selected, [3, 4]);
-        assert_eq!(editor.document.objects[4].name, "Lamp.001");
+        assert_eq!(editor.selected, [5, 6]);
+        assert_eq!(editor.document.objects[6].name, "Lamp.001");
         run(&mut editor, Command::Delete);
         assert!(editor.document == start && editor.selected.is_empty());
         run(&mut editor, Command::SelectAll);

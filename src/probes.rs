@@ -8,6 +8,7 @@ use glam::{IVec3, Vec3, Vec4};
 use wgpu::{BufferUsages, TextureUsages};
 
 use crate::{
+    environment::Panorama,
     gfx::{self, view},
     profiler::Profiler,
     rays::World,
@@ -123,6 +124,8 @@ pub struct Inputs<'a> {
     pub data: &'a SceneData,
     pub frame_buffer: &'a wgpu::Buffer,
     pub sampler: &'a wgpu::Sampler,
+    /// The HDRI of the sky.
+    pub panorama: &'a Panorama,
 }
 
 impl Probes {
@@ -284,6 +287,7 @@ fn create_steps(
         data,
         frame_buffer,
         sampler,
+        panorama,
     }: Inputs,
 ) -> [Step; 4] {
     let step = |name,
@@ -320,11 +324,13 @@ fn create_steps(
                 (14, view(&textures.distance)),
                 (15, textures.states.as_entire_binding()),
                 (16, wgpu::BindingResource::Sampler(sampler)),
-                (17, data.uvs.as_entire_binding()),
-                (18, view(&data.colors)),
-                (19, view(&data.values)),
-                (20, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                (21, data.parameters.as_entire_binding()),
+                (23, data.uvs.as_entire_binding()),
+                (24, view(&data.colors)),
+                (25, view(&data.values)),
+                (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                (27, data.parameters.as_entire_binding()),
+                (20, view(&panorama.view)),
+                (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
             ],
         ),
         step(

@@ -4,7 +4,7 @@
 
 # Maximus
 
-**A small 3D game engine in Rust that measures its own picture.**
+**A 3D game engine and editor, built in Rust.**
 
 ![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
@@ -77,9 +77,20 @@ They also don't say that light shines through the leaves. `docs/forest.py` shows
 
 ## Sun and sky
 
-**World > Sky > Physical** gives a scene the light of a clear day. Only the height of the sun decides how
-bright and how warm it is, from noon to dusk. Turn it off to choose the sun and the colors of the sky
-yourself.
+The **Sun** and the **Sky** are objects in the Hierarchy. A scene has one of each: add them with **+**, hide
+them or delete them. Without a Sun there is no sunlight. Turn the Sun with its height and direction, or with
+the Rotate tool.
+
+The Sky's **Source** says where it comes from:
+
+- **Color:** two colors that you choose.
+- **Physical:** the light of a clear day. Only the height of the Sun decides how bright and how warm it is,
+  from noon to dusk.
+- **HDRI:** a `.hdr` or `.exr` picture of a real sky. It lights the scene and shows in reflections. Choose
+  one in the Inspector, or drop the file on the window. **Match to HDRI** on the Sun turns it to the
+  brightest place.
+
+Fog and exposure stay in the World tab.
 
 ## Controls
 

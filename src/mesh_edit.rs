@@ -1271,7 +1271,7 @@ mod tests {
         editor.click_mesh(window(&editor, TOP), false);
         run_any(&mut editor, Command::Delete);
         assert_eq!(editor.mesh().unwrap().faces.len(), 5);
-        assert_eq!(editor.document.objects.len(), 3);
+        assert_eq!(editor.document.objects.len(), 5);
         run(&mut editor, MeshCommand::SelectAll);
         run(&mut editor, MeshCommand::Fill);
         run(&mut editor, MeshCommand::Subdivide);

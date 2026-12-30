@@ -198,7 +198,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             textureStore(output, pixel, vec4f(0.0));
             return;
         }
-        textureStore(output, pixel, vec4f(sky(-view), 1.0));
+        textureStore(output, pixel, vec4f(background(-view), 1.0));
         return;
     }
 
@@ -229,7 +229,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 if surface.translucent > 0.0 {
                     diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
                 }
-                reflected = mix(sky(mirrored), front / PI, blur);
+                reflected = mix(sky_reflection(mirrored, surface.roughness), front / PI, blur);
             }
             var around = ProbeLight();
             if probes {
@@ -247,7 +247,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 let open = dot(around.mirrored, vec3f(1.0))
                     / max(dot(sky_irradiance(mirrored), vec3f(1.0)), 1e-4);
                 let clear = select(0.0, saturate(2.0 * open - 1.0), uses(USE_SKY));
-                let sharp = mix(around.mirrored / PI, sky(mirrored), clear);
+                let sharp = mix(
+                    around.mirrored / PI, sky_reflection(mirrored, surface.roughness), clear);
                 reflected = mix(sharp, around.mirrored / PI, blur);
             }
             if uses(USE_GTAO) {

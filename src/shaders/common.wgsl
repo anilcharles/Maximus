@@ -27,7 +27,11 @@ struct Frame {
     // w: how quickly fog hides things
     horizon: vec4f,
     // Light from the sky on surfaces facing down, sideways and up.
-    sky_irradiance: array<vec4f, 3>,
+    // Without an HDRI, the first three: facing down, sideways and up. With one, spherical harmonics.
+    sky_irradiance: array<vec4f, 9>,
+    // The HDRI. x: 1 if there is one, y: its turn in radians, z: its strength, w: 1 if it is seen
+    // behind the scene.
+    map: vec4f,
     // The size in pixels, and 1 / size.
     size: vec4f,
     // xyz: the first cell of each grid of probes. w: how far apart they are, or 0 for no probes.
@@ -46,6 +50,8 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(20) var environment: texture_2d<f32>;
+@group(0) @binding(21) var environment_sampler: sampler;
 
 const CASCADES = 4u;
 const SHADOWED_LAMPS = 2u;
@@ -184,13 +190,56 @@ fn haze(direction: vec3f) -> vec3f {
 }
 
 // Without the haze, this must match `Sky::color` in scene.rs.
+fn sky_colors(direction: vec3f) -> vec3f {
+    return mix(frame.horizon.rgb, frame.zenith.rgb, sqrt(max(direction.y, 0.0)));
+}
+
+// The HDRI in a direction, blurred more at a higher level. Must match `direction` in environment.rs.
+fn panorama(direction: vec3f, level: f32) -> vec3f {
+    let around = atan2(direction.x, direction.z) - frame.map.y;
+    let uv = vec2f(fract(0.5 - around / (2.0 * PI)), acos(clamp(direction.y, -1.0, 1.0)) / PI);
+    return textureSampleLevel(environment, environment_sampler, uv, level).rgb * frame.map.z;
+}
+
+// What is seen behind the scene.
+fn background(direction: vec3f) -> vec3f {
+    if frame.map.x > 0.0 && frame.map.w == 0.0 {
+        return sky_colors(direction);
+    }
+    return sky(direction);
+}
+
+// What a surface mirrors of the sky.
+fn sky_reflection(direction: vec3f, roughness: f32) -> vec3f {
+    if frame.map.x > 0.0 {
+        return panorama(direction, roughness * 7.0);
+    }
+    return sky(direction);
+}
+
 fn sky(direction: vec3f) -> vec3f {
+    if frame.map.x > 0.0 {
+        return panorama(direction, 0.0);
+    }
     let clear = mix(frame.horizon.rgb, frame.zenith.rgb, sqrt(max(direction.y, 0.0)));
     return clear + haze(direction);
 }
 
 // All light from the sky on a surface, if nothing is in the way.
 fn sky_irradiance(normal: vec3f) -> vec3f {
+    if frame.map.x > 0.0 {
+        let s = sin(frame.map.y);
+        let c = cos(frame.map.y);
+        // As the panorama sees it, before it is turned.
+        let n = vec3f(c * normal.x - s * normal.z, normal.y, s * normal.x + c * normal.z);
+        let parts = array<f32, 9>(1.0, n.y, n.z, n.x, n.x * n.y, n.y * n.z,
+            3.0 * n.z * n.z - 1.0, n.x * n.z, n.x * n.x - n.y * n.y);
+        var sum = vec3f(0.0);
+        for (var i = 0; i < 9; i++) {
+            sum += frame.sky_irradiance[i].rgb * parts[i];
+        }
+        return max(sum, vec3f(0.0)) * frame.map.z;
+    }
     let down = frame.sky_irradiance[0].rgb;
     let side = frame.sky_irradiance[1].rgb;
     let up = frame.sky_irradiance[2].rgb;
@@ -206,7 +255,12 @@ fn sky_irradiance(normal: vec3f) -> vec3f {
 // Hides distant things in the sky, so that the world has no visible edge.
 fn fog(color: vec3f, direction: vec3f, distance: f32) -> vec3f {
     let amount = 1.0 - exp(-pow(distance * frame.horizon.w, 2.0));
-    return mix(color, sky(direction), amount);
+    // Without the details of an HDRI.
+    var far = background(direction);
+    if frame.map.x > 0.0 && frame.map.w > 0.0 {
+        far = panorama(direction, 6.0);
+    }
+    return mix(color, far, amount);
 }
 
 // How much of a lamp's light arrives, reaching zero at its range.

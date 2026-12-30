@@ -8,11 +8,11 @@
 @group(0) @binding(6) var<storage, read> indices: array<u32>;
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
 // After the bindings of the shaders that use this.
-@group(0) @binding(17) var<storage, read> uvs: array<vec2f>;
-@group(0) @binding(18) var colors: texture_2d_array<f32>;
-@group(0) @binding(19) var values: texture_2d_array<f32>;
-@group(0) @binding(20) var image_sampler: sampler;
-@group(0) @binding(21) var<storage, read> parameters: array<vec4f>;
+@group(0) @binding(23) var<storage, read> uvs: array<vec2f>;
+@group(0) @binding(24) var colors: texture_2d_array<f32>;
+@group(0) @binding(25) var values: texture_2d_array<f32>;
+@group(0) @binding(26) var image_sampler: sampler;
+@group(0) @binding(27) var<storage, read> parameters: array<vec4f>;
 
 // Must match the masks in rays.rs.
 const EVERYTHING = 0xffu;
