@@ -1669,6 +1669,17 @@ pub fn label_at(ui: &Ui, place: Pos2, align: Align2, text: &str) {
     ui.painter().galley(rect.min + vec2(8.0, 3.0), galley, TEXT);
 }
 
+/// A message over the scene about why something did nothing, centered below `top`.
+pub fn warning_at(ui: &Ui, top: Pos2, text: &str) {
+    let galley = ui.painter().layout_no_wrap(text.into(), font(13.0), BRIGHT);
+    let rect = Align2::CENTER_TOP.anchor_size(top, galley.size() + vec2(20.0, 10.0));
+    let edge = Stroke::new(1.0, WARNING);
+    let inside = egui::StrokeKind::Inside;
+    ui.painter().rect(rect, 3.0, FIELD, edge, inside);
+    ui.painter()
+        .galley(rect.min + vec2(10.0, 5.0), galley, BRIGHT);
+}
+
 /// Something in the assets.
 pub fn tile(ui: &mut Ui, name: &str, icon: Option<Icon>, enabled: bool) -> Response {
     let sense = if enabled {
