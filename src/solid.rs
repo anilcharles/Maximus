@@ -233,8 +233,8 @@ impl Solid {
         self
     }
 
-    /// Checks what came from a file.
-    fn check(self) -> Result<Self, String> {
+    /// Checks what came from a file or an AI tool.
+    pub fn check(self) -> Result<Self, String> {
         let corners: usize = self.faces.iter().map(Vec::len).sum();
         if corners > MOST_CORNERS || self.points.len() > MOST_CORNERS {
             return Err("a mesh is too large".into());
@@ -324,21 +324,21 @@ impl Solid {
 
     /// Gives faces points of their own, joined to the old ones by new faces around them. Also
     /// returns the old point of each new one.
-    fn lifted(&self, faces: &BTreeSet<u32>) -> (Self, BTreeMap<u32, u32>) {
-        let mut solid = self.clone();
+    fn lift(&mut self, faces: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+        let border = self.border(faces);
         let mut copies = BTreeMap::new();
         for &face in faces {
-            for corner in &mut solid.faces[face as usize] {
+            for corner in &mut self.faces[face as usize] {
                 *corner = *copies.entry(*corner).or_insert_with(|| {
-                    solid.points.push(self.points[*corner as usize]);
-                    solid.points.len() as u32 - 1
+                    self.points.push(self.points[*corner as usize]);
+                    self.points.len() as u32 - 1
                 });
             }
         }
-        for (a, b) in self.border(faces) {
-            solid.faces.push(vec![a, b, copies[&b], copies[&a]]);
+        for (a, b) in border {
+            self.faces.push(vec![a, b, copies[&b], copies[&a]]);
         }
-        (solid, copies)
+        copies
     }
 
     /// Pulls faces out, with new sides around them. Neighbouring faces stay together.
@@ -348,8 +348,7 @@ impl Solid {
         }
         let (mut solid, mut moves) = (self.clone(), vec![Vec3::ZERO; self.points.len()]);
         for group in self.groups(faces) {
-            let (lifted, copies) = solid.lifted(&group);
-            solid = lifted;
+            let copies = solid.lift(&group);
             moves.resize(solid.points.len(), Vec3::ZERO);
             let total: Vec3 = group
                 .iter()
@@ -358,17 +357,19 @@ impl Solid {
             let size: f32 = (group.iter())
                 .map(|&f| self.area(&self.faces[f as usize]).length())
                 .sum();
-            for (old, copy) in copies {
+            let has_direction = total.length() > size * 0.05;
+            if !has_direction {
                 // Faces all around have no common direction, so each point follows its own.
-                let direction = if total.length() > size * 0.05 {
-                    total
-                } else {
-                    let near = group
-                        .iter()
-                        .filter(|&&f| self.faces[f as usize].contains(&old));
-                    near.map(|&f| self.normal(f)).sum()
-                };
-                moves[copy as usize] = direction.normalize_or_zero();
+                for &face in &group {
+                    let normal = self.normal(face);
+                    for old in &self.faces[face as usize] {
+                        moves[copies[old] as usize] += normal;
+                    }
+                }
+            }
+            for &copy in copies.values() {
+                let by = &mut moves[copy as usize];
+                *by = if has_direction { total } else { *by }.normalize_or_zero();
             }
         }
         let moved = solid.tidy();
@@ -424,7 +425,8 @@ impl Solid {
         if border.is_empty() {
             return Err("There is no border to inset when every face is selected.");
         }
-        let (mut solid, copies) = self.lifted(faces);
+        let mut solid = self.clone();
+        let copies = solid.lift(faces);
         let mut inwards: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
         for (a, b) in border {
             let is_here = |&&face: &&u32| sides(&self.faces[face as usize]).any(|s| s == (a, b));

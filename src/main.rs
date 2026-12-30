@@ -21,6 +21,7 @@ mod materials;
 mod mcp;
 mod mesh;
 mod mesh_edit;
+mod mesh_tools;
 mod mesh_ui;
 mod model;
 mod path_settings;
@@ -146,6 +147,7 @@ impl App {
         let context = &self.interface;
         if self.editor.drag.is_some()
             || self.editor.timeline.is_dragging()
+            || self.editor.is_following()
             || context.input(|input| input.pointer.any_down())
             || context.text_edit_focused()
         {
