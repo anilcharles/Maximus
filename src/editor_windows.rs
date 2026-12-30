@@ -8,9 +8,10 @@ use egui::{
 };
 
 use crate::{
-    editor::{Command, Editor, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture},
+    editor::{Command, Editor, Mode, Page, Request},
+    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value},
     icons, mcp,
+    path_settings::{GROUPS, OPTIONS, PathSettings},
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
     widgets::*,
@@ -68,6 +69,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Esc", "Stop"),
             ("P in the full window", "Next quality"),
             ("1 to 9 in the full window", "Switch a technique on or off"),
+            (
+                "M in the full window",
+                "Next of Realtime, Path Traced and Static",
+            ),
         ],
     ),
     (
@@ -283,6 +288,7 @@ impl Editor {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (name, other) in [
                         ("Render", Page::Render),
+                        ("Path Tracing", Page::PathTracing),
                         ("Controls", Page::Controls),
                         ("AI Tools", Page::AiTools),
                     ] {
@@ -300,6 +306,7 @@ impl Editor {
                 });
                 match page {
                     Page::Render => self.render_page(ui, main),
+                    Page::PathTracing => self.path_page(ui, main),
                     Page::Controls => controls_page(ui, main),
                     Page::AiTools => self.ai_tools_page(ui, main),
                 }
@@ -309,7 +316,12 @@ impl Editor {
                         ui.horizontal_centered(|ui| {
                             if page == Page::Render && ui.button("Reset to High").clicked() {
                                 self.settings = Settings::default();
-                                self.path_tracing = false;
+                                self.set_mode(Mode::Realtime);
+                            }
+                            if page == Page::PathTracing
+                                && ui.button("Reset to usual values").clicked()
+                            {
+                                self.path_settings = PathSettings::default();
                             }
                             let right = Layout::right_to_left(Align::Center);
                             ui.with_layout(right, |ui| ui.button("Close").clicked())
@@ -357,13 +369,7 @@ impl Editor {
                     });
                     for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
                         ui.add_space(12.0);
-                        let width = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-                        let rect = rect.shrink2(vec2(8.0, 0.0));
-                        text_in(ui, rect, Align::Min, title, bold(13.0), BRIGHT);
-                        let line = Stroke::new(1.0, LINE);
-                        ui.painter().hline(rect.x_range(), rect.bottom(), line);
-                        ui.add_space(3.0);
+                        group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
                             if technique.is_light != is_light {
                                 continue;
@@ -382,22 +388,58 @@ impl Editor {
                 });
             },
         );
-        ui.painter()
-            .rect_filled(about, 0.0, Color32::from_rgb(31, 33, 35));
-        let line = Stroke::new(1.0, LINE);
-        ui.painter().hline(about.x_range(), about.top(), line);
         let (title, first, more) = explanation(self.explained);
-        inside(ui, about.shrink2(vec2(20.0, 9.0)), |ui| {
-            let mut job = egui::text::LayoutJob::default();
-            for (text, font, color) in [
-                (format!("{title}.  "), bold(13.0), BRIGHT),
-                (format!("{first} "), font(13.0), TEXT),
-                (more, font(13.0), SOFT),
-            ] {
-                job.append(&text, 0.0, egui::TextFormat::simple(font, color));
-            }
-            ui.label(job);
+        explain(ui, about, title, first, &more);
+    }
+
+    fn path_page(&mut self, ui: &mut Ui, rect: Rect) {
+        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let list = rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0));
+        // The rows of the other page have numbers too.
+        self.explained = self.explained.min(OPTIONS.len() - 1);
+        inside(ui, list, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (place, group) in GROUPS.into_iter().enumerate() {
+                    if place > 0 {
+                        ui.add_space(12.0);
+                    }
+                    group_heading(ui, group);
+                    for (index, option) in OPTIONS.iter().enumerate() {
+                        if option.group != group {
+                            continue;
+                        }
+                        self.option(ui, index, |editor, ui| {
+                            setting_name(ui, option.name);
+                            ui.allocate_ui(vec2(330.0, 22.0), |ui| {
+                                path_value(ui, option, &mut editor.path_settings);
+                            });
+                            if option.is_changed(editor.path_settings)
+                                && icon_button(
+                                    ui,
+                                    icons::BACK,
+                                    "Back to the usual value",
+                                    Look::Plain,
+                                    true,
+                                )
+                                .clicked()
+                            {
+                                option.put_back(&mut editor.path_settings);
+                            }
+                        });
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(soft(match self.can_path_trace {
+                    true => {
+                        "These change the picture while Rendering is set to Path Traced or Static."
+                    }
+                    false => "Path tracing needs a graphics card with ray queries and timers.",
+                }));
+            });
         });
+        let option = &OPTIONS[self.explained];
+        explain(ui, about, option.name, option.about, option.more);
     }
 
     fn ai_tools_page(&mut self, ui: &mut Ui, rect: Rect) {
@@ -584,6 +626,35 @@ fn port(ui: &mut Ui, port: &mut u16) {
     });
 }
 
+fn group_heading(ui: &mut Ui, title: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+    let rect = rect.shrink2(vec2(8.0, 0.0));
+    text_in(ui, rect, Align::Min, title, bold(13.0), BRIGHT);
+    let line = Stroke::new(1.0, LINE);
+    ui.painter().hline(rect.x_range(), rect.bottom(), line);
+    ui.add_space(3.0);
+}
+
+/// The text below the settings.
+fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
+    ui.painter()
+        .rect_filled(rect, 0.0, Color32::from_rgb(31, 33, 35));
+    let line = Stroke::new(1.0, LINE);
+    ui.painter().hline(rect.x_range(), rect.top(), line);
+    inside(ui, rect.shrink2(vec2(20.0, 9.0)), |ui| {
+        let mut job = egui::text::LayoutJob::default();
+        for (text, font, color) in [
+            (format!("{title}.  "), bold(13.0), BRIGHT),
+            (format!("{first} "), font(13.0), TEXT),
+            (more.into(), font(13.0), SOFT),
+        ] {
+            job.append(&text, 0.0, egui::TextFormat::simple(font, color));
+        }
+        ui.label(job);
+    });
+}
+
 fn controls_page(ui: &mut Ui, rect: Rect) {
     inside(ui, rect.shrink2(vec2(20.0, 12.0)), |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -614,9 +685,9 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         ),
         1 => (
             "Rendering",
-            "Realtime draws many pictures a second, for working and playing.",
-            "Path Traced follows light as it bounces, and gets better while nothing moves. Of the \
-             options below, only Sun, Lamps and Sky change it.",
+            "Realtime is for working and playing.",
+            "Path Traced follows light, and gets better while nothing moves. Static does that for \
+             one moment and pauses the game. Below, only Sun, Lamps and Sky change them.",
         ),
         2 => (
             "Drawn at",

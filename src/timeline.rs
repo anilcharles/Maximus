@@ -296,6 +296,7 @@ impl Editor {
             Action::Preview => {
                 let clip = self.need_clip();
                 self.timeline.playing = !self.timeline.playing;
+                self.still &= !self.timeline.playing;
                 if !self.timeline.playing {
                     self.go_to_time(self.timeline.time);
                 } else if self.timeline.time >= self.length(clip) {
@@ -1279,7 +1280,11 @@ impl Scale {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{animation::Clip, document::Document, editor::Handle};
+    use crate::{
+        animation::Clip,
+        document::Document,
+        editor::{Handle, Mode},
+    };
     use glam::vec3;
 
     fn run(editor: &mut Editor, command: Command) {
@@ -1528,6 +1533,16 @@ mod tests {
         editor.advance(5.0);
         assert!(!editor.timeline.playing && editor.shown_time() == 2.0);
         assert_eq!(editor.time, 0.0);
+        // It stands still for a static picture, and goes on without it.
+        editor.can_path_trace = true;
+        for expected in [Mode::Realtime, Mode::Static] {
+            editor.timeline.playing = false;
+            editor.set_mode(Mode::Static);
+            run(&mut editor, Command::Animate(Action::Preview));
+            assert!(editor.timeline.playing && editor.mode() == Mode::Realtime);
+            editor.set_mode(expected);
+            assert_eq!(editor.timeline.playing, expected == Mode::Realtime);
+        }
     }
 
     #[test]

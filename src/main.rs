@@ -3,6 +3,7 @@
 mod animation;
 mod bench;
 mod camera;
+mod denoiser;
 mod document;
 mod editor;
 mod editor_ui;
@@ -13,6 +14,7 @@ mod icons;
 mod mcp;
 mod mesh;
 mod model;
+mod path_settings;
 mod picture;
 mod preferences;
 mod profiler;
@@ -44,8 +46,9 @@ use winit::{
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use editor::{Command, Editor, Level, Play, Request};
+use editor::{Command, Editor, Level, Mode, Play, Request};
 use gpu::Gpu;
+use path_settings::PathSettings;
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
@@ -144,7 +147,7 @@ impl App {
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
                     let picture =
-                        target.picture(order.scene, &order.frame, order.size, order.samples);
+                        target.picture(order.scene, &order.frame, order.size, order.paths);
                     let mut file = Vec::new();
                     let written = picture.and_then(|picture| picture.write(&mut file));
                     written
@@ -245,7 +248,12 @@ impl App {
             settings: self.editor.settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
-        let path_trace = self.editor.path_tracing && !self.editor.show_start;
+        let path_trace = self.editor.is_path_tracing() && !self.editor.show_start;
+        let path_trace = path_trace.then(|| PathSettings {
+            // A static picture is exact.
+            denoise: self.editor.path_settings.denoise && self.editor.mode() != Mode::Static,
+            ..self.editor.path_settings
+        });
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
         if !shown {
@@ -305,6 +313,8 @@ impl App {
             self.keys.insert(key);
         } else if key == KeyCode::KeyP {
             settings.next_preset();
+        } else if key == KeyCode::KeyM {
+            self.editor.next_mode();
         } else if let Some(index) = technique_key(key) {
             settings.toggle(index);
         } else {

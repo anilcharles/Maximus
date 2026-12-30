@@ -1,7 +1,7 @@
 //! What AI tools can do in the editor. mcp.rs passes their calls on.
 //!
 //! Everything that a person can do needs a tool too. Two tests see to that: one stops working when
-//! there is a new `Command`, the other when an object or the world has a new property.
+//! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
 use std::path::{Path, PathBuf};
@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     document::{Object, SHAPES, Shape, World},
-    editor::{Below, Command, Editor, Level, Play, View, with_ending},
+    editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     mcp::Answer,
+    path_settings::PathSettings,
     renderer::Frame,
     scene::Scene,
     scenes::SCENES,
@@ -83,7 +84,8 @@ pub struct Order {
     pub scene: Scene,
     pub frame: Frame,
     pub size: UVec2,
-    pub samples: Option<u32>,
+    /// Follows light like this, instead of using the techniques.
+    pub paths: Option<PathSettings>,
 }
 
 /// Reads what a tool was given, and passes it on.
@@ -413,6 +415,8 @@ enum Kind {
     Shape,
     Color,
     Number(f32, f32),
+    /// A number without a fraction.
+    Whole(u32, u32),
     /// This many numbers.
     Numbers(usize, f32, f32),
 }
@@ -543,6 +547,61 @@ const WORLD: &[Field] = &[
     ),
 ];
 
+/// Has to match `OPTIONS` in path_settings.rs.
+const PATHS: &[Field] = &[
+    field(
+        "samples",
+        Kind::Whole(1, 16384),
+        "Paths of light for each pixel in the editor. More give less noise. take_picture has its \
+         own number.",
+    ),
+    field(
+        "denoise",
+        Kind::Flag,
+        "Hides noise in the mode path_traced. Pictures of take_picture never use it.",
+    ),
+    field(
+        "seed",
+        Kind::Whole(0, 9999),
+        "Chooses another pattern of noise.",
+    ),
+    field(
+        "bounces",
+        Kind::Whole(0, 32),
+        "How often light may bounce, in all. 0 is only direct light.",
+    ),
+    field(
+        "diffuse",
+        Kind::Whole(0, 32),
+        "How often light may bounce off matte surfaces.",
+    ),
+    field(
+        "glossy",
+        Kind::Whole(0, 32),
+        "How often light may be reflected by shiny surfaces.",
+    ),
+    field(
+        "caustics",
+        Kind::Flag,
+        "Bright patterns where shiny things reflect light onto matte ones. They cause noise.",
+    ),
+    field(
+        "filter",
+        Kind::Number(0.0, 10.0),
+        "Blurs reflections that are only seen by way of a matte surface, for less noise. 0 is off.",
+    ),
+    field(
+        "direct_limit",
+        Kind::Number(0.0, 100.0),
+        "The most direct light that one sample may add. 0 is no limit.",
+    ),
+    field(
+        "indirect_limit",
+        Kind::Number(0.0, 100.0),
+        "The most light that one sample may add after a bounce, against bright dots. 0 is no limit.",
+    ),
+];
+
 impl Kind {
     fn schema(&self) -> Value {
         match self {
@@ -555,6 +614,9 @@ impl Kind {
             Self::Color => Self::Numbers(3, 0.0, 1.0).schema(),
             Self::Number(low, high) => {
                 json!({ "type": "number", "minimum": shown(low), "maximum": shown(high) })
+            }
+            Self::Whole(low, high) => {
+                json!({ "type": "integer", "minimum": low, "maximum": high })
             }
             Self::Numbers(count, low, high) => json!({
                 "type": "array",
@@ -589,6 +651,12 @@ impl Kind {
                 within(value, *low, *high),
                 format!("a number from {low} to {high}"),
             ),
+            Self::Whole(low, high) => {
+                let number = value.as_u64();
+                let fits =
+                    number.is_some_and(|n| (u64::from(*low)..=u64::from(*high)).contains(&n));
+                (fits, format!("a whole number from {low} to {high}"))
+            }
             Self::Numbers(count, low, high) => {
                 let list = value.as_array().filter(|list| list.len() == *count);
                 let fits = list.is_some_and(|list| list.iter().all(|v| within(v, *low, *high)));
@@ -616,6 +684,10 @@ fn new_object_schema(generator: &mut SchemaGenerator) -> Schema {
     let mut schema = object_schema(generator);
     schema.insert("required".into(), json!(["shape"]));
     schema
+}
+
+fn paths_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({ "type": "object", "properties": properties(PATHS), "additionalProperties": false })
 }
 
 fn world_schema(_: &mut SchemaGenerator) -> Schema {
@@ -934,13 +1006,45 @@ enum PlayAction {
     Stop,
 }
 
+/// `Mode`, as tools call it.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Drawing {
+    Realtime,
+    PathTraced,
+    Static,
+}
+
+impl Drawing {
+    fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::Realtime => Self::Realtime,
+            Mode::PathTraced => Self::PathTraced,
+            Mode::Static => Self::Static,
+        }
+    }
+
+    fn mode(self) -> Mode {
+        match self {
+            Self::Realtime => Mode::Realtime,
+            Self::PathTraced => Mode::PathTraced,
+            Self::Static => Mode::Static,
+        }
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
-    /// Follows light as it bounces, instead of drawing in real time.
-    path_traced: Option<bool>,
+    /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
+    /// moves. static does that for one moment, more exactly, and pauses the game.
+    mode: Option<Drawing>,
+    /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
+    #[serde(default)]
+    #[schemars(schema_with = "paths_schema")]
+    path_tracing: JsonObject,
     /// Lines on the floor.
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
@@ -1128,8 +1232,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         },
         "drawn": {
             "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
-            "path_traced": editor.is_path_tracing(),
+            "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
+            "path_tracing": shown(&editor.path_settings),
             "grid": editor.show_grid,
             "snapping": editor.snapping,
         },
@@ -1289,7 +1394,10 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             grid: false,
         },
         size,
-        samples,
+        paths: samples.map(|samples| PathSettings {
+            samples,
+            ..editor.path_settings
+        }),
     })))
 }
 
@@ -1736,11 +1844,16 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
 
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
     let settings = given.quality.as_deref().map(Settings::parse).transpose()?;
-    if given.path_traced == Some(true) && !editor.can_path_trace {
+    let mode = given.mode.map(Drawing::mode);
+    if mode.is_some_and(|mode| mode != Mode::Realtime) && !editor.can_path_trace {
         return Err("This computer can't trace paths of light.".into());
     }
+    let paths = changed(&editor.path_settings, PATHS, &given.path_tracing)?;
     editor.settings = settings.unwrap_or(editor.settings);
-    editor.path_tracing = given.path_traced.unwrap_or(editor.path_tracing);
+    editor.path_settings = paths;
+    if let Some(mode) = mode {
+        editor.set_mode(mode);
+    }
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
     Ok(Outcome::Done(
@@ -1922,6 +2035,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path_settings::{self, OPTIONS};
 
     fn call(editor: &mut Editor, tool: &str, given: Value) -> Result<Value, String> {
         let given = given.as_object().cloned().unwrap();
@@ -2021,6 +2135,7 @@ mod tests {
             tracks: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&World::default())));
+        assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
         let clip = known(shown(&Clip::default()));
         assert_eq!(clip, ["id", "in_game", "length", "name", "repeats"]);
         for property in Property::ALL {
@@ -2042,6 +2157,56 @@ mod tests {
         let world = World::default();
         let all = shown(&world).as_object().cloned().unwrap();
         assert_eq!(changed(&world, WORLD, &all).unwrap(), world);
+    }
+
+    #[test]
+    fn path_tracing_has_the_same_limits_as_in_the_settings() {
+        let mut editor = editor();
+        for largest in [false, true] {
+            let values = PATHS.iter().map(|field| {
+                let value = match field.kind {
+                    Kind::Whole(low, high) => json!(if largest { high } else { low }),
+                    Kind::Number(low, high) => json!(if largest { high } else { low }),
+                    _ => json!(largest),
+                };
+                (field.name.to_string(), value)
+            });
+            let values: JsonObject = values.collect();
+            let given = json!({ "path_tracing": values });
+            call(&mut editor, "change_view_settings", given).unwrap();
+            let mut paths = editor.path_settings;
+            assert_eq!(paths.checked(), paths);
+            for option in &OPTIONS {
+                let at_end = match (option.value)(&mut paths) {
+                    path_settings::Value::Whole(value, limits) => {
+                        *value
+                            == if largest {
+                                *limits.end()
+                            } else {
+                                *limits.start()
+                            }
+                    }
+                    path_settings::Value::Number(value, limits) => {
+                        *value
+                            == if largest {
+                                *limits.end()
+                            } else {
+                                *limits.start()
+                            }
+                    }
+                    path_settings::Value::Switch(value) => *value == largest,
+                };
+                assert!(at_end, "{}", option.name);
+            }
+        }
+        let wrong = json!({ "path_tracing": { "bounces": 1.5 } });
+        assert!(call(&mut editor, "change_view_settings", wrong).is_err());
+        let still = json!({ "mode": "static" });
+        assert!(call(&mut editor, "change_view_settings", still.clone()).is_err());
+        editor.can_path_trace = true;
+        call(&mut editor, "change_view_settings", still).unwrap();
+        let scene = call(&mut editor, "get_scene", json!({})).unwrap();
+        assert_eq!(scene["drawn"]["mode"], "static");
     }
 
     #[test]
