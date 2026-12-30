@@ -84,6 +84,7 @@ impl LampShadows {
     pub fn new(
         device: &wgpu::Device,
         caster: &Caster,
+        frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
         on: bool,
@@ -107,7 +108,7 @@ impl LampShadows {
         Self {
             map: texture.create_view(&Default::default()),
             parts: shadows::layers(&texture),
-            bindings: bind(device, caster, data, visibility),
+            bindings: bind(device, caster, frame_buffer, data, visibility),
         }
     }
 
@@ -120,10 +121,11 @@ impl LampShadows {
         &mut self,
         device: &wgpu::Device,
         caster: &Caster,
+        frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
     ) {
-        self.bindings = bind(device, caster, data, visibility);
+        self.bindings = bind(device, caster, frame_buffer, data, visibility);
     }
 
     /// Draws the shadows of the first `count` lamps that were chosen.
@@ -156,11 +158,15 @@ impl LampShadows {
 fn bind(
     device: &wgpu::Device,
     caster: &Caster,
+    frame_buffer: &wgpu::Buffer,
     data: &SceneData,
     visibility: &Visibility,
 ) -> Vec<shadows::Bindings> {
     (0..VIEWS)
-        .map(|index| caster.bind(device, data, visibility, FIRST_LAMP_VIEW + index))
+        .map(|index| {
+            let view = FIRST_LAMP_VIEW + index;
+            caster.bind(device, frame_buffer, data, visibility, view)
+        })
         .collect()
 }
 

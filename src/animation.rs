@@ -94,7 +94,7 @@ impl Property {
             Self::Location | Self::Rotation => true,
             _ if shape == Shape::Camera => false,
             Self::Scale => true,
-            // A model has its own materials.
+            // A model has its own materials, or a shared one.
             Self::Color => shape != Shape::Model,
             Self::Rough | Self::Glow => !matches!(shape, Shape::Lamp | Shape::Model),
             Self::Power | Self::Reach => shape == Shape::Lamp,

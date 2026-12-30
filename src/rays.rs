@@ -77,7 +77,14 @@ impl World {
             if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
                 continue;
             }
-            let glows = materials[object.material].emission > 0.0;
+            let material = &materials[object.material];
+            let glows = material.emission > 0.0;
+            // The mesh was prepared for its own material, but the object can have another.
+            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
+                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
+                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                _ => wgpu::AccelerationStructureInstanceFlags::empty(),
+            };
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].1,
@@ -85,7 +92,7 @@ impl World {
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
                 0,
-                wgpu::AccelerationStructureInstanceFlags::empty(),
+                flags,
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);

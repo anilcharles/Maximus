@@ -62,6 +62,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         ray.distance = -hit.distance;
     } else {
         ray.distance = hit.distance;
+        ray.light += hit.glow;
         // As if everything were matte: a mirrored lamp is too rare to be found evenly.
         hit.surface.roughness = 1.0;
         hit.surface.metallic = 0.0;

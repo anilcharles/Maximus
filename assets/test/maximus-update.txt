@@ -1,0 +1,43 @@
+{
+ "version": "9.9.9",
+ "date": "28 December 2026",
+ "notes": [
+  {
+   "title": "New",
+   "items": [
+    "Animate objects with keyframes",
+    "Import glTF models with their textures"
+   ]
+  },
+  {
+   "title": "Fixed",
+   "items": [
+    "Stop the pause when adding or deleting objects"
+   ]
+  }
+ ],
+ "scenes": 2,
+ "files": {
+  "linux-x64": {
+   "name": "maximus-linux-x64.tar.gz",
+   "size": 10,
+   "sha256": "87938196dec73b1222c5b44412529e7f25528a195951191d67455f6a396347b6"
+  },
+  "macos-arm64": {
+   "name": "maximus-macos-arm64.tar.gz",
+   "size": 12,
+   "sha256": "1cd002503c4599da4fa65e4c4721214b3a5aa12d00be599fea59d8d62178cf45"
+  },
+  "windows-x64": {
+   "name": "maximus-windows-x64.tar.gz",
+   "size": 12,
+   "sha256": "c75ba39eeeacd4fa042f4256638567ecce9fcaf22e98809aed03fcb2824992e9"
+  }
+ }
+}
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgDNalfwbRiGpoXjHPT1dza7W1p4
+cjd3WseKGnm/XnDpYAAAAObWF4aW11cy11cGRhdGUAAAAAAAAABnNoYTUxMgAAAFMAAAAL
+c3NoLWVkMjU1MTkAAABADzjfFAP1sDpysv5MwBNpBEZ/dbQukWFlxE+U0jacyBXYtgGHSo
+3Ozh47eRrGlAI1RcsxMwquDU3lG0HuCy/3DQ==
+-----END SSH SIGNATURE-----

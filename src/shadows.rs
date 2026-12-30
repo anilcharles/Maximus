@@ -7,15 +7,15 @@ use glam::{Mat4, Vec3, camera::rh};
 use wgpu::TextureUsages as Usage;
 
 use crate::{
-    camera::Camera, gfx, mesh::Vertex, profiler::Profiler, scene_data::SceneData,
-    visibility::Visibility,
+    camera::Camera, gfx, materials::Graphs, mesh::Vertex, profiler::Profiler,
+    scene_data::SceneData, visibility::Visibility,
 };
 
 /// Must match `CASCADES` in common.wgsl.
 pub const CASCADES: usize = 4;
 const NAMES: [&str; CASCADES] = ["shadow 1", "shadow 2", "shadow 3", "shadow 4"];
 /// The width and height of each part, in texels.
-const SIZE: u32 = 2048;
+pub const SIZE: u32 = 2048;
 /// Nothing further than this from the camera is in shadow.
 const DISTANCE: f32 = 120.0;
 /// How far towards the sun something can be and still cast a shadow into view.
@@ -75,16 +75,17 @@ pub struct Caster {
 pub struct Bindings([wgpu::BindGroup; 2]);
 
 impl Caster {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, graphs: &Graphs) -> Self {
         Self {
-            pipeline: create_pipeline(device, false),
-            cutout_pipeline: create_pipeline(device, true),
+            pipeline: create_pipeline(device, false, graphs),
+            cutout_pipeline: create_pipeline(device, true, graphs),
         }
     }
 
     pub fn bind(
         &self,
         device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
         view: usize,
@@ -94,12 +95,16 @@ impl Caster {
             (2, visibility.visible()),
             (3, visibility.view(view)),
         ];
+        // Meshes with holes need to know the frame, too.
         let mut cutout = solid.to_vec();
         cutout.extend([
+            (0, frame_buffer.as_entire_binding()),
             (4, data.materials.as_entire_binding()),
             (5, data.uvs.as_entire_binding()),
             (6, gfx::view(&data.colors)),
             (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (8, gfx::view(&data.values)),
+            (9, data.parameters.as_entire_binding()),
         ]);
         Bindings([
             gfx::bind(device, &self.pipeline.get_bind_group_layout(0), &solid),
@@ -167,12 +172,20 @@ pub struct Shadows {
 }
 
 impl Shadows {
-    pub fn new(device: &wgpu::Device, data: &SceneData, visibility: &Visibility) -> Self {
+    /// `size` is `SIZE`, or 1 if there will never be shadows.
+    pub fn new(
+        device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
+        data: &SceneData,
+        visibility: &Visibility,
+        graphs: &Graphs,
+        size: u32,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadows"),
             size: wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
+                width: size,
+                height: size,
                 depth_or_array_layers: CASCADES as u32,
             },
             mip_level_count: 1,
@@ -183,11 +196,11 @@ impl Shadows {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let caster = Caster::new(device);
+        let caster = Caster::new(device, graphs);
         Self {
             map: texture.create_view(&Default::default()),
             parts: layers(&texture),
-            bindings: bind(device, &caster, data, visibility),
+            bindings: bind(device, &caster, frame_buffer, data, visibility),
             caster,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadows"),
@@ -199,14 +212,20 @@ impl Shadows {
         }
     }
 
+    /// Call when the scene has other graphs, before `objects_replaced`.
+    pub fn graphs_replaced(&mut self, device: &wgpu::Device, graphs: &Graphs) {
+        self.caster.cutout_pipeline = create_pipeline(device, true, graphs);
+    }
+
     /// Call when `data` and `visibility` have new buffers.
     pub fn objects_replaced(
         &mut self,
         device: &wgpu::Device,
+        frame_buffer: &wgpu::Buffer,
         data: &SceneData,
         visibility: &Visibility,
     ) {
-        self.bindings = bind(device, &self.caster, data, visibility);
+        self.bindings = bind(device, &self.caster, frame_buffer, data, visibility);
     }
 
     pub fn draw(
@@ -233,14 +252,16 @@ impl Shadows {
 fn bind(
     device: &wgpu::Device,
     caster: &Caster,
+    frame_buffer: &wgpu::Buffer,
     data: &SceneData,
     visibility: &Visibility,
 ) -> [Bindings; CASCADES] {
-    std::array::from_fn(|index| caster.bind(device, data, visibility, index + 1))
+    std::array::from_fn(|index| caster.bind(device, frame_buffer, data, visibility, index + 1))
 }
 
-fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {
-    let module = gfx::shader(device, "shadow", include_str!("shaders/shadow.wgsl"));
+fn create_pipeline(device: &wgpu::Device, cutout: bool, graphs: &Graphs) -> wgpu::RenderPipeline {
+    let source = include_str!("shaders/shadow.wgsl");
+    let module = gfx::shader_with(device, "shadow", &graphs.shader_code(), source);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: None,
@@ -251,7 +272,7 @@ fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline 
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
             })],
         },
         primitive: Default::default(),

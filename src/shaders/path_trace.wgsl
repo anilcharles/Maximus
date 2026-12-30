@@ -130,6 +130,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             if hit.emission > 0.0 {
                 return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
             }
+            light += hit.glow;
         }
         hit.only_matte = diffuse > 0u && part.paths.caustics == 0u;
         let blur = part.paths.filter_glossy;
@@ -182,7 +183,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
     }
     parts.matte = matte / matte_color(first.surface);
-    parts.glossy = max(light - matte, vec3f(0.0)) / glossy_color(first.surface);
+    // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.
+    parts.glossy = max(light - matte - first.glow, vec3f(0.0)) / glossy_color(first.surface);
     parts.distance = -(frame.view * vec4f(first.surface.position, 1.0)).z;
     return fog(light, start_direction, first.distance);
 }

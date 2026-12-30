@@ -124,7 +124,7 @@ impl Gpu {
                         .limits()
                         .max_storage_buffer_binding_size,
                     // Following rays for bounced light reads this many.
-                    max_storage_buffers_per_shader_stage: 9,
+                    max_storage_buffers_per_shader_stage: 10,
                     ..limits
                         .clone()
                         .using_acceleration_structure_values(adapter.limits())

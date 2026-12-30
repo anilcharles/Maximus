@@ -12,6 +12,7 @@
 @group(0) @binding(18) var colors: texture_2d_array<f32>;
 @group(0) @binding(19) var values: texture_2d_array<f32>;
 @group(0) @binding(20) var image_sampler: sampler;
+@group(0) @binding(21) var<storage, read> parameters: array<vec4f>;
 
 // Must match the masks in rays.rs.
 const EVERYTHING = 0xffu;
@@ -24,6 +25,8 @@ struct Hit {
     flat_normal: vec3f,
     distance: f32,
     emission: f32,
+    // Light that it gives off, in addition to what it reflects.
+    glow: vec3f,
     // The ray came from inside something solid.
     inside: bool,
     // Without its reflections, which would be caustics.
@@ -41,17 +44,43 @@ fn corners(mesh: vec4u, triangle: u32) -> vec3u {
     return vec3u(indices[first], indices[first + 1u], indices[first + 2u]) + mesh.y;
 }
 
+// Many samples of the largest images look better than smaller ones, so nothing moves within a pixel.
+fn graph_place(uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
+    var place: GraphPlace;
+    place.uv = uv;
+    place.position = position;
+    place.normal = normal;
+    place.view = view;
+    place.time = frame.jitter.z;
+    return place;
+}
+
 // Rays go through the parts of a triangle that are cut out. Only things with such parts ask.
 fn is_solid(found: RayIntersection) -> bool {
     let object = objects[found.instance_custom_data];
     let material = materials[object.material];
     let image = material.images.x & 0xffffu;
+    let corner = corners(meshes[object.mesh], found.primitive_index);
+    let w = vec3f(1.0 - found.barycentrics.x - found.barycentrics.y, found.barycentrics);
+    if material.graph != 0u {
+        let normal = load_vertex(corner.x, 3u) * w.x
+            + load_vertex(corner.y, 3u) * w.y + load_vertex(corner.z, 3u) * w.z;
+        let position = load_vertex(corner.x, 0u) * w.x
+            + load_vertex(corner.y, 0u) * w.y + load_vertex(corner.z, 0u) * w.z;
+        let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
+        let seen = image_place(object, uv, position, normal);
+        // As in shadow.wgsl.
+        let place = transform_point(object.model, position);
+        let to_camera = normalize(frame.camera_position.xyz - place);
+        let own = normalize(transform_normal(object.model, normal));
+        let side = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
+        return graph_is_solid(
+            material.graph, material.parameters, graph_place(seen, place, own * side, to_camera));
+    }
     if image == 0u {
         return true;
     }
-    let corner = corners(meshes[object.mesh], found.primitive_index);
-    let w = found.barycentrics;
-    let uv = uvs[corner.x] * (1.0 - w.x - w.y) + uvs[corner.y] * w.x + uvs[corner.z] * w.y;
+    let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
     return textureSampleLevel(colors, image_sampler, uv, image - 1u, 0.0).a >= cutoff(material);
 }
 
@@ -94,10 +123,26 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
-    if any(material.images != vec2u(0u)) {
-        let uv_x = uvs[b] - uvs[a];
-        let uv_y = uvs[c] - uvs[a];
-        let place = Place(uvs[a] + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+    (*hit).glow = vec3f(0.0);
+    if material.graph != 0u || any(material.images != vec2u(0u)) {
+        let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
+        let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
+        let uv_y = image_place(object, uvs[c], load_vertex(c, 0u), load_vertex(c, 3u)) - uv_a;
+        let place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        if material.graph != 0u {
+            let normal = (*hit).surface.normal;
+            let made = run_graph(
+                material.graph, material.parameters,
+                graph_place(place.uv, (*hit).surface.position, normal, -direction));
+            (*hit).surface.color = saturate(made.color);
+            (*hit).surface.roughness = clamp(made.roughness, 0.03, 1.0);
+            (*hit).surface.metallic = saturate(made.metallic);
+            (*hit).emission = select(0.0, 1.0, made.is_flat);
+            (*hit).glow = max(made.glow, vec3f(0.0));
+            let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
+            (*hit).surface.normal = bumpy_normal(normal, bump.xy * 0.5 + 0.5, place);
+            return true;
+        }
         // Many samples of the largest images look better than smaller ones.
         (*hit).surface = add_images(
             (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);

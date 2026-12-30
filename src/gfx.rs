@@ -6,14 +6,25 @@ use crate::{profiler::Profiler, settings::Settings};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    shader_with(device, label, "", source)
+}
+
+/// The same, with `extra` code before `source`.
+pub fn shader_with(
+    device: &wgpu::Device,
+    label: &str,
+    extra: &str,
+    source: &str,
+) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(full_source(source).into()),
+        source: wgpu::ShaderSource::Wgsl(full_source(extra, source).into()),
     })
 }
 
-/// A shader that starts with `//#use rays` or `//#use probes` gets that file too.
-fn full_source(source: &str) -> String {
+/// A shader that starts with `//#use rays` or `//#use probes` gets that file too. `extra` is the
+/// code of the materials' graphs, which whatever follows rays needs.
+pub fn full_source(extra: &str, source: &str) -> String {
     let uses = |name: &str| source.contains(&format!("//#use {name}\n"));
     let mut full = String::new();
     if uses("rays") {
@@ -22,6 +33,7 @@ fn full_source(source: &str) -> String {
     }
     full += &Settings::shader_constants();
     full += include_str!("shaders/common.wgsl");
+    full += extra;
     if uses("rays") {
         full += include_str!("shaders/rays.wgsl");
     }
@@ -136,6 +148,7 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::materials::Graphs;
 
     /// Also shows what is wrong and where, which `wgpu` leaves out.
     #[test]
@@ -144,13 +157,23 @@ mod tests {
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
             // These are only read as a part of the others.
-            if ["common.wgsl", "rays.wgsl", "probes.wgsl"]
+            if ["common.wgsl", "graph.wgsl", "rays.wgsl", "probes.wgsl"]
                 .map(|part| path.ends_with(part))
                 .contains(&true)
             {
                 continue;
             }
-            let source = full_source(&std::fs::read_to_string(&path).unwrap());
+            let source = std::fs::read_to_string(&path).unwrap();
+            let graphs = Graphs::default().shader_code();
+            let extra = if ["run_graph(", "graph_is_solid(", "//#use rays\n"]
+                .iter()
+                .any(|used| source.contains(used))
+            {
+                &graphs
+            } else {
+                ""
+            };
+            let source = full_source(extra, &source);
             if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
                 let name = path.display().to_string();
                 panic!("{}", error.emit_to_string_with_path(&source, &name));

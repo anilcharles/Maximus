@@ -166,6 +166,7 @@ impl Denoiser {
                 (10, view(&result[1])),
                 (12, view(renderer.hdr())),
                 (15, total.as_entire_binding()),
+                (16, view(renderer.glow())),
             ],
         );
         Self {

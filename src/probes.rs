@@ -104,6 +104,8 @@ pub struct Probes {
     world: World,
     /// What follows the rays, and then what takes in what they found.
     pipelines: [wgpu::ComputePipeline; 4],
+    /// The code of the materials that the first of them knows.
+    graphs: String,
     steps: [Step; 4],
     /// The next probes to light.
     turn: u32,
@@ -135,25 +137,23 @@ impl Probes {
             known_light: known(LIGHT_TILE),
             known_distance: known(DISTANCE_TILE),
         };
-        let trace = gfx::shader(
-            device,
-            "probe rays",
-            include_str!("shaders/probe_trace.wgsl"),
-        );
+        let graphs = scene.graphs.shader_code();
         let update = gfx::shader(device, "probes", include_str!("shaders/probe_update.wgsl"));
         let pipelines = [
-            ("probe rays", &trace, "main"),
             ("probe light", &update, "light"),
             ("probe distance", &update, "distance_seen"),
             ("probe states", &update, "settle"),
         ]
         .map(|(name, module, entry)| gfx::compute_pipeline(device, name, module, entry));
+        let [light, distance, settle] = pipelines;
+        let pipelines = [trace_pipeline(device, &graphs), light, distance, settle];
         let steps = create_steps(device, &pipelines, &textures, &buffers, &world, inputs);
         Self {
             textures,
             buffers,
             world,
             pipelines,
+            graphs,
             steps,
             turn: 0,
             placed: None,
@@ -174,6 +174,12 @@ impl Probes {
         edit: Edit,
     ) {
         self.world.edit(device, queue, scene, inputs.data, edit);
+        // Other graphs never leave everything kept.
+        let graphs = scene.graphs.shader_code();
+        if self.graphs != graphs {
+            self.pipelines[0] = trace_pipeline(device, &graphs);
+            self.graphs = graphs;
+        }
         if edit != Edit::Kept {
             let (textures, buffers) = (&self.textures, &self.buffers);
             self.steps = create_steps(
@@ -261,6 +267,13 @@ impl Probes {
     }
 }
 
+/// Follows the rays. `graphs` is the code of the materials with nodes.
+fn trace_pipeline(device: &wgpu::Device, graphs: &str) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/probe_trace.wgsl");
+    let module = gfx::shader_with(device, "probe rays", graphs, source);
+    gfx::compute_pipeline(device, "probe rays", &module, "main")
+}
+
 fn create_steps(
     device: &wgpu::Device,
     [trace, light, distance, settle]: &[wgpu::ComputePipeline; 4],
@@ -311,6 +324,7 @@ fn create_steps(
                 (18, view(&data.colors)),
                 (19, view(&data.values)),
                 (20, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                (21, data.parameters.as_entire_binding()),
             ],
         ),
         step(

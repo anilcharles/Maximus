@@ -56,7 +56,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a glTF model, or open a scene",
+                "Import a glTF model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
         ],
@@ -144,6 +144,31 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Material Editor",
+        &[
+            ("Right click", "Search for a node to add, or change one"),
+            (
+                "Hold the key of a node and click",
+                "Add the node with that key",
+            ),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag a node, or a box", "Move / select nodes"),
+            ("Shift or ⌘ + click", "Select more nodes"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            (
+                "Drag with the right or middle mouse button",
+                "Move the view",
+            ),
+            ("Mouse wheel, or pinch", "Closer or further away"),
+            ("F", "Show what is selected, or everything"),
+            ("Enter", "Apply"),
+            ("⇧ ⌘ I", "Import an image"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),
@@ -194,6 +219,7 @@ impl Editor {
                         self.commands.push(command);
                     }
                 }
+                self.update_row(ui);
             });
         });
         let pane = rect
@@ -345,6 +371,7 @@ impl Editor {
                         ("Path Tracing", Page::PathTracing),
                         ("Controls", Page::Controls),
                         ("AI Tools", Page::AiTools),
+                        ("Updates", Page::Updates),
                     ] {
                         let row = Row {
                             icon: None,
@@ -363,6 +390,7 @@ impl Editor {
                     Page::PathTracing => self.path_page(ui, main),
                     Page::Controls => controls_page(ui, main),
                     Page::AiTools => self.ai_tools_page(ui, main),
+                    Page::Updates => self.updates_page(ui, main),
                 }
                 close
                     | inside(ui, foot.shrink2(vec2(12.0, 9.0)), |ui| {
@@ -384,7 +412,8 @@ impl Editor {
                         .inner
                     })
             });
-        if modal.inner || modal.should_close() && self.alert.is_none() {
+        let is_front = self.alert.is_none() && self.updates.window.is_none();
+        if modal.inner || modal.should_close() && is_front {
             self.settings_page = None;
         }
     }
@@ -508,9 +537,10 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, play it, import models, take pictures, render from cameras, change how the \
-                 scene is drawn, and open and save scenes. You see what it changes, and can undo its \
-                 changes to the scene. Only programs on this computer that have the key can connect.",
+                 objects, make materials, play it, import models and images, take pictures, render from \
+                 cameras, change how the scene is drawn, and open and save scenes. You see what it \
+                 changes, and can undo its changes to the scene. Only programs on this computer that \
+                 have the key can connect.",
             ));
             ui.add_space(14.0);
             let (address, key) = match &settings.state {
@@ -613,6 +643,24 @@ impl Editor {
             }
             return None;
         }
+        if let Some(window) = &self.file_window {
+            let what = window.title();
+            let modal = Modal::new(Id::unique("file"))
+                .frame(dialog_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(300.0);
+                    heading(ui, what);
+                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.add_space(10.0);
+                    ui.button("Cancel").clicked()
+                });
+            if modal.inner {
+                // The window may stay open, but what is chosen there does nothing any more.
+                self.file_window = None;
+            }
+            return self.check_file_window();
+        }
+        self.closing_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -649,9 +697,12 @@ impl Editor {
     /// True while keys belong to a window in front of the editor.
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
+            || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
+            || self.updates.window.is_some()
+            || self.materials.closing.is_some()
             || self.pictures.screen.is_some()
     }
 }
@@ -664,12 +715,12 @@ pub fn dialog_frame() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text).font(bold(14.0)).color(BRIGHT));
     ui.add_space(4.0);
 }
 
-fn setting_name(ui: &mut Ui, text: &str) {
+pub fn setting_name(ui: &mut Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(174.0, 22.0), Sense::hover());
     text_in(ui, rect, Align::Min, text, font(13.0), TEXT);
 }
@@ -686,7 +737,7 @@ fn port(ui: &mut Ui, port: &mut u16) {
     });
 }
 
-fn group_heading(ui: &mut Ui, title: &str) {
+pub fn group_heading(ui: &mut Ui, title: &str) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let rect = rect.shrink2(vec2(8.0, 0.0));
@@ -697,7 +748,7 @@ fn group_heading(ui: &mut Ui, title: &str) {
 }
 
 /// The text below the settings.
-fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
+pub fn explain(ui: &mut Ui, rect: Rect, title: &str, first: &str, more: &str) {
     ui.painter()
         .rect_filled(rect, 0.0, Color32::from_rgb(31, 33, 35));
     let line = Stroke::new(1.0, LINE);
@@ -779,7 +830,7 @@ pub fn short(path: &Path) -> String {
     }
 }
 
-fn ago(time: SystemTime) -> String {
+pub fn ago(time: SystemTime) -> String {
     let minutes = time.elapsed().map_or(0, |passed| passed.as_secs() / 60);
     let (number, name) = match minutes {
         0 => return "Just now".into(),
