@@ -335,6 +335,13 @@ impl Editor {
             .hover_pos()
             .map(|at| view.to_graph(rect, at).into());
         self.paint_graph(ui, rect, &graph, view);
+        let dragged = response.dnd_hover_payload::<Kind>().is_some()
+            || (response.dnd_hover_payload::<Asset>())
+                .is_some_and(|asset| matches!(*asset, Asset::Image(_)));
+        if dragged && self.is_in_graph() {
+            let stroke = Stroke::new(2.0, FOCUS);
+            (ui.painter()).rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+        }
         self.graph_menu(ui, &graph);
     }
 
@@ -674,7 +681,10 @@ impl Editor {
         let point = ui.input(|input| input.pointer.latest_pos());
         let Some(point) = point else { return };
         let at = view.to_graph(response.rect, point);
-        if let Some(kind) = response.dnd_release_payload::<Kind>() {
+        // Letting go takes what is held, also if it is something else.
+        if response.dnd_hover_payload::<Kind>().is_some()
+            && let Some(kind) = response.dnd_release_payload::<Kind>()
+        {
             self.add_node(*kind, [at.x, at.y], None);
         }
         if let Some(asset) = response.dnd_release_payload::<Asset>()
@@ -701,13 +711,6 @@ impl Editor {
                 }
             }
         }
-        let dragged = response.dnd_hover_payload::<Kind>().is_some()
-            || (response.dnd_hover_payload::<Asset>())
-                .is_some_and(|asset| matches!(*asset, Asset::Image(_)));
-        if dragged {
-            let stroke = Stroke::new(2.0, FOCUS);
-            (ui.painter()).rect_stroke(response.rect, 0.0, stroke, StrokeKind::Inside);
-        }
     }
 
     /// Adds a node, connected to a pin if one is given, next to which it goes then.
@@ -725,7 +728,6 @@ impl Editor {
             settings: Vec::new(),
             wire,
         });
-        self.materials.rename = kind == Kind::Comment;
         self.materials.searches[0].clear();
     }
 
@@ -802,7 +804,6 @@ impl Editor {
             settings: vec![("width".into(), width), ("height".into(), height)],
             wire: None,
         });
-        self.materials.rename = true;
         true
     }
 
@@ -906,7 +907,11 @@ impl Editor {
                         );
                     }
                     Key::C if modifiers.is_none() => {
-                        self.comment_nodes();
+                        if !self.comment_nodes()
+                            && let Some(place) = self.materials.pointer
+                        {
+                            self.add_node(Kind::Comment, place, None);
+                        }
                     }
                     _ => return false,
                 }
@@ -1173,7 +1178,6 @@ impl Editor {
                 if matches!(node.kind, Kind::Constant | Kind::Constant3Vector) {
                     if menu_item(ui, "Convert to Parameter", "", false, true) {
                         self.edit_nodes(Edit::MakeParameter(*id));
-                        self.materials.rename = true;
                     }
                     menu_line(ui);
                 }

@@ -233,7 +233,9 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 0.0;
         tabs(ui, &["Preview"], 0);
         let side = ui.available_width();
-        let size = vec2(side, (side * 0.68).min(240.0));
+        // In a small window, there is still room for the details below.
+        let most = (ui.available_height() * 0.45).clamp(86.0, 240.0);
+        let size = vec2(side, (side * 0.68).min(most));
         let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
         let square = Rect::from_center_size(rect.center(), Vec2::splat(rect.height() - 12.0));
         ui.painter().image(PREVIEW, square, WHOLE, Color32::WHITE);
@@ -479,7 +481,6 @@ impl Editor {
                     let hint = "Gives it a name, so that instances can change it";
                     if button.on_hover_text(hint).clicked() {
                         edits.push(Edit::MakeParameter(node.id));
-                        self.materials.rename = true;
                     }
                 });
         }

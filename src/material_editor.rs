@@ -605,6 +605,15 @@ impl Editor {
             .clone();
         let mut selected = None;
         let mut made = None;
+        // The person can give it a name right away.
+        let rename = matches!(
+            edit,
+            Edit::MakeParameter(_)
+                | Edit::Add {
+                    kind: Kind::Comment,
+                    ..
+                }
+        );
         match edit {
             Edit::Add {
                 kind,
@@ -689,6 +698,7 @@ impl Editor {
             self.materials.check(&self.document);
             if let Some(nodes) = selected.filter(|_| !self.materials.quiet) {
                 self.materials.nodes = nodes;
+                self.materials.rename |= rename;
             }
         }
         Ok(made)

@@ -132,7 +132,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Right click", "Search for a node to add, or change one"),
             (
-                "Hold 1, 3, S, V, T, U, P, M, A, L, O, E or C and click",
+                "Hold the key of a node and click",
                 "Add the node with that key",
             ),
             ("Drag from a pin", "Connect, or add a node that fits"),
