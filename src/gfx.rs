@@ -1,8 +1,27 @@
 //! Short ways to create the `wgpu` things that every technique needs.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use wgpu::TextureUsages as Usage;
 
 use crate::{profiler::Profiler, settings::Settings};
+
+/// Counts every pipeline that is made. Making one can take long enough to be seen, so none should
+/// be made while playing.
+static PIPELINES: AtomicU32 = AtomicU32::new(0);
+
+pub fn pipelines_made() -> u32 {
+    PIPELINES.load(Ordering::Relaxed)
+}
+
+/// Every pipeline for drawing is made here, so that it is counted.
+pub fn render_pipeline(
+    device: &wgpu::Device,
+    description: &wgpu::RenderPipelineDescriptor,
+) -> wgpu::RenderPipeline {
+    PIPELINES.fetch_add(1, Ordering::Relaxed);
+    device.create_render_pipeline(description)
+}
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
@@ -31,6 +50,7 @@ pub fn compute_pipeline(
     module: &wgpu::ShaderModule,
     entry_point: &str,
 ) -> wgpu::ComputePipeline {
+    PIPELINES.fetch_add(1, Ordering::Relaxed);
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(label),
         layout: None,

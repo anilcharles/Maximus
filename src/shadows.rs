@@ -189,42 +189,45 @@ fn bind(
 
 fn create_pipeline(device: &wgpu::Device, cutout: bool) -> wgpu::RenderPipeline {
     let module = gfx::shader(device, "shadow", include_str!("shaders/shadow.wgsl"));
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shadow"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-            })],
-        },
-        primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            // Without this, sloped surfaces would cast shadows on themselves.
-            bias: wgpu::DepthBiasState {
-                constant: 0,
-                slope_scale: 1.5,
-                clamp: 0.0,
+    crate::gfx::render_pipeline(
+        device,
+        &wgpu::RenderPipelineDescriptor {
+            label: Some("shadow"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                })],
             },
-        }),
-        multisample: Default::default(),
-        fragment: cutout.then(|| wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_cutout"),
-            compilation_options: Default::default(),
-            targets: &[],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                // Without this, sloped surfaces would cast shadows on themselves.
+                bias: wgpu::DepthBiasState {
+                    constant: 0,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: cutout.then(|| wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_cutout"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        },
+    )
 }
 
 #[cfg(test)]

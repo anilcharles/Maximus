@@ -409,7 +409,7 @@ impl Document {
         Ok(document)
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
             return Err("it was saved by a newer version of Maximus".into());

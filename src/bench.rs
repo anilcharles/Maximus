@@ -23,7 +23,7 @@ use crate::{
     profiler::{PassTime, Profiler, frame_time},
     reference::Reference,
     renderer::{Frame, Renderer},
-    scenes,
+    scene_file,
     settings::Settings,
     simulation::Simulation,
 };
@@ -95,7 +95,7 @@ fn reference_path(scene: &str, number: u32) -> PathBuf {
 }
 
 fn renderer(gpu: &Gpu, scene: &str) -> Result<Renderer, Box<dyn Error>> {
-    let scene = scenes::by_name(scene).ok_or_else(|| format!("unknown scene: {scene:?}"))?;
+    let scene = scene_file::load(gpu, scene)?;
     Ok(Renderer::new(gpu, scene, picture::FORMAT, SIZE))
 }
 
@@ -179,9 +179,9 @@ impl Bench<'_> {
                 self.draw(&frame(&self.renderer, number, settings), false)?;
             }
             let picture = self.canvas.read(self.gpu)?;
-            let scene = self.renderer.scene.name;
+            let scene = self.renderer.scene.name.clone();
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
-            let reference = reference_path(scene, number);
+            let reference = reference_path(&scene, number);
             if let Some((score, map)) = compare(&picture, &reference)? {
                 map.save(&dir.join(format!("{scene}-{number}-{name}-difference.png")))?;
                 scores.push(score);

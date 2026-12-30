@@ -1,8 +1,8 @@
 //! The game world: entities are numbers, components are plain data, and systems are functions.
 //!
-//! `bevy_ecs` runs the systems. Those that don't touch the same data run at the same time on
-//! different cores, and a system can spread its own work with `par_iter`. That is the engine's
-//! job system.
+//! `bevy_ecs` runs the systems. A system with a lot to do spreads its work over all cores with
+//! `par_iter`, which is the engine's job system. The systems themselves take turns, because most
+//! are far shorter than the time it takes to wake up another core.
 //!
 //! The renderer never sees the world. At the end of every update, systems copy what is drawn
 //! into a `Snapshot`, and only that is given to the renderer.
@@ -10,10 +10,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy_ecs::{
+    batching::BatchingStrategy,
     change_detection::DetectChanges,
     prelude::*,
-    schedule::{IntoScheduleConfigs, ScheduleLabel},
+    schedule::{IntoScheduleConfigs, ScheduleLabel, SingleThreadedExecutor},
 };
+use bevy_tasks::{ComputeTaskPool, TaskPool};
 use glam::{Mat4, Vec3};
 
 use crate::scene::{self, Light, Material, MaterialKeys, Scene, Sky, SkyAt};
@@ -128,6 +130,8 @@ impl Simulation {
     /// A world with everything that is in the scene, as it is at `time`.
     pub fn new(scene: &Scene, time: f32) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        // The threads that `par_iter` spreads work over. There is one set for the whole program.
+        ComputeTaskPool::get_or_init(TaskPool::default);
         let mut world = World::new();
         world.insert_resource(Clock { time });
         world.insert_resource(Materials(scene.materials.clone()));
@@ -165,6 +169,9 @@ impl Simulation {
             }
         }
         let mut update = Schedule::new(Update);
+        // One system after the other: handing these short ones to other cores takes far longer than
+        // running them. Systems with a lot to do spread it over all cores with `par_iter`.
+        update.set_executor(SingleThreadedExecutor::new());
         update.configure_sets((Step::Motion, Step::Game, Step::Copy).chain());
         update.add_systems(
             (move_objects, move_lamps, change_materials, change_sky).in_set(Step::Motion),
@@ -218,7 +225,10 @@ impl From<&Light> for Lamp {
 }
 
 fn move_objects(clock: Res<Clock>, mut objects: Query<(&Moves, &mut Place)>) {
-    objects.par_iter_mut().for_each(|(moves, mut place)| {
+    // Fewer than this on a core would not be worth waking it up for.
+    let batches = BatchingStrategy::new().min_batch_size(512);
+    let objects = objects.par_iter_mut().batching_strategy(batches);
+    objects.for_each(|(moves, mut place)| {
         place.set_if_neq(Place(moves.0.transform_at(clock.time)));
     });
 }

@@ -255,11 +255,13 @@ impl Sky {
     }
 }
 
+/// Where the camera is at a time.
+pub type Path = Arc<dyn Fn(f32) -> Camera + Send + Sync>;
 /// The sky at a time.
 pub type SkyAt = Arc<dyn Fn(f32) -> Sky + Send + Sync>;
 
 pub struct Scene {
-    pub name: &'static str,
+    pub name: String,
     /// Edited versions of a scene share these, which is how to tell that they are the same.
     pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
@@ -272,7 +274,7 @@ pub struct Scene {
     pub lights: Vec<Light>,
     pub sky: SkyAt,
     /// Where the camera is at each moment when measuring.
-    pub path: fn(f32) -> Camera,
+    pub path: Path,
 }
 
 impl Scene {
@@ -302,12 +304,12 @@ impl Scene {
     }
 
     pub fn new(
-        name: &'static str,
+        name: &str,
         sky: impl Fn(f32) -> Sky + Send + Sync + 'static,
-        path: fn(f32) -> Camera,
+        path: impl Fn(f32) -> Camera + Send + Sync + 'static,
     ) -> Self {
         Self {
-            name,
+            name: name.into(),
             meshes: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
@@ -315,7 +317,7 @@ impl Scene {
             objects: Vec::new(),
             lights: Vec::new(),
             sky: Arc::new(sky),
-            path,
+            path: Arc::new(path),
         }
     }
 

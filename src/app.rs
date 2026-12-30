@@ -7,7 +7,7 @@ use std::{
 use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalPosition},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
@@ -18,9 +18,10 @@ use crate::{
     bench,
     editor::{Command, Editor, Level, Play, Request},
     gpu::Gpu,
+    long_run,
     preferences::Preferences,
     renderer::Frame,
-    scenes,
+    scene_file, scenes,
     settings::{self, Settings},
     ui_painter::Picture,
     widgets,
@@ -43,6 +44,8 @@ struct App {
     last_frame: Instant,
     /// Where the times of all frames are written.
     frame_log: Option<PathBuf>,
+    /// The window's size in pixels, if it was chosen.
+    size: Option<UVec2>,
 }
 
 impl App {
@@ -63,6 +66,7 @@ impl App {
             title: String::new(),
             last_frame: Instant::now(),
             frame_log,
+            size: None,
         }
     }
 
@@ -231,6 +235,10 @@ impl ApplicationHandler for App {
             .with_title("Maximus")
             .with_inner_size(LogicalSize::new(1440, 860))
             .with_min_inner_size(LogicalSize::new(1040, 560));
+        let attributes = match self.size {
+            Some(size) => attributes.with_inner_size(PhysicalSize::new(size.x, size.y)),
+            None => attributes,
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -366,6 +374,10 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --demo               play the demo room, or the scene from --open
+  --screenshot FILE    save a picture of a scene
+  --long-run SECONDS   time every frame of a scene, for each choice of --with
+  --validate FILE      check a scene file, and say what is wrong with it
   --help               show this text
 
 Options:
@@ -377,11 +389,30 @@ Options:
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
   --frame-log FILE     write the time of every frame to a CSV file
-  --out DIR            where --bench saves its results (default: target/bench)
+  --size WIDTHxHEIGHT  of a screenshot or a long run (default: 1920x1080)
+  --time SECONDS       the moment of a screenshot, since the scene started
+  --path-traced        make the screenshot with path tracing
+  --out DIR            where results are saved (default: target/bench or
+                       target/long-run)
   --pictures-only      let --bench skip the timing
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
+
+fn seconds(text: &str) -> Result<f32, String> {
+    let number = text.parse().ok();
+    number
+        .filter(|seconds| (0.0..=1.0e6).contains(seconds))
+        .ok_or(format!("not a number of seconds: {text:?}"))
+}
+
+fn size(text: &str) -> Result<UVec2, String> {
+    let sides = text.split_once('x');
+    sides
+        .and_then(|(x, y)| Some(UVec2::new(x.parse().ok()?, y.parse().ok()?)))
+        .filter(|size| size.min_element() > 0 && size.max_element() <= 8192)
+        .ok_or(format!("not a size such as 1920x1080: {text:?}"))
+}
 
 /// What was asked for on the command line.
 struct Arguments {
@@ -389,7 +420,12 @@ struct Arguments {
     file: Option<String>,
     scenes: Vec<String>,
     settings: Vec<String>,
-    out: String,
+    out: Option<String>,
+    screenshot: Option<PathBuf>,
+    length: f32,
+    size: UVec2,
+    time: f32,
+    path_traced: bool,
     frame_log: Option<PathBuf>,
     pictures_only: bool,
     quick: bool,
@@ -403,7 +439,12 @@ impl Arguments {
             file: None,
             scenes: Vec::new(),
             settings: Vec::new(),
-            out: "target/bench".into(),
+            out: None,
+            screenshot: None,
+            length: 0.0,
+            size: UVec2::new(1920, 1080),
+            time: 0.0,
+            path_traced: false,
             frame_log: None,
             pictures_only: false,
             quick: false,
@@ -413,12 +454,29 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--gpu-info" | "--bench" | "--reference" | "--demo" | "--help" => {
+                    parsed.command = Some(arg);
+                }
+                "--validate" => {
+                    parsed.file = Some(value()?);
+                    parsed.command = Some(arg);
+                }
+                "--screenshot" => {
+                    parsed.screenshot = Some(value()?.into());
+                    parsed.command = Some(arg);
+                }
+                "--long-run" => {
+                    parsed.length = seconds(&value()?)?;
+                    parsed.command = Some(arg);
+                }
+                "--size" => parsed.size = size(&value()?)?,
+                "--time" => parsed.time = seconds(&value()?)?,
+                "--path-traced" => parsed.path_traced = true,
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
                 "--frame-log" => parsed.frame_log = Some(value()?.into()),
-                "--out" => parsed.out = value()?,
+                "--out" => parsed.out = Some(value()?),
                 "--pictures-only" => parsed.pictures_only = true,
                 "--quick" => parsed.quick = true,
                 "--samples" => {
@@ -432,9 +490,11 @@ impl Arguments {
                 _ => return Err(format!("unknown option: {arg}")),
             }
         }
-        if let Some(name) = parsed.scenes.iter().find(|name| !scenes::exists(name)) {
+        if let Some(name) = parsed.scenes.iter().find(|name| !scene_file::exists(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
-            return Err(format!("unknown scene: {name:?} (known: {known})"));
+            return Err(format!(
+                "unknown scene: {name:?} (known: {known}, room, and .json files)"
+            ));
         }
         Ok(parsed)
     }
@@ -443,6 +503,12 @@ impl Arguments {
         self.settings
             .first()
             .map_or(Ok(Settings::default()), |text| Settings::parse(text))
+    }
+
+    /// The scene file or example that was named, or the demo room.
+    fn one_scene(&self) -> &str {
+        let named = self.file.as_ref().or(self.scenes.first());
+        named.map_or("room", String::as_str)
     }
 
     /// The scenes that were named, or all test scenes.
@@ -483,7 +549,7 @@ impl Arguments {
                 print!("{}", gpu.report());
             }
             Some("--bench") => bench::run(&bench::Options {
-                dir: self.out.clone().into(),
+                dir: self.out.as_deref().unwrap_or("target/bench").into(),
                 scenes: self.scenes(),
                 settings: if self.settings.is_empty() {
                     vec!["default".into()]
@@ -499,19 +565,63 @@ impl Arguments {
                 }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
+            Some("--validate") => {
+                let file = PathBuf::from(self.file.as_deref().unwrap_or_default());
+                let report = scene_file::check(&file)?;
+                if !report.problems.is_empty() {
+                    return Err(report.problems.join("\n").into());
+                }
+                println!("{} is right: {}", file.display(), report.summary);
+            }
+            Some("--screenshot") => {
+                let shot = long_run::Shot {
+                    scene: self.one_scene(),
+                    size: self.size,
+                    time: self.time,
+                    path_traced: self.path_traced.then_some(self.samples),
+                };
+                let file = self.screenshot.as_deref().ok_or("no file to save")?;
+                long_run::screenshot(&shot, self.settings()?, file)?;
+            }
+            Some("--long-run") => {
+                let usual = ["default".into()];
+                long_run::run(&long_run::Options {
+                    scene: self.one_scene(),
+                    settings: if self.settings.is_empty() {
+                        &usual
+                    } else {
+                        &self.settings
+                    },
+                    size: self.size,
+                    length: Duration::from_secs_f32(self.length),
+                    dir: self.out.as_deref().unwrap_or("target/long-run").into(),
+                })?;
+            }
             _ => {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
                 let mut editor = Editor::new(settings.transpose()?, Preferences::file());
-                editor.show_start = self.file.is_none() && self.scenes.is_empty();
+                let demo = self.command.is_some();
+                editor.show_start = !demo && self.file.is_none() && self.scenes.is_empty();
+                let named = self.scenes.first();
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
-                } else if let Some(name) = self.scenes.first() {
+                } else if named.map_or(demo, |name| name == "room") {
+                    let file = scene_file::room_file()?;
+                    editor.commands.push(Command::OpenFile(file));
+                } else if let Some(name) = named.filter(|name| name.ends_with(".json")) {
+                    editor.commands.push(Command::OpenFile(name.into()));
+                } else if let Some(name) = named {
                     let mut known = scenes::SCENES.iter().map(|(name, ..)| *name);
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
-                event_loop()?.run_app(&mut App::new(editor, self.frame_log.clone()))?;
+                if demo {
+                    editor.commands.push(Command::PlayFullWindow);
+                }
+                let mut app = App::new(editor, self.frame_log.clone());
+                app.size = demo.then_some(self.size);
+                event_loop()?.run_app(&mut app)?;
             }
         }
         Ok(())
