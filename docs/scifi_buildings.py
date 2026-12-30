@@ -1,4 +1,4 @@
-"""Models a sci-fi outpost for the shooter with Blender: a tower to steer by, a habitat block,
+"""Models an abandoned, ruined sci-fi outpost for the shooter with Blender: a tower to steer by, a habitat block,
 tanks, a launch gantry, a hangar, a landing pad, skybridges, pipes and things on the ground.
 
     python3 docs/scifi_buildings.py
@@ -11,6 +11,7 @@ built without them. The textures come from https://polyhaven.com (CC0).
 import json
 import math
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ BLENDER = os.environ.get("BLENDER", "/Applications/Blender.app/Contents/MacOS/Bl
 # A material: Poly Haven's texture, a tint over it, and how many metres one round of it covers.
 MATERIALS = {
     "concrete": ("concrete_wall_008", (0.75, 0.74, 0.70), 2.5),
-    "panel": ("blue_metal_plate", (0.95, 0.92, 0.85), 2.0),
+    "panel": ("blue_metal_plate", (0.78, 0.68, 0.55), 2.0),
     "rust": ("rusty_metal_02", (0.85, 0.80, 0.75), 2.0),
     "plate": ("metal_plate", (0.45, 0.47, 0.50), 1.5),
     "green": ("green_metal_rust", (0.80, 0.85, 0.75), 2.0),
@@ -42,13 +43,17 @@ LAYOUT = [
     ("links", 0.0, 0.0, 0, None),  # Skybridges and pipes, where they are.
     ("props", 0.0, 0.0, 0, None),  # Crates, barriers and rubble, where they are.
 ]
+# Wrecks left on the road: x, z and how far each is turned.
+WRECKS = [(-10.5, -17.0, 35), (9.0, -19.0, -70), (-14.0, 13.0, 110), (15.0, 4.0, 15)]
 # Circles around the small things on the ground: x, z and how big.
 PYLONS = [(-20.0, -23.0, 0.8), (-6.0, -36.0, 0.8), (1.0, -35.0, 0.8), (17.5, -21.0, 0.8)]
 CRATES = [(-7.0, -4.0), (8.5, 1.0), (-12.0, 9.0), (6.0, -14.0), (-3.0, -22.0)]
 BARRIERS = [(-4.0, -9.0, 15), (4.0, -6.0, -25), (11.0, 8.0, 80), (-10.0, 2.0, 100)]
 CIRCLES = (PYLONS + [(x, z, 1.1) for x, z in CRATES]
            + [(x + math.cos(math.radians(t)) * d, z - math.sin(math.radians(t)) * d, 0.45)
-              for x, z, t in BARRIERS for d in (-0.8, 0.0, 0.8)])
+              for x, z, t in BARRIERS for d in (-0.8, 0.0, 0.8)]
+           + [(x + math.cos(math.radians(t)) * d, z - math.sin(math.radians(t)) * d, 1.2)
+              for x, z, t in WRECKS for d in (-1.2, 1.2)])
 
 
 def build(out):
@@ -186,7 +191,7 @@ class Kit:
                 if any(abs(u - o[0]) < (w + o[2]) / 2 - 0.05 and z + h / 2 > o[1] + 0.05
                        and z - h / 2 < o[1] + o[3] - 0.05 for o in openings):
                     continue
-                if (i * 13 + j * 29 + int(long * 7)) % 23 == 0:
+                if (i * 13 + j * 29 + int(long * 7)) % 9 == 0:
                     continue
                 proud = 0.05 + 0.025 * ((i * 7 + j * 3) % 3)
                 self.box((*place(u, proud / 2), z), (w - 0.035, proud, h - 0.035), material,
@@ -370,11 +375,40 @@ def tower(kit, middle, sides, bottom, tiers):
         return [(cx + r * math.cos(math.tau * (i + 0.5) / n),
                  cy + r * math.sin(math.tau * (i + 0.5) / n), z) for i in range(n)]
 
+    chance = random.Random(int(tiers[-1][1]))
     for t, (r, top) in enumerate(tiers):
-        kit.rod((cx, cy, bottom), (cx, cy, top), r - 0.08, "dark", sides)
+        broken = t == len(tiers) - 1
+        # The sides that have been torn open here: floors and columns show.
+        torn = {chance.randrange(sides)} | ({chance.randrange(sides)} if t % 2 else set())
+        kit.rod((cx, cy, bottom), (cx, cy, bottom + (top - bottom) * (0.35 if broken else 1)),
+                r * 0.55, "dark", sides)
         corners = ring(r - 0.03)
         for i in range(sides):
             a, b = corners[i], corners[(i + 1) % sides]
+            high = top
+            if broken:
+                high = bottom + (top - bottom) * chance.uniform(0.3, 0.85)
+                # What is left standing above the break.
+                for x, y, _ in (a, b):
+                    end = (x + chance.uniform(-1.2, 1.2), y + chance.uniform(-1.2, 1.2),
+                           high + (top - high) * chance.uniform(0.2, 1.15))
+                    kit.rod((x, y, high - 1.0), end, 0.2, "rust", 6)
+                    kit.rod(end, (end[0] + chance.uniform(-2, 2), end[1] + chance.uniform(-2, 2),
+                                  end[2] - chance.uniform(0.5, 3)), 0.09, "rust", 6)
+            if i in torn or broken:
+                z = bottom + 3.2
+                while z < (top - 1 if i in torn and not broken else high + 3):
+                    inner = [(cx + (x - cx) * 0.5, cy + (y - cy) * 0.5, z) for x, y, _ in (a, b)]
+                    sag = chance.uniform(0.0, 1.1)
+                    points = [(a[0], a[1], z - sag), (b[0], b[1], z), inner[1], inner[0]]
+                    points += [(x, y, h - 0.3) for x, y, h in points]
+                    kit.mesh(points, [(0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2),
+                                      (2, 6, 7, 3), (3, 7, 4, 0)], "concrete")
+                    z += 3.2
+            if i in torn:
+                continue
+            top_here, high_tier = high, top
+            top = top_here
             kit.wall(a[:2], b[:2], bottom, top, ("panel", "green", "panel")[(t + i) % 3], (),
                      (2.4, 3.2), False)
             # Floors of windows between the plates, some of them lit.
@@ -385,7 +419,8 @@ def tower(kit, middle, sides, bottom, tiers):
             wide = math.dist(a[:2], b[:2]) * 0.62
             floor, z = 0, bottom + 2.2
             while z < top - 1.0:
-                lit = (floor * 5 + i * 3 + t) % 7
+                # Hardly a light is left.
+                lit = (floor * 5 + i * 3 + t) % 41
                 glass = "warm" if lit == 0 else "cold" if lit == 3 else "glass"
                 kit.box((mx + ox * 0.14, my + oy * 0.14, z), (wide, 0.08, 0.7), glass, 0.0, turn)
                 kit.box((mx + ox * 0.2, my + oy * 0.2, z - 0.45), (wide + 0.3, 0.3, 0.12),
@@ -395,16 +430,21 @@ def tower(kit, middle, sides, bottom, tiers):
                              my + oy * 0.2 + (b[1] - a[1]) * k * 0.62, z), (0.09, 0.16, 0.8),
                             "plate", 0.0, turn)
                 floor, z = floor + 1, z + 3.2
+            top = high_tier
         for x, y, _ in ring(r + 0.08):
-            kit.box((x, y, (bottom + top) / 2), (0.5, 0.42, top - bottom), "plate", 0.08,
+            tall = (top - bottom) * (chance.uniform(0.3, 0.7) if broken else 1)
+            kit.box((x, y, bottom + tall / 2), (0.5, 0.42, tall), "plate", 0.08,
                     math.atan2(y - cy, x - cx))
+        if broken:
+            break
         # A ledge with a railing, and braces under it.
         kit.rod((cx, cy, top), (cx, cy, top + 0.45), r + 0.75, "concrete", sides)
         edge = [p[:2] for p in ring(r + 0.65)]
         kit.railing(edge + edge[:1], top + 0.45)
         for (x, y, _), (u, v, _) in zip(ring(r + 0.7), ring(r)):
             kit.rod((u, v, top - 1.8), (x, y, top), 0.11, "rust", 8)
-            kit.box((x, y, top + 0.2), (0.18, 0.18, 0.18), "warm" if t % 2 else "cold", 0.02)
+            if chance.random() < 0.2:
+                kit.box((x, y, top + 0.2), (0.18, 0.18, 0.18), "warm", 0.02)
         a = math.tau * (t * 0.37 + 0.1)
         kit.tube([(cx + (r + 0.35) * math.cos(a), cy + (r + 0.35) * math.sin(a), z)
                   for z in (bottom, (bottom + top) / 2, top)], 0.22, "rust", 10)
@@ -446,8 +486,7 @@ def relay(kit):
     kit.vent((3.75, 0.9, 0.85), 0.55, 1.1, 1.3)
     kit.box((-2.0, -2.53, 2.85), (1.9, 0.07, 0.07), "warm", 0.0)
     tower(kit, (-0.6, 0.3), 4, 5.7, [(8.0, 18), (6.6, 28), (4.6, 37)])
-    kit.mast((-0.9, 0.45, 37.4), 7.0)
-    kit.dish((-3.0, -1.6, 39.5), 1.8)
+    kit.dish((-7.5, -7.0, 0.9), 2.2)  # Fallen off the roof.
 
 
 def reactor(kit):
@@ -501,7 +540,6 @@ def reactor(kit):
         kit.tube([(2.75 * c, 2.75 * s, 0.1), (2.75 * c, 2.75 * s, 2.3), (2.2 * c, 2.2 * s, 2.8),
                   (2.2 * c, 2.2 * s, 5.6), (1.7 * c, 1.7 * s, 6.3)], r, "green")
     tower(kit, (0.0, 0.0), 8, 7.4, [(6.5, 46), (10.5, 60), (7.5, 118), (10.0, 132), (5.0, 170)])
-    kit.mast((0, 0, 170.4), 22.0)
 
 
 def depot(kit):
@@ -672,7 +710,22 @@ def links(kit):
             for lift in (0.0, 2.5):
                 kit.rod(at(0, side, lift), at(parts, side, lift), 0.13, "plate", 8)
 
-    bridge((-19.0, -13.0, 16.0), (-19.0, -32.0, 19.8))
+    # One bridge has fallen in the middle.
+    bridge((-19.0, -13.0, 16.0), (-19.0, -19.0, 14.6))
+    bridge((-19.0, -26.5, 16.8), (-19.0, -32.0, 19.8))
+    bridge((-17.5, -20.0, 5.0), (-12.0, -27.0, 0.6))
+    # A length of another tower, lying where it came down.
+    a, b = (-22.0, 52.0, ground_height(-22.0, -52.0) + 2.6), (-4.0, 47.0, ground_height(-4.0, -47.0) + 1.0)
+    kit.rod(a, b, 3.4, "panel", 10)
+    for k in range(7):
+        t, u = k / 6, k / 6 + 0.02
+        kit.rod([a[i] + (b[i] - a[i]) * t for i in range(3)],
+                [a[i] + (b[i] - a[i]) * u for i in range(3)], 3.7, "rust", 10)
+    for k in range(9):
+        t = math.tau * k / 9
+        kit.rod((b[0], b[1] + 3.1 * math.cos(t), b[2] + 3.1 * math.sin(t)),
+                (b[0] + 2 + k % 3, b[1] + 3.6 * math.cos(t), b[2] + 3.6 * math.sin(t) - 0.8),
+                0.14, "rust", 6)
     bridge((17.0, -12.0, 8.5), (14.0, -30.0, 14.0))
     for z, r, material in [(7.0, 0.5, "rust"), (8.3, 0.32, "green")]:
         kit.tube([(-17.0, 36.0, z), (-6.0, 36.0, z), (1.0, 35.0, z), (7.0, 33.0, z)], r, material, 14)
@@ -705,14 +758,94 @@ def props(kit):
         for d in (-0.7, 0.0, 0.7):
             kit.box((x + d * math.cos(t), -z - d * math.sin(t), base + 0.72), (0.3, 0.33, 0.28),
                     "yellow", 0.02, t)
+    road(kit)
+    for n, (x, z, turn) in enumerate(WRECKS):
+        wreck(kit, x, z, turn, n)
     # Rubble that has come off the buildings.
-    for i in range(90):
+    for i in range(260):
         _, x, z, _, _ = LAYOUT[(0, 2, 3, 4)[i % 4]]
         a, far = i * 2.4, 7.0 + (i * 37 % 40) / 10
         px, pz = x + far * math.cos(a), z + far * math.sin(a)
         size = 0.12 + (i * 13 % 10) / 30
         kit.box((px, -pz, ground_height(px, pz) + size * 0.15),
                 (size * 1.8, size, size * 0.5), ("concrete", "rust")[i % 2], 0.02, a)
+
+
+def ivy(kit, seed, patches, limit):
+    """Leaves that have climbed over what stands, in patches up to `limit` metres."""
+    from mathutils import Vector
+
+    chance = random.Random(seed)
+    walls = []
+    for part in kit.parts:
+        for face in part.data.polygons:
+            if abs(face.normal.z) < 0.3 and face.area > 0.6 and face.center.z < limit:
+                walls.append((face.center.copy(), face.normal.copy(), face.area))
+    if not walls:
+        return
+    points, faces = [], []
+    for centre, normal, _ in chance.choices(walls, [a * (1.2 - c.z / limit) for c, _, a in walls], k=patches):
+        u = normal.orthogonal().normalized()
+        v = normal.cross(u)
+        for _ in range(70):
+            at = (centre + u * chance.gauss(0, 0.6) + v * chance.gauss(0, 0.6)
+                  + normal * chance.uniform(0.12, 0.3))
+            a = Vector((chance.uniform(-1, 1), chance.uniform(-1, 1), chance.uniform(-1, 1))).normalized()
+            b = a.orthogonal().normalized()
+            size, start = chance.uniform(0.09, 0.2), len(points)
+            points += [at + a * size, at + b * size * 0.6, at - a * size, at - b * size * 0.6]
+            faces.append((start, start + 1, start + 2, start + 3))
+    kit.mesh(points, faces, "leaf")
+
+
+def wreck(kit, x, z, turn, seed):
+    """A vehicle left to rust, sunk into the ground."""
+    chance = random.Random(seed)
+    t = math.radians(turn)
+    c, s = math.cos(t), math.sin(t)
+    base = ground_height(x, z) - 0.25
+
+    def at(along, across, up):
+        return (x + along * c - across * s, -z + along * s + across * c, base + up)
+
+    body = ("rust", "orange", "green", "yellow")[seed % 4]
+    kit.box(at(0, 0, 0.85), (4.6, 2.1, 0.75), body, 0.18, t)
+    kit.box(at(-1.0, 0, 1.6), (2.0, 1.95, 0.8), body, 0.3, t)
+    kit.box(at(-0.02, 0, 1.65), (0.06, 1.7, 0.5), "glass", 0.0, t)
+    kit.box(at(1.3, 0, 1.35), (1.7, 2.0, 0.35), "rust", 0.05, t)
+    for k, (along, across) in enumerate([(-1.5, -1.1), (1.5, -1.1), (-1.5, 1.1), (1.5, 1.1)]):
+        if k == seed % 4:  # One wheel is off, lying beside it.
+            kit.rod(at(along, across * 2.0, 0.3), at(along, across * 2.0, 0.65), 0.55, "dark", 14)
+            continue
+        kit.rod(at(along, across - 0.2, 0.55), at(along, across + 0.2, 0.55), 0.55, "dark", 14)
+        kit.rod(at(along, across - 0.23, 0.55), at(along, across + 0.23, 0.55), 0.22, "rust", 10)
+    for _ in range(14):
+        size = chance.uniform(0.1, 0.45)
+        px, py, _ = at(chance.uniform(-3.5, 3.5), chance.uniform(-2.5, 2.5), 0)
+        kit.box((px, py, ground_height(px, -py) + 0.05), (size * 1.6, size, size * 0.2), "rust",
+                0.01, chance.uniform(0, 6))
+
+
+def road(kit):
+    """A road that has broken up, from the start towards the tower."""
+    chance = random.Random(5)
+    for row in range(-10, 40):
+        z = 16.0 - (row + 10) * 2.1
+        for lane in (-1, 0, 1):
+            if chance.random() < 0.28:
+                continue
+            x = lane * 1.75 + 2.0 * max(0.0, -z) / 88 + chance.uniform(-0.15, 0.15)
+            turn = chance.gauss(0, 0.07)
+            tilt = [chance.uniform(-0.035, 0.035) for _ in range(4)]
+            corners = []
+            for k, (dx, dz) in enumerate([(-0.8, -0.98), (0.8, -0.98), (0.8, 0.98), (-0.8, 0.98)]):
+                dx, dz = dx * chance.uniform(0.82, 1.0), dz * chance.uniform(0.82, 1.0)
+                px = x + dx * math.cos(turn) - dz * math.sin(turn)
+                pz = z + dx * math.sin(turn) + dz * math.cos(turn)
+                corners.append((px, -pz, ground_height(px, pz) + 0.035 + tilt[k]))
+            points = corners + [(a, b, c - 0.2) for a, b, c in corners]
+            kit.mesh(points, [(0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3),
+                              (3, 7, 4, 0)], "concrete")
 
 
 def materials(folder):
@@ -737,7 +870,8 @@ def materials(folder):
             "red": make("red", (1.0, 0.05, 0.03), 0.5, glow=12),
             # Paint that has faded.
             "orange": make("orange", (0.52, 0.17, 0.05), 0.65),
-            "yellow": make("yellow", (0.55, 0.38, 0.07), 0.65)}
+            "yellow": make("yellow", (0.55, 0.38, 0.07), 0.65),
+            "leaf": make("leaf", (0.045, 0.085, 0.02), 0.85)}
     for key, (name, tint, _) in MATERIALS.items():
         metal = 0.0 if key in ("concrete", "shutter") else 0.45
         material = make(key, (1, 1, 1), 0.7 if key == "concrete" else 0.55, metal)
@@ -775,6 +909,14 @@ def model(folder):
     for n, (name, *_) in enumerate(LAYOUT):
         kit = Kit(made)
         shapes[name](kit)
+        if name in ("habitat", "hangar", "silos", "landmark"):
+            ivy(kit, n + 3, 150 if name == "landmark" else 90, 45.0 if name == "landmark" else 16.0)
+        if name == "gantry":
+            from mathutils import Matrix
+
+            ivy(kit, n + 3, 60, 20.0)
+            for part in kit.parts:
+                part.data.transform(Matrix.Rotation(math.radians(7), 4, "Y"))
         bpy.ops.object.select_all(action="DESELECT")
         for part in kit.parts:
             part.select_set(True)

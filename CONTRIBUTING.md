@@ -44,8 +44,8 @@ Locomotion Pack" and, if you like, "Reloading.fbx" and "Death.fbx" into `~/Downl
 before `shooter_game.py`, which then bakes the poses with Blender (`docs/mixamo_hero.py`). Never
 commit these files or anything made from them.
 
-With Blender installed, `docs/scifi_buildings.py` also models a sci-fi outpost for the
-forest, and saves them to look at in `target/shooter/scifi/scifi.blend`.
+With Blender installed, `docs/scifi_buildings.py` also models an abandoned, ruined sci-fi outpost
+for the forest, and saves them to look at in `target/shooter/scifi/scifi.blend`.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 

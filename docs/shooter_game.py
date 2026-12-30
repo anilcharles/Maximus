@@ -151,9 +151,13 @@ def main():
                    and abs((x - a) * s + (z - b) * c) < half_z + 0.4
                    for a, b, c, s, half_x, half_z in built)
 
+    def view(x, z):
+        """Between the start and the tower, where no tree may hide it."""
+        return bool(outpost) and z < 2 and abs(x - (8 - z) * 2 / 96) < 5 + (2 - z) * 0.09
+
     def free(x, z, room):
         # The start stays clear.
-        return not inside(x, z) and math.hypot(x, z - 8) > 4 + room and all(
+        return not inside(x, z) and not view(x, z) and math.hypot(x, z - 8) > 4 + room and all(
             math.hypot(x - a, z - b) > radius + room for a, b, radius in blocks)
 
     def spot(low, high, room):
@@ -184,17 +188,17 @@ def main():
         block(x, z, 0.5)
 
     # Firs: some to hide behind, and a wall of them around.
-    for _ in range(34):
+    for _ in range(16 if outpost else 34):
         x, z = spot(5, ARENA, 2.6)
         scale = chance.uniform(0.85, 1.2)
         put("fir_tree_01", 0, x, z, scale, 0.05)
         block(x, z, 0.35 * scale)
     placed, tries = [], 0
-    while len(placed) < 180 and tries < 40000:
+    while len(placed) < (90 if outpost else 180) and tries < 40000:
         tries += 1
         angle, far = chance.uniform(0, math.tau), chance.uniform(ARENA + 1.5, ARENA + 34)
         x, z = far * math.cos(angle), far * math.sin(angle)
-        if any(math.dist((x, z), other) < 2.8 for other in placed):
+        if view(x, z) or inside(x, z) or any(math.dist((x, z), other) < 2.8 for other in placed):
             continue
         placed.append((x, z))
         if chance.random() < 0.75:
@@ -279,11 +283,16 @@ def main():
         objects.append({"name": f"{name}|lamp", "shape": "lamp", "position": [0, -50, 0],
                         "color": color, "power": 2.0, "reach": reach, "scale": [0.01] * 3})
 
+    # Late on a dusty day over the ruins, or a clear morning over the forest alone.
+    sky = ({"sun_height": 14, "sun_strength": 3.6, "sun_color": [1.0, 0.66, 0.40],
+            "zenith": [0.22, 0.30, 0.46], "horizon": [0.66, 0.48, 0.34], "haze": 0.16,
+            "fog": 0.0045, "exposure": 1.5} if outpost else
+           {"sun_height": 26, "sun_strength": 3.8, "sun_color": [1.0, 0.80, 0.55],
+            "zenith": [0.30, 0.48, 0.80], "horizon": [0.60, 0.66, 0.66], "haze": 0.11,
+            "fog": 0.014, "exposure": 1.3})
     scene = {
         "version": 2,
-        "world": {"sun_height": 26, "sun_direction": 200, "sun_strength": 3.8,
-                  "sun_color": [1.0, 0.80, 0.55], "zenith": [0.30, 0.48, 0.80],
-                  "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.0055 if outpost else 0.014, "exposure": 1.3},
+        "world": {"sun_direction": 200, **sky},
         "objects": objects,
     }
     (OUT / "game.json").write_text(json.dumps(scene))
