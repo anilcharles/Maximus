@@ -86,6 +86,10 @@ cargo run --release --features flip -- --reference  # make the path-traced pictu
 cargo run --release --features flip -- --bench      # speed, and distance from those pictures
 ```
 
+On macOS and Linux, `./gpu-test` builds Maximus, draws a scene, opens the editor and closes it again. It ends
+with `PASS` or `FAIL`, and saves pictures, logs, the frame rate and the name of the graphics card in
+`target/gpu-test`. Without a real graphics card it always fails.
+
 The scenes are `demo`, `indoor`, `outdoor`, `night` and `stress`. `--help` lists every option
 and technique.
 
@@ -120,6 +124,7 @@ Which rendering techniques are being tested, and the results so far:
 | `src/window_target.rs` | Showing the editor and the scene in the window |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/bench.rs` | Benchmark |
+| `src/gpu_test.rs` | The test behind `./gpu-test` |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/picture.rs` | Saving and comparing pictures |

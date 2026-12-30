@@ -159,6 +159,17 @@ impl Gpu {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
+    /// True for a graphics card, and not for the processor or a virtual one.
+    pub fn is_real(&self) -> bool {
+        let info = self.adapter.get_info();
+        // Metal doesn't tell them apart. A virtual Mac has an "Apple Paravirtual device".
+        !info.name.contains("Paravirtual")
+            && matches!(
+                info.device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            )
+    }
+
     /// Bytes of graphics memory this program has allocated, if it can be known.
     #[cfg(target_os = "macos")]
     pub fn allocated_memory(&self) -> Option<u64> {

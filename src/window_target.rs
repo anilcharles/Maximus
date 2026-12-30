@@ -99,6 +99,11 @@ impl WindowTarget {
         }
     }
 
+    /// True if a real graphics card draws the window.
+    pub fn is_real(&self) -> bool {
+        self.gpu.is_real()
+    }
+
     /// False if this computer can't trace rays, or can't time how long that takes.
     pub fn can_path_trace(&self) -> bool {
         Live::is_possible(&self.gpu)

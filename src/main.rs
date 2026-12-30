@@ -8,6 +8,7 @@ mod editor_ui;
 mod editor_windows;
 mod gfx;
 mod gpu;
+mod gpu_test;
 mod icons;
 mod mesh;
 mod picture;
@@ -27,7 +28,9 @@ mod visibility;
 mod widgets;
 mod window_target;
 
-use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
+use std::{
+    collections::HashSet, error::Error, path::PathBuf, sync::Arc, time::Duration, time::Instant,
+};
 
 use glam::{UVec2, Vec3};
 use winit::{
@@ -41,6 +44,7 @@ use winit::{
 
 use editor::{Command, Editor, Level, Play, Request};
 use gpu::Gpu;
+use gpu_test::WindowTest;
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
@@ -61,6 +65,8 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Closes the window by itself, for `--gpu-test`.
+    test: Option<WindowTest>,
 }
 
 impl App {
@@ -80,6 +86,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            test: None,
         }
     }
 
@@ -173,6 +180,11 @@ impl App {
         let path_trace = self.editor.path_tracing && !self.editor.show_start;
         let shown = target.show(&frame, picture, size, path_trace);
         self.editor.path_samples = target.path_samples();
+        if let Some(test) = &mut self.test
+            && test.frame(shown)
+        {
+            self.editor.commands.push(Command::Quit);
+        }
         if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
@@ -269,6 +281,9 @@ impl ApplicationHandler for App {
             let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
             self.editor.say(Level::Warning, text);
         }
+        if let Some(test) = &mut self.test {
+            test.real = target.is_real();
+        }
         self.target = Some(target);
         self.window = Some(window);
         self.last_frame = Instant::now();
@@ -362,16 +377,21 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --gpu-test           draw a scene, open the editor, close it, and say if all of
+                       it worked. ./gpu-test builds the engine first
   --help               show this text
 
 Options:
   --open FILE          a saved scene to edit
   --scene NAMES        an example to look at, or scenes to measure, separated by
-                       commas
+                       commas. --gpu-test uses indoor if none is named, and
+                       doesn't accept demo
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
-                       --bench measures several, separated by commas
-  --out DIR            where --bench saves its results (default: target/bench)
+                       --bench measures several, separated by commas.
+                       --gpu-test always uses high
+  --out DIR            where --bench and --gpu-test save their results
+                       (default: target/bench and target/gpu-test)
   --pictures-only      let --bench skip the timing
   --quick              let --bench use short runs and one picture for each scene
   --samples NUMBER     the paths of light for each pixel of a reference
@@ -383,7 +403,7 @@ struct Arguments {
     file: Option<String>,
     scenes: Vec<String>,
     settings: Vec<String>,
-    out: String,
+    out: Option<String>,
     pictures_only: bool,
     quick: bool,
     samples: u32,
@@ -396,7 +416,7 @@ impl Arguments {
             file: None,
             scenes: Vec::new(),
             settings: Vec::new(),
-            out: "target/bench".into(),
+            out: None,
             pictures_only: false,
             quick: false,
             samples: 1024,
@@ -405,11 +425,13 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--help" => parsed.command = Some(arg),
+                "--gpu-info" | "--bench" | "--reference" | "--gpu-test" | "--help" => {
+                    parsed.command = Some(arg);
+                }
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
-                "--out" => parsed.out = value()?,
+                "--out" => parsed.out = Some(value()?),
                 "--pictures-only" => parsed.pictures_only = true,
                 "--quick" => parsed.quick = true,
                 "--samples" => {
@@ -445,6 +467,34 @@ impl Arguments {
         }
     }
 
+    fn out(&self, default: &str) -> PathBuf {
+        self.out.as_deref().unwrap_or(default).into()
+    }
+
+    /// Tests one scene, unless others were named.
+    fn gpu_test(&self) -> Result<(), Box<dyn Error>> {
+        let scenes = if self.scenes.is_empty() {
+            vec!["indoor".into()]
+        } else {
+            self.scenes.clone()
+        };
+        if !self.settings.is_empty() {
+            return Err("--gpu-test always draws with the preset high, so leave out --with".into());
+        }
+        let report = gpu_test::run(self.out("target/gpu-test"), &scenes)?;
+        println!("Opening the editor");
+        // Without a file, so that nothing the person chose earlier is used or changed.
+        let mut editor = Editor::new(Some(Settings::default()), None);
+        editor.commands.push(open_example(&scenes[0])?);
+        let mut app = App::new(editor);
+        app.test = Some(WindowTest::new());
+        event_loop()?.run_app(&mut app)?;
+        let window = app.test.take().ok_or("the window was not tested")?;
+        // Closing has to work too before the test can pass.
+        drop(app);
+        report.finish(&window)
+    }
+
     fn run(&self) -> Result<(), Box<dyn Error>> {
         match self.command.as_deref() {
             Some("--help") => {
@@ -474,7 +524,7 @@ impl Arguments {
                 print!("{}", gpu.report());
             }
             Some("--bench") => bench::run(&bench::Options {
-                dir: self.out.clone().into(),
+                dir: self.out("target/bench"),
                 scenes: self.scenes(),
                 settings: if self.settings.is_empty() {
                     vec!["default".into()]
@@ -487,6 +537,7 @@ impl Arguments {
             Some("--reference") => {
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }
+            Some("--gpu-test") => self.gpu_test()?,
             _ => {
                 // Without a choice on the command line, it is the one from last time.
                 let settings = self.settings.first().map(|_| self.settings());
@@ -495,15 +546,19 @@ impl Arguments {
                 if let Some(file) = &self.file {
                     editor.commands.push(Command::OpenFile(file.into()));
                 } else if let Some(name) = self.scenes.first() {
-                    let mut known = scenes::SCENES.iter().map(|(name, ..)| *name);
-                    let name = known.find(|known| known == name).ok_or("unknown scene")?;
-                    editor.commands.push(Command::OpenExample(name));
+                    editor.commands.push(open_example(name)?);
                 }
                 event_loop()?.run_app(&mut App::new(editor))?;
             }
         }
         Ok(())
     }
+}
+
+fn open_example(name: &str) -> Result<Command, Box<dyn Error>> {
+    let mut known = scenes::SCENES.iter().map(|(name, ..)| *name);
+    let name = known.find(|known| *known == name).ok_or("unknown scene")?;
+    Ok(Command::OpenExample(name))
 }
 
 fn main() {

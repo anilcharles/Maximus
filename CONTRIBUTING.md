@@ -10,6 +10,7 @@ On Linux, opening and saving scenes also needs `zenity` or `xdg-desktop-portal`.
 cargo run --release                          # start the engine
 cargo test                                   # run the tests
 cargo test -- --ignored                      # the test that needs a graphics card
+./gpu-test                                   # build, draw a scene and open the editor: PASS or FAIL
 cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```

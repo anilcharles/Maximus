@@ -31,6 +31,7 @@ What the experiments need:
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
+| A quick check that drawing and the editor work on a graphics card | `./gpu-test` |
 | Hardware feature report | `maximus --gpu-info` |
 | Switching techniques | `--with high-sky` on the command line, the Render tab beside the Inspector, or the number keys and P in the full window |
 

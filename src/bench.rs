@@ -25,7 +25,7 @@ use crate::{
     settings::Settings,
 };
 
-const SIZE: UVec2 = uvec2(2560, 1440);
+pub const SIZE: UVec2 = uvec2(2560, 1440);
 const RUNS: usize = 3;
 /// Other programs can only make a run slower. So runs are repeated, up to this many times,
 /// until `RUNS` of them agree.
@@ -39,21 +39,21 @@ const QUICK_LENGTH: (u32, u32) = (30, 120);
 /// Without a graphics card the times mean nothing, so only show that it works.
 const SOFTWARE_LENGTH: (u32, u32) = (2, 20);
 /// The frames that are compared with the reference.
-const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
+pub const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
 /// Frames drawn before each picture, for techniques that build on earlier frames.
 const LEAD_IN: u32 = 60;
 const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
 #[derive(Debug, PartialEq)]
-struct Stats {
-    average: f64,
-    p99: f64,
+pub struct Stats {
+    pub average: f64,
+    pub p99: f64,
 }
 
 impl Stats {
     /// `None` if there is nothing to summarize.
-    fn new(mut times: Vec<f64>) -> Option<Self> {
+    pub fn new(mut times: Vec<f64>) -> Option<Self> {
         times.sort_by(f64::total_cmp);
         // Nearest rank: the smallest time that at least 99% of frames don't exceed.
         let rank = (times.len() * 99).div_ceil(100);
@@ -119,16 +119,51 @@ fn steady(averages: &[f64]) -> bool {
         && averages[RUNS - 1] - averages[0] <= (averages[0] * fraction).max(least)
 }
 
-struct Bench<'a> {
+/// A scene that is drawn to a texture and timed.
+pub struct Bench<'a> {
     gpu: &'a Gpu,
     renderer: Renderer,
     canvas: Canvas,
     profiler: Option<Profiler>,
 }
 
-impl Bench<'_> {
+impl<'a> Bench<'a> {
+    /// Opens a scene, with room to time `frames` frames.
+    pub fn new(gpu: &'a Gpu, scene: &str, frames: u32) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            renderer: renderer(gpu, scene)?,
+            canvas: Canvas::new(gpu, SIZE),
+            profiler: Profiler::new(gpu, frames),
+            gpu,
+        })
+    }
+
+    /// The frame at a place on the scene's path.
+    pub fn frame(&self, number: u32, settings: Settings) -> Frame {
+        frame(&self.renderer, number, settings)
+    }
+
+    /// How long the timed frames took on the graphics card. `None` without GPU timers.
+    pub fn gpu_time(&mut self) -> Result<Option<Stats>, Box<dyn Error>> {
+        let Some(profiler) = &mut self.profiler else {
+            return Ok(None);
+        };
+        let frames = profiler.read(self.gpu)?;
+        Ok(Stats::new(
+            frames.iter().map(|passes| frame_time(passes)).collect(),
+        ))
+    }
+
+    /// A picture of a frame, after the frames that lead to it.
+    pub fn picture(&mut self, number: u32, settings: Settings) -> Result<Picture, Box<dyn Error>> {
+        for number in number - LEAD_IN..=number {
+            self.draw(&self.frame(number, settings), false)?;
+        }
+        self.canvas.read(self.gpu)
+    }
+
     /// Draws a frame and waits for it. Returns the processor time it took, in milliseconds.
-    fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
+    pub fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
         let profiler = self.profiler.as_mut().filter(|_| timed);
         self.renderer.draw(&self.canvas.view, frame, profiler);
@@ -169,10 +204,7 @@ impl Bench<'_> {
     ) -> Result<Vec<f32>, Box<dyn Error>> {
         let mut scores = Vec::new();
         for &number in frames {
-            for number in number - LEAD_IN..=number {
-                self.draw(&frame(&self.renderer, number, settings), false)?;
-            }
-            let picture = self.canvas.read(self.gpu)?;
+            let picture = self.picture(number, settings)?;
             let scene = self.renderer.scene.name;
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
             let reference = reference_path(scene, number);
@@ -297,12 +329,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         SIZE.x, SIZE.y, length.1, length.0
     )?;
     for name in &options.scenes {
-        let mut bench = Bench {
-            renderer: renderer(&gpu, name)?,
-            canvas: Canvas::new(&gpu, SIZE),
-            profiler: Profiler::new(&gpu, length.1),
-            gpu: &gpu,
-        };
+        let mut bench = Bench::new(&gpu, name, length.1)?;
         let scene = &bench.renderer.scene;
         write!(
             report,
