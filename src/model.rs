@@ -1,10 +1,11 @@
 //! Reading 3D models from glTF files, with their images.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
 
 use glam::{Affine2, Mat3, Mat4, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
 use image::{RgbaImage, imageops};
+use intel_tex_2::{RgbaSurface, bc7};
 
 use crate::{
     mesh::Mesh,
@@ -32,6 +33,9 @@ pub struct Model {
 }
 
 /// A square image, followed by versions of it that are each half as large.
+///
+/// They are stored as BC7, which graphics cards read directly: 16 bytes for each block of 4 x 4
+/// pixels, a quarter of what the pixels take. Versions smaller than a block still have one.
 pub struct Image {
     pub levels: Vec<Vec<u8>>,
 }
@@ -60,6 +64,7 @@ impl Image {
                 keep_solid(level, cutoff, solid);
             }
         }
+        let levels = levels.iter().map(|level| compress(level)).collect();
         Self { levels }
     }
 
@@ -67,36 +72,113 @@ impl Image {
         1 << (self.levels.len() - 1)
     }
 
+    /// The pixels of one level, with 4 bytes each.
+    pub fn pixels(&self, level: usize) -> Vec<u8> {
+        decompress(&self.levels[level], self.size() as usize >> level)
+    }
+
     /// The image and its smaller versions, starting with one of `size`.
-    pub fn levels_for(&self, size: u32) -> Vec<Vec<u8>> {
+    pub fn levels_for(&self, size: u32) -> Vec<Cow<'_, [u8]>> {
         let own = self.size();
-        if size <= own {
-            return self.levels[(own / size).ilog2() as usize..].to_vec();
-        }
+        let first = (own / size).max(1).ilog2() as usize;
+        let known = self.levels[first..].iter().map(|level| level.into());
         // It shares an array with larger ones. Repeating its pixels shows the same picture.
         let mut levels = Vec::new();
-        let mut larger = size;
-        while larger > own {
-            let factor = (larger / own) as usize;
-            let row_length = own as usize * 4;
-            let rows = self.levels[0].chunks(row_length);
-            levels.push(
-                rows.flat_map(|row| {
-                    let row: Vec<u8> = row
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .flat_map(|pixel| pixel.repeat(factor))
-                        .collect();
-                    row.repeat(factor)
-                })
-                .collect(),
-            );
-            larger /= 2;
+        if size > own {
+            let pixels = self.pixels(0);
+            let own = own as usize;
+            let mut factor = size as usize / own;
+            while factor > 1 {
+                // Four times as large, every pixel is a block. Then the blocks can be repeated.
+                let by_pixel = factor.min(4);
+                let mut blocks = compress(&repeated::<4>(&pixels, own, by_pixel));
+                if factor > by_pixel {
+                    blocks = repeated::<16>(&blocks, own, factor / by_pixel);
+                }
+                levels.push(blocks.into());
+                factor /= 2;
+            }
         }
-        levels.extend(self.levels.iter().cloned());
+        levels.extend(known);
         levels
     }
+}
+
+/// Repeats every item of a square, each `N` bytes, in both directions.
+fn repeated<const N: usize>(items: &[u8], size: usize, factor: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(items.len() * factor * factor);
+    for row in items.chunks(size * N) {
+        let items = row.as_chunks::<N>().0.iter();
+        let row: Vec<u8> = items.flat_map(|item| item.repeat(factor)).collect();
+        for _ in 0..factor {
+            out.extend_from_slice(&row);
+        }
+    }
+    out
+}
+
+/// Turns the pixels of a square image into BC7 blocks.
+fn compress(pixels: &[u8]) -> Vec<u8> {
+    let mut size = (pixels.len() / 4).isqrt();
+    let mut pixels = Cow::from(pixels);
+    if size < 4 {
+        pixels = repeated::<4>(&pixels, size, 4 / size).into();
+        size = 4;
+    }
+    // Slower settings gain less than 1 dB.
+    let settings = if pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[3] == 255)
+    {
+        bc7::opaque_very_fast_settings()
+    } else {
+        bc7::alpha_very_fast_settings()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    // Small images are done before a thread has started.
+    let rows = (size / 4).div_ceil(threads).max(16) * 4;
+    let mut blocks = vec![0; size * size];
+    std::thread::scope(|scope| {
+        for (pixels, blocks) in pixels
+            .chunks(rows * size * 4)
+            .zip(blocks.chunks_mut(rows * size))
+        {
+            let surface = RgbaSurface {
+                data: pixels,
+                width: size as u32,
+                height: (pixels.len() / size / 4) as u32,
+                stride: size as u32 * 4,
+            };
+            let mut work = move || bc7::compress_blocks_into(&settings, &surface, blocks);
+            if size > 128 {
+                scope.spawn(work);
+            } else {
+                work();
+            }
+        }
+    });
+    blocks
+}
+
+/// The opposite of `compress`.
+pub fn decompress(blocks: &[u8], size: usize) -> Vec<u8> {
+    let whole = size.max(4);
+    let mut pixels = vec![0; whole * whole * 4];
+    for (index, block) in blocks.as_chunks::<16>().0.iter().enumerate() {
+        let (x, y) = (index % (whole / 4), index / (whole / 4));
+        let start = (y * whole + x) * 4 * 4;
+        bcdec_rs::bc7(block, &mut pixels[start..], whole * 4);
+    }
+    if size < whole {
+        // The pixels were repeated to fill the block.
+        let step = whole / size;
+        let at = |x, y| pixels.as_chunks::<4>().0[(y * whole + x) * step];
+        let places = (0..size).flat_map(|y| (0..size).map(move |x| (x, y)));
+        return places.flat_map(|(x, y)| at(x, y)).collect();
+    }
+    pixels
 }
 
 /// How much of an image is solid, from 0 to 1, if its alpha is multiplied by `factor`.
@@ -452,7 +534,8 @@ pub mod tests {
         assert_eq!((material.roughness, material.metallic), (0.5, 0.0));
         assert_eq!(material.images.color, Some(0));
         assert_eq!(model.images[0].size(), 2);
-        assert_eq!(model.images[0].levels[0][..4], [255, 0, 0, 255]);
+        assert!(model.images[0].pixels(0)[0] >= 254);
+        assert_eq!(model.images[0].pixels(0)[1..4], [0, 0, 255]);
         assert!(mesh.cutout && material.images.cutoff == 0.5);
         assert!(model.notes.is_empty());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -477,24 +560,66 @@ pub mod tests {
         // Every fourth column is solid, which is a quarter of each smaller image too.
         let leaf = |x: u32, _| [0, 0, 0, if x % 16 < 4 { 255 } else { 0 }].into();
         let image = Image::new(RgbaImage::from_fn(64, 64, leaf), true, 0.5);
-        for level in &image.levels[..3] {
-            assert!((solid_part(level, 0.5, 1.0) - 0.25).abs() < 0.01);
+        for level in 0..3 {
+            assert!((solid_part(&image.pixels(level), 0.5, 1.0) - 0.25).abs() < 0.01);
         }
     }
 
     #[test]
     fn images_get_larger_and_smaller() {
         let image = Image::new(
-            RgbaImage::from_fn(4, 4, |x, _| [x as u8; 4].into()),
+            RgbaImage::from_fn(4, 4, |x, _| [x as u8 * 80; 4].into()),
             false,
             0.0,
         );
         assert_eq!(image.levels.len(), 3);
-        assert_eq!(image.levels_for(2)[0].len(), 2 * 2 * 4);
-        let larger = image.levels_for(8);
-        assert_eq!(larger.len(), 4);
-        assert_eq!(larger[0].len(), 8 * 8 * 4);
-        assert_eq!(larger[0][..12], [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]);
-        assert_eq!(larger[1], image.levels[0]);
+        // Even a single pixel takes a block.
+        assert!(image.levels.iter().all(|level| level.len() == 16));
+        assert_eq!(image.levels_for(2).len(), 2);
+        let own = image.pixels(0);
+        for size in [8, 16, 32] {
+            let larger = image.levels_for(size);
+            assert_eq!(larger.len(), size.ilog2() as usize + 1);
+            for (level, blocks) in larger.iter().enumerate() {
+                let side = size as usize >> level;
+                assert_eq!(blocks.len(), side.max(4).pow(2));
+                if side > 4 {
+                    let expected = repeated::<4>(&own, 4, side / 4);
+                    let found = decompress(blocks, side);
+                    let mut pairs = found.iter().zip(&expected);
+                    assert!(pairs.all(|(a, b)| a.abs_diff(*b) <= 2), "{size} {level}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_images_look_the_same() {
+        // Large enough for several threads, and with soft changes, edges and see-through parts.
+        let pixel = |x: u32, y: u32| {
+            let wave = |v: u32, speed: f32| ((v as f32 * speed).sin() * 100.0 + 128.0) as u8;
+            let edge = if (x / 37 + y / 23).is_multiple_of(2) {
+                40
+            } else {
+                0
+            };
+            [
+                wave(x, 0.05) - edge.min(28),
+                wave(y, 0.03),
+                edge,
+                wave(x + y, 0.02),
+            ]
+            .into()
+        };
+        let original = RgbaImage::from_fn(512, 512, pixel);
+        let image = Image::new(original.clone(), true, 0.0);
+        assert_eq!(image.levels[0].len() * 4, original.len());
+        let found = image.pixels(0);
+        let squares = found.iter().zip(original.as_raw());
+        let error: f64 = squares
+            .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2))
+            .sum();
+        let error = (error / original.len() as f64).sqrt();
+        assert!(error < 2.0, "{error} of 255");
     }
 }

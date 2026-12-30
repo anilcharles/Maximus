@@ -8,6 +8,7 @@ edition = "2024"
 flip = ["dep:nv-flip"]
 
 [dependencies]
+bcdec_rs = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui-winit = { version = "0.38", default-features = false }
@@ -15,6 +16,7 @@ env_logger = "0.11"
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
 gltf = { version = "1.4", default-features = false, features = ["import", "KHR_texture_transform", "names", "utils"] }
 image = { version = "0.25", default-features = false }
+intel_tex_2 = "0.5"
 log = "0.4"
 meshopt = "0.7"
 nv-flip = { version = "0.2", optional = true }

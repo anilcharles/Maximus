@@ -28,6 +28,11 @@ const FEATURES: &[(Features, &str, &str)] = &[
         "texture arrays (bindless)",
         "GPU-driven rendering, virtual texturing",
     ),
+    (
+        Features::TEXTURE_COMPRESSION_BC,
+        "block compression (BC7)",
+        "textures in a quarter of the memory",
+    ),
     (Features::SUBGROUP, "subgroups", "faster compute passes"),
     (Features::SHADER_F16, "16-bit floats", "faster denoising"),
     (
@@ -93,7 +98,8 @@ impl Gpu {
             info.name
         );
         let plain = wgpu::DeviceDescriptor {
-            required_features: adapter.features() & (Features::TIMESTAMP_QUERY | needed),
+            required_features: adapter.features()
+                & (Features::TIMESTAMP_QUERY | Features::TEXTURE_COMPRESSION_BC | needed),
             ..Default::default()
         };
         let mut opened = None;

@@ -1010,6 +1010,47 @@ mod tests {
         assert!(trace(usual) == expected);
     }
 
+    /// Turns block compression off, for graphics cards that can't read compressed images.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn images_look_the_same_without_block_compression() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let features = gpu.device.features();
+        let compression = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        assert!(features.contains(compression));
+        let mut library = Library::new();
+        let file = crate::model::tests::write_square("plain", [0, 1, 2, 0, 2, 3]);
+        let (models, _) = library.import(&file).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let mut document = Document::default();
+        let without = document.clone();
+        for mut model in models {
+            model.position = Vec3::new(1.5, 1.0, 0.0);
+            document.objects.push(model);
+        }
+        let picture = |gpu: &Gpu, document| {
+            let scene = library.scene(document, Moves::Game);
+            draw(
+                gpu,
+                &mut Renderer::new(gpu, scene, picture::FORMAT, SIZE),
+                0.0,
+            )
+        };
+        let expected = picture(&gpu, &document);
+        assert!(picture(&gpu, &without).difference(&expected) > 1.0);
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: features - compression,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(gpu.adapter.request_device(&descriptor)).unwrap();
+        let plain = Gpu {
+            device,
+            queue,
+            ..gpu
+        };
+        assert!(picture(&plain, &document).difference(&expected) < 0.1);
+    }
+
     /// A scene that moved for a while, next to one that was made the way it is then.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
