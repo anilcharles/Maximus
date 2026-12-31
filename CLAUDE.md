@@ -15,6 +15,10 @@ wait for a notification.
 **Claude merges changes into `main`. Only the owner merges release pull requests**
 (`chore: release ...`, `chore(main): release ...`).
 
+**Name branches `feature/...` for new work and `bugfix/...` for fixes**, or by another standard
+prefix (`docs/`, `chore/`) where neither fits. Don't use `claude/...` names, unless GitHub access
+in the session refuses every other name.
+
 ## Before a change is done
 
 Every change to a feature or to behaviour is checked by the `match-checker` subagent
