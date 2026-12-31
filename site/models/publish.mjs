@@ -12,7 +12,7 @@ const FORMATS = { glb: '.glb', fbx: '.fbx', obj: '-obj.zip', usdz: '.usdz' };
 const pack = path.join(out, 'viewer.tar.gz');
 // Without the extra files that a Mac's tar adds.
 execFileSync('tar', ['-czf', pack, '-C', path.join(work, 'web'), '.'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
-const list = Object.entries(models).map(([id, { name, about, textures }]) => {
+const list = Object.entries(models).map(([id, { name, about, license, textures }]) => {
   const info = JSON.parse(fs.readFileSync(path.join(work, id, 'info.json')));
   const lods = info.map(({ triangles }, lod) => ({
     triangles, texture: textures[lod],
@@ -21,7 +21,7 @@ const list = Object.entries(models).map(([id, { name, about, textures }]) => {
       return [format, { file, size: fs.statSync(path.join(out, file)).size }];
     })),
   }));
-  return { id, name, about, lods };
+  return { id, name, about, license, lods };
 });
 const viewer = createHash('sha256').update(fs.readFileSync(pack)).digest('hex');
 fs.writeFileSync(path.join(import.meta.dirname, '../src/models.json'), JSON.stringify({ tag, viewer, models: list }, null, 1) + '\n');

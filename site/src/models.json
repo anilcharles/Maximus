@@ -6,6 +6,7 @@
    "id": "v8-engine",
    "name": "V8 engine",
    "about": "A V8 on an engine stand, with its belts, wiring and exhaust. Its parts are separate objects.",
+   "license": "CC0",
    "lods": [
     {
      "triangles": 2257574,

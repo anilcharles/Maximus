@@ -3,6 +3,10 @@ import Site from '../layouts/Site.astro';
 import { REPO, url } from '../engine';
 import list from '../models.json';
 const { tag, models } = list;
+// What each license allows, and its text.
+const LICENSES: Record<string, [string, string]> = {
+  CC0: ['Free for anyone to use, also in paid work. No credit needed.', 'https://creativecommons.org/publicdomain/zero/1.0/'],
+};
 const FORMATS = [
   ['glb', 'GLB', 'One file for Maximus, Blender and the web'],
   ['fbx', 'FBX', 'For Maximus, Blender and other engines'],
@@ -49,6 +53,7 @@ const START = 1;
           <p class="about">{FORMATS[0][2]}</p>
         </fieldset>
         <a class="button" href={file(model, START, 'glb').href}>Download <span class="size">{file(model, START, 'glb').size}</span></a>
+        <p class="about terms">{LICENSES[model.license][0]} License: <a href={LICENSES[model.license][1]}>{model.license}</a></p>
       </form>
       <script type="application/json" class="files" set:html={JSON.stringify(model.lods.map((_, i) => Object.fromEntries(FORMATS.map(([id]) => [id, file(model, i, id)]))))} />
     </section>
@@ -92,7 +97,7 @@ const START = 1;
       const { href, size } = files[lod][format];
       button.href = href;
       find('.size').textContent = size;
-      find('.about').textContent = form.querySelector<HTMLInputElement>('[name=format]:checked')!.dataset.about!;
+      find('fieldset .about').textContent = form.querySelector<HTMLInputElement>('[name=format]:checked')!.dataset.about!;
     };
     // Choosing the same level again tries again.
     form.addEventListener('click', (e) => {
