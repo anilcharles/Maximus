@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping with the scene's look: glow, exposure and colors |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |

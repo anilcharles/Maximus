@@ -144,7 +144,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind), the camera, what is selected, \
+        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),

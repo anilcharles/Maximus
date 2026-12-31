@@ -63,8 +63,8 @@ Do these by hand:
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
    smaller, and look through a camera: the decal stays. In the Render tab, switch on Fog and clouds and
    Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
-   shadows sway. Choose each ready-made look in the World tab and change every number of it. With Auto exposure, look
-   from a dark place to a bright one: it gets used to it within a second or so. Undo it all.
+   shadows sway. Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
+   on in the Render tab, look from a dark place to a bright one: it gets used to it within a second or so.
 13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
 14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that

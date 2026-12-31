@@ -297,7 +297,7 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
-    /// Whether the picture glows or sets its own exposure, which takes smaller versions of it.
+    /// Whether the picture glows, which takes smaller versions of it.
     glows: bool,
     /// How this frame draws the sun's shadow.
     planned_shadows: Option<FarShadows>,
@@ -682,6 +682,7 @@ impl Renderer {
             glow,
         );
         self.previous = None;
+        self.known_shadows = None;
     }
 
     /// Makes new textures if the picture should be drawn at a different size, and probes if they

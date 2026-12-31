@@ -1486,7 +1486,7 @@ impl Editor {
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 if self.is_path_tracing() {
-                    let text = "A path-traced or static picture only follows Sun, Lamps, Sky and Film look.";
+                    let text = "A path-traced or static picture only follows Sun, Lamps, Sky, Automatic exposure and Film look.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
