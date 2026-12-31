@@ -94,7 +94,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
@@ -108,6 +108,10 @@ use renderer::Frame;
 use settings::Settings;
 use ui_painter::Picture;
 use window_target::WindowTarget;
+
+/// How long the window stays as it is while nothing happens in a static picture, so about one frame
+/// per second is left. What goes on in the background, such as a download, is noticed after this.
+const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -123,6 +127,8 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Until when nothing has to be drawn, unless something happens.
+    sleeps_until: Option<Instant>,
     /// Takes the calls of AI tools, while they may connect.
     server: Option<mcp::Server>,
     /// What the last server was started for, whether that worked or not.
@@ -147,6 +153,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            sleeps_until: None,
             server: None,
             server_for: None,
             waker,
@@ -198,6 +205,7 @@ impl App {
         // One event can stand for several calls, so none may be left without a new one.
         let start = Instant::now();
         while let Some(call) = server.next_call() {
+            self.sleeps_until = None;
             let editor = &mut self.editor;
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
@@ -266,6 +274,7 @@ impl App {
         let passed = (now - self.last_frame).as_secs_f32();
         let dt = passed.min(0.1);
         self.last_frame = now;
+        self.sleeps_until = None;
         self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
@@ -280,7 +289,7 @@ impl App {
             self.editor.flew |= input != Vec3::ZERO;
         }
 
-        let Some(picture) = self.draw_interface(event_loop) else {
+        let Some((picture, repaints_in)) = self.draw_interface(event_loop) else {
             return;
         };
         let title = self.editor.title();
@@ -333,14 +342,22 @@ impl App {
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
-        // Each has a denoiser of its own.
-        let is_static = self.editor.mode() == Mode::Static;
+        // This denoiser takes too long to use while the scene plays.
+        let is_playing = self.editor.play == Play::Playing;
         let path_trace = path_trace.then_some(PathSettings {
-            denoise: self.editor.path_settings.denoise && !is_static,
-            denoise_static: self.editor.path_settings.denoise_static && is_static,
+            denoise_static: self.editor.path_settings.denoise_static && !is_playing,
             ..self.editor.path_settings
         });
-        let shown = target.show(&frame, picture, size, path_trace);
+        let is_static = self.editor.mode() == Mode::Static;
+        let shown = target.show(&frame, picture, size, path_trace, is_static);
+        // Nothing has to be shown again until the person or an AI tool does something.
+        let is_busy = target.is_making_still()
+            || target.is_catching_up()
+            || self.editor.pictures.is_drawing()
+            || self.editor.flying && !self.keys.is_empty();
+        if target.is_resting && shown && !is_busy {
+            self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
+        }
         self.editor.path_samples = target.path_samples();
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
@@ -360,8 +377,9 @@ impl App {
         }
     }
 
-    /// Lets the editor react to what happened, and returns how it looks.
-    fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<Picture> {
+    /// Lets the editor react to what happened, and returns how it looks, and when it will look
+    /// different by itself.
+    fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<(Picture, Duration)> {
         let (window, input) = (self.window.clone()?, self.input.as_mut()?);
         let editor = &mut self.editor;
         let context = self.interface.clone();
@@ -399,11 +417,14 @@ impl App {
         let flying = editor.flying;
         self.set_mouse_captured(flying);
         let pixels_per_point = output.pixels_per_point;
-        Some(Picture {
+        let root = output.viewport_output.get(&egui::ViewportId::ROOT);
+        let repaints_in = root.map_or(Duration::ZERO, |root| root.repaint_delay);
+        let picture = Picture {
             primitives: context.tessellate(output.shapes, pixels_per_point),
             textures: output.textures_delta,
             pixels_per_point,
-        })
+        };
+        Some((picture, repaints_in))
     }
 
     /// A key while flying. All other keys belong to the editor.
@@ -477,6 +498,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.sleeps_until = None;
         let always = matches!(
             event,
             WindowEvent::ModifiersChanged(_)
@@ -543,13 +565,19 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.mouse_captured
         {
+            self.sleeps_until = None;
             self.editor.look(x as f32, y as f32);
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
+        if let Some(until) = self.sleeps_until.filter(|until| *until > Instant::now()) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
         if let Some(window) = &self.window {
             window.request_redraw();
         }

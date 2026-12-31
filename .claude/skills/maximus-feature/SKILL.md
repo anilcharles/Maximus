@@ -47,7 +47,7 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   Render Queue and quality on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime, Path
-  Traced or Static (one moment, path traced, with the game paused).
+  Traced or Static (like Realtime, with the game paused, and only drawn again when something changes).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it. Each of the three
   has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders

@@ -15,7 +15,8 @@ pub struct PathSettings {
     pub noise_threshold: f32,
     /// Hides noise until there are enough samples. The pictures to compare with never use it.
     pub denoise: bool,
-    /// Removes noise from a static picture with Open Image Denoise, also when it is done.
+    /// Removes noise with Open Image Denoise while nothing plays or moves, also when the picture is
+    /// done.
     pub denoise_static: bool,
     /// Chooses another pattern of noise.
     pub seed: u32,
@@ -71,8 +72,7 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
 
-pub const DENOISE: &str = "Denoise";
-pub const DENOISE_STATIC: &str = "Denoise Static";
+pub const CLEAN_UP: &str = "Clean Up";
 
 /// Every option, in the order it is shown.
 pub const OPTIONS: [PathOption; 12] = [
@@ -93,7 +93,7 @@ pub const OPTIONS: [PathOption; 12] = [
     },
     PathOption {
         group: GROUPS[0],
-        name: DENOISE,
+        name: "Denoise",
         about: "Hides noise in Path Traced, also while things move.",
         more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
                come in.",
@@ -101,8 +101,8 @@ pub const OPTIONS: [PathOption; 12] = [
     },
     PathOption {
         group: GROUPS[0],
-        name: DENOISE_STATIC,
-        about: "Removes noise from Static, with Open Image Denoise.",
+        name: CLEAN_UP,
+        about: "Removes the last noise while nothing moves, with Open Image Denoise.",
         more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
                it off for the exact picture.",
         value: |paths| Value::Switch(&mut paths.denoise_static),

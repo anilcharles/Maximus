@@ -11,7 +11,7 @@ if pgrep -f "^$app/Contents/MacOS/" >/dev/null; then
 fi
 
 cargo build --locked --release
-./get-denoiser.sh || echo "Going on without a new denoiser for static pictures." >&2
+./get-denoiser.sh || echo "Going on without a new denoiser for path-traced pictures." >&2
 
 # The app of a release has another name for it.
 engine="$app/Contents/MacOS/engine"
