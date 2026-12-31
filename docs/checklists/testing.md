@@ -65,6 +65,8 @@ Do these by hand:
    Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
    shadows sway. Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
    on in the Render tab, look from a dark place to a bright one: it gets used to it within a second or so.
+   Drag a value by its bar, also with Shift, type one with a comma, and leave one with Esc. Search the Inspector,
+   the World tab and the Render tab. Find an object, a command and a technique with Cmd K or Ctrl K, and fold the bottom panel.
 13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
 14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
@@ -86,8 +88,11 @@ Do these by hand:
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
-   - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
+   - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+   - `assets/shapes`: with `MAXIMUS_TEST_PICTURES` set to a folder, run
+     `cargo test pictures_of_the_shapes -- --ignored`, then
+     `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,

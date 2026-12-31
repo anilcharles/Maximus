@@ -277,6 +277,7 @@ impl Editor {
 
     pub fn open_below(&mut self, below: Below) {
         self.below = below;
+        self.is_below_folded = false;
         if below != Below::Animation {
             self.timeline.playing = false;
             self.timeline.recording = false;

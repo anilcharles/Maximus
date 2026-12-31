@@ -423,18 +423,12 @@ impl Editor {
         );
     }
 
-    /// The part of the inspector for a mesh. Shown for every object that has one, or could.
+    /// The part of the inspector for the mesh that is being edited.
     pub fn mesh_section(&mut self, ui: &mut Ui) {
         if !self.can_model() {
             return;
         }
         let Some(editing) = self.modelling() else {
-            section(ui, "Mesh", |ui| {
-                let hint = "Change its points, edges and faces  Tab";
-                if ui.button("Edit Mesh").on_hover_text(hint).clicked() {
-                    self.commands.push(Command::Mesh(MeshCommand::Toggle));
-                }
-            });
             return;
         };
         let Some(mesh) = self.mesh() else { return };

@@ -3,7 +3,7 @@
 Keeps only the parts of images that can be seen on the graphics card, as detailed as they are seen.
 The idea is from "Software Virtual Textures" (Barrett, 2008).
 
-It is off in every preset. Switch it on in the **Render** tab under **Techniques**, or start with
+It is off in every preset. Switch it on in the **Render** tab under **Large Scenes**, or start with
 `--with high+virtualtexturing`.
 
 ## What changes

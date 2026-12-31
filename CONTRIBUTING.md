@@ -38,6 +38,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/main.rs` | Window, input and main loop |
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
+| `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |

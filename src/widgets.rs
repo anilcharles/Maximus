@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke,
-    StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
+    Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
     collapsing_header::CollapsingState,
     containers::menu::{MenuState, SubMenu},
     pos2, vec2,
@@ -30,6 +30,10 @@ pub const DIM: Color32 = Color32::from_rgb(143, 148, 154);
 pub const BRIGHT: Color32 = Color32::from_rgb(241, 241, 238);
 /// Thin lines, buttons, and the background of what is selected.
 pub const FOCUS: Color32 = Color32::from_rgb(106, 169, 236);
+/// The part of a value's bar that is filled, also under the mouse and while it is dragged.
+const BAR_FILL: Color32 = Color32::from_rgb(52, 80, 111);
+const BAR_LIT: Color32 = Color32::from_rgb(61, 95, 133);
+const BAR_HELD: Color32 = Color32::from_rgb(66, 105, 154);
 pub const ACCENT: Color32 = Color32::from_rgb(54, 115, 181);
 pub const SELECTED: Color32 = Color32::from_rgb(45, 79, 120);
 pub const ON_SELECTED: Color32 = Color32::from_rgb(201, 216, 234);
@@ -126,7 +130,6 @@ pub fn apply_style(ctx: &egui::Context) {
         style.spacing.button_padding = vec2(9.0, 3.0);
         style.spacing.interact_size.y = 22.0;
         style.spacing.menu_margin = Margin::same(4);
-        style.spacing.slider_rail_height = 3.0;
         style.spacing.scroll = egui::style::ScrollStyle::thin();
         let visuals = &mut style.visuals;
         visuals.panel_fill = PANEL;
@@ -345,6 +348,16 @@ fn choices_with(ui: &mut Ui, names: &[&str], chosen: Option<usize>, margin: f32)
 
 /// The names of panels that share a place. Returns the one that was clicked.
 pub fn tabs(ui: &mut Ui, names: &[&str], chosen: usize) -> Option<usize> {
+    tabs_with(ui, names, chosen, |_| {})
+}
+
+/// The same with something at the right end, which starts there.
+pub fn tabs_with(
+    ui: &mut Ui,
+    names: &[&str],
+    chosen: usize,
+    right: impl FnOnce(&mut Ui),
+) -> Option<usize> {
     let mut clicked = None;
     bar(ui, 26.0, STRIP, 0.0, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -368,6 +381,7 @@ pub fn tabs(ui: &mut Ui, names: &[&str], chosen: usize) -> Option<usize> {
                 clicked = Some(index);
             }
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
     clicked
 }
@@ -425,7 +439,82 @@ impl Row<'_> {
 }
 
 /// An entry of a menu. Returns true if it was chosen.
+/// An entry of the menus at the top, for finding it by its name.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MenuEntry {
+    pub menu: String,
+    pub name: String,
+    pub keys: String,
+    pub chosen: bool,
+    pub enabled: bool,
+}
+
+/// Goes through the menus without showing them, to list what is in them or to use one entry.
+#[derive(Clone, Default)]
+struct Listing {
+    menu: String,
+    found: Vec<MenuEntry>,
+    /// The menu and the name of the entry to use.
+    used: Option<(String, String)>,
+}
+
+fn listing_id() -> egui::Id {
+    egui::Id::unique("listing the menus")
+}
+
+/// Lists the entries of the menus that `menus` shows. Uses the one with this menu and name, just
+/// as a click on it would.
+pub fn list_menus(
+    ui: &mut Ui,
+    used: Option<(String, String)>,
+    menus: impl FnOnce(&mut Ui),
+) -> Vec<MenuEntry> {
+    let listing = Listing {
+        used,
+        ..Listing::default()
+    };
+    ui.data_mut(|data| data.insert_temp(listing_id(), listing));
+    hidden(ui, 245.0, menus);
+    let done = ui.data_mut(|data| data.remove_temp::<Listing>(listing_id()));
+    done.unwrap_or_default().found
+}
+
+pub fn is_listing(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp::<Listing>(listing_id()).is_some())
+}
+
+/// What the next entries are in, while the menus are listed.
+pub fn list_menu(ui: &Ui, name: &str) {
+    ui.data_mut(|data| {
+        if let Some(mut listing) = data.get_temp::<Listing>(listing_id()) {
+            listing.menu = name.into();
+            data.insert_temp(listing_id(), listing);
+        }
+    });
+}
+
 pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: bool) -> bool {
+    let listed = ui.data_mut(|data| {
+        let mut listing = data.get_temp::<Listing>(listing_id())?;
+        let entry = MenuEntry {
+            menu: listing.menu.clone(),
+            name: name.into(),
+            keys: keys.into(),
+            chosen,
+            enabled,
+        };
+        listing.found.push(entry);
+        let is_used = enabled && listing.used == Some((listing.menu.clone(), name.into()));
+        if is_used {
+            // Only one of them, even if another has the same name.
+            listing.used = None;
+        }
+        data.insert_temp(listing_id(), listing);
+        Some(is_used)
+    });
+    if let Some(is_used) = listed {
+        return is_used;
+    }
     ui.set_width(245.0);
     let sense = if enabled {
         Sense::click()
@@ -471,6 +560,10 @@ pub fn tall_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 
 /// An entry of a menu that opens another menu beside it.
 pub fn sub_menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
+    // What is in it only makes sense there.
+    if is_listing(ui) {
+        return;
+    }
     let sense = if ui.is_enabled() {
         Sense::click()
     } else {
@@ -526,51 +619,301 @@ pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Res
     response
 }
 
+/// What the sections of a panel need to know about the search above them.
+#[derive(Clone, Default)]
+struct Sections {
+    /// In lower case. Empty if nothing is searched for.
+    words: String,
+    /// The section being drawn isn't called that, so only its values that are.
+    only_values: Option<Values>,
+    /// Folds or unfolds all of them.
+    fold: Option<bool>,
+    /// Whether one is open, and whether there is one at all.
+    any_open: bool,
+    any: bool,
+}
+
+/// Where the values that were found go. The rest of their section is drawn out of sight.
+#[derive(Clone)]
+struct Values {
+    area: Rect,
+    next: f32,
+    clip: Rect,
+    enabled: bool,
+    id: egui::Id,
+}
+
+fn sections_id() -> egui::Id {
+    egui::Id::unique("sections of a panel")
+}
+
+fn sections(ui: &Ui) -> Option<Sections> {
+    ui.data(|data| data.get_temp(sections_id()))
+}
+
+fn change_sections(ui: &Ui, change: impl FnOnce(&mut Sections)) {
+    ui.data_mut(|data| {
+        if let Some(mut known) = data.get_temp::<Sections>(sections_id()) {
+            change(&mut known);
+            data.insert_temp(sections_id(), known);
+        }
+    });
+}
+
+/// Whether the sections being drawn are searched, so that what is around them would be in the way.
+pub fn is_searching(ui: &Ui) -> bool {
+    sections(ui).is_some_and(|known| !known.words.is_empty())
+}
+
+/// The field to search the sections of a panel, with a button that folds or unfolds all of them.
+pub fn section_search(ui: &mut Ui, panel: &str, text: &mut String, hint: &str) {
+    bar(ui, 34.0, PANEL, 8.0, |ui| {
+        let width = ui.available_width() - 32.0;
+        let field = search_for(ui, text, width, hint);
+        if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            text.clear();
+        }
+        let any_open = egui::Id::unique(("open sections", panel));
+        let open = ui.data(|data| data.get_temp(any_open)).unwrap_or(true);
+        let (icon, hint) = match open {
+            true => (icons::FOLD_ALL, "Fold all sections"),
+            false => (icons::UNFOLD_ALL, "Unfold all sections"),
+        };
+        // While searching, all that has something is open.
+        if icon_button(ui, icon, hint, Look::Plain, text.is_empty()).clicked() {
+            let id = egui::Id::unique(("fold sections", panel));
+            ui.data_mut(|data| data.insert_temp(id, !open));
+        }
+    });
+}
+
+/// Draws the sections of a panel, or only what is in them with the searched name.
+pub fn searched_sections(
+    ui: &mut Ui,
+    panel: &str,
+    text: &mut String,
+    content: impl FnOnce(&mut Ui),
+) {
+    let fold = egui::Id::unique(("fold sections", panel));
+    let new = Sections {
+        words: text.trim().to_lowercase(),
+        fold: ui.data_mut(|data| data.remove_temp(fold)),
+        ..Sections::default()
+    };
+    ui.data_mut(|data| data.insert_temp(sections_id(), new));
+    content(ui);
+    let done = ui.data_mut(|data| data.remove_temp::<Sections>(sections_id()));
+    let done = done.unwrap_or_default();
+    if done.words.is_empty() {
+        let any_open = egui::Id::unique(("open sections", panel));
+        ui.data_mut(|data| data.insert_temp(any_open, done.any_open));
+    } else if !done.any {
+        Frame::new()
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.label(soft(format!("Nothing here is called “{}”.", text.trim())));
+                ui.add_space(6.0);
+                if ui.button("Clear Search").clicked() {
+                    text.clear();
+                }
+            });
+    }
+}
+
+/// Text in one line, with the searched part marked.
+pub fn marked_text(ui: &Ui, rect: Rect, text: &str, words: &str, font: FontId, color: Color32) {
+    let lower = text.to_lowercase();
+    // Some letters get longer in lower case, and then the places don't match.
+    if let Some(start) = lower.find(words).filter(|_| !words.is_empty())
+        && lower.len() == text.len()
+        && let (Some(before), Some(found)) =
+            (text.get(..start), text.get(start..start + words.len()))
+    {
+        let width = |text: &str| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text.into(), font.clone(), color);
+            galley.size().x
+        };
+        let from = rect.left() + width(before);
+        let to = (from + width(found)).min(rect.right());
+        if from < to {
+            let mark = Rect::from_x_y_ranges(from - 1.0..=to + 1.0, rect.y_range());
+            let mark = mark.shrink2(vec2(0.0, (rect.height() - 17.0).max(0.0) / 2.0));
+            ui.painter().rect_filled(mark, 2.0, SELECTED);
+        }
+    }
+    text_in(ui, rect, Align::Min, text, font, color);
+}
+
 /// A part of the inspector that can be folded. It slides open and closed.
 pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
-    section_named(ui, name, name, content);
+    Section::new(name).show(ui, content);
 }
 
 /// The same for a name that can change. It stays folded by its `id`.
 pub fn section_named(ui: &mut Ui, id: &str, name: &str, content: impl FnOnce(&mut Ui)) {
-    let id = ui.scope_id().with(("folded", id));
-    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
-    let size = vec2(ui.available_width(), 24.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if response.hovered() {
-        Color32::from_rgb(54, 58, 62)
-    } else {
-        BAR
+    let section = Section {
+        id,
+        ..Section::new(name)
     };
-    ui.painter().rect_filled(rect, 0.0, fill);
-    let square = Rect::from_center_size(rect.left_center() + vec2(14.0, 0.0), Vec2::splat(11.0));
-    let icon = if state.is_open() {
-        icons::DOWN
-    } else {
-        icons::FOLD
-    };
-    icon.paint(ui.painter(), square, BRIGHT);
-    let place = rect.with_min_x(rect.left() + 25.0);
-    text_in(ui, place, Align::Min, name, bold(NORMAL), BRIGHT);
-    show_focus(ui, &response);
-    if response.clicked() {
-        state.toggle(ui);
+    section.show(ui, content);
+}
+
+pub struct Section<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    /// What is in it, at the right. Only while it is folded, unless `always` is true.
+    pub summary: &'a str,
+    pub always: bool,
+    /// Nothing in it is set, so it starts folded.
+    pub quiet: bool,
+    /// Something in it is to be seen now.
+    pub open_now: bool,
+}
+
+impl<'a> Section<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Self {
+            id: name,
+            name,
+            summary: "",
+            always: false,
+            quiet: false,
+            open_now: false,
+        }
     }
-    // What is under it moves along with it, instead of jumping.
-    state.show_body_unindented(ui, |ui| {
-        Frame::new()
-            .inner_margin(Margin {
-                left: 25,
-                right: 6,
-                top: 5,
-                bottom: 7,
-            })
-            .show(ui, |ui| {
+
+    fn header(&self, ui: &mut Ui, openness: f32, words: &str) -> Response {
+        let size = vec2(ui.available_width(), 24.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let lit =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.12);
+        let fill = BAR.lerp_to_gamma(Color32::from_rgb(54, 58, 62), lit);
+        ui.painter().rect_filled(rect, 0.0, fill);
+        let middle = rect.left_center() + vec2(14.0, 0.0);
+        let square = Rect::from_center_size(middle, Vec2::splat(11.0));
+        let icon = if openness > 0.5 {
+            icons::DOWN
+        } else {
+            icons::FOLD
+        };
+        icon.paint(ui.painter(), square, BRIGHT);
+        let place = rect.with_min_x(rect.left() + 25.0);
+        marked_text(ui, place, self.name, words, bold(NORMAL), BRIGHT);
+        let shown = if self.always { 1.0 } else { 1.0 - openness };
+        if !self.summary.is_empty() && shown > 0.0 {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(self.name.into(), bold(NORMAL), Color32::PLACEHOLDER);
+            let place = place.with_min_x(place.left() + galley.size().x + 10.0);
+            let place = place.with_max_x(rect.right() - 10.0);
+            let color = SOFT.gamma_multiply(shown);
+            text_in(ui, place, Align::Max, self.summary, font(SMALL), color);
+        }
+        show_focus(ui, &response);
+        response
+    }
+
+    pub fn show(self, ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+        let known = sections(ui).unwrap_or_default();
+        if !known.words.is_empty() {
+            self.show_found(ui, &known.words, content);
+            ui.add_space(1.0);
+            return;
+        }
+        // One without anything set is folded by itself, and stays as it is when that changes.
+        let id = ui.scope_id().with(("folded", self.id, self.quiet));
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, !self.quiet);
+        if let Some(open) = known.fold.or(self.open_now.then_some(true)) {
+            state.set_open(open);
+        }
+        let openness = state.openness(ui.ctx());
+        if self.header(ui, openness, "").clicked() {
+            state.toggle(ui);
+        }
+        change_sections(ui, |known| {
+            known.any = true;
+            known.any_open |= state.is_open();
+        });
+        // What is under it moves along with it, instead of jumping.
+        state.show_body_unindented(ui, |ui| {
+            body().show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 content(ui);
             });
-    });
-    ui.add_space(1.0);
+        });
+        ui.add_space(1.0);
+    }
+
+    fn show_found(&self, ui: &mut Ui, words: &str, content: impl FnOnce(&mut Ui)) {
+        ui.push_id(("found", self.id), |ui| {
+            if self.name.to_lowercase().contains(words) {
+                self.header(ui, 1.0, words);
+                body().show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    change_sections(ui, |known| {
+                        known.any = true;
+                        // Its values are only marked, not chosen from.
+                        known.only_values = None;
+                    });
+                    content(ui);
+                });
+                return;
+            }
+            let whole = ui.available_rect_before_wrap();
+            let margin = body().inner_margin;
+            let area = Rect::from_x_y_ranges(
+                whole.left() + margin.leftf()..=whole.right() - margin.rightf(),
+                whole.y_range(),
+            );
+            let start = whole.top() + 24.0 + margin.topf();
+            let values = Values {
+                area,
+                next: start,
+                clip: ui.clip_rect(),
+                enabled: ui.is_enabled(),
+                id: ui.scope_id(),
+            };
+            change_sections(ui, |known| known.only_values = Some(values));
+            hidden(ui, area.width(), content);
+            let values = sections(ui).and_then(|known| known.only_values);
+            change_sections(ui, |known| known.only_values = None);
+            let end = values.map_or(start, |values| values.next);
+            if end > start {
+                change_sections(ui, |known| known.any = true);
+                self.header(ui, 1.0, words);
+                let width = ui.available_width();
+                let height = end - start + margin.topf() + margin.bottomf();
+                ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            }
+        });
+    }
+}
+
+/// What is in a section.
+fn body() -> Frame {
+    Frame::new().inner_margin(Margin {
+        left: 25,
+        right: 6,
+        top: 5,
+        bottom: 7,
+    })
+}
+
+/// Runs `content` where nobody can see or use it, for what it does besides being drawn.
+pub fn hidden(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
+    let rect = Rect::from_min_size(pos2(-1e5, -1e5), vec2(width, 1e4));
+    let builder = UiBuilder::new()
+        .id_salt("out of sight")
+        .max_rect(rect)
+        .layout(Layout::top_down(Align::Min))
+        .disabled()
+        .invisible();
+    let mut out_of_sight = ui.new_child(builder);
+    out_of_sight.set_clip_rect(Rect::NOTHING);
+    content(&mut out_of_sight);
 }
 
 /// A value with its name in front, and an arrow behind it that puts back its usual value.
@@ -587,26 +930,74 @@ pub fn wide_property(
     changed: bool,
     content: impl FnOnce(&mut Ui),
 ) -> bool {
+    in_found_row(ui, name, name, |ui, words| {
+        property_row(ui, name, words, width, changed, content)
+    })
+    .unwrap_or(false)
+}
+
+/// Draws a row of a section. While its panel is searched, only if `searched` has the words in it.
+pub fn in_found_row<R>(
+    ui: &mut Ui,
+    name: &str,
+    searched: &str,
+    content: impl FnOnce(&mut Ui, &str) -> R,
+) -> Option<R> {
+    let known = sections(ui).unwrap_or_default();
+    let Some(mut values) = known.only_values else {
+        return Some(content(ui, &known.words));
+    };
+    if !searched.to_lowercase().contains(&known.words) {
+        return None;
+    }
+    let place = values.area.with_min_y(values.next);
+    let mut builder = UiBuilder::new()
+        .max_rect(place)
+        .layout(Layout::top_down(Align::Min))
+        .layer_id(ui.layer_id())
+        .style(ui.style().clone());
+    if !values.enabled {
+        builder = builder.disabled();
+    }
+    let mut row = Ui::new(ui.ctx().clone(), values.id.with(name), builder);
+    row.set_clip_rect(values.clip);
+    row.spacing_mut().item_spacing.y = 3.0;
+    let result = content(&mut row, &known.words);
+    values.next = row.min_rect().bottom() + 3.0;
+    change_sections(ui, |known| known.only_values = Some(values));
+    Some(result)
+}
+
+fn property_row(
+    ui: &mut Ui,
+    name: &str,
+    words: &str,
+    width: f32,
+    changed: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
     let size = vec2(ui.available_width(), 22.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let label = rect.with_max_x(rect.left() + width);
-    text_in(ui, label, Align::Min, name, font(NORMAL), TEXT);
+    marked_text(ui, label, name, words, font(NORMAL), TEXT);
     let place = Rect::from_x_y_ranges(label.right() + 2.0..=rect.right() - 20.0, rect.y_range());
     inside(ui, place, |ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.horizontal_centered(content);
     });
-    if !changed {
-        return false;
-    }
-    let arrow = Rect::from_center_size(rect.right_center() - vec2(8.0, 0.0), vec2(16.0, 20.0));
+    changed && back_arrow(ui, rect, name, "Back to the usual value")
+}
+
+/// The arrow at the right end of a row that puts something back. Returns true if it was clicked.
+pub fn back_arrow(ui: &mut Ui, row: Rect, name: &str, hint: &str) -> bool {
+    let arrow = Rect::from_center_size(row.right_center() - vec2(8.0, 0.0), vec2(16.0, 20.0));
     let id = ui.scope_id().with(("reset", name));
     let response = ui.interact(arrow, id, Sense::click());
     let color = if response.hovered() { FOCUS } else { SOFT };
     let square = Rect::from_center_size(arrow.center(), Vec2::splat(12.0));
     icons::BACK.paint(ui.painter(), square, color);
     show_focus(ui, &response);
-    response.on_hover_text("Back to the usual value").clicked()
+    response.on_hover_text(hint).clicked()
 }
 
 /// A number that can be dragged or typed, with a colored edge and a letter if it is one of three.
@@ -682,45 +1073,221 @@ pub fn vector(ui: &mut Ui, name: &str, value: &mut Vec3, usual: Vec3, range: &Ra
     }
 }
 
-/// A slider, and a field for the exact number. Small values get more room if `fine` is true.
-pub fn slider(
+/// How a value lies between its limits, for the bar that shows it.
+struct Scale {
+    limits: std::ops::RangeInclusive<f32>,
+    /// Gives small values more room.
+    fine: bool,
+}
+
+impl Scale {
+    /// From 0 at the left end to 1 at the right.
+    fn place(&self, value: f32) -> f32 {
+        let (least, most) = (*self.limits.start(), *self.limits.end());
+        let value = value.clamp(least, most);
+        let place = match self.fine {
+            true if least > 0.0 => (value / least).ln() / (most / least).ln(),
+            // Zero has no logarithm, so it is moved by a little.
+            true if least == 0.0 => (value / most * 1000.0).ln_1p() / 1000f32.ln_1p(),
+            _ => (value - least) / (most - least),
+        };
+        if place.is_finite() { place } else { 0.0 }
+    }
+
+    /// The value at a place, without digits that nobody asked for.
+    fn value(&self, place: f32, digits: i32) -> f32 {
+        let (least, most) = (*self.limits.start(), *self.limits.end());
+        let value = match self.fine {
+            true if least > 0.0 => least * (most / least).powf(place),
+            true if least == 0.0 => (place * 1000f32.ln_1p()).exp_m1() * most / 1000.0,
+            _ => least + place * (most - least),
+        };
+        // Steps of the range, as a value close to zero in it would never become zero.
+        let size = match self.fine {
+            true => value.abs(),
+            false => value.abs().max((most - least) / 100.0),
+        };
+        let digits = (digits - 1 - size.max(1e-6).log10().floor() as i32).max(0);
+        let tens = 10f64.powi(digits);
+        let rounded = (f64::from(value) * tens).round() / tens;
+        (rounded as f32).clamp(least, most)
+    }
+}
+
+pub const BAR_HINT: &str = "Drag to change, Shift for small steps. Click to type.";
+
+/// A value as a bar that is filled up to it. It is dragged anywhere, or clicked to type a number.
+/// Small values get more room if `fine` is true. It stops at the `usual` value on its way.
+pub fn value_bar(
     ui: &mut Ui,
     value: &mut f32,
     limits: std::ops::RangeInclusive<f32>,
     fine: bool,
     unit: &str,
+    usual: Option<f32>,
 ) -> Response {
-    let width = ui.available_width() - 60.0;
-    ui.spacing_mut().slider_width = width.max(20.0);
-    let gray = Color32::from_rgb(90, 94, 99);
-    let widgets = &mut ui.visuals_mut().widgets;
-    for (widget, color) in [
-        (&mut widgets.inactive, Color32::from_rgb(195, 198, 202)),
-        (&mut widgets.hovered, FOCUS),
-        (&mut widgets.active, FOCUS),
-    ] {
-        // The line, and the handle, which is all edge.
-        widget.bg_fill = gray;
-        widget.fg_stroke = Stroke::new(5.0, color);
+    let scale = Scale { limits, fine };
+    let before = *value;
+    let size = vec2(ui.available_width().max(30.0), 22.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let id = response.id;
+    let (typing, dragging) = (id.with("typing"), id.with("dragging"));
+    let small = ui.input(|input| input.modifiers.shift);
+    let digits = if small { 4 } else { 3 };
+
+    if response.dragged() {
+        let start = || scale.place(before);
+        let known = ui.data(|data| data.get_temp::<f32>(dragging));
+        let place = known.filter(|_| !response.drag_started());
+        let step = response.drag_delta().x / rect.width() * if small { 0.1 } else { 1.0 };
+        let place = (place.unwrap_or_else(start) + step).clamp(0.0, 1.0);
+        ui.data_mut(|data| data.insert_temp(dragging, place));
+        let near = |usual: &f32| !small && (scale.place(*usual) - place).abs() < 1.0 / 90.0;
+        if step != 0.0 {
+            *value = match usual.filter(near) {
+                Some(usual) => usual,
+                None => scale.value(place, digits),
+            };
+        }
     }
-    // Only showing a value never changes it, even one outside the limits.
-    let rail = Slider::new(value, limits.clone())
-        .clamping(egui::SliderClamping::Edits)
-        .show_value(false)
-        .logarithmic(fine)
-        .smallest_positive(0.001)
-        .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.5 });
-    let response = ui.add(rail);
-    ui.add_space(5.0);
-    let span = limits.end() - limits.start();
-    let field = DragValue::new(value)
-        .speed(span / 400.0)
-        .range(limits)
-        // Only showing a number must not change it.
-        .clamp_existing_to_range(false)
-        .custom_formatter(|number, _| short_number(number))
-        .suffix(unit);
-    response | number_field(ui, None, 52.0, field)
+
+    let mut text = ui.data(|data| data.get_temp::<String>(typing));
+    let focused = response.has_focus();
+    // A number that is typed on a chosen bar goes into it.
+    let typed = focused.then(|| {
+        ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Text(text)
+                    if text.starts_with(|c: char| c.is_ascii_digit() || "-.,".contains(c)) =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+        })
+    });
+    let typed = typed.flatten();
+    let starts = text.is_none() && (response.clicked() || typed.is_some());
+    // From where its text is selected.
+    let mut chosen = None;
+    if starts {
+        let whole = typed.is_none();
+        let new = typed.unwrap_or_else(|| short_number(f64::from(before)));
+        chosen = Some(if whole { 0 } else { new.chars().count() });
+        // It is in the text already.
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Text(_)));
+        });
+        text = Some(new);
+    }
+    // All arrows change the value, instead of going to another control.
+    let arrows = egui::EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..Default::default()
+    };
+    let presses = |ui: &Ui, key| ui.input(|input| input.num_presses(key)) as f32;
+    let mut steps = 0.0;
+    if focused || text.is_some() {
+        steps += presses(ui, egui::Key::ArrowUp) - presses(ui, egui::Key::ArrowDown);
+    }
+    if focused {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, arrows));
+        steps += presses(ui, egui::Key::ArrowRight) - presses(ui, egui::Key::ArrowLeft);
+    }
+    if steps != 0.0 {
+        let step = steps / if small { 1000.0 } else { 100.0 };
+        let place = (scale.place(*value) + step).clamp(0.0, 1.0);
+        *value = scale.value(place, digits);
+        text = text.map(|_| short_number(f64::from(*value)));
+    }
+
+    let held = response.is_pointer_button_down_on() || response.dragged();
+    let lit = ui.ctx().animate_bool_with_time(
+        id.with("lit"),
+        response.hovered() && !held && ui.is_enabled(),
+        0.12,
+    );
+    let edge = if held || text.is_some() { FOCUS } else { LINE };
+    let line = Stroke::new(1.0, edge);
+    ui.painter()
+        .rect(rect, 3.0, FIELD, line, StrokeKind::Inside);
+    if let Some(mut text) = text {
+        let field = TextEdit::singleline(&mut text)
+            .id(typing)
+            .frame(Frame::NONE)
+            .margin(Margin::symmetric(7, 0))
+            .align(Align2::RIGHT_CENTER)
+            .font(font(NORMAL))
+            .text_color(BRIGHT);
+        let field = inside(ui, rect, |ui| ui.add_sized(rect.size(), field));
+        if let Some(start) = chosen {
+            // After it was drawn, because a press in this frame takes the keyboard from it, and
+            // puts the cursor where the mouse is.
+            let mut state =
+                egui::text_edit::TextEditState::load(ui.ctx(), typing).unwrap_or_default();
+            let [start, end] = [start, text.chars().count()].map(egui::text::CCursor::new);
+            let range = egui::text::CCursorRange::two(start, end);
+            state.cursor.set_char_range(Some(range));
+            state.store(ui.ctx(), typing);
+            ui.memory_mut(|memory| memory.request_focus(typing));
+        }
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(typing, arrows));
+        if field.has_focus() || starts {
+            ui.data_mut(|data| data.insert_temp(typing, text));
+        } else {
+            let gives_up = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if field.lost_focus() && !gives_up {
+                let number = text.trim().trim_end_matches(unit.trim()).trim();
+                // Germans type a comma.
+                let number = number.replace(',', ".").replace('\u{2212}', "-");
+                let changed = number != short_number(f64::from(before));
+                if let (Ok(number), true) = (number.parse::<f32>(), changed)
+                    && number.is_finite()
+                {
+                    *value = number.clamp(*scale.limits.start(), *scale.limits.end());
+                }
+            }
+            ui.data_mut(|data| data.remove::<String>(typing));
+        }
+    } else {
+        let place = scale.place(*value);
+        // It glides there, but never stays behind the mouse.
+        let time = if held { 0.0 } else { 0.12 };
+        let place = ui
+            .ctx()
+            .animate_value_with_time(id.with("place"), place, time);
+        let zero = match *scale.limits.start() < 0.0 {
+            true => scale.place(0.0),
+            false => 0.0,
+        };
+        let inner = rect.shrink(1.0);
+        let [from, to] = [zero.min(place), zero.max(place)]
+            .map(|place| inner.left() + place.clamp(0.0, 1.0) * inner.width());
+        let color = match held {
+            true => BAR_HELD,
+            false => BAR_FILL.lerp_to_gamma(BAR_LIT, lit),
+        };
+        let filled = Rect::from_x_y_ranges(from..=to, inner.y_range());
+        if filled.width() > 0.5 {
+            ui.painter().rect_filled(filled, 2.0, color);
+        }
+        let shown = format!("{}{unit}", short_number(f64::from(*value)));
+        let place = rect.shrink2(vec2(7.0, 0.0));
+        text_in(ui, place, Align::Max, &shown, font(NORMAL), BRIGHT);
+        show_focus(ui, &response);
+    }
+    if response.hovered() {
+        response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
+    if *value != before {
+        response.mark_changed();
+    }
+    let (now, enabled) = (f64::from(*value), ui.is_enabled());
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, now, ""));
+    response
 }
 
 pub fn number(
@@ -745,7 +1312,7 @@ pub fn wide_number(
     fine: bool,
 ) {
     let reset = wide_property(ui, name, width, *value != usual, |ui| {
-        slider(ui, value, limits, fine, "");
+        value_bar(ui, value, limits, fine, "", Some(usual)).on_hover_text(BAR_HINT);
     });
     if reset {
         *value = usual;
@@ -777,6 +1344,24 @@ pub fn color(ui: &mut Ui, name: &str, value: &mut [f32; 3], usual: [f32; 3]) {
     }
 }
 
+/// The square of a check box. Its tick fades in and out.
+pub fn paint_check(ui: &Ui, id: egui::Id, square: Rect, on: bool, enabled: bool, hovered: bool) {
+    let edge = match (enabled, hovered) {
+        (false, _) => LINE,
+        (true, true) => SOFT,
+        (true, false) => Color32::from_rgb(107, 112, 118),
+    };
+    let shown = ui.ctx().animate_bool_with_time(id.with("on"), on, 0.12);
+    let line = Stroke::new(1.0, edge.lerp_to_gamma(ACCENT, shown));
+    let fill = FIELD.lerp_to_gamma(ACCENT, shown);
+    ui.painter()
+        .rect(square, 3.0, fill, line, StrokeKind::Inside);
+    if shown > 0.0 {
+        let color = Color32::WHITE.gamma_multiply(shown);
+        icons::TICK.paint(ui.painter(), square.shrink(2.0), color);
+    }
+}
+
 pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
     let width = 15.0
@@ -791,21 +1376,7 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
         response.mark_changed();
     }
     let square = Rect::from_center_size(rect.left_center() + vec2(7.5, 0.0), Vec2::splat(15.0));
-    let (fill, edge) = match (*on, response.hovered()) {
-        (true, _) => (ACCENT, ACCENT),
-        (false, true) => (FIELD, SOFT),
-        (false, false) => (FIELD, Color32::from_rgb(107, 112, 118)),
-    };
-    ui.painter().rect(
-        square,
-        3.0,
-        fill,
-        Stroke::new(1.0, edge),
-        StrokeKind::Inside,
-    );
-    if *on {
-        icons::TICK.paint(ui.painter(), square.shrink(2.0), Color32::WHITE);
-    }
+    paint_check(ui, response.id, square, *on, true, response.hovered());
     let place = pos2(
         square.right() + 8.0,
         rect.center().y - galley.size().y / 2.0,

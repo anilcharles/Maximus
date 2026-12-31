@@ -3076,6 +3076,7 @@ pub mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        Command::Find | Command::FoldBelow => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::FromImage(..) | Act::Instance(..)) => "add_material",

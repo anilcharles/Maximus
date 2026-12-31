@@ -336,7 +336,7 @@ impl Editor {
                 let usual = Graph::default().clip;
                 let mut clip = graph.clip;
                 let reset = wide_property(ui, "Clip Value", NAMES, clip != usual, |ui| {
-                    slider(ui, &mut clip, 0.0..=1.0, false, "");
+                    value_bar(ui, &mut clip, 0.0..=1.0, false, "", Some(usual));
                 });
                 if reset {
                     clip = usual;
@@ -464,7 +464,8 @@ impl Editor {
                         let [least, most] = ["least", "most"].map(|id| node.get(id).number());
                         let mut value = known;
                         wide_property(ui, setting.name, NAMES, false, |ui| {
-                            slider(ui, &mut value, least..=most.max(least + 1e-3), false, "");
+                            let limits = least..=most.max(least + 1e-3);
+                            value_bar(ui, &mut value, limits, false, "", None);
                         });
                         if value != known {
                             edits.push(Edit::Set(node.id, "value".into(), Value::Number(value)));
@@ -1002,7 +1003,7 @@ impl Editor {
                             let [least, most] = ["least", "most"]
                                 .map(|setting| parameter.node.get(setting).number());
                             let limits = least..=most.max(least + 1e-3);
-                            slider(ui, &mut value, limits, false, "");
+                            value_bar(ui, &mut value, limits, false, "", None);
                             if value != known {
                                 acts.push(set(Some(Value::Number(value))));
                             }
@@ -1324,13 +1325,14 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
     let known = node.get(id);
     let usual = setting.usual.value();
     let mut value = known.clone();
+    let usual_number = Some(usual.number());
     let reset = wide_property(ui, name, NAMES, known != usual, |ui| match &mut value {
         Value::Flag(on) => {
             check(ui, on, "");
         }
         Value::Color(color) => color_value(ui, color),
         Value::Number(number) if node.kind == Kind::Material => {
-            slider(ui, number, 0.0..=1.0, false, "");
+            value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
         }
         Value::Number(number) => {
             let limits = match id {
