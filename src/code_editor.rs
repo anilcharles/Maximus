@@ -295,7 +295,13 @@ impl Editor {
             let moves = |object: &Object| {
                 !object.tracks.is_empty()
                     || object.motion().is_some()
-                    || (object.body == Body::Moving && !object.hidden)
+                    || !object.hidden
+                        && (object.body == Body::Moving
+                            || object.sway > 0.0
+                            || matches!(
+                                object.shape,
+                                Shape::Smoke | Shape::Dust | Shape::Sparks | Shape::Water
+                            ))
             };
             let shown = shown.filter(|_| !self.document.objects.iter().any(moves));
             if let Some(file) = shown.map(|script| script.file()) {
