@@ -15,7 +15,8 @@ use crate::{
 
 mod fbx;
 
-/// Larger images are made smaller, or a scene with many of them would fill the graphics card.
+/// Larger images are made smaller, or a scene with many of them would fill the main memory. Only virtual
+/// texturing shows them this large: see `LARGEST_WHOLE` in scene_data.rs.
 const LARGEST_IMAGE: u32 = 4096;
 
 /// Smaller images are compressed about as fast as a file is read.

@@ -85,7 +85,7 @@ pub const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most pixels that are drawn with four times as many, for smooth edges.
 const MOST_SMOOTH: u64 = 9_000_000;
 /// How often a preview is drawn with virtual texturing before it stays as it is.
-const PREVIEW_REDRAWS: u32 = 12;
+const PREVIEW_REDRAWS: u32 = 30;
 
 impl WindowTarget {
     pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
@@ -187,7 +187,7 @@ impl WindowTarget {
     }
 
     /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
-    /// looks the same.
+    /// looks the same, except for a while with virtual texturing, until the images are sharp.
     pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
         self.renderer.keeps_whole_images = self.path_tracer.is_some();
         self.previews.resize_with(wanted.len(), || None);

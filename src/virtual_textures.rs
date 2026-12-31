@@ -391,6 +391,8 @@ impl VirtualTextures {
             .collect();
         self.residents.coarser = old.coarser;
         self.load(queue, tiles.into_iter(), usize::MAX);
+        let coarser = self.residents.coarser.to_bits();
+        queue.write_buffer(&self.table, 0, bytemuck::bytes_of(&coarser));
     }
 
     /// Makes room for twice as many tiles, and keeps the ones that are there.

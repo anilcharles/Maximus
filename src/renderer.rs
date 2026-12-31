@@ -327,13 +327,6 @@ impl Renderer {
         if old.glow != graphs.glow {
             self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
         }
-        self.data_changed(edit);
-        Ok(edit)
-    }
-
-    /// Call when `data` was changed.
-    fn data_changed(&mut self, edit: Edit) {
-        let (device, shared) = (&self.device, &mut self.shared);
         if let Some(probes) = &mut shared.probes {
             let inputs = probes::Inputs {
                 data: &shared.data,
@@ -365,6 +358,7 @@ impl Renderer {
             // Earlier frames don't show what was added, and still show what was removed.
             self.previous = None;
         }
+        Ok(edit)
     }
 
     /// Gets the images ready that drawing with `settings` reads: whole ones, or their tiles.
@@ -380,7 +374,33 @@ impl Renderer {
         if tiles != known {
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
         }
-        self.data_changed(Edit::Replaced);
+        self.bind_images();
+        if let Some(probes) = &mut self.shared.probes {
+            let inputs = probes::Inputs {
+                data: &self.shared.data,
+                frame_buffer: &self.shared.frame_buffer,
+                sampler: &self.shared.linear_sampler,
+                panorama: &self.shared.panorama,
+            };
+            let scene = &self.scene;
+            probes.scene_changed(&self.device, &self.queue, scene, inputs, Edit::Replaced);
+        }
+        // Waits for the tiles of the next picture.
+        self.previous = None;
+    }
+
+    /// Call when there are other images or tiles, for everything that draws with them. Nothing that a
+    /// `Side` has a part in changes, so those stay as they are.
+    fn bind_images(&mut self) {
+        let (device, shared) = (&self.device, &mut self.shared);
+        let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
+        let (visibility, caster) = (&shared.visibility, &shared.shadows.caster);
+        (shared.lamp_shadows).objects_replaced(device, caster, frame_buffer, data, visibility);
+        (shared.shadows).objects_replaced(device, frame_buffer, data, visibility);
+        if let Some(virtualized) = &mut shared.virtualized {
+            virtualized.objects_replaced();
+        }
+        self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
     }
 
     /// Prepares for another picture. It has to be thrown away after `edit` returned
@@ -781,15 +801,7 @@ impl Renderer {
         };
         let complete = tiles.update(device, &self.queue, waits);
         if tiles.take_grown() {
-            // Only these read tiles.
-            let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
-            let (visibility, caster) = (&shared.visibility, &shared.shadows.caster);
-            (shared.lamp_shadows).objects_replaced(device, caster, frame_buffer, data, visibility);
-            (shared.shadows).objects_replaced(device, frame_buffer, data, visibility);
-            if let Some(virtualized) = &mut shared.virtualized {
-                virtualized.objects_replaced();
-            }
-            self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+            self.bind_images();
         }
         complete
     }
@@ -2153,6 +2165,33 @@ mod tests {
             *mesh = Arc::new(new);
         }
         scene
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_stay_right_when_another_picture_switches_virtual_texturing() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let plain = "none+lights+clusters";
+        let tiles = "none+lights+clusters+virtualtexturing";
+        let picture = |renderer: &mut Renderer, settings: &str, time: f32| {
+            let frame = Frame {
+                camera: (renderer.scene.path)(time),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let expected = picture(&mut renderer, plain, 5.0);
+        picture(&mut renderer, plain, 0.0);
+        let mut side = renderer.side(SIZE, Settings::parse(tiles).unwrap());
+        renderer.swap(&mut side);
+        picture(&mut renderer, tiles, 0.0);
+        renderer.swap(&mut side);
+        assert!(picture(&mut renderer, tiles, 5.0).difference(&expected) < 0.1);
     }
 
     /// Such a material needs another picture for its light, next to the one for what pixels ask for.

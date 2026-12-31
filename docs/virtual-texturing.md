@@ -26,7 +26,7 @@ Larger ones are made smaller.
 2. **Asking.** While the G-buffer is drawn, each pixel writes down one tile that it needs. A compute
    pass turns that into a list with one bit for each tile, which the processor reads a few frames later.
    Only what is seen is asked for, not what is hidden behind something.
-3. **Loading.** Up to 128 missing tiles are copied to the graphics card in a frame, the coarsest first.
+3. **Loading.** Up to 128 missing tiles are copied to the graphics card for each list, the coarsest first.
    There is room for 784 tiles at first (19 MiB), and twice as many whenever that is not enough. At
    256 MiB, new tiles take the place of those that nobody asked for the longest.
 4. **Reading.** A table says where each tile is. If one isn't there yet, the next coarser one is used. The
@@ -34,6 +34,9 @@ Larger ones are made smaller.
 
 If a view needs more than 256 MiB, everything gets coarser in steps of half a level until it fits, and
 finer again when there is room.
+
+These sizes are for BC7. A graphics card without it needs four times as much for each tile and image, so
+fewer tiles fit.
 
 A picture that is only drawn once, such as a screenshot or one from the Render Queue, waits for its tiles.
 
@@ -56,8 +59,15 @@ Five models from Poly Haven with 15 images of 4096 x 4096 pixels, drawn at 1280 
 | On, with 4096 pixels | 39 MiB, for 1,014 of 20,460 tiles |
 
 This was measured with the processor standing in for a graphics card, which changes the speed but not
-the memory. **How fast it is on a real graphics card was not measured yet.** Compare with:
+the memory. **How fast it is on a real graphics card was not measured yet.** `--bench` can't tell, because
+its scenes have no images. Compare the frame times that the editor shows for the forest, which
+`docs/forest.py` makes:
 
 ```sh
-cargo run --release --features flip -- --bench --with high,high+virtualtexturing
+cargo run --release -- --open target/forest/forest.json
 ```
+
+Images with more than 2048 pixels cost more than before, **also with virtual texturing off**: about 21
+MiB of main memory each instead of 5, and about four times as long to compress. Images of models are
+only compressed the first time. Those files take 2 GiB at most, enough for about 95 images of 4096
+pixels.
