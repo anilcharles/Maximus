@@ -7,6 +7,8 @@ mod camera;
 mod camera_ui;
 mod cameras;
 mod decals;
+mod demo_ui;
+mod demos;
 mod denoiser;
 mod document;
 mod editor;
@@ -364,6 +366,7 @@ impl App {
         if let Some(text) = self.editor.updates.go_on(works) {
             self.editor.say(Level::Info, text);
         }
+        self.editor.demo_goes_on();
         self.editor.is_cleaning = target.is_cleaning();
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);

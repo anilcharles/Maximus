@@ -116,7 +116,7 @@ pub enum Problem {
 }
 
 impl Problem {
-    fn of(error: &io::Error, folder: &Path) -> Self {
+    pub fn of(error: &io::Error, folder: &Path) -> Self {
         match error.kind() {
             io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
                 Self::NotAllowed(folder.into())
@@ -451,7 +451,7 @@ impl Updates {
         self.given_up = Arc::default();
         self.loaded = Arc::default();
         let task = Task {
-            url: format!("{RELEASES}/download/v{}/{}", release.version, package.name),
+            url: file_of_release(&format!("v{}", release.version), &package.name),
             file: folder.join(format!("{}-{}", release.version, package.name)),
             version: release.version,
             package,
@@ -658,6 +658,70 @@ fn newest() -> Result<Option<(Release, String)>, Problem> {
     }
 }
 
+/// Downloads a file, or goes on where the last try stopped. What it holds is not checked.
+pub fn download(
+    url: &str,
+    path: &Path,
+    size: u64,
+    loaded: &AtomicU64,
+    given_up: &AtomicBool,
+) -> Result<(), Problem> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let failed = |error: io::Error| Problem::of(&error, folder);
+    fs::create_dir_all(folder).map_err(failed)?;
+    let mut there = path.metadata().map_or(0, |file| file.len());
+    if there > size {
+        fs::remove_file(path).map_err(failed)?;
+        there = 0;
+    }
+    loaded.store(there, Ordering::Relaxed);
+    if there == size {
+        return Ok(());
+    }
+    let mut request = agent().get(url);
+    if there > 0 {
+        request = request.header("Range", format!("bytes={there}-"));
+    }
+    let stopped = |error: &dyn std::fmt::Display| {
+        log::info!("the download stopped: {error}");
+        Problem::Stopped
+    };
+    let answer = request.call().map_err(|error| stopped(&error))?;
+    let mut options = OpenOptions::new();
+    let mut file = match answer.status().as_u16() {
+        206 => options.append(true).open(path),
+        200 => {
+            there = 0;
+            File::create(path)
+        }
+        status => return Err(stopped(&status)),
+    }
+    .map_err(failed)?;
+    let mut from = answer.into_body().into_reader();
+    let mut part = vec![0; 64 * 1024];
+    loop {
+        let length = match from.read(&mut part) {
+            Ok(0) => break,
+            Ok(length) => length,
+            Err(error) => return Err(stopped(&error)),
+        };
+        // By now, another try may write to the same file.
+        if given_up.load(Ordering::Relaxed) {
+            return Err(Problem::Stopped);
+        }
+        file.write_all(&part[..length]).map_err(failed)?;
+        there += length as u64;
+        loaded.store(there, Ordering::Relaxed);
+        if there > size {
+            break;
+        }
+    }
+    if there < size {
+        return Err(stopped(&"too short"));
+    }
+    Ok(())
+}
+
 /// A download, and what it has to become.
 struct Task {
     url: String,
@@ -672,62 +736,13 @@ struct Task {
 
 impl Task {
     fn load(&self) -> Result<(), Problem> {
-        let folder = self.file.parent().unwrap_or(Path::new("."));
-        let failed = |error: io::Error| Problem::of(&error, folder);
-        fs::create_dir_all(folder).map_err(failed)?;
         // Other versions, which nobody needs any more.
-        delete_downloads(folder, Some(&self.file));
-        let mut there = self.file.metadata().map_or(0, |file| file.len());
-        if there > self.package.size {
-            fs::remove_file(&self.file).map_err(failed)?;
-            there = 0;
-        }
-        self.loaded.store(there, Ordering::Relaxed);
-        if there == self.package.size {
-            return Ok(());
-        }
-        let mut request = agent().get(&self.url);
-        if there > 0 {
-            request = request.header("Range", format!("bytes={there}-"));
-        }
-        let stopped = |error: &dyn std::fmt::Display| {
-            log::info!("the download stopped: {error}");
-            Problem::Stopped
-        };
-        let answer = request.call().map_err(|error| stopped(&error))?;
-        let mut options = OpenOptions::new();
-        let mut file = match answer.status().as_u16() {
-            206 => options.append(true).open(&self.file),
-            200 => {
-                there = 0;
-                File::create(&self.file)
-            }
-            status => return Err(stopped(&status)),
-        }
-        .map_err(failed)?;
-        let mut from = answer.into_body().into_reader();
-        let mut part = vec![0; 64 * 1024];
-        loop {
-            let length = match from.read(&mut part) {
-                Ok(0) => break,
-                Ok(length) => length,
-                Err(error) => return Err(stopped(&error)),
-            };
-            // By now, another try may write to the same file.
-            if self.given_up.load(Ordering::Relaxed) {
-                return Err(Problem::Stopped);
-            }
-            file.write_all(&part[..length]).map_err(failed)?;
-            there += length as u64;
-            self.loaded.store(there, Ordering::Relaxed);
-            if there > self.package.size {
-                break;
-            }
-        }
-        if there < self.package.size {
-            return Err(stopped(&"too short"));
-        }
-        Ok(())
+        delete_downloads(
+            self.file.parent().unwrap_or(Path::new(".")),
+            Some(&self.file),
+        );
+        let size = self.package.size;
+        download(&self.url, &self.file, size, &self.loaded, &self.given_up)
     }
 
     /// Unpacks the download next to the program, if it is what the release says.
@@ -771,6 +786,11 @@ impl Task {
     }
 }
 
+/// Where a file of a release is.
+pub fn file_of_release(release: &str, file: &str) -> String {
+    format!("{RELEASES}/download/{release}/{file}")
+}
+
 fn delete_downloads(folder: &Path, except: Option<&Path>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -780,7 +800,7 @@ fn delete_downloads(folder: &Path, except: Option<&Path>) {
     }
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     let hash = digest::digest(&digest::SHA256, bytes);
     hash.as_ref()
         .iter()

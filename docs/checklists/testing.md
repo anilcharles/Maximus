@@ -90,12 +90,15 @@ Do these by hand:
 17. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-18. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+18. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
+   click it in Assets with a changed scene open.
+19. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
    - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
-     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays.
+     `v8` is cut out of it too, path traced
    - `assets/shapes`: with `MAXIMUS_TEST_PICTURES` set to a folder, run
      `cargo test pictures_of_the_shapes -- --ignored`, then
      `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
