@@ -59,14 +59,23 @@ Five models from Poly Haven with 15 images of 4096 x 4096 pixels, drawn at 1280 
 | Off, with 2048 pixels | 80 MiB |
 | On, with 4096 pixels | 39 MiB, for 1,014 of 20,460 tiles |
 
-This was measured with the processor standing in for a graphics card, which changes the speed but not
-the memory. **How fast it is on a real graphics card was not measured yet.** `--bench` can't tell, because
-its scenes have no images. On a Mac, open the forest, which `docs/forest.py` makes, with Apple's display of
-frame times, and switch virtual texturing on and off:
+This was measured with the processor standing in for a graphics card, which doesn't change the memory.
 
-```sh
-MTL_HUD_ENABLED=1 cargo run --release -- --open target/forest/forest.json
-```
+On an M1 Max at 2560 x 1440 and High, each number the middle one of three or four runs:
+
+| | Off | On |
+|---|---|---|
+| Forest, standing still | 47.4 ms | 52.0 ms |
+| Forest, moving slowly | 45.3 ms | 49.0 ms |
+| Forest, all graphics memory | 1490 MiB | 1290 MiB, 1333 after moving |
+| 16 models with images of 4096 pixels, standing still | 6.8 ms | 7.5 ms |
+| The same, moving slowly | 6.8 ms | 7.7 ms |
+| The same, all graphics memory | 917 MiB | 813 MiB |
+
+So **a frame takes 8 to 12% longer**, nearly all of it in the G-buffer, and no frame stood out while
+tiles loaded in a slow move. No seams or missing tiles were seen, also on slanted surfaces. In a fast turn the
+ground was slightly softer. `docs/forest.py` makes the forest. `--bench` can't time this, because its scenes
+have no images.
 
 Images with more than 2048 pixels cost more than before, **also with virtual texturing off**: about 21
 MiB of main memory each instead of 5, and about four times as long to compress. Images of models are
