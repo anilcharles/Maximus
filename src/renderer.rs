@@ -160,7 +160,7 @@ struct Targets {
     /// The same for the shadows of lamps.
     has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
-    upscaler: Option<(Upscaler, wgpu::TextureView)>,
+    upscaler: Option<(Upscales, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     /// The light that materials give off. Only a single pixel if none does.
@@ -199,6 +199,13 @@ struct Targets {
     lens: Option<Lens>,
     exposure: Exposure,
     grid: wgpu::BindGroup,
+}
+
+/// What makes a small picture large.
+enum Upscales {
+    MetalFx(Upscaler),
+    /// Once MetalFX can't be used any more.
+    Own(upscaler::Own),
 }
 
 /// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
@@ -244,6 +251,8 @@ pub struct Shown {
 
 /// What stays the same when the size of the picture changes.
 struct Shared {
+    /// Set when the graphics card gave up on a frame. See `Upscaler::has_failed`.
+    metal_fx_failed: bool,
     data: SceneData,
     panorama: Panorama,
     frame_buffer: wgpu::Buffer,
@@ -318,8 +327,6 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
-    /// Set when the graphics card gave up on a frame. See `Upscaler::has_failed`.
-    upscaling_failed: bool,
     /// Whether the picture glows, which takes smaller versions of it.
     glows: bool,
     /// How this frame draws the sun's shadow.
@@ -401,6 +408,7 @@ impl Renderer {
         let (clusters, cluster_bindings) =
             create_clusters(device, &cluster_pipeline, &frame_buffer, &data);
         let shared = Shared {
+            metal_fx_failed: false,
             clusters,
             cluster_pipeline,
             cluster_bindings,
@@ -478,7 +486,6 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
-            upscaling_failed: false,
             glows: false,
             planned_shadows: None,
             known_shadows: None,
@@ -966,7 +973,7 @@ impl Renderer {
     }
 
     pub fn can_upscale(&self) -> bool {
-        !self.upscaling_failed && Upscaler::is_possible(&self.device)
+        self.shared.metal_fx_failed || Upscaler::is_possible(&self.device)
     }
 
     pub fn size(&self) -> UVec2 {
@@ -1268,6 +1275,12 @@ impl Renderer {
         }
     }
 
+    /// Upscales with a shader of our own from now on.
+    fn leave_metal_fx(&mut self) {
+        self.shared.metal_fx_failed = true;
+        self.resize(self.output_size);
+    }
+
     /// Draws one frame to `output`.
     pub fn draw(
         &mut self,
@@ -1275,16 +1288,12 @@ impl Renderer {
         frame: &Frame,
         profiler: Option<&mut Profiler>,
     ) {
-        let upscaler = self.targets.upscaler.as_ref();
-        if upscaler.is_some_and(|(upscaler, _)| upscaler.has_failed()) && !self.upscaling_failed {
-            log::error!("the graphics card gave up on a frame, so upscaling is off from now on");
-            self.upscaling_failed = true;
+        if let Some((Upscales::MetalFx(upscaler), _)) = &self.targets.upscaler
+            && upscaler.has_failed()
+        {
+            log::error!("the graphics card gave up on a frame, so MetalFX is not used any more");
+            self.leave_metal_fx();
         }
-        let mut frame = *frame;
-        if self.upscaling_failed {
-            frame.settings.switch("upscaling", false);
-        }
-        let frame = &frame;
         // Before `fit`, because occlusion culling depends on it.
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         self.fit(frame.settings);
@@ -1588,7 +1597,10 @@ impl Renderer {
                 &mut profiler,
             );
         }
-        if let Some((upscaler, output)) = &self.targets.upscaler {
+        if let Some((Upscales::Own(upscaler), output)) = &self.targets.upscaler {
+            upscaler.draw(&self.queue, encoder, output, reset, &mut profiler);
+        }
+        if let Some((Upscales::MetalFx(upscaler), output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
@@ -1925,19 +1937,13 @@ impl Targets {
         clustered: bool,
     ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
-        let upscaler = settings
-            .has("upscaling")
+        let upscales = settings.has("upscaling");
+        let metal_fx = (upscales && !shared.metal_fx_failed)
             .then(|| Upscaler::new(device, size, output))
-            .flatten()
-            .map(|upscaler| {
-                let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
-                let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
-                clear_through_wgpu(device, queue, &texture);
-                (upscaler, texture)
-            });
+            .flatten();
         // Without an upscaler, a small picture would only be blurry.
-        let size = match upscaler {
-            None if settings.has("upscaling") => output,
+        let size = match metal_fx {
+            None if upscales && !shared.metal_fx_failed => output,
             _ => size,
         };
         let texture =
@@ -1949,6 +1955,20 @@ impl Targets {
         let depth = texture("depth", DEPTH_FORMAT, drawn);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
         let usage = Usage::STORAGE_BINDING;
+        let large = |usage| gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+        let upscaler = if let Some(upscaler) = metal_fx {
+            let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
+            clear_through_wgpu(device, queue, &large);
+            Some((Upscales::MetalFx(upscaler), large))
+        } else if upscales && shared.metal_fx_failed {
+            let large = large(Usage::STORAGE_BINDING | Usage::COPY_SRC);
+            let inputs = [&hdr, &depth, &gbuffer[2]];
+            let (frame, sampler) = (&shared.frame_buffer, &shared.linear_sampler);
+            let own = upscaler::Own::new(device, frame, sampler, inputs, &large);
+            Some((Upscales::Own(own), large))
+        } else {
+            None
+        };
         let half = size.map(|side| side.div_ceil(2)).into();
         let raw_occlusion = gfx::texture(device, "raw occlusion", half, Format::R32Float, usage);
         let occlusion = texture("occlusion", Format::R32Float, usage);
@@ -3412,6 +3432,36 @@ mod tests {
         assert!(first(&mut renderer) > 0, "at start");
         renderer.resize(SIZE);
         assert!(first(&mut renderer) > 0, "after a resize");
+    }
+
+    /// What is drawn once MetalFX can't be used any more.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn our_own_upscaler_gets_close_to_a_large_picture() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let scene = Library::new().scene(&Document::default(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut draw = |settings: &str, frames: u32| {
+            let frame = Frame {
+                settings: Settings::parse(&format!("none+sun+sky+shadows{settings}")).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.leave_metal_fx();
+            for _ in 0..frames {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let large = draw("", 1);
+        let first = draw("+upscaling+scale50", 1);
+        let small = draw("+scale50", 1);
+        let settled = draw("+upscaling+scale50", 40);
+        save_for_a_look(&settled, "own-upscaler");
+        let [first, small, settled] = [first, small, settled].map(|it| it.difference(&large));
+        println!("from the large picture: first {first}, small {small}, settled {settled}");
+        assert!(first < 2.0 * small, "{first}");
+        assert!(settled < 0.8 * small, "{settled}");
     }
 
     /// Turns block compression off, for graphics cards that can't read compressed images.
