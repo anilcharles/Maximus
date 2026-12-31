@@ -374,12 +374,20 @@ impl Editor {
     }
 
     /// The button above the viewport that opens its menu.
-    pub fn view_button(&mut self, ui: &mut Ui) {
+    fn view_button_text(&self) -> String {
         let name = match self.piloted() {
-            Some(index) => self.document.objects[index].name.clone(),
-            None => self.view.name().into(),
+            Some(index) => &self.document.objects[index].name,
+            None => self.view.name(),
         };
-        let button = drop_button(ui, &shortened(&name, 24));
+        shortened(name, 24)
+    }
+
+    pub fn view_button_width(&self, ui: &Ui) -> f32 {
+        drop_button_width(ui, &self.view_button_text())
+    }
+
+    pub fn view_button(&mut self, ui: &mut Ui) {
+        let button = drop_button(ui, &self.view_button_text());
         Popup::menu(&button).show(|ui| self.camera_menu(ui));
         button.on_hover_text("Views and cameras");
     }
