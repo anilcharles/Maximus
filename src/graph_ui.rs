@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use egui::{
     Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, Modifiers, MouseWheelUnit, Order,
     Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    pos2, vec2,
+    ecolor::Hsva, pos2, vec2,
 };
 
 use crate::{
@@ -13,7 +13,9 @@ use crate::{
     editor_ui::{COMMAND, SHIFT},
     icons,
     material_editor::{Act, Asset, Edit},
-    material_graph::{Checked, GROUPS, Graph, KINDS, Kind, Node, Pin, Value, Wire},
+    material_graph::{
+        Checked, GROUPS, Graph, Input, KINDS, Kind, Node, Output, Pin, Setting, Value, Wire,
+    },
     widgets::*,
 };
 
@@ -42,6 +44,14 @@ pub enum Held {
         lifted: Option<Pin>,
         unfit: HashSet<Pin>,
     },
+    /// A number in a node, which grows to the right.
+    Value {
+        node: u32,
+        setting: &'static str,
+        /// Where the mouse was last.
+        from: f32,
+        dragged: Dragged,
+    },
     /// A box around nodes, and what was selected before.
     Box { start: [f32; 2], before: Vec<u32> },
 }
@@ -67,18 +77,28 @@ enum MenuKind {
     /// The wire to an input.
     Wire(Pin),
     Node(u32),
+    /// A field in a node to type a number, with its size.
+    Number(u32, &'static str, Vec2),
+    Color(u32, &'static str, Hsva),
 }
 
+const WIDTH: f32 = 190.0;
+const HEAD: f32 = 30.0;
 const ROW: f32 = 24.0;
-const PICTURE: f32 = 66.0;
+/// A picture, and below it the room to the next row.
+const PICTURE: Vec2 = vec2(128.0, 88.0);
+const PICTURE_ROW: f32 = 95.0;
+/// The field of a value, at the right end of its row.
+const FIELD_SIZE: Vec2 = vec2(62.0, 18.0);
 const STEP: f32 = 8.0;
-const NODE: Color32 = Color32::from_rgb(38, 40, 43);
+const NODE: Color32 = Color32::from_rgb(45, 48, 51);
+const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
 /// The colors of wires with one to four values.
 const WIDTHS: [Color32; 4] = [
-    Color32::from_rgb(179, 186, 194),
-    Color32::from_rgb(124, 198, 160),
-    Color32::from_rgb(199, 157, 227),
-    Color32::from_rgb(143, 155, 240),
+    Color32::from_rgb(127, 182, 238),
+    Color32::from_rgb(169, 196, 138),
+    Color32::from_rgb(240, 242, 244),
+    Color32::from_rgb(196, 172, 236),
 ];
 /// The colors that a comment can have.
 pub const TINTS: [Color32; 5] = [
@@ -91,13 +111,15 @@ pub const TINTS: [Color32; 5] = [
 
 pub fn group_color(group: &str) -> Color32 {
     let [r, g, b] = match group {
-        "Texture" => [47, 100, 97],
-        "Constants" => [95, 99, 52],
-        "Parameters" => [63, 107, 63],
-        "Coordinates" => [117, 64, 63],
-        "Math" => [61, 85, 114],
-        "Vectors" => [89, 74, 120],
-        "Patterns" => [107, 74, 53],
+        "Texture" => [42, 108, 102],
+        "Constants" => [106, 112, 119],
+        "Parameters" => [74, 115, 64],
+        "Coordinates" => [138, 74, 60],
+        "Math" => [71, 75, 81],
+        "Vectors" => [92, 79, 140],
+        "Patterns" => [125, 94, 48],
+        // The Material node, where everything ends.
+        "" => [47, 102, 163],
         _ => [86, 90, 96],
     };
     Color32::from_rgb(r, g, b)
@@ -107,34 +129,60 @@ fn width_color(width: u8) -> Color32 {
     WIDTHS[usize::from(width.clamp(1, 4)) - 1]
 }
 
-fn output_color(id: &str, width: u8) -> Color32 {
-    match id {
-        "r" => AXES[0],
-        "g" => AXES[1],
-        "b" => AXES[2],
-        "a" => SOFT,
-        _ => width_color(width),
-    }
+/// What is in a row of a node.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Input(&'static Input),
+    Output(&'static Output),
+    /// Something that can only be changed, not connected.
+    Setting(&'static Setting),
+    /// The image, with its single channels beside it.
+    Picture,
+    /// Which of the four values go through.
+    Channels,
 }
 
-fn width_of(kind: Kind) -> f32 {
-    match kind {
-        Kind::Material => 188.0,
-        Kind::Fresnel => 176.0,
-        Kind::TextureSample
-        | Kind::ScalarParameter
-        | Kind::VectorParameter
-        | Kind::TextureCoordinate => 152.0,
-        Kind::ComponentMask => 146.0,
-        Kind::Constant3Vector => 142.0,
-        Kind::Panner => 134.0,
-        Kind::Time => 100.0,
-        _ => 112.0,
-    }
-}
+/// The settings that are seen in a node, besides those of its inputs. The others are in the details.
+const SEEN: [&str; 9] = [
+    "value", "u_tiling", "v_tiling", "speed_x", "speed_y", "size", "vary", "scale", "levels",
+];
 
-fn head_of(kind: Kind) -> f32 {
-    if kind.is_parameter() { 36.0 } else { 22.0 }
+/// The rows of a node with the middle of each, and how high the node is. The first output is in the
+/// heading.
+fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
+    let info = kind.info();
+    let mut parts = Vec::new();
+    if kind.has_image() {
+        parts.push(Part::Picture);
+    } else {
+        parts.extend(info.outputs.iter().skip(1).map(Part::Output));
+    }
+    parts.extend(info.inputs.iter().map(Part::Input));
+    if kind == Kind::ComponentMask {
+        parts.push(Part::Channels);
+    }
+    let is_seen = |setting: &&Setting| {
+        info.input(setting.id).is_none()
+            && (SEEN.contains(&setting.id) || setting.id == "sharpness")
+    };
+    parts.extend(info.settings.iter().filter(is_seen).map(Part::Setting));
+    let mut top = HEAD + 5.0;
+    let rows = parts.into_iter().map(|part| {
+        let height = if part == Part::Picture {
+            PICTURE_ROW
+        } else {
+            ROW
+        };
+        top += height;
+        (part, top - height / 2.0)
+    });
+    let rows: Vec<_> = rows.collect();
+    let height = if rows.is_empty() {
+        HEAD + 8.0
+    } else {
+        top + 5.0
+    };
+    (rows, height)
 }
 
 pub fn size_of(node: &Node) -> Vec2 {
@@ -142,33 +190,172 @@ pub fn size_of(node: &Node) -> Vec2 {
         let [width, height] = ["width", "height"].map(|id| node.get(id).number());
         return vec2(width.max(80.0), height.max(40.0));
     }
-    let info = node.kind.info();
-    let rows = info.inputs.len().max(info.outputs.len()).max(1);
-    vec2(
-        width_of(node.kind),
-        head_of(node.kind) + 8.0 + rows as f32 * ROW,
-    )
+    vec2(WIDTH, rows_of(node.kind).1)
 }
 
 fn rect_of(node: &Node) -> Rect {
     Rect::from_min_size(node.place.into(), size_of(node))
 }
 
+/// Makes room in a graph from before nodes had their values in them, when they were smaller.
+pub fn give_room(graph: &mut Graph) {
+    let [right, top] = graph.main().place;
+    let mut inside: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (index, comment) in graph.nodes.iter().enumerate() {
+        if comment.kind == Kind::Comment {
+            let around = rect_of(comment);
+            let nodes = graph.nodes.iter().enumerate();
+            let nodes =
+                nodes.filter(|(other, node)| *other != index && around.contains(node.place.into()));
+            inside.push((index, nodes.map(|(other, _)| other).collect()));
+        }
+    }
+    for node in &mut graph.nodes {
+        let [x, y] = node.place;
+        // Further away, adding a little changes nothing.
+        let far = |place: f32| snapped(place.clamp(-1e6, 1e6));
+        node.place = [far(right + (x - right) * 1.3), far(top + (y - top) * 1.5)];
+        if node.kind == Kind::Comment {
+            for (id, by) in [("width", 1.3), ("height", 1.5)] {
+                let size = snapped(node.get(id).number() * by);
+                node.settings.insert(id.into(), Value::Number(size));
+            }
+        }
+    }
+    // From the top down, each goes below those that it would cover.
+    let nodes = &graph.nodes;
+    let mut order: Vec<_> = (0..nodes.len())
+        .filter(|index| nodes[*index].kind != Kind::Comment)
+        .collect();
+    order.sort_by(|a, b| nodes[*a].place[1].total_cmp(&nodes[*b].place[1]));
+    let mut placed: Vec<Rect> = Vec::new();
+    for index in order {
+        let node = &mut graph.nodes[index];
+        while let Some(other) = placed.iter().find(|other| other.intersects(rect_of(node))) {
+            node.place[1] = ((other.bottom() + STEP) / STEP).ceil() * STEP;
+        }
+        placed.push(rect_of(node));
+    }
+    for (index, nodes) in inside {
+        let ends = nodes.iter().map(|other| rect_of(&graph.nodes[*other]).max);
+        let end = ends.fold(rect_of(&graph.nodes[index]).max, |end, own| {
+            end.max(own + Vec2::splat(12.0))
+        });
+        let size = end - Pos2::from(graph.nodes[index].place);
+        for (id, size) in [("width", size.x), ("height", size.y)] {
+            let settings = &mut graph.nodes[index].settings;
+            settings.insert(id.into(), Value::Number(snapped(size + STEP / 2.0)));
+        }
+    }
+}
+
 /// Where a pin is in the graph.
 fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
     let info = node.kind.info();
-    let row = match pin.is_output {
-        true => info.outputs.iter().position(|output| output.id == pin.id),
-        false => info.inputs.iter().position(|input| input.id == pin.id),
-    }?;
-    let rect = rect_of(node);
-    let x = if pin.is_output {
-        rect.right()
-    } else {
-        rect.left()
+    let own = Pos2::from(node.place);
+    let x = if pin.is_output { WIDTH } else { 0.0 };
+    if pin.is_output {
+        let index = info.outputs.iter().position(|output| output.id == pin.id)?;
+        if index == 0 {
+            return Some(own + vec2(x, HEAD / 2.0));
+        }
+        if node.kind.has_image() {
+            let y = HEAD + 19.0 + (index - 1) as f32 * 22.0;
+            return Some(own + vec2(x, y));
+        }
+    }
+    let (rows, _) = rows_of(node.kind);
+    let (_, y) = rows.into_iter().find(|(part, _)| match part {
+        Part::Input(input) => !pin.is_output && input.id == pin.id,
+        Part::Output(output) => pin.is_output && output.id == pin.id,
+        _ => false,
+    })?;
+    Some(own + vec2(x, y))
+}
+
+/// The values that can be changed right in a node, with their fields in the graph.
+fn fields_of(graph: &Graph, node: &Node) -> Vec<(&'static str, Rect)> {
+    let info = node.kind.info();
+    let own = Pos2::from(node.place);
+    let mut fields = Vec::new();
+    for (part, y) in rows_of(node.kind).0 {
+        let id = match part {
+            Part::Input(input) if graph.wire_to(node.id, input.id).is_none() => input.id,
+            Part::Setting(setting) => setting.id,
+            Part::Channels => {
+                for (index, id) in ["r", "g", "b", "a"].into_iter().enumerate() {
+                    let at = own + vec2(14.0 + 42.0 * index as f32, y - 10.0);
+                    fields.push((id, Rect::from_min_size(at, vec2(36.0, 20.0))));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if info.settings.iter().any(|setting| setting.id == id) {
+            let at = own + vec2(WIDTH - 10.0 - FIELD_SIZE.x, y - FIELD_SIZE.y / 2.0);
+            fields.push((id, Rect::from_min_size(at, FIELD_SIZE)));
+        }
+    }
+    fields
+}
+
+/// Between which numbers a value lies, if that is known. Then it is seen as a bar.
+fn limits_of(node: &Node, id: &str) -> Option<[f32; 2]> {
+    let limits = match (node.kind, id) {
+        (Kind::ScalarParameter, "value") => ["least", "most"].map(|id| node.get(id).number()),
+        (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
+        (_, "base_reflect") => [0.0, 1.0],
+        _ => return None,
     };
-    let y = rect.top() + head_of(node.kind) + 4.0 + (row as f32 + 0.5) * ROW;
-    Some(pos2(x, y))
+    let value = node.get(id).number();
+    (limits[0] < limits[1] && (limits[0]..=limits[1]).contains(&value)).then_some(limits)
+}
+
+/// Which numbers a value can have at all.
+pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
+    match id {
+        _ if node.kind == Kind::Material => [0.0, 1.0],
+        "levels" => [1.0, 8.0],
+        "scale" | "exponent" => [0.0, 1e4],
+        _ => [-1e4, 1e4],
+    }
+}
+
+/// A number that is dragged. What it was between at the start counts until it is let go.
+#[derive(Clone, Copy)]
+pub struct Dragged {
+    known: f32,
+    /// Where it is now, with more digits than it is given.
+    exact: f32,
+    limits: Option<[f32; 2]>,
+    bounds: [f32; 2],
+}
+
+impl Dragged {
+    fn new(node: &Node, id: &str) -> Self {
+        let known = node.get(id).number();
+        let limits = limits_of(node, id);
+        Self {
+            known,
+            exact: known,
+            limits,
+            bounds: limits.unwrap_or(bounds_of(node, id)),
+        }
+    }
+
+    /// Moves it this far to the right, in the graph.
+    fn moved(&mut self, by: f32, small: bool) -> f32 {
+        let range = self.limits.map(|[least, most]| most - least);
+        let step = range.map_or(0.01, |range| range / FIELD_SIZE.x);
+        let step = if small { step * 0.1 } else { step };
+        let [least, most] = self.bounds;
+        self.exact = (self.exact + by * step).clamp(least, most);
+        // Without digits that nobody asked for.
+        let digits = 2 - range.unwrap_or(1.0).log10().floor() as i32 + i32::from(small);
+        let tens = 10f64.powi(digits.clamp(0, 6));
+        let value = (f64::from(self.exact) * tens).round() / tens;
+        (value as f32).clamp(least, most)
+    }
 }
 
 fn pins_of(node: &Node) -> impl Iterator<Item = Pin> {
@@ -263,6 +450,8 @@ fn wire_line(graph: &Graph, wire: &Wire) -> Option<Vec<Pos2>> {
 /// What is at a point of the graph.
 enum Target {
     Pin(Pin),
+    /// A value of a node.
+    Value(u32, &'static str),
     Node(u32),
     /// The corner of a comment, which changes its size.
     Corner(u32),
@@ -283,6 +472,10 @@ fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
     let nodes = || graph.nodes.iter().rev();
     let mut others = nodes().filter(|node| node.kind != Kind::Comment);
     if let Some(node) = others.find(|node| rect_of(node).contains(point)) {
+        let mut fields = fields_of(graph, node).into_iter();
+        if let Some((id, _)) = fields.find(|(_, field)| field.contains(point)) {
+            return Target::Value(node.id, id);
+        }
         return Target::Node(node.id);
     }
     let wire = graph.wires.iter().find(|wire| {
@@ -457,11 +650,18 @@ impl Editor {
             match found {
                 Target::Pin(pin) if modifiers.alt => self.edit_nodes(Edit::Disconnect(pin)),
                 Target::Wire(pin) if modifiers.alt => self.edit_nodes(Edit::Disconnect(pin)),
+                Target::Value(id, setting) if !adds => {
+                    self.select_node(id, false);
+                    self.click_value(graph, id, setting, view);
+                }
                 Target::Node(id) if response.double_clicked() => {
                     self.materials.nodes = vec![id];
                     self.materials.rename = true;
                 }
-                Target::Pin(Pin { node: id, .. }) | Target::Node(id) | Target::Corner(id) => {
+                Target::Pin(Pin { node: id, .. })
+                | Target::Node(id)
+                | Target::Value(id, _)
+                | Target::Corner(id) => {
                     self.select_node(id, adds);
                 }
                 _ => {
@@ -480,7 +680,7 @@ impl Editor {
             let kind = match target(graph, at, view.zoom) {
                 Target::Pin(pin) => MenuKind::Pin(pin),
                 Target::Wire(pin) => MenuKind::Wire(pin),
-                Target::Node(id) | Target::Corner(id) => {
+                Target::Node(id) | Target::Value(id, _) | Target::Corner(id) => {
                     if !self.materials.nodes.contains(&id) {
                         self.materials.nodes = vec![id];
                     }
@@ -500,12 +700,66 @@ impl Editor {
         if self.materials.held.is_some() {
             let point = pointer.latest_pos().unwrap_or(rect.center());
             let lands = !pointer.primary_down();
-            self.move_held(graph, view, point, on_graph(point), lands);
+            self.move_held(
+                graph,
+                view,
+                [point, on_graph(point)],
+                [lands, modifiers.shift],
+            );
             if lands {
                 self.let_go(graph, point, on_graph(point));
             }
         }
         self.take_dropped(ui, response, graph, view);
+    }
+
+    /// A click on a value: a number can be typed, a color picked, and the rest is on or off.
+    fn click_value(&mut self, graph: &Graph, id: u32, setting: &'static str, view: View) {
+        let Some(node) = graph.node(id) else { return };
+        let fields = fields_of(graph, node);
+        let Some((_, field)) = fields.into_iter().find(|(known, _)| *known == setting) else {
+            return;
+        };
+        let place = view.to_window(self.graph_rect, field.min);
+        let (kind, place, text) = match node.get(setting) {
+            Value::Flag(on) => {
+                self.edit_nodes(Edit::Set(id, setting.into(), Value::Flag(!on)));
+                return;
+            }
+            Value::Number(number) => {
+                // Small nodes still get a field that can be read.
+                let size = field.size() * view.zoom.max(1.0);
+                let text = short_number(number.into());
+                (MenuKind::Number(id, setting, size), place, text)
+            }
+            Value::Color([r, g, b]) => {
+                let below = place + vec2(0.0, (field.height() + 4.0) * view.zoom);
+                let color = Hsva::from_rgb([r, g, b]);
+                (MenuKind::Color(id, setting, color), below, String::new())
+            }
+            Value::Text(_) => return,
+        };
+        let mut menu = Menu::new(place, kind);
+        menu.search = text;
+        self.materials.menu = Some(menu);
+    }
+
+    /// Takes a number that was typed in a node.
+    fn take_number(&mut self, graph: &Graph, id: u32, setting: &str, text: &str) {
+        let Some(node) = graph.node(id) else { return };
+        let known = node.get(setting).number();
+        // Germans type a comma.
+        let text = text.trim().replace(',', ".").replace('\u{2212}', "-");
+        if text == short_number(known.into()) {
+            return;
+        }
+        if let Ok(number) = text.parse::<f32>()
+            && number.is_finite()
+        {
+            let [least, most] = bounds_of(node, setting);
+            let value = Value::Number(number.clamp(least, most));
+            self.edit_nodes(Edit::Set(id, setting.into(), value));
+        }
     }
 
     fn select_node(&mut self, id: u32, adds: bool) {
@@ -558,7 +812,18 @@ impl Editor {
                     size,
                 }
             }
-            Target::Node(id) => {
+            Target::Value(node, setting)
+                if matches!(graph.node(node)?.get(setting), Value::Number(_)) =>
+            {
+                self.materials.nodes = vec![node];
+                Held::Value {
+                    node,
+                    setting,
+                    from: start.x,
+                    dragged: Dragged::new(graph.node(node)?, setting),
+                }
+            }
+            Target::Node(id) | Target::Value(id, _) => {
                 if !self.materials.nodes.contains(&id) {
                     self.select_node(id, adds);
                 }
@@ -596,7 +861,32 @@ impl Editor {
         })
     }
 
-    fn move_held(&mut self, graph: &Graph, view: View, point: Pos2, at: Pos2, lands: bool) {
+    fn move_held(
+        &mut self,
+        graph: &Graph,
+        view: View,
+        [point, at]: [Pos2; 2],
+        [lands, small]: [bool; 2],
+    ) {
+        if let Some(Held::Value {
+            node,
+            setting,
+            from,
+            dragged,
+        }) = &mut self.materials.held
+        {
+            let moved = point.x - std::mem::replace(from, point.x);
+            let (id, setting) = (*node, *setting);
+            if moved != 0.0
+                && let Some(node) = graph.node(id)
+            {
+                let value = dragged.moved(moved / view.zoom, small);
+                if node.get(setting).number() != value {
+                    self.edit_nodes(Edit::Set(id, setting.into(), Value::Number(value)));
+                }
+            }
+            return;
+        }
         match &self.materials.held {
             Some(Held::Nodes { start, places }) => {
                 let mut moved = (point - *start) / view.zoom;
@@ -635,7 +925,7 @@ impl Editor {
                 nodes.dedup();
                 self.materials.nodes = nodes;
             }
-            Some(Held::Wire { .. }) | None => {}
+            Some(Held::Wire { .. } | Held::Value { .. }) | None => {}
         }
     }
 
@@ -675,6 +965,15 @@ impl Editor {
                     self.edit_nodes(Edit::Set(node, setting.into(), Value::Number(value)));
                 }
             }
+            Some(Held::Value {
+                node,
+                setting,
+                dragged,
+                ..
+            }) => {
+                let value = Value::Number(dragged.known);
+                self.edit_nodes(Edit::Set(node, setting.into(), value));
+            }
             Some(Held::Box { before, .. }) => self.materials.nodes = before,
             Some(Held::Wire { .. }) => {}
             None => return false,
@@ -697,7 +996,7 @@ impl Editor {
             && let Asset::Image(image) = *asset
         {
             let node = match target(graph, at, view.zoom) {
-                Target::Node(id) => graph.node(id),
+                Target::Node(id) | Target::Value(id, _) => graph.node(id),
                 _ => None,
             };
             match node.filter(|node| node.kind.has_image()) {
@@ -726,9 +1025,12 @@ impl Editor {
     fn add_node(&mut self, kind: Kind, [x, y]: [f32; 2], wire: Option<Pin>) {
         let mut place = [x, y];
         if let Some(pin) = &wire {
-            place[1] -= 32.0;
-            if !pin.is_output {
-                place[0] -= width_of(kind);
+            // So that the end of the wire is about where it was let go.
+            if pin.is_output {
+                place[1] -= HEAD + 5.0 + ROW / 2.0;
+            } else {
+                place[0] -= WIDTH;
+                place[1] -= HEAD / 2.0;
             }
         }
         self.edit_nodes(Edit::Add {
@@ -963,11 +1265,10 @@ impl Editor {
                 continue;
             };
             let lit = matches!(&hovered, Some(Target::Wire(other)) if *other == pin);
-            let color = output_color("", checked.width(wire.from, &wire.output));
+            let color = width_color(checked.width(wire.from, &wire.output));
             let color = if lit { BRIGHT } else { color };
             let line = line.into_iter().map(point).collect();
-            let stroke = Stroke::new(2.0 * view.zoom.max(0.6), color);
-            painter.add(egui::Shape::line(line, stroke));
+            paint_wire(painter, line, 2.5 * view.zoom.max(0.6), color);
         }
         let wanted = self.materials.searches[0].trim().to_lowercase();
         for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
@@ -1001,8 +1302,16 @@ impl Editor {
             look.paint(&painter, node);
         }
         self.paint_held(ui, painter, rect, graph, &checked, view);
-        if let Some(Target::Pin(pin)) = &hovered {
-            self.explain_pin(ui, graph, &checked, pin);
+        match &hovered {
+            Some(Target::Pin(pin)) => self.explain_pin(ui, graph, &checked, pin),
+            Some(Target::Value(id, setting)) if self.is_in_graph() => {
+                let value = graph.node(*id).map(|node| node.get(setting));
+                ui.ctx().set_cursor_icon(match value {
+                    Some(Value::Number(_)) => egui::CursorIcon::ResizeHorizontal,
+                    _ => egui::CursorIcon::PointingHand,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -1069,10 +1378,10 @@ impl Editor {
             false => curve(end, start),
         };
         let color = match from.is_output {
-            true => output_color("", checked.width(from.node, &from.id)),
+            true => width_color(checked.width(from.node, &from.id)),
             false => WIDTHS[0],
         };
-        painter.add(egui::Shape::line(line, Stroke::new(2.0, color)));
+        paint_wire(painter, line, 2.5 * view.zoom.max(0.6), color);
         if let Some((text, is_wrong)) = hint {
             let color = if is_wrong { HALT } else { BRIGHT };
             let galley = painter.layout(text, font(13.0), color, 300.0);
@@ -1136,7 +1445,11 @@ impl Editor {
             .fixed_pos(menu.place)
             .constrain(true)
             .show(ui.ctx(), |ui| {
-                Frame::menu(ui.style())
+                let frame = match menu.kind {
+                    MenuKind::Number(..) => Frame::NONE,
+                    _ => Frame::menu(ui.style()),
+                };
+                frame
                     .show(ui, |ui| self.menu_content(ui, graph, &mut menu))
                     .inner
             });
@@ -1148,6 +1461,13 @@ impl Editor {
         });
         let done = area.inner || area.response.should_close() || outside && !menu.is_new;
         menu.is_new = false;
+        let gives_up = ui.input(|input| input.key_pressed(Key::Escape));
+        if done
+            && !gives_up
+            && let MenuKind::Number(id, setting, _) = menu.kind
+        {
+            self.take_number(graph, id, setting, &menu.search);
+        }
         // A click with the other button may have opened the next one already.
         if !done && self.materials.menu.is_none() {
             self.materials.menu = Some(menu);
@@ -1160,6 +1480,44 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (at, from, kinds) = match &menu.kind {
             MenuKind::Add { at, from, kinds } => (*at, from.clone(), kinds),
+            MenuKind::Number(_, _, size) => {
+                let field = TextEdit::singleline(&mut menu.search)
+                    .margin(egui::Margin::symmetric(5, 0))
+                    .font(font(13.0))
+                    .text_color(BRIGHT)
+                    .align(Align2::RIGHT_CENTER);
+                let field = ui.add_sized(*size, field);
+                if menu.is_new {
+                    let end = egui::text::CCursor::new(menu.search.chars().count());
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
+                        .unwrap_or_default();
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), field.id);
+                    field.request_focus();
+                }
+                return field.lost_focus();
+            }
+            MenuKind::Color(id, setting, known) => {
+                let (id, setting, mut color) = (*id, *setting, *known);
+                ui.spacing_mut().slider_width = 200.0;
+                let alpha = egui::color_picker::Alpha::Opaque;
+                egui::color_picker::color_picker_hsva_2d(ui, &mut color, alpha);
+                menu.kind = MenuKind::Color(id, setting, color);
+                let Some(node) = graph.node(id) else {
+                    return true;
+                };
+                // Only showing a color already rounds it a little, which must not count as a change.
+                if let Value::Color(known) = node.get(setting) {
+                    let shown = color.to_rgb();
+                    let mut both = shown.iter().zip(known);
+                    if both.any(|(shown, known)| (shown - known).abs() > 1e-4) {
+                        self.edit_nodes(Edit::Set(id, setting.into(), Value::Color(shown)));
+                    }
+                }
+                return !ui.ctx().text_edit_focused()
+                    && ui.input(|input| input.key_pressed(Key::Enter));
+            }
             MenuKind::Pin(pin) => {
                 let any = graph.wires.iter().any(|wire| pin.has(wire));
                 if menu_item(ui, "Break All Links", "Alt click", false, any) {
@@ -1355,30 +1713,34 @@ pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
     response
 }
 
+/// The background, with small crosses to see how far it moved.
 fn paint_grid(painter: &Painter, rect: Rect, view: View) {
     painter.rect_filled(rect, 0.0, Color32::from_rgb(27, 29, 31));
     let origin = rect.min + view.offset;
-    for (step, color) in [
-        (16.0, Color32::from_rgb(33, 35, 38)),
-        (128.0, Color32::from_rgb(16, 17, 19)),
-    ] {
-        let step = step * view.zoom;
-        if step < 7.0 {
-            continue;
-        }
-        let line = Stroke::new(1.0, color);
-        let first = |start: f32, origin: f32| start + (origin - start).rem_euclid(step);
+    let mut step = 128.0 * view.zoom;
+    while step < 60.0 {
+        step *= 2.0;
+    }
+    let line = Stroke::new(1.0, Color32::from_rgb(61, 64, 68));
+    let first = |start: f32, origin: f32| start + (origin - start).rem_euclid(step);
+    let mut y = first(rect.top(), origin.y);
+    while y < rect.bottom() {
         let mut x = first(rect.left(), origin.x);
         while x < rect.right() {
-            painter.vline(x.round() + 0.5, rect.y_range(), line);
+            let at = pos2(x.round() + 0.5, y.round() + 0.5);
+            painter.hline(at.x - 3.0..=at.x + 3.0, at.y, line);
+            painter.vline(at.x, at.y - 3.0..=at.y + 3.0, line);
             x += step;
         }
-        let mut y = first(rect.top(), origin.y);
-        while y < rect.bottom() {
-            painter.hline(rect.x_range(), y.round() + 0.5, line);
-            y += step;
-        }
+        y += step;
     }
+}
+
+/// A wire with a dark edge, so that wires that cross stay apart.
+fn paint_wire(painter: &Painter, line: Vec<Pos2>, width: f32, color: Color32) {
+    let edge = Stroke::new(width + 2.4, NODE_EDGE);
+    painter.add(egui::Shape::line(line.clone(), edge));
+    painter.add(egui::Shape::line(line, Stroke::new(width, color)));
 }
 
 /// Letters in steps, or every zoom would need new ones.
@@ -1444,86 +1806,128 @@ impl NodeLook<'_> {
             return;
         }
         let info = node.kind.info();
-        let shadow = area.translate(vec2(0.0, 2.0 * zoom)).expand(1.0);
-        painter.rect_filled(shadow, 5.0, Color32::from_black_alpha(90));
-        painter.rect_filled(area, 4.0, NODE);
-        let head = Rect::from_min_max(area.min, at(own.width(), head_of(node.kind)));
+        // A little rounder than elsewhere, at any size.
+        let round = (8.0 * zoom).round().clamp(2.0, 16.0) as u8;
+        let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
+        painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
+        painter.rect_filled(area, round, NODE);
+        let head = Rect::from_min_max(area.min, at(WIDTH, HEAD));
         let top = CornerRadius {
-            nw: 4,
-            ne: 4,
+            nw: round,
+            ne: round,
             sw: 0,
             se: 0,
         };
         painter.rect_filled(head, top, group_color(info.group));
-        let title = painter.with_clip_rect(head.intersect(self.rect));
-        let middle = if node.kind.is_parameter() { 12.0 } else { 11.0 };
-        title.text(
-            at(8.0, middle),
-            Align2::LEFT_CENTER,
-            node.title(),
-            bold(letters(13.0, zoom)),
-            BRIGHT,
-        );
-        if node.kind.is_parameter() {
-            title.text(
-                at(8.0, 26.0),
+        let title = head.with_max_x(head.right() - 12.0 * zoom);
+        painter
+            .with_clip_rect(title.intersect(painter.clip_rect()))
+            .text(
+                at(14.0, HEAD / 2.0),
                 Align2::LEFT_CENTER,
-                info.name,
-                font(letters(11.5, zoom)),
-                TEXT.gamma_multiply(0.85),
+                node.title(),
+                bold(letters(14.0, zoom)),
+                BRIGHT,
             );
-        }
         let edge = match () {
             () if self.selected => Stroke::new(2.0, FOCUS),
             () if self.wrong => Stroke::new(2.0, HALT),
             () if self.previewed => Stroke::new(2.0, WARNING),
-            () => Stroke::new(1.0, GAP),
+            () => Stroke::new(1.0, NODE_EDGE),
         };
-        painter.rect_stroke(area, 4.0, edge, StrokeKind::Outside);
-        self.paint_value(painter, node, &at);
+        painter.rect_stroke(area, round, edge, StrokeKind::Outside);
+        for (part, y) in rows_of(node.kind).0 {
+            match part {
+                Part::Picture => {
+                    let top = y - PICTURE_ROW / 2.0 + 3.0;
+                    let place =
+                        Rect::from_min_max(at(12.0, top), at(12.0 + PICTURE.x, top + PICTURE.y));
+                    self.paint_picture(painter, place);
+                }
+                Part::Setting(setting) => {
+                    let name = if setting.id == "size" {
+                        "Size"
+                    } else {
+                        setting.name
+                    };
+                    let letters = font(letters(13.0, zoom));
+                    painter.text(at(16.0, y), Align2::LEFT_CENTER, name, letters, TEXT);
+                }
+                Part::Input(_) | Part::Output(_) | Part::Channels => {}
+            }
+        }
+        for (id, field) in fields_of(self.graph, node) {
+            let field = Rect::from_min_max(
+                view.to_window(self.rect, field.min),
+                view.to_window(self.rect, field.max),
+            );
+            self.paint_field(painter, node, id, field);
+        }
         for pin in pins_of(node) {
             self.paint_pin(painter, node, &pin);
         }
     }
 
-    /// What a node gives, if that is easy to say.
-    fn paint_value(&self, painter: &Painter, node: &Node, at: &dyn Fn(f32, f32) -> Pos2) {
+    fn paint_picture(&self, painter: &Painter, area: Rect) {
+        painter.rect_filled(area, 2.0, FIELD);
+        if let Some(picture) = self.picture {
+            // The middle of it, because it is wider than high.
+            let cut = (1.0 - PICTURE.y / PICTURE.x) / 2.0;
+            let part = Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut));
+            painter.image(picture, area, part, Color32::WHITE);
+        } else {
+            let square = Rect::from_center_size(area.center(), Vec2::splat(20.0 * self.view.zoom));
+            icons::IMAGE.paint(painter, square, DIM);
+        }
+    }
+
+    /// A value that can be changed in the node.
+    fn paint_field(&self, painter: &Painter, node: &Node, id: &str, field: Rect) {
         let zoom = self.view.zoom;
-        let y = head_of(node.kind) + 4.0 + ROW / 2.0;
-        let number = |id: &str| short_number(node.get(id).number().into());
-        let text = match node.kind {
-            Kind::Constant | Kind::ScalarParameter => number("value"),
-            Kind::TextureCoordinate => format!("{} x {}", number("u_tiling"), number("v_tiling")),
-            Kind::ComponentMask => {
-                let on = ["r", "g", "b", "a"].into_iter();
-                let on = on.filter(|id| node.get(id) == Value::Flag(true));
-                let text = on.collect::<Vec<_>>().join(" ").to_uppercase();
-                let font = font(letters(13.0, zoom));
-                painter.text(at(66.0, y), Align2::LEFT_CENTER, text, font, SOFT);
-                return;
+        let round = 4.0 * zoom;
+        let letters = font(letters(13.0, zoom));
+        let faint = self.is_idle(node, id);
+        match node.get(id) {
+            Value::Color(color) => paint_color(painter, field, color),
+            Value::Flag(on) if node.kind == Kind::ComponentMask => {
+                painter.rect_filled(field, round, if on { ACCENT } else { FIELD });
+                let color = if on { BRIGHT } else { SOFT };
+                let name = id.to_uppercase();
+                painter.text(field.center(), Align2::CENTER_CENTER, name, letters, color);
             }
-            Kind::Constant3Vector | Kind::VectorParameter => {
-                let swatch = Rect::from_min_max(at(10.0, y - 7.0), at(70.0, y + 7.0));
-                paint_color(painter, swatch, node.get("value").color());
-                return;
-            }
-            kind if kind.has_image() => {
-                let top = y + ROW / 2.0 + 3.0;
-                let area = Rect::from_min_max(at(10.0, top), at(10.0 + PICTURE, top + PICTURE));
-                painter.rect_filled(area, 2.0, FIELD);
-                if let Some(picture) = self.picture {
-                    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                    painter.image(picture, area, whole, Color32::WHITE);
-                } else {
-                    let square = Rect::from_center_size(area.center(), Vec2::splat(20.0 * zoom));
-                    icons::IMAGE.paint(painter, square, DIM);
+            Value::Flag(on) => {
+                let side = 16.0 * zoom;
+                let place = field.right_center() - vec2(side / 2.0, 0.0);
+                let square = Rect::from_center_size(place, Vec2::splat(side));
+                painter.rect_filled(square, 3.0 * zoom, if on { ACCENT } else { FIELD });
+                if on {
+                    icons::TICK.paint(painter, square.shrink(2.0 * zoom), BRIGHT);
                 }
-                return;
             }
-            _ => return,
-        };
-        let font = font(letters(13.0, zoom));
-        painter.text(at(10.0, y), Align2::LEFT_CENTER, text, font, TEXT);
+            Value::Number(number) => {
+                painter.rect_filled(field, round, FIELD);
+                if let Some([least, most]) = limits_of(node, id) {
+                    let part = (number - least) / (most - least);
+                    let filled = field.with_max_x(field.left() + field.width() * part);
+                    if filled.width() >= 1.0 {
+                        let color = if faint { HOVER } else { BAR_HELD };
+                        painter.rect_filled(filled, round.min(filled.width() / 2.0), color);
+                    }
+                }
+                let color = if faint { DIM } else { TEXT };
+                let text = short_number(number.into());
+                let place = field.right_center() - vec2(7.0 * zoom, 0.0);
+                painter
+                    .with_clip_rect(field.intersect(painter.clip_rect()))
+                    .text(place, Align2::RIGHT_CENTER, text, letters, color);
+            }
+            Value::Text(_) => {}
+        }
+    }
+
+    /// Whether an input changes nothing, because of how the material is set.
+    fn is_idle(&self, node: &Node, id: &str) -> bool {
+        node.kind == Kind::Material && id == "opacity_mask" && !self.graph.masked
     }
 
     fn paint_pin(&self, painter: &Painter, node: &Node, pin: &Pin) {
@@ -1535,63 +1939,44 @@ impl NodeLook<'_> {
         let mut wires = self.graph.wires.iter();
         let wire = wires.find(|wire| pin.has(wire));
         let info = node.kind.info();
-        let (name, color) = if pin.is_output {
+        let (name, width) = if pin.is_output {
+            // The heading says what the first one is.
+            let is_first = info.outputs.first().is_some_and(|first| first.id == pin.id);
             let name = info.output(&pin.id).map_or("", |output| output.name);
-            let width = self.checked.width(node.id, &pin.id);
-            (name, output_color(&pin.id, width))
+            let name = if is_first { "" } else { name };
+            (name, self.checked.width(node.id, &pin.id))
         } else {
             let input = info.input(&pin.id).expect("pins come from the node");
             let width = match wire {
                 Some(wire) => self.checked.width(wire.from, &wire.output),
                 None => input.takes().unwrap_or(1),
             };
-            (input.name, width_color(width))
+            (input.name, width)
         };
-        let is_idle = node.kind == Kind::Material && pin.id == "opacity_mask" && !self.graph.masked;
+        let color = width_color(width);
         let is_unfit = self.unfit.is_some_and(|unfit| unfit.contains(pin));
         let faint = |color: Color32| match is_unfit {
             true => color.gamma_multiply(0.25),
             false => color,
         };
-        let radius = 4.5 * zoom;
-        let fill = if wire.is_some() { color } else { NODE };
-        let stroke = Stroke::new(1.6 * zoom.max(0.7), faint(color));
-        painter.circle(place, radius, faint(fill), stroke);
+        let hole = Color32::from_rgb(27, 29, 31);
+        let radius = 5.0 * zoom;
+        painter.circle_filled(place, radius + 2.4 * zoom, NODE_EDGE);
+        let fill = if wire.is_some() { faint(color) } else { hole };
+        let stroke = Stroke::new(2.2 * zoom.max(0.7), faint(color));
+        painter.circle(place, radius, fill, stroke);
         let letters = font(letters(13.0, zoom));
-        let text = faint(if is_idle {
-            DIM.gamma_multiply(0.7)
-        } else {
-            TEXT
-        });
-        let gap = vec2(11.0 * zoom, 0.0);
-        if pin.is_output {
-            painter.text(place - gap, Align2::RIGHT_CENTER, name, letters, text);
-            return;
-        }
-        let shown = painter.text(
-            place + gap,
-            Align2::LEFT_CENTER,
-            name,
-            letters.clone(),
-            text,
-        );
-        // What it is without a connection.
-        let known = info.settings.iter().any(|setting| setting.id == pin.id);
-        if wire.is_some() || !known {
-            return;
-        }
-        let place = pos2(shown.right() + 6.0 * zoom, place.y);
-        match node.get(&pin.id) {
-            Value::Color(color) => {
-                let swatch =
-                    Rect::from_min_size(place - vec2(0.0, 5.0 * zoom), vec2(20.0, 10.0) * zoom);
-                paint_color(painter, swatch, color);
-            }
-            value => {
-                let text = short_number(value.number().into());
-                painter.text(place, Align2::LEFT_CENTER, text, letters, faint(DIM));
-            }
-        }
+        let text = match self.is_idle(node, &pin.id) {
+            true => DIM.gamma_multiply(0.7),
+            false if pin.is_output => SOFT,
+            false => TEXT,
+        };
+        let gap = vec2(16.0 * zoom, 0.0);
+        let (place, align) = match pin.is_output {
+            true => (place - gap, Align2::RIGHT_CENTER),
+            false => (place + gap, Align2::LEFT_CENTER),
+        };
+        painter.text(place, align, name, letters, faint(text));
     }
 }
 
@@ -1757,5 +2142,154 @@ mod tests {
         assert_eq!(node(&editor).place, [-192.0, 24.0], "it lands on the grid");
         editor.run_now(Command::Undo);
         assert_eq!(node(&editor).place, place);
+    }
+
+    #[test]
+    fn older_graphs_get_room_for_the_values() {
+        let mut graph = Graph::default();
+        for (column, x) in [-240.0, -480.0].into_iter().enumerate() {
+            for row in 0..8 {
+                let kinds = [
+                    Kind::Noise,
+                    Kind::TextureSample,
+                    Kind::Multiply,
+                    Kind::Panner,
+                ];
+                let place = [x, row as f32 * 128.0];
+                graph.add(kinds[(row + column) % 4], place).unwrap();
+            }
+        }
+        let comment = graph.add(Kind::Comment, [-490.0, -30.0]).unwrap();
+        for (id, size) in [("width", 180.0), ("height", 300.0)] {
+            graph.set(comment, id, Value::Number(size)).unwrap();
+        }
+        let around = |graph: &Graph| rect_of(graph.node(comment).unwrap());
+        let held = |graph: &Graph| {
+            let nodes = graph.nodes.iter().filter(|node| node.kind != Kind::Comment);
+            let inside = nodes.filter(|node| around(graph).contains(node.place.into()));
+            inside.map(|node| node.id).collect::<Vec<_>>()
+        };
+        let before = held(&graph);
+        graph.roomy = false;
+        graph.repair().unwrap();
+        let rects = graph.nodes.iter().filter(|node| node.kind != Kind::Comment);
+        let rects: Vec<_> = rects.map(rect_of).collect();
+        for (index, rect) in rects.iter().enumerate() {
+            for other in &rects[index + 1..] {
+                assert!(!rect.intersects(*other), "{rect} covers {other}");
+            }
+        }
+        assert_eq!(before.len(), 3);
+        for id in before {
+            assert!(around(&graph).contains_rect(rect_of(graph.node(id).unwrap())));
+        }
+        // Also very far away.
+        let mut far = Graph::default();
+        for _ in 0..3 {
+            far.add(Kind::Add, [f32::MAX, f32::MAX]).unwrap();
+        }
+        far.roomy = false;
+        far.repair().unwrap();
+        // It happens only once.
+        let known = graph.clone();
+        graph.repair().unwrap();
+        assert_eq!(graph, known);
+    }
+
+    #[test]
+    fn values_change_right_in_the_node() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        let value = |editor: &Editor, id: &str| {
+            let (_, graph) = editor.shown_graph().expect("it is open");
+            graph.main().get(id)
+        };
+        let field = |editor: &Editor, wanted: &str| {
+            let (_, graph) = editor.shown_graph().expect("it is open");
+            let fields = fields_of(graph, graph.main());
+            let (_, field) = fields.into_iter().find(|(id, _)| *id == wanted).unwrap();
+            editor.materials.views[&id].to_window(editor.graph_rect, field.center())
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let press = |pos| vec![Event::PointerMoved(pos), button(pos, true)];
+
+        // Dragged to the right.
+        let start = field(&editor, "roughness");
+        draw(&mut editor, &context, press(start));
+        for step in 1..=10 {
+            let at = start + vec2(4.0, 0.0) * step as f32;
+            draw(&mut editor, &context, vec![Event::PointerMoved(at)]);
+        }
+        let end = start + vec2(40.0, 0.0);
+        draw(&mut editor, &context, vec![button(end, false)]);
+        assert_eq!(value(&editor, "roughness"), Value::Number(1.0));
+        editor.run_now(Command::Undo);
+        assert_eq!(value(&editor, "roughness"), Value::Number(0.5));
+
+        // Clicked and typed.
+        let at = field(&editor, "metallic");
+        draw(&mut editor, &context, press(at));
+        draw(&mut editor, &context, vec![button(at, false)]);
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, vec![Event::Text("0,25".into())]);
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        draw(&mut editor, &context, vec![enter]);
+        draw(&mut editor, &context, Vec::new());
+        assert_eq!(value(&editor, "metallic"), Value::Number(0.25));
+        assert!(editor.materials.menu.is_none());
+
+        // Only looking at a color doesn't change it.
+        let (_, before) = editor.shown_graph().unwrap();
+        let before = before.clone();
+        let at = field(&editor, "base_color");
+        draw(&mut editor, &context, press(at));
+        draw(&mut editor, &context, vec![button(at, false)]);
+        for _ in 0..5 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        assert!(editor.materials.menu.is_some());
+        assert_eq!(*editor.shown_graph().unwrap().1, before);
+    }
+
+    #[test]
+    fn a_dragged_number_does_not_jump() {
+        let mut node = Node {
+            id: 1,
+            kind: Kind::ScalarParameter,
+            ..Graph::default().nodes.remove(0)
+        };
+        node.settings = [("value", 2.0), ("least", 0.0), ("most", 1.0)]
+            .map(|(id, value)| (id.into(), Value::Number(value)))
+            .into();
+        let mut dragged = Dragged::new(&node, "value");
+        let mut last = 2.0;
+        for step in 0..400 {
+            let value = dragged.moved(-1.0, step % 40 > 20);
+            assert!((last - value).abs() < 0.02, "{last} to {value}");
+            node.settings.insert("value".into(), Value::Number(value));
+            last = value;
+        }
+        assert!(last < 1.0);
+        node.settings.insert("value".into(), Value::Number(0.5));
+        assert_eq!(Dragged::new(&node, "value").moved(500.0, false), 1.0);
     }
 }
