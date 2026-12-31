@@ -270,8 +270,11 @@ impl UiPainter {
             pass.draw_indexed(batch.indices, 0, 0..1);
         }
         drop(pass);
-        self.sent.watch(&mut encoder);
-        queue.submit([encoder.finish()]);
+        queue.submit(
+            [encoder.finish()]
+                .into_iter()
+                .chain(self.sent.watch(device)),
+        );
     }
 }
 

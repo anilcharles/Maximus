@@ -126,7 +126,9 @@ pub struct Sent;
 
 #[cfg(not(target_os = "macos"))]
 impl Sent {
-    pub fn watch(&self, _: &mut wgpu::CommandEncoder) {}
+    pub fn watch(&self, _: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
+        None
+    }
 
     pub fn has_failed(&self) -> bool {
         false
@@ -169,8 +171,11 @@ mod metal {
             }
         }
 
-        /// Watches what is in `encoder`, which must be submitted.
-        pub fn watch(&self, encoder: &mut wgpu::CommandEncoder) {
+        /// Gives commands that do nothing, to be submitted after those of a frame. If the graphics
+        /// card has given up, they fail as well. They are apart from the frame because `wgpu`
+        /// doesn't let anyone see the raw commands of an encoder that it wrote to.
+        pub fn watch(&self, device: &wgpu::Device) -> Option<wgpu::CommandBuffer> {
+            let mut encoder = device.create_command_encoder(&Default::default());
             // SAFETY: the raw commands are only asked how they went.
             unsafe {
                 encoder.as_hal_mut::<Metal, _, _>(|encoder| {
@@ -179,6 +184,7 @@ mod metal {
                     }
                 });
             }
+            Some(encoder.finish())
         }
 
         /// True once the graphics card gave up on a frame. It then draws nothing more for this
