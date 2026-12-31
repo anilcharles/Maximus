@@ -4,8 +4,6 @@
 //! Every frame follows rays from some of the probes, and adds what they find to what the probes
 //! knew before. So the light follows when a lamp, the sun or an object moves, a moment later.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use glam::{IVec3, Vec3, Vec4};
 use wgpu::{BufferUsages, TextureUsages};
 
@@ -414,24 +412,10 @@ fn create_pipelines(
     [trace, light, distance, settle]
 }
 
-/// The same shader, but one that macOS has not seen before. It keeps what it compiles for the next
-/// start, and with ray queries that copy can be 20 times slower than what was just compiled.
-fn compiled_anew(source: &str) -> String {
-    let start = "fn main(@builtin(global_invocation_id) id: vec3u) {\n";
-    if !cfg!(target_os = "macos") {
-        return source.into();
-    }
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    let number = since.unwrap_or_default().subsec_nanos() | 1 << 30;
-    // No probe has this number, so it changes nothing.
-    let never = format!("{start}    if id.y == {number}u {{ return; }}\n");
-    source.replacen(start, &never, 1)
-}
-
 /// Follows the rays. `graphs` is the code of the materials with nodes.
 fn trace_pipeline(device: &wgpu::Device, graphs: &str, by_demand: bool) -> wgpu::ComputePipeline {
-    let source = compiled_anew(TRACE[usize::from(by_demand)]);
-    let module = gfx::shader_with(device, "probe rays", graphs, &source);
+    let source = TRACE[usize::from(by_demand)];
+    let module = gfx::shader_with(device, "probe rays", graphs, source);
     gfx::compute_pipeline(device, "probe rays", &module, "main")
 }
 
