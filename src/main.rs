@@ -13,6 +13,7 @@ mod editor;
 mod editor_ui;
 mod editor_windows;
 mod environment;
+mod exposure;
 mod file_window;
 mod film;
 mod folder_ui;
@@ -646,7 +647,9 @@ impl Arguments {
                 _ => return Err(format!("unknown option: {arg}")),
             }
         }
-        if let Some(name) = parsed.scenes.iter().find(|name| !scenes::exists(name)) {
+        let is_bench = parsed.command.as_deref() == Some("--bench");
+        let is_known = |name: &String| scenes::exists(name) || is_bench && name.ends_with(".json");
+        if let Some(name) = parsed.scenes.iter().find(|name| !is_known(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
             return Err(format!("unknown scene: {name:?} (known: {known})"));
         }

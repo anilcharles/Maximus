@@ -68,8 +68,8 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
 
 /// True if the camera moved so little that a distant part from before still covers what it sees.
 pub fn is_near(before: &Camera, now: &Camera) -> bool {
-    before.position.distance(now.position) < 1.0
-        && before.forward().dot(now.forward()) > 0.995
+    before.position.distance(now.position) < 0.5
+        && before.forward().dot(now.forward()) > 0.9995
         && before.corner_slope(1.0) == now.corner_slope(1.0)
 }
 

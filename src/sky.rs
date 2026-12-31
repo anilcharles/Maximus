@@ -123,8 +123,6 @@ impl Weather {
 pub struct Look {
     /// Bright light turns pale slowly, as on film. Otherwise colors stay as they are for longer.
     pub film_tone: bool,
-    /// Gets used to dark and bright places, as an eye does.
-    pub auto_exposure: bool,
     /// How much bright things glow, from 0 to 1.
     pub bloom: f32,
     pub contrast: f32,
@@ -143,7 +141,6 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             film_tone: false,
-            auto_exposure: false,
             bloom: 0.0,
             contrast: 1.0,
             saturation: 1.0,
@@ -159,7 +156,6 @@ impl Default for Look {
 pub const LOOKS: [(&str, Look); 4] = {
     let film = Look {
         film_tone: true,
-        auto_exposure: true,
         bloom: 0.35,
         contrast: 1.35,
         saturation: 1.3,
@@ -170,7 +166,6 @@ pub const LOOKS: [(&str, Look); 4] = {
     };
     let plain = Look {
         film_tone: false,
-        auto_exposure: false,
         bloom: 0.0,
         contrast: 1.0,
         saturation: 1.0,
@@ -331,7 +326,7 @@ impl Lighting {
 }
 
 impl Document {
-    /// The sun, the sky, the fog, the weather and the exposure as one list of values.
+    /// The sun, the sky, the fog, the weather, the look and the exposure as one list of values.
     pub fn lighting(&self) -> Lighting {
         let mut lighting = Lighting {
             fog: self.world.fog,

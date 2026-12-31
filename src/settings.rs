@@ -62,9 +62,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ("wind", "trees and grass sway in the wind"),
     ("occlusion", "skips objects that are hidden behind others"),
     (
-        "film",
-        "the look of the World tab: glow, exposure and colors",
+        "autoexposure",
+        "show dark places brighter and bright ones darker, like an eye that gets used to the light",
     ),
+    ("film", "the look of the World tab: glow, tones and colors"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -210,8 +211,8 @@ impl Settings {
 
     /// Only what changes a path-traced picture, which is always drawn at the final size.
     pub fn path_traced(self) -> Self {
-        let lights =
-            ["sun", "lights", "sky", "film"].map(|name| Self::bit(name).expect("a known name"));
+        let lights = ["sun", "lights", "sky", "autoexposure", "film"]
+            .map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
             scale: 100,

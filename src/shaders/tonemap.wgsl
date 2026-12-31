@@ -2,9 +2,10 @@
 
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
-// From film.wgsl, if they are needed.
-@group(0) @binding(3) var glow: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read> own_exposure: f32;
+// How many times to double the brightness, from exposure.wgsl.
+@group(0) @binding(3) var<storage, read> stops: f32;
+// From film.wgsl, if it is needed.
+@group(0) @binding(4) var glow: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -81,8 +82,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         color = mix(color, textureSampleLevel(glow, linear_sampler, in.uv, 0.0).rgb, look[0].x * 0.2);
     }
     color *= frame.zenith.w;
-    if look[2].y > 0.0 {
-        color *= own_exposure;
+    if uses(USE_AUTOEXPOSURE) {
+        color *= exp2(stops);
     }
     color *= look[1].rgb;
     let corner = (in.uv - 0.5) * 2.0;

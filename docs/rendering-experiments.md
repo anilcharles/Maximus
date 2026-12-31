@@ -370,6 +370,17 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Automatic exposure
+
+With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
+light. It counts how bright the finished picture is in 160×90 places, leaves out the darkest 40% and the
+brightest 5%, and moves the rest four fifths of the way to middle gray, so a night still looks darker than a
+day. In the window that takes a second or two, and less when it gets brighter. Single pictures get the right
+brightness at once. `Exposure` in the World tab counts on top of it, so scenes that were made with a high or low
+exposure may need another one. It works with path tracing too. **The speed on the M1 Max is not measured yet**, but it looks at
+the same few places in a picture of any size. It is off in every preset. Switch it on in the Render tab,
+or with `--with high+autoexposure`.
+
 ### Decals
 
 A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
@@ -385,12 +396,12 @@ measured yet.**
 ### Film look
 
 The Look section of the World tab does what a film camera, its lens and the lab do to a picture: a film tone curve
-(AgX), automatic exposure, glow around bright things, contrast, saturation, warmth, tint, dark corners and grain.
+(AgX), glow around bright things, contrast, saturation, warmth, tint, dark corners and grain.
 Plain, Film, Warm and Bleak are ready-made. It is saved with the scene. New scenes and the examples are Plain, which
 shows the light as before and costs nothing extra.
 
-Glow is made from smaller and smaller copies of the picture. Automatic exposure measures the average brightness, and gets used
-to a change at the same speed at any frame rate. The technique is called `film` and is on in every preset, so
+Glow is made from smaller and smaller copies of the picture. For exposure that gets used to the light, switch on
+automatic exposure as well. The technique is called `film` and is on in every preset, so
 `--with high-film` shows a scene without its look. Path tracing has the look too. **The speed on the M1 Max is
 not measured yet.**
 
@@ -616,7 +627,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
 7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
-8. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+8. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+9. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+10. Measure the film look: `--bench --with high,high-film`, with a saved scene that has a look.
+11. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

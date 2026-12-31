@@ -205,7 +205,10 @@ impl Probes {
         let jumped = self
             .lit
             .is_some_and(|lit| (time - lit).abs() > LONGEST_STEP);
-        let lights = settings.path_traced();
+        let mut lights = settings.path_traced();
+        // They only change how the light is shown.
+        lights.switch("film", false);
+        lights.switch("autoexposure", false);
         if jumped || self.lights != Some(lights) {
             self.outdate();
         }

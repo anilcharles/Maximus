@@ -346,8 +346,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         let (renderer, start, name) = if name.ends_with(".json") {
             let file = Path::new(name);
             let (renderer, start) = open(&gpu, file, Moves::Game)?;
-            let stem = file.file_stem().unwrap_or_default();
-            (renderer, Some(start), stem.to_string_lossy().into_owned())
+            // Never the name of an example, whose reference it would be compared with.
+            (renderer, Some(start), name.replace(['/', '\\', ':'], "-"))
         } else {
             let renderer = renderer(&gpu, name)?;
             let name = renderer.scene.name.to_string();

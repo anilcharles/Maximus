@@ -4,8 +4,6 @@
 //! each pixel shows (the G-buffer), and lights it. The result is made larger with the help of
 //! earlier frames, and turned into colors for the screen.
 
-use std::time::Instant;
-
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
@@ -15,7 +13,8 @@ use crate::{
     camera::{Camera, NEAR},
     decals::{self, Decals},
     environment::Panorama,
-    film::{self, Shown},
+    exposure::{self, Exposure, Meter},
+    film,
     gfx::{self, view},
     gpu::Gpu,
     impostors::{self, Impostors},
@@ -139,8 +138,6 @@ struct Previous {
     time: f32,
     /// `Renderer::edits` then.
     edits: u32,
-    /// When it was drawn.
-    moment: Instant,
 }
 
 /// The textures as large as the picture, and what depends on them.
@@ -185,6 +182,7 @@ struct Targets {
     /// Stands in for `reflections` and `many_lights`.
     nothing_known: wgpu::TextureView,
     tonemap: Shown,
+    exposure: Exposure,
     grid: wgpu::BindGroup,
 }
 
@@ -222,6 +220,12 @@ impl Side {
     }
 }
 
+/// A picture that can be put on the screen.
+pub struct Shown {
+    lit: film::Shown,
+    meter: Meter,
+}
+
 /// What stays the same when the size of the picture changes.
 struct Shared {
     data: SceneData,
@@ -238,6 +242,7 @@ struct Shared {
     blur_pipeline: wgpu::ComputePipeline,
     lighting_pipeline: wgpu::ComputePipeline,
     film: film::Pipelines,
+    exposure: exposure::Pipelines,
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
@@ -273,6 +278,12 @@ pub struct Renderer {
     gbuffer_bindings: [wgpu::BindGroup; 3],
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
+    /// The picture gets used to other light slowly. For the window, because everything else shows
+    /// single pictures.
+    pub takes_time: bool,
+    /// Whether automatic exposure is on, and when the last picture was drawn.
+    measures: bool,
+    shown_at: Option<std::time::Instant>,
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
@@ -282,7 +293,7 @@ pub struct Renderer {
     /// How many times the scene was edited.
     edits: u32,
     /// Whether the picture glows or sets its own exposure, which takes smaller versions of it.
-    needs_glow: bool,
+    glows: bool,
     /// How this frame draws the sun's shadow.
     planned_shadows: Option<FarShadows>,
     /// What the shadow map holds. `None` if any part of it has to be drawn again.
@@ -368,6 +379,7 @@ impl Renderer {
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
+            exposure: exposure::Pipelines::new(device),
             film: film::Pipelines::new(
                 device,
                 create_picture_pipeline(
@@ -414,6 +426,9 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            takes_time: false,
+            measures: false,
+            shown_at: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
             output_size: size,
@@ -422,7 +437,7 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
-            needs_glow: false,
+            glows: false,
             planned_shadows: None,
             known_shadows: None,
             clustered: false,
@@ -867,7 +882,6 @@ impl Renderer {
             jitter: Vec2::ZERO,
             time: frame.time,
             edits: self.edits,
-            moment: Instant::now(),
         });
         let longest = if previous.edits != self.edits {
             3
@@ -906,6 +920,11 @@ impl Renderer {
         if self.targets.pyramid.is_none() {
             settings.switch("occlusion", false);
         }
+        self.measures = settings.has("autoexposure");
+        let now = std::time::Instant::now();
+        let last = self.shown_at.replace(now).filter(|_| self.takes_time);
+        let seconds = last.map(|last| (now - last).as_secs_f32());
+        self.targets.exposure.wait(&self.queue, seconds);
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -952,7 +971,7 @@ impl Renderer {
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
             look: self.look(&sky, frame),
         };
-        self.needs_glow = uniform.look[0].x > 0.0 || uniform.look[2].y > 0.0;
+        self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
@@ -976,7 +995,6 @@ impl Renderer {
             jitter,
             time: frame.time,
             edits: self.edits,
-            moment: Instant::now(),
         });
         self.number = self.number.wrapping_add(1);
         uniform
@@ -1023,24 +1041,10 @@ impl Renderer {
         } else {
             Look::default()
         };
-        let seconds = self.previous.map_or(-1.0, |previous| {
-            // Eyes also get used to the light while the game is paused.
-            let passed = frame.time - previous.time;
-            if passed > 0.0 {
-                passed
-            } else {
-                previous.moment.elapsed().as_secs_f32()
-            }
-        });
         [
             Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
             look.balance().extend(look.grain),
-            Vec4::new(
-                f32::from(look.film_tone),
-                f32::from(look.auto_exposure),
-                seconds,
-                0.0,
-            ),
+            Vec4::new(f32::from(look.film_tone), 0.0, 0.0, 0.0),
         ]
     }
 
@@ -1573,7 +1577,7 @@ impl Renderer {
 
     /// Prepares `tonemap_from` for another picture than its own.
     pub fn bind_tonemap(&self, device: &wgpu::Device, hdr: &wgpu::TextureView) -> Shown {
-        bind_tonemap(device, &self.shared, hdr)
+        bind_tonemap(device, &self.shared, &self.targets.exposure, hdr)
     }
 
     pub fn tonemap_from(
@@ -1583,9 +1587,13 @@ impl Renderer {
         output: &wgpu::TextureView,
         profiler: &mut Option<&mut Profiler>,
     ) {
+        if self.measures {
+            picture
+                .meter
+                .measure(encoder, &self.shared.exposure, profiler);
+        }
         let film = &self.shared.film;
-        let needs_glow = self.needs_glow;
-        let bindings = picture.prepare(&self.device, film, needs_glow, encoder, profiler);
+        let bindings = (picture.lit).prepare(&self.device, film, self.glows, encoder, profiler);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1732,7 +1740,8 @@ impl Targets {
             device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
-        let tonemap = bind_tonemap(device, shared, shown);
+        let exposure = Exposure::new(device);
+        let tonemap = bind_tonemap(device, shared, &exposure, shown);
         let grid = gfx::bind(
             device,
             &shared.grid_pipeline.get_bind_group_layout(0),
@@ -1763,6 +1772,7 @@ impl Targets {
             has_history: false,
             nothing_known,
             tonemap,
+            exposure,
             grid,
         }
     }
@@ -2100,9 +2110,24 @@ fn create_picture_pipeline(
     })
 }
 
-fn bind_tonemap(device: &wgpu::Device, shared: &Shared, hdr: &wgpu::TextureView) -> Shown {
+fn bind_tonemap(
+    device: &wgpu::Device,
+    shared: &Shared,
+    exposure: &Exposure,
+    hdr: &wgpu::TextureView,
+) -> Shown {
     let sampler = &shared.linear_sampler;
-    Shown::new(device, &shared.film, &shared.frame_buffer, sampler, hdr)
+    let meter = Meter::new(device, &shared.exposure, exposure, hdr, sampler);
+    let lit = film::Lit {
+        frame_buffer: shared.frame_buffer.clone(),
+        sampler: sampler.clone(),
+        hdr: hdr.clone(),
+        stops: exposure.state.clone(),
+    };
+    Shown {
+        lit: film::Shown::new(device, &shared.film, lit),
+        meter,
+    }
 }
 
 /// Calculates once how glossy surfaces reflect their surroundings.
@@ -3235,42 +3260,10 @@ mod tests {
             film_picture(&gpu, "night", look, "high").brightness()
         };
         let plain = with(&|_| {});
-        assert!(with(&|look| look.auto_exposure = true) > plain + 3.0);
+        assert!(with(&|look| look.film_tone = true) != plain);
         assert!(with(&|look| look.vignette = 1.0) < plain);
         assert!((with(&|look| look.temperature = 0.3) - plain).abs() < 5.0);
         assert!((with(&|look| look.grain = 1.0) - plain).abs() < 3.0);
-    }
-
-    #[test]
-    #[ignore = "needs a graphics card, or a program that stands in for one"]
-    fn the_exposure_follows_the_picture_at_any_frame_rate() {
-        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
-        let canvas = Canvas::new(&gpu, SIZE);
-        let mut document = Document::default();
-        document.world.look.auto_exposure = true;
-        let library = Library::new();
-        let after = |steps: u32| {
-            let scene = library.scene(&document, Moves::Game);
-            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
-            let bright = renderer.scene.path;
-            for step in 0..=steps {
-                // It starts by looking up into the sky.
-                let mut camera = bright(0.0);
-                if step == 0 {
-                    camera = Camera::new(Vec3::ZERO, Vec3::new(0.0, 5.0, 0.1));
-                }
-                let frame = Frame {
-                    camera,
-                    settings: Settings::parse("none+sun+sky+film").unwrap(),
-                    ..frame(&renderer, step as f32 / steps as f32)
-                };
-                renderer.draw(&canvas.view, &frame, None);
-            }
-            canvas.read(&gpu).unwrap()
-        };
-        let (slow, fast) = (after(10), after(60));
-        let difference = slow.difference(&fast);
-        assert!(difference < 1.5, "{difference}");
     }
 
     #[test]
@@ -3382,6 +3375,70 @@ mod tests {
             }
             document.world.weather.wind = 12.0;
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn exposure_gets_used_to_the_light() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        // Everything lit this many times as brightly.
+        let new = |power: f32| {
+            let mut document = Document::default();
+            let mut lighting = document.lighting();
+            for part in [
+                &mut lighting.sun_color,
+                &mut lighting.zenith,
+                &mut lighting.horizon,
+            ] {
+                *part = part.map(|part| part * power);
+            }
+            document.set_lighting(&lighting, |_| true);
+            document
+                .objects
+                .retain(|object| object.shape != Shape::Lamp);
+            let scene = library.scene(&document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str| {
+            let settings = format!("none+sun+sky+culling+lod+shadows{extra}");
+            let frame = Frame {
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let average =
+            |picture: &Picture| picture.sum() as f32 / (size.element_product() * 3) as f32;
+        let mut last = 0.0;
+        for power in [0.02, 1.0, 50.0] {
+            let mut renderer = new(power);
+            let [fixed, own] = ["", "+autoexposure"].map(|extra| draw(&mut renderer, extra));
+            save_for_a_look(&own, &format!("exposure-{power}"));
+            let [fixed, own] = [fixed, own].map(|picture| average(&picture));
+            println!("light {power} in path tracer: {fixed} fixed, {own} automatic");
+            assert!((25.0..200.0).contains(&own), "{power}: {own}");
+            // The more light, the brighter it still looks.
+            assert!(own > last, "{power}: {own}");
+            last = own;
+        }
+        // It takes a while, but not if there is only one picture.
+        let mut renderer = new(0.02);
+        let settled = draw(&mut renderer, "+autoexposure");
+        assert!(draw(&mut renderer, "+autoexposure") == settled);
+        let bright = new(1.0).scene;
+        assert!(renderer.edit(bright, 0.0).is_ok());
+        renderer.takes_time = true;
+        let first = average(&draw(&mut renderer, "+autoexposure"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let later = average(&draw(&mut renderer, "+autoexposure"));
+        renderer.takes_time = false;
+        let end = average(&draw(&mut renderer, "+autoexposure"));
+        println!("into the light in path tracer: {first}, {later}, then {end}");
+        assert!(first > later + 1.0 && later > end + 1.0);
     }
 
     #[test]

@@ -1415,13 +1415,6 @@ impl Editor {
                 0.05..=10.0,
                 true,
             );
-            let usual = usual.look;
-            flag(
-                ui,
-                "Auto exposure",
-                &mut world.look.auto_exposure,
-                usual.auto_exposure,
-            );
         });
         section(ui, "Look", |ui| {
             let (look, usual) = (&mut world.look, usual.look);
@@ -2037,7 +2030,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 23] = [
+pub const EXPLAINED: [Technique; 24] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2186,6 +2179,15 @@ pub const EXPLAINED: [Technique; 23] = [
         is_light: false,
     },
     Technique {
+        name: "autoexposure",
+        title: "Automatic exposure",
+        about: "Shows dark places brighter and bright ones darker.",
+        more: "Gets used to the light like an eye, faster when it gets brighter. A night still looks \
+               darker than a day. Exposure in the World tab makes everything brighter or darker than \
+               that. Works with path tracing too.",
+        is_light: true,
+    },
+    Technique {
         name: "streaming",
         title: "World streaming",
         about: "Only keeps detailed models in graphics memory where the camera is close.",
@@ -2196,9 +2198,8 @@ pub const EXPLAINED: [Technique; 23] = [
     Technique {
         name: "film",
         title: "Film look",
-        about: "The look of the World tab: glow, exposure and colors.",
-        more: "Costs nothing while the look is Plain and the exposure isn't automatic. Path-traced \
-               pictures have it too.",
+        about: "The look of the World tab: glow, tones and colors.",
+        more: "Costs nothing while the look is Plain. Path-traced pictures have it too.",
         is_light: false,
     },
     Technique {

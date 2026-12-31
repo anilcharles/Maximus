@@ -20,10 +20,9 @@ use libloading::Library;
 use wgpu::{BufferUsages, TextureUsages};
 
 use crate::{
-    film::Shown,
     gfx,
     gpu::Gpu,
-    renderer::{HDR_FORMAT, Renderer},
+    renderer::{HDR_FORMAT, Renderer, Shown},
 };
 
 /// The bytes for each pixel: four numbers of 16 bits, as in a texture. The last one is not used.

@@ -1,4 +1,4 @@
-// The glow of bright things and the exposure, for film.rs.
+// The glow of bright things, for film.rs.
 //
 // The picture is made smaller and smaller, and then larger again, which spreads its light. From "Next
 // Generation Post Processing in Call of Duty: Advanced Warfare" (Jimenez, 2014).
@@ -8,8 +8,6 @@
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
 // The smaller version, with the light of all that are smaller still.
 @group(0) @binding(4) var wide: texture_2d<f32>;
-// What the picture is multiplied by.
-@group(0) @binding(5) var<storage, read_write> exposure: f32;
 
 fn brightness(color: vec3f) -> f32 {
     return dot(color, vec3f(0.2126, 0.7152, 0.0722));
@@ -83,35 +81,4 @@ fn spread(@builtin(global_invocation_id) id: vec3u) {
     }
     let sharp = textureLoad(input, id.xy, 0).rgb;
     textureStore(output, id.xy, vec4f(mix(sharp, light, 0.65), 1.0));
-}
-
-// Where the picture is measured.
-const PLACES = vec2u(48u, 27u);
-
-@compute @workgroup_size(1)
-fn measure() {
-    var sum = 0.0;
-    var total = 0.0;
-    for (var y = 0u; y < PLACES.y; y++) {
-        for (var x = 0u; x < PLACES.x; x++) {
-            let uv = (vec2f(vec2u(x, y)) + 0.5) / vec2f(PLACES);
-            let color = textureSampleLevel(input, linear_sampler, uv, 0.0).rgb * frame.zenith.w;
-            // The middle counts more.
-            let away = (uv - 0.5) * 2.0;
-            let weight = 1.0 - 0.35 * dot(away, away);
-            sum += log2(clamp(brightness(color), 1.0e-3, 1.0e2)) * weight;
-            total += weight;
-        }
-    }
-    // Only a part of the way to a medium gray, so that a night stays darker than a day.
-    let wanted = clamp((log2(0.18) - sum / total) * 0.45, -4.0, 4.0);
-    let seconds = frame.look[2].z;
-    var now = wanted;
-    if exposure > 0.0 && seconds >= 0.0 {
-        let before = log2(exposure);
-        // Eyes get used to bright light faster than to the dark.
-        let speed = select(1.2, 3.0, wanted < before);
-        now = mix(wanted, before, exp(-seconds * speed));
-    }
-    exposure = exp2(now);
 }
