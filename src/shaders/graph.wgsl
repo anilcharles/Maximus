@@ -55,6 +55,8 @@ struct GraphPlace {
     // Towards the camera.
     view: vec3f,
     time: f32,
+    // What `image_lies` says. Only for the direction of the surface.
+    lies: mat2x3f,
 }
 
 struct GraphResult {
@@ -95,6 +97,87 @@ fn graph_image(reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) ->
         found = vec4f(found.xyz * 2.0 - 1.0, found.w);
     }
     return found;
+}
+
+// Reads one side of `graph_world_image`. With `varies`, two copies that are moved by different amounts
+// from place to place are mixed, after "Texture Repetition" (Quilez, 2015).
+fn graph_side(
+    reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f, varies: bool,
+) -> vec4f {
+    if !varies {
+        return graph_image(reading, image, uv, uv_x, uv_y);
+    }
+    let part = 8.0 * graph_noise(vec3f(uv * 0.31, 0.5), 2u);
+    let first = floor(part);
+    let a = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * first), uv_x, uv_y);
+    let b = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * (first + 1.0)), uv_x, uv_y);
+    // Where they are alike, the change is seen least.
+    let unlike = dot(a.rgb - b.rgb, vec3f(0.1));
+    return mix(a, b, smoothstep(0.2, 0.8, part - first - unlike));
+}
+
+// An image that lies on the scene from the top and the sides, `size` meters wide.
+fn graph_world_image(
+    reading: u32, image: u32, position: vec3f, size: f32, varies: bool, p: GraphPlace,
+) -> vec4f {
+    let scale = 1.0 / max(size, 0.001);
+    let at = position * scale;
+    let x = p.x * scale;
+    let y = p.y * scale;
+    var weights = pow(abs(p.normal), vec3f(6.0));
+    weights /= weights.x + weights.y + weights.z;
+    // Most places need only one side.
+    weights = max(weights - 0.03, vec3f(0.0));
+    weights /= weights.x + weights.y + weights.z;
+    let way = select(vec3f(-1.0), vec3f(1.0), p.normal >= vec3f(0.0));
+    var sum = vec4f(0.0);
+    var bump = vec3f(0.0);
+    if weights.y > 0.0 {
+        let found = graph_side(reading, image, at.xz, x.xz, y.xz, varies);
+        sum += weights.y * found;
+        // The green of a bump points up on the image, which is towards -z here.
+        bump += weights.y * vec3f(found.x, 0.0, -found.y);
+    }
+    if weights.x > 0.0 {
+        let turn = vec2f(-way.x, -1.0);
+        let found = graph_side(reading, image, at.zy * turn, x.zy * turn, y.zy * turn, varies);
+        sum += weights.x * found;
+        bump += weights.x * vec3f(0.0, found.y, -found.x * way.x);
+    }
+    if weights.z > 0.0 {
+        let turn = vec2f(way.z, -1.0);
+        let found = graph_side(reading, image, at.xy * turn, x.xy * turn, y.xy * turn, varies);
+        sum += weights.z * found;
+        bump += weights.z * vec3f(found.x * way.z, found.y, 0.0);
+    }
+    if reading != 2u {
+        return sum;
+    }
+    // What is added to the direction of the surface, in the way that `bumpy_normal` reads it.
+    let bent = normalize(p.normal * max(sum.z, 0.1) + bump - p.normal * dot(p.normal, bump));
+    let lies = p.lies;
+    let right = dot(lies[0], lies[0]);
+    let down = dot(lies[1], lies[1]);
+    if right <= 0.0 || down <= 0.0 {
+        return vec4f(0.0, 0.0, 1.0, sum.w);
+    }
+    let long = sqrt(max(right, down));
+    let found = vec3f(
+        dot(bent, lies[0]) * long / right, -dot(bent, lies[1]) * long / down, dot(bent, p.normal));
+    return vec4f(normalize(found), sum.w);
+}
+
+fn graph_smooth_step(low: f32, high: f32, value: f32) -> f32 {
+    let part = saturate((value - low) / max(high - low, 1e-5));
+    return part * part * (3.0 - 2.0 * part);
+}
+
+// How much of B there is where each has a height, for an even `alpha`.
+fn graph_height_blend(alpha: f32, a: f32, b: f32, sharpness: f32) -> f32 {
+    let soft = max(1.0 - saturate(sharpness), 0.02);
+    // From only A to only B, whatever the heights are.
+    let over = b - a + mix(-1.0 - soft, 1.0 + soft, saturate(alpha));
+    return smoothstep(-soft, soft, over);
 }
 
 // A random number for each corner of a grid.

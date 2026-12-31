@@ -62,7 +62,8 @@ fn graph_place(in: VertexOutput, normal: vec3f, place: Place) -> GraphPlace {
     let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
     return GraphPlace(
         place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
-        normalize(frame.camera_position.xyz - position), frame.jitter.z);
+        normalize(frame.camera_position.xyz - position), frame.jitter.z,
+        image_lies(normal, place));
 }
 
 fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {

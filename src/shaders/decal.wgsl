@@ -105,7 +105,8 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     if material.graph != 0u {
         let at = GraphPlace(
             place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
-            normalize(frame.camera_position.xyz - position), frame.jitter.z);
+            normalize(frame.camera_position.xyz - position), frame.jitter.z,
+            image_lies(normal, place));
         alpha *= saturate(graph_mask(material.graph, material.parameters, at));
         let made = run_graph(material.graph, material.parameters, at);
         surface.color = saturate(made.color);

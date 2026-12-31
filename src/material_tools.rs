@@ -282,7 +282,7 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     let nodes = graph.nodes.iter().map(|node| {
         let settings = node.kind.info().settings.iter().map(|setting| {
             let value = match (node.kind, setting.id) {
-                (Kind::TextureSample, "image") => {
+                (kind, "image") if kind.has_image() => {
                     let image = document.image(node.get("image").number() as u32);
                     image.map_or(Value::Null, |image| image.name.clone().into())
                 }
@@ -437,7 +437,7 @@ fn setting_of(
     name: &str,
     value: Value,
 ) -> Result<Setting, String> {
-    if (kind, name) == (Kind::TextureSample, "image") {
+    if kind.has_image() && name == "image" {
         return match value {
             Value::Null => Ok(Setting::Number(0.0)),
             Value::String(image) => Ok(Setting::Number(find_image(document, &image)? as f32)),

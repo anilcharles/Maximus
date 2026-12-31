@@ -11,6 +11,7 @@ use crate::{
     mesh::Mesh,
     model::Image,
     sky::{Look, Weather},
+    volumes::{Mood, Volume},
 };
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
@@ -381,6 +382,8 @@ pub struct Scene {
     pub waters: Vec<Object>,
     pub emitters: Vec<crate::particles::Emitter>,
     pub lights: Vec<Light>,
+    /// In order of their priority.
+    pub volumes: Vec<Volume>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
     pub environment: Option<Arc<Environment>>,
@@ -414,6 +417,21 @@ impl Scene {
                 && (self.sky)(a) == (self.sky)(b)
     }
 
+    /// The sky at a time, with the fog and the look that a camera has where it is, and how much
+    /// `Look::film_tone` counts.
+    pub fn sky_around(&self, time: f32, camera: Vec3) -> (Sky, f32) {
+        let mut sky = (self.sky)(time);
+        let mood = Mood {
+            fog: sky.fog,
+            exposure: sky.exposure,
+            look: sky.look,
+            film_tone: f32::from(sky.look.film_tone),
+        };
+        let mood = mood.within(&self.volumes, camera);
+        (sky.fog, sky.exposure, sky.look) = (mood.fog, mood.exposure, mood.look);
+        (sky, mood.film_tone)
+    }
+
     /// The materials as they are at a time.
     pub fn materials_at(&self, time: f32) -> Vec<Material> {
         let mut materials = self.materials.clone();
@@ -440,6 +458,7 @@ impl Scene {
             waters: Vec::new(),
             emitters: Vec::new(),
             lights: Vec::new(),
+            volumes: Vec::new(),
             sky: Box::new(sky),
             environment: None,
             path,
