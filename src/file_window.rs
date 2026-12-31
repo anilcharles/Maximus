@@ -15,7 +15,7 @@ use crate::{
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
     material_editor::{Act, IMAGE_FILES},
-    pictures::clean,
+    pictures::{clean, full_path},
 };
 
 /// Names and endings of files.
@@ -35,6 +35,8 @@ pub enum Purpose {
     Save(Option<Box<Command>>),
     /// The folder for pictures.
     Folder,
+    /// The folder for a new project.
+    ProjectFolder,
     /// Another copy of this picture.
     Copy(PathBuf),
     /// An image for the materials, and the node that asked for it.
@@ -56,7 +58,7 @@ pub struct FileWindow {
 impl FileWindow {
     pub fn title(&self) -> &'static str {
         match self.purpose {
-            Purpose::Folder => "Choose a folder",
+            Purpose::Folder | Purpose::ProjectFolder => "Choose a folder",
             _ => "Choose a file",
         }
     }
@@ -71,10 +73,11 @@ impl Editor {
             Purpose::Copy(_) | Purpose::Heights(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
             Purpose::Code => CODE_FILES,
-            Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
+            Purpose::Open | Purpose::Save(_) => SCENES,
+            Purpose::Folder | Purpose::ProjectFolder => SCENES,
         };
         let mut dialog = AsyncFileDialog::new();
-        if purpose != Purpose::Folder {
+        if !matches!(purpose, Purpose::Folder | Purpose::ProjectFolder) {
             dialog = dialog.add_filter(name, endings);
         }
         if let Some(window) = &self.window {
@@ -96,8 +99,12 @@ impl Editor {
                 let answer = dialog.set_file_name(format!("{name}.json")).save_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
-            Purpose::Folder => {
-                let start = self.pictures.output.folder();
+            Purpose::Folder | Purpose::ProjectFolder => {
+                let typed = self.new_project.as_ref().map(|new| full_path(&new.folder));
+                let start = match typed {
+                    Some(typed) if purpose == Purpose::ProjectFolder => typed,
+                    _ => self.pictures.output.folder(),
+                };
                 if start.is_dir() {
                     dialog = dialog.set_directory(start);
                 }
@@ -158,6 +165,13 @@ impl Editor {
             Purpose::Code => self.run_now(Command::Code(CodeAct::ImportFile(path))),
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
+                None
+            }
+            Purpose::ProjectFolder => {
+                if let Some(new) = &mut self.new_project {
+                    new.folder = short(&path);
+                    new.focus = true;
+                }
                 None
             }
             Purpose::Copy(picture) => {

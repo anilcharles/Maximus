@@ -286,7 +286,36 @@ impl Editor {
     /// play now: it waits for the compiler, or the person was told what is wrong.
     pub fn prepare_game(&mut self, full_window: bool) -> Result<Option<Game>, ()> {
         let has_waited = self.waits_to_play.take().is_some();
-        if self.example.is_some() || !self.document.has_running_scripts() {
+        if self.example.is_some() {
+            return Ok(None);
+        }
+        if !self.document.has_running_scripts() {
+            let shown = self.codes.shown.and_then(|id| self.document.script(id));
+            // What moves without code can still be played.
+            let moves = |object: &Object| {
+                !object.tracks.is_empty()
+                    || object.motion().is_some()
+                    || !object.hidden
+                        && (object.body == Body::Moving
+                            || object.sway > 0.0
+                            || matches!(
+                                object.shape,
+                                Shape::Smoke | Shape::Dust | Shape::Sparks | Shape::Water
+                            ))
+            };
+            let shown = shown.filter(|_| !self.document.objects.iter().any(moves));
+            if let Some(file) = shown.map(|script| script.file()) {
+                self.fail(format!(
+                    "{file} is on no object yet, so it would do nothing.\nPress Choose Object above \
+                     the code, and then Play."
+                ));
+                return Err(());
+            }
+            if !self.document.scripts.is_empty() {
+                let text = "No object has a script, so no code runs. Select an object and choose \
+                            Add Script in the Inspector.";
+                self.say(Level::Warning, text);
+            }
             return Ok(None);
         }
         let last = self.builds.outcome(&self.document.scripts);

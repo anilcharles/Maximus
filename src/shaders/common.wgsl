@@ -370,6 +370,14 @@ fn world_position(uv: vec2f, depth: f32) -> vec3f {
     return world.xyz / world.w;
 }
 
+// Which way the camera looks through a point of the picture, not normalized. `world_position` of a
+// point close to the camera would lose most of its digits, a few kilometers from the middle of the
+// world.
+fn camera_direction(uv: vec2f) -> vec3f {
+    let place = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * frame.slopes.xy;
+    return (vec4f(place, -1.0, 0.0) * frame.view).xyz;
+}
+
 // How far something is from the camera, along the direction the camera faces.
 fn view_distance(depth: f32) -> f32 {
     return frame.slopes.z / max(depth, 1e-9);
@@ -541,7 +549,7 @@ struct Place {
 }
 
 // Where a corner of a mesh is on the images of its material. `place` and `normal` are before the
-// object's own transform.
+// object's own transform. displacement.rs has the same in tiled_place.
 fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f {
     if object.tiled == 0u {
         return uv;
@@ -696,6 +704,12 @@ fn basis(n: vec3f) -> mat3x3f {
         vec3f(b, s + n.y * n.y * a, -n.y),
         n,
     );
+}
+
+// False for infinity and for what is no number. Compilers may drop `x != x`, so this looks at the bits.
+fn is_finite(v: vec3f) -> bool {
+    let exponent = vec3u(0x7f800000u);
+    return all((bitcast<vec3u>(v) & exponent) != exponent);
 }
 
 // The PCG hash, from "Hash Functions for GPU Rendering" (Jarzynski and Olano, 2020).

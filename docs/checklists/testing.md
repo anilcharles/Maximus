@@ -18,7 +18,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -51,12 +51,17 @@ Do these by hand:
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off View > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
+5. Choose New project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+   created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
+   question once: the name should still be there. After a restart, the last folder is offered again.
+   Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
    Double click the scene's tab and type another name, undo it, then add two scenes with + beside the tabs, change each,
    and go from one to the other: each is as you left it, also its camera and what can be undone. Open a material in one.
+   With large models and images in one of them, going back to it takes well under a second. Export a model again
+   while another scene is open: it is new when you go back.
    Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
@@ -68,8 +73,11 @@ Do these by hand:
    with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
-   apply it. In a node, drag a number, type one and pick a color, and undo each. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
-   inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
+   apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
+   of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
+   Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the
+   shadow should have the bumps too, also in an imported model. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
+   inspector and drag the instance onto another object. Rename the parameter in the material and apply: the instance keeps its value. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
    material into them and out, delete the folders, undo, then save and open the scene again.
@@ -135,6 +143,8 @@ Do these by hand:
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
+   In a new scene, make a code file with New Code File in Assets and open it: it says that it is on no object, and so does Play. Choose
+   an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.

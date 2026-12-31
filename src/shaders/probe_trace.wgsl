@@ -72,5 +72,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         ray.light += around_hit.diffuse * hit.surface.color / PI;
         pass_demand_on(probe, direction, hit.surface);
     }
+    // One broken value would stay in the probes, and spread to all of them until everything is black.
+    if !is_finite(ray.light) {
+        ray.light = vec3f(0.0);
+    }
     rays[id.y * RAYS + id.x] = ray;
 }

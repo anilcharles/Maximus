@@ -453,7 +453,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     seed_random(pixel, frame.sample ^ (part.paths.seed * 0x9e3779b9u));
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
-    let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
+    let direction = normalize(camera_direction(uv));
     grid_place = pixel / part.block;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     // More doesn't fit into 16 bits.

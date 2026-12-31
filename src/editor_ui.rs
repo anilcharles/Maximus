@@ -262,7 +262,7 @@ impl Editor {
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
         menu(ui, "File", |ui| {
             let saves = self.example.is_none();
-            self.item(ui, "New Project", &key("N"), true, Command::New);
+            self.item(ui, "New Project…", &key("N"), true, Command::NewProject);
             self.item(ui, "Open Project…", &key("O"), true, Command::Open);
             self.item(ui, "Start Screen", "", true, Command::ShowStart);
             self.item(ui, "Edit a Copy", "", !saves, Command::EditCopy);

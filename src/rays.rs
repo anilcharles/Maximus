@@ -3,7 +3,10 @@
 //! This uses ray queries. On a Mac without ray tracing hardware they run in software, which is
 //! slower but gives the same result.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+};
 
 use glam::{Mat4, Vec3};
 
@@ -17,9 +20,13 @@ use crate::{
 /// What rays can hit. Must match the masks in rays.wgsl.
 const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
+/// The most triangles that stay prepared for scenes that aren't shown.
+const MOST_RESTING: usize = 8_000_000;
 
 pub struct World {
     blases: Vec<Prepared>,
+    /// From scenes before this one, the latest last. Preparing a large model takes a while.
+    resting: Vec<Resting>,
     pub tlas: wgpu::Tlas,
     /// Where each mesh starts, and whether it is seen from both sides.
     pub meshes: wgpu::Buffer,
@@ -93,7 +100,8 @@ impl World {
         detail: Detail,
     ) -> Self {
         Self {
-            blases: create_blases(device, queue, scene, data, &[], detail),
+            blases: create_blases(device, queue, scene, data, (&[], &[]), detail),
+            resting: Vec::new(),
             tlas: create_tlas(device, scene),
             meshes: create_meshes(device, scene, data, detail),
             placed: None,
@@ -117,14 +125,43 @@ impl World {
         edit: Edit,
     ) {
         self.placed = None;
+        // Nobody needs a mesh again that isn't in memory any more.
+        self.resting
+            .retain(|resting| resting.source.strong_count() > 0);
         if edit == Edit::ReplacedMeshes {
             let known = std::mem::take(&mut self.blases);
-            self.blases = create_blases(device, queue, scene, data, &known, self.detail);
+            let old = (&known[..], &self.resting[..]);
+            self.blases = create_blases(device, queue, scene, data, old, self.detail);
+            self.rest(known);
             self.meshes = create_meshes(device, scene, data, self.detail);
         }
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
         }
+    }
+
+    /// Keeps what was prepared and isn't in the scene now.
+    fn rest(&mut self, known: Vec<Prepared>) {
+        let shown: HashSet<_> = self.blases.iter().map(|shown| shown.key().0).collect();
+        self.resting
+            .retain(|resting| !shown.contains(&resting.key().0));
+        let gone = known
+            .into_iter()
+            .filter(|known| !shown.contains(&known.key().0));
+        self.resting.extend(gone.map(|gone| Resting {
+            triangles: gone.source.indices.len() / 3,
+            source: Arc::downgrade(&gone.source),
+            blas: gone.blas,
+            is_whole: gone.is_whole,
+        }));
+        let mut triangles: usize = self.resting.iter().map(|resting| resting.triangles).sum();
+        self.resting.retain(|resting| {
+            let stays = triangles <= MOST_RESTING;
+            if !stays {
+                triangles -= resting.triangles;
+            }
+            stays
+        });
     }
 
     /// Call when meshes are somewhere else in the same buffers, and look different.
@@ -234,6 +271,26 @@ struct Prepared {
     is_whole: bool,
 }
 
+impl Prepared {
+    fn key(&self) -> (*const Mesh, bool) {
+        (Arc::as_ptr(&self.source), self.is_whole)
+    }
+}
+
+/// A mesh that was prepared for a scene before this one. It is of use as long as someone has the mesh.
+struct Resting {
+    source: Weak<Mesh>,
+    blas: wgpu::Blas,
+    is_whole: bool,
+    triangles: usize,
+}
+
+impl Resting {
+    fn key(&self) -> (*const Mesh, bool) {
+        (self.source.as_ptr(), self.is_whole)
+    }
+}
+
 /// Room for all objects of a scene.
 fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
     device.create_tlas(&wgpu::CreateTlasDescriptor {
@@ -265,34 +322,41 @@ fn mesh_places(scene: &Scene, data: &SceneData, detail: Detail) -> Vec<[u32; 4]>
         .collect()
 }
 
-/// Prepares every mesh for tracing rays, except for those that are `known` already.
+/// Prepares every mesh for tracing rays, except for those that are `known` or `resting` already.
 fn create_blases(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scene: &Scene,
     data: &SceneData,
-    known: &[Prepared],
+    (known, resting): (&[Prepared], &[Resting]),
     detail: Detail,
 ) -> Vec<Prepared> {
+    let known = known.iter().map(|known| (known.key(), &known.blas));
+    let resting = resting.iter().map(|resting| (resting.key(), &resting.blas));
+    let known: HashMap<_, _> = known.chain(resting).collect();
     let mut encoder = device.create_command_encoder(&Default::default());
+    let mut has_built = false;
     let blases = (scene.meshes.iter().enumerate())
         .map(|(number, source)| {
-            let is_whole = data.meshes[number].is_whole;
             // The simplest version of a mesh has triangles of its own.
-            let known = known
-                .iter()
-                .find(|known| known.is_whole == is_whole && Arc::ptr_eq(&known.source, source));
-            known.cloned().unwrap_or_else(|| Prepared {
+            let is_whole = data.meshes[number].is_whole;
+            let blas = known.get(&(Arc::as_ptr(source), is_whole));
+            Prepared {
                 source: source.clone(),
-                blas: create_blas(device, &mut encoder, data, number, detail),
+                blas: blas.map(|&blas| blas.clone()).unwrap_or_else(|| {
+                    has_built = true;
+                    create_blas(device, &mut encoder, data, number, detail)
+                }),
                 is_whole,
-            })
+            }
         })
         .collect();
-    queue.submit([encoder.finish()]);
-    // Without this wait, the first picture of a large scene came out empty on Metal. A lost
-    // device is noticed when the next frame is drawn.
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    if has_built {
+        queue.submit([encoder.finish()]);
+        // Without this wait, the first picture of a large scene came out empty on Metal. A lost
+        // device is noticed when the next frame is drawn.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
     blases
 }
 
@@ -344,4 +408,55 @@ fn create_blas(
         [],
     );
     blas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        animation::Moves,
+        document::{Document, Library},
+    };
+    use crate::{gpu::Gpu, mesh, model::tests::write_square};
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn meshes_stay_prepared_while_they_are_in_memory() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let path = write_square("rays", [0, 1, 2, 0, 2, 3]);
+        let mut library = Library::new();
+        let mut square = Document::default();
+        square.objects = library.import(&path).unwrap().0;
+        let empty = Document::default();
+        let show = |library: &mut Library, document: &Document| {
+            library.load_all(document);
+            library.scene(document, Moves::Game)
+        };
+        let first = show(&mut library, &square);
+        let (last, count) = (first.meshes.len() - 1, first.meshes.len());
+        let mut data = SceneData::new(&gpu.device, &gpu.queue, &first);
+        let mut world = World::new(&gpu.device, &gpu.queue, &first, &data, Detail::Everything);
+        let mut go = |world: &mut World, scene: Scene| {
+            let edit = data.edit(&gpu.device, &gpu.queue, &scene, 0.0);
+            assert!(edit == Edit::ReplacedMeshes);
+            world.edit(&gpu.device, &gpu.queue, &scene, &data, edit);
+        };
+        drop(first);
+        let prepared = world.blases[last].blas.clone();
+        go(&mut world, show(&mut library, &empty));
+        assert_eq!((world.blases.len(), world.resting.len()), (count - 1, 1));
+        go(&mut world, show(&mut library, &square));
+        assert!(world.blases[last].blas == prepared && world.resting.is_empty());
+
+        go(&mut world, show(&mut library, &empty));
+        library.forget_others();
+        let mut other = show(&mut library, &empty);
+        other.meshes.push(Arc::new(mesh::cube()));
+        go(&mut world, other);
+        assert!(world.resting.is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }

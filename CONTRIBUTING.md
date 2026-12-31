@@ -48,6 +48,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
+| `src/new_project.rs` | Asking for the name of a new project and where it is stored |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
@@ -62,6 +63,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_values.rs` | What the nodes give at a point, worked out by the processor. The formulas have to match those in the shader |
+| `src/displacement.rs` | Displacement: moving the surface of a mesh by its material |
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
 | `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
 | `src/graph_ui.rs` | The nodes in the Material Editor |
@@ -100,6 +103,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
 | `src/model/fbx.rs` | Reading FBX models |
+| `src/read_files.rs` | Models, images and HDRIs that stay in memory for when a scene opens again |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
@@ -139,7 +143,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/last_light/rules.rs` | Its rules, which Kani can prove |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
-| `src/memory.rs` | How much memory Maximus uses |
+| `src/memory.rs` | How much memory Maximus uses, and the computer has |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |

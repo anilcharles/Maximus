@@ -3,12 +3,8 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf, absolute},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     thread,
-    time::SystemTime,
 };
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, vec3};
@@ -18,14 +14,17 @@ use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
+    displacement,
     environment::Environment,
+    material_graph::Graph,
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
-    model::{Image, Model},
+    model::Image,
     particles,
     physics::Physics,
     procedural::{self, Generation},
     random::Random,
+    read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
     scripts::{AttachedScript, ScriptAsset},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
@@ -51,6 +50,8 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 pub const VERSION: u32 = 10;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
+/// The first one with bars for red, green and blue in the nodes of colors, which made them larger.
+const WITH_COLOR_BARS: u32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -970,6 +971,7 @@ impl Document {
             }
         }
         self.objects.iter().try_for_each(Object::check)?;
+        let had_small_nodes = self.version < WITH_COLOR_BARS;
         self.version = VERSION;
         self.engine = None;
         if let Some(View { from, to }) = self.view
@@ -979,7 +981,16 @@ impl Document {
         }
         self.check_clips()?;
         self.check_scripts()?;
-        self.check_materials()
+        self.check_materials()?;
+        if had_small_nodes {
+            for material in &mut self.materials {
+                if let Source::Nodes { graph, draft } = &mut Arc::make_mut(material).source {
+                    let graphs = std::iter::once(graph).chain(draft);
+                    graphs.for_each(crate::graph_ui::uncover);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_clips(&mut self) -> Result<(), String> {
@@ -1011,6 +1022,34 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// Lets instances keep their values when parameters of the material get other names. `renamed`
+    /// has the old and the new names, and whether something else still has the old one.
+    pub fn rename_values(&mut self, material: u32, renamed: &[(String, String, bool)]) {
+        let mut parents = vec![material];
+        while let Some(known) = parents.pop() {
+            for asset in &mut self.materials {
+                let is_instance =
+                    matches!(asset.source, Source::Instance { parent, .. } if parent == known);
+                if !is_instance {
+                    continue;
+                }
+                parents.push(asset.id);
+                let Source::Instance { values, .. } = &mut Arc::make_mut(asset).source else {
+                    continue;
+                };
+                let old = values.clone();
+                for (name, _, _) in renamed.iter().filter(|(.., is_left)| !is_left) {
+                    values.remove(name);
+                }
+                for (name, new, _) in renamed {
+                    if let Some(value) = old.get(name) {
+                        values.insert(new.clone(), value.clone());
+                    }
+                }
+            }
+        }
     }
 
     fn check_materials(&mut self) -> Result<(), String> {
@@ -1209,57 +1248,18 @@ fn folder_of(path: &Path) -> PathBuf {
     path.parent().map_or_else(PathBuf::new, PathBuf::from)
 }
 
-/// How a shape or a piece of a model looks.
-struct Look {
-    /// Places in `Library::meshes`, each with its own material if it is from a model.
-    meshes: Vec<(usize, Option<Material>)>,
-    corners: [Vec3; 2],
-    /// The points that can be at its edge, wherever it is seen from.
-    outer_points: Vec<Vec3>,
-}
-
-impl Look {
-    fn new(meshes: Vec<(usize, Option<Material>)>, all: &[Arc<Mesh>]) -> Self {
-        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
-        let parts = || meshes.iter().map(|&(mesh, _)| &all[mesh]);
-        Self {
-            corners: parts().fold(start, |[low, high], mesh| {
-                let corners = mesh.corners();
-                [low.min(corners[0]), high.max(corners[1])]
-            }),
-            outer_points: outer_points(parts().flat_map(|mesh| mesh.own_vertices())),
-            meshes,
-        }
-    }
-}
-
 /// An image of `Document::images` that was read, or could not be.
 struct Picture {
     path: PathBuf,
-    changed: Option<SystemTime>,
-    image: Option<Arc<Image>>,
-    /// The same, but small, for pictures of materials.
-    small: Option<Arc<Image>>,
+    changed: Stamp,
+    read: Option<ReadImage>,
 }
 
-/// How large images are at most in pictures of materials.
-const SMALL_IMAGE: u32 = 512;
-
-struct LoadedPiece {
-    name: String,
-    position: Vec3,
-    coarser: bool,
-    look: Look,
-}
-
-/// A file that was read.
+/// A model of the open scene.
 struct Loaded {
     path: PathBuf,
-    /// To notice when it is exported again.
-    changed: Option<SystemTime>,
+    read: Arc<ReadModel>,
     pieces: Vec<LoadedPiece>,
-    /// What the file has that is not shown.
-    notes: Vec<&'static str>,
 }
 
 /// The meshes of every shape, and the models of the open scene. Making or reading them takes a
@@ -1273,8 +1273,10 @@ pub struct Library {
     models: Vec<Loaded>,
     images: Vec<Arc<Image>>,
     pictures: Vec<Picture>,
-    /// The HDRIs of skies, with when their files were changed.
-    environments: Vec<(PathBuf, Option<SystemTime>, Arc<Environment>)>,
+    /// The HDRIs of skies.
+    environments: Vec<(PathBuf, Arc<Environment>)>,
+    /// What all of these are from, and what other scenes need.
+    files: ReadFiles,
     /// The most bytes that all vertices, or all indices, can take.
     pub largest_buffer: u64,
     /// Where compressed textures are kept from one start to the next, if anywhere.
@@ -1283,45 +1285,8 @@ pub struct Library {
     missing: Look,
     /// What generators placed.
     pub made: procedural::Cache,
-}
-
-/// How many models are read at the same time. More would need a lot of memory.
-const READERS: usize = 4;
-
-/// Reads a model and makes its simpler versions.
-fn read_model(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> {
-    let mut model = Model::open(path, cache)?;
-    for piece in &mut model.pieces {
-        let parts = std::mem::take(&mut piece.parts).into_iter();
-        piece.parts = parts
-            .map(|(mesh, material)| (mesh.with_lods(), material))
-            .collect();
-    }
-    Ok(model)
-}
-
-/// Reads several models at the same time. The results have the order of the paths.
-fn read_models(paths: &[&PathBuf], cache: Option<&TextureCache>) -> Vec<Result<Model, String>> {
-    let next = AtomicUsize::new(0);
-    let read = || {
-        let mut done = Vec::new();
-        loop {
-            let number = next.fetch_add(1, Ordering::Relaxed);
-            let Some(path) = paths.get(number) else {
-                return done;
-            };
-            done.push((number, read_model(path, cache)));
-        }
-    };
-    let mut done: Vec<_> = thread::scope(|scope| {
-        let readers = (0..READERS.min(paths.len())).map(|_| scope.spawn(read));
-        let readers: Vec<_> = readers.collect();
-        let done = readers.into_iter().map(|reader| reader.join());
-        done.flat_map(|done| done.expect("reading a model doesn't panic"))
-            .collect()
-    });
-    done.sort_by_key(|(number, _)| *number);
-    done.into_iter().map(|(_, model)| model).collect()
+    /// What materials moved.
+    pub displaced: displacement::Cache,
 }
 
 impl Library {
@@ -1369,6 +1334,7 @@ impl Library {
             images: Vec::new(),
             pictures: Vec::new(),
             environments: Vec::new(),
+            files: ReadFiles::new(),
             // What every graphics card has.
             largest_buffer: 128 << 20,
             cache: None,
@@ -1379,6 +1345,7 @@ impl Library {
             },
             meshes,
             made: procedural::Cache::default(),
+            displaced: displacement::Cache::default(),
         }
     }
 
@@ -1398,20 +1365,13 @@ impl Library {
 
     /// Reads a model, unless it is known and still the same. Returns what the file has that is not shown.
     fn load(&mut self, path: &Path) -> Result<Vec<&'static str>, String> {
-        let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.models.iter().position(|model| model.path == path);
         if let Some(known) = known.map(|known| &self.models[known])
-            && known.changed == changed
+            && known.read.is_current()
         {
-            return Ok(known.notes.clone());
+            return Ok(known.read.notes.clone());
         }
-        self.add(path, read_model(path, self.cache.as_ref())?)
-    }
-
-    /// Adds a model that was read, or replaces an older version of it.
-    fn add(&mut self, path: &Path, model: Model) -> Result<Vec<&'static str>, String> {
-        let changed = path.metadata().and_then(|data| data.modified()).ok();
-        let known = self.models.iter().position(|model| model.path == path);
+        let model = self.files.model(path, self.cache.as_ref())?;
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
         if first_image + self.pictures.len() + model.images.len() > MOST_IMAGES {
             return Err(format!(
@@ -1419,22 +1379,7 @@ impl Library {
                 path.display()
             ));
         }
-        let mut pieces = Vec::new();
-        for piece in model.pieces {
-            let mut meshes = Vec::new();
-            for (mesh, mut material) in piece.parts {
-                material.images = material.images.moved(first_image);
-                meshes.push((self.meshes.len(), Some(material)));
-                self.meshes.push(Arc::new(mesh));
-            }
-            let look = Look::new(meshes, &self.meshes);
-            pieces.push(LoadedPiece {
-                name: piece.name,
-                position: piece.position,
-                coarser: piece.coarser,
-                look,
-            });
-        }
+        self.meshes.extend(model.meshes.iter().cloned());
         let too_large = |meshes: &[Arc<Mesh>]| {
             let bytes = meshes.iter().map(|mesh| mesh.bytes());
             let bytes = bytes.fold([0; 2], |sum, new| [sum[0] + new[0], sum[1] + new[1]]);
@@ -1453,29 +1398,28 @@ impl Library {
                 path.display()
             ));
         }
-        self.images.extend(model.images);
+        self.images.extend(model.images.iter().cloned());
         self.made.clear();
         if let Some(known) = known {
             self.models.remove(known);
         }
+        let notes = model.notes.clone();
         self.models.push(Loaded {
             path: path.into(),
-            changed,
-            pieces,
-            notes: model.notes.clone(),
+            pieces: model.pieces_at(first_mesh, first_image),
+            read: model,
         });
-        Ok(model.notes)
+        Ok(notes)
     }
 
     /// Reads an image for materials, unless it is known and still the same.
     pub fn load_image(&mut self, path: &Path) -> Result<Arc<Image>, String> {
-        let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.pictures.iter().position(|known| known.path == path);
         if let Some(known) = known.map(|known| &self.pictures[known])
-            && known.changed == changed
-            && let Some(image) = &known.image
+            && known.changed.is_current()
+            && let Some(read) = &known.read
         {
-            return Ok(image.clone());
+            return Ok(read.image.clone());
         }
         if known.is_none() && self.images.len() + self.pictures.len() >= MOST_IMAGES {
             return Err(format!(
@@ -1483,80 +1427,78 @@ impl Library {
                 path.display()
             ));
         }
-        let image = Image::open(path).map(Arc::new);
+        let changed = Stamp::of(path);
+        let read = self.files.image(path, self.cache.as_ref());
         let picture = Picture {
             path: path.into(),
             changed,
-            image: image.as_ref().ok().cloned(),
-            small: (image.as_ref().ok()).map(|image| Arc::new(image.at_most(SMALL_IMAGE))),
+            read: read.as_ref().ok().cloned(),
         };
         match known {
             Some(known) => self.pictures[known] = picture,
             None => self.pictures.push(picture),
         }
-        image
+        read.map(|read| read.image)
+    }
+
+    fn picture(&self, path: &Path) -> Option<&ReadImage> {
+        let mut pictures = self.pictures.iter();
+        pictures.find(|known| known.path == path)?.read.as_ref()
     }
 
     /// A small version of the image in a file, if it was read.
     pub fn small_image(&self, path: &Path) -> Option<&Arc<Image>> {
-        let mut pictures = self.pictures.iter();
-        pictures.find(|known| known.path == path)?.small.as_ref()
+        self.picture(path).map(|read| &read.small)
     }
 
     /// Reads an HDRI, unless it is known and still the same.
     pub fn load_environment(&mut self, path: &Path) -> Result<Arc<Environment>, String> {
-        let changed = path.metadata().and_then(|data| data.modified()).ok();
-        let known = self.environments.iter().position(|known| known.0 == path);
-        if let Some((_, when, environment)) = known.map(|known| &self.environments[known])
-            && *when == changed
-        {
-            return Ok(environment.clone());
-        }
-        let environment = Arc::new(Environment::open(path)?);
-        if let Some(known) = known {
-            self.environments.remove(known);
-        }
-        let entry = (path.into(), changed, environment.clone());
-        self.environments.push(entry);
+        let environment = self.files.sky(path)?;
+        self.environments.retain(|known| known.0 != path);
+        self.environments.push((path.into(), environment.clone()));
         Ok(environment)
     }
 
     /// The HDRI in a file, if it was read.
     pub fn environment(&self, path: &Path) -> Option<&Arc<Environment>> {
         let mut known = self.environments.iter();
-        known.find(|known| known.0 == path).map(|known| &known.2)
+        known.find(|known| known.0 == path).map(|known| &known.1)
     }
 
     /// The image in a file, if it was read.
     pub fn image(&self, path: &Path) -> Option<&Arc<Image>> {
-        let mut pictures = self.pictures.iter();
-        pictures.find(|known| known.path == path)?.image.as_ref()
+        self.picture(path).map(|read| &read.image)
     }
 
-    /// Reads the models and images of a scene, and forgets all others. Returns what went wrong.
+    fn image_and_file(&self, document: &Document, id: u32) -> Option<(Arc<Image>, PathBuf)> {
+        let file = &document.image(id)?.file;
+        Some((self.image(file)?.clone(), file.clone()))
+    }
+
+    /// Reads the models and images of a scene, and leaves out all others. Returns what went wrong.
     pub fn load_all(&mut self, document: &Document) -> Vec<String> {
-        if !self.models.is_empty() {
-            self.models.clear();
-            self.images.clear();
-            self.meshes.truncate(self.own_meshes);
-        }
-        self.made.clear();
-        let mut paths: Vec<_> = document.objects.iter().flat_map(Object::models).collect();
-        paths.sort();
-        paths.dedup();
+        self.load_with_steps(document, &[])
+    }
+
+    /// The same, and also what steps to undo or redo have on top of that. What is missing of those was
+    /// said before.
+    pub fn load_with_steps(&mut self, document: &Document, steps: &[&Document]) -> Vec<String> {
+        self.models.clear();
+        self.images.clear();
+        self.meshes.truncate(self.own_meshes);
         self.pictures.clear();
-        let models = read_models(&paths, self.cache.as_ref());
-        let results = paths.into_iter().zip(models);
-        let results = results.map(|(path, model)| self.add(path, model?).map(|_| ()));
-        let mut errors: Vec<_> = results.filter_map(Result::err).collect();
-        for image in &document.images {
-            errors.extend(self.load_image(&image.file).err());
-        }
-        let skies: Vec<_> = document.skies().collect();
-        self.environments.retain(|(path, ..)| skies.contains(&path));
-        for file in skies {
-            errors.extend(self.load_environment(file).err());
-        }
+        self.environments.clear();
+        self.made.clear();
+        let own = files_of(&[document]);
+        let more = files_of(steps);
+        let all = Files {
+            models: [&own.models[..], &more.models].concat(),
+            images: [&own.images[..], &more.images].concat(),
+            skies: [&own.skies[..], &more.skies].concat(),
+        };
+        self.files.open_scene(all, self.cache.as_ref());
+        let mut errors = self.load_files(&own);
+        self.load_files(&more);
         let grounds = document.objects.iter().filter_map(Object::ground);
         for map in grounds.flat_map(|ground| &ground.heights) {
             errors.extend(map.check_file().err());
@@ -1564,23 +1506,24 @@ impl Library {
         errors
     }
 
-    /// Reads what steps to undo or redo have on top of that. What is missing was said before.
-    pub fn load_more<'a>(&mut self, steps: impl Iterator<Item = &'a Document>) {
-        let [mut models, mut images, mut skies] = [(); 3].map(|()| HashSet::new());
-        for step in steps {
-            models.extend(step.objects.iter().flat_map(Object::models));
-            images.extend(step.images.iter().map(|image| &image.file));
-            skies.extend(step.skies());
+    fn load_files(&mut self, files: &Files) -> Vec<String> {
+        let mut errors = Vec::new();
+        for path in &files.models {
+            errors.extend(self.load(path).err());
         }
-        for path in models {
-            let _ = self.load(path);
+        for path in &files.images {
+            errors.extend(self.load_image(path).err());
         }
-        for path in images {
-            let _ = self.load_image(path);
+        for path in &files.skies {
+            errors.extend(self.load_environment(path).err());
         }
-        for path in skies {
-            let _ = self.load_environment(path);
-        }
+        errors
+    }
+
+    /// Lets go of what was kept for scenes that aren't open.
+    pub fn forget_others(&mut self) {
+        self.displaced.clear();
+        self.files.forget_others();
     }
 
     /// Reads a model. Returns an object for each of its pieces, placed as in the file, and what
@@ -1707,12 +1650,13 @@ impl Library {
     }
 
     /// Shapes with materials, only to look at those, in even light. `images` are the ids of those
-    /// that the materials need.
+    /// that the materials need. With a shape goes what moves its surface, if anything does, and the
+    /// id of that material.
     pub fn stage(
         &self,
         document: &Document,
         images: impl Iterator<Item = u32>,
-        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4)>,
+        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4, Option<(u32, Graph)>)>,
     ) -> Scene {
         let lighting = Lighting {
             sun_height: 42.0,
@@ -1729,8 +1673,7 @@ impl Library {
         let mut places = HashMap::new();
         for id in images {
             let file = document.image(id).map(|image| &image.file);
-            let known = self.pictures.iter().find(|known| Some(&known.path) == file);
-            if let Some(small) = known.and_then(|known| known.small.as_ref())
+            if let Some(small) = file.and_then(|file| self.small_image(file))
                 && !places.contains_key(&id)
             {
                 places.insert(id, scene.images.len());
@@ -1739,9 +1682,25 @@ impl Library {
         }
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
-        for (shape, material, transform) in make(&mut maker) {
+        self.displaced.start(true);
+        for (shape, material, transform, moved) in make(&mut maker) {
             let material = scene.material(material);
-            scene.add(shape.meshes()[0], material, transform);
+            let mesh = shape.meshes()[0];
+            let moved = moved.and_then(|(id, graph)| {
+                let made = self.displaced.displace(
+                    &displacement::Order {
+                        meshes: vec![self.meshes[mesh].clone()],
+                        material: id,
+                        graph: &graph,
+                        // As if it were in the middle of the scene, and not turned.
+                        transform: Mat4::from_scale(transform.to_scale_rotation_translation().0),
+                        is_preview: true,
+                    },
+                    &|id| self.image_and_file(document, id),
+                )?;
+                scene_mesh(&mut scene, &made[0])
+            });
+            scene.add(moved.unwrap_or(mesh), material, transform);
         }
         scene.graphs = maker.graphs;
         scene.finish()
@@ -1793,6 +1752,16 @@ impl Library {
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         // After the others, so that those keep their places.
         let made = self.all_made(document);
+        self.displaced.start(false);
+        let find = |id| self.image_and_file(document, id);
+        // The graphs that move something, with the values of instances in them.
+        let mut displacing: HashMap<u32, Option<Graph>> = HashMap::new();
+        let mut room = self.largest_buffer.saturating_sub(bytes_of(&scene.meshes));
+        // Meshes that were modelled and terrains need room too, also those that come later.
+        let mut counted = HashSet::new();
+        let own = document.objects.iter().flat_map(own_meshes);
+        let own = own.filter(|mesh| counted.insert(Arc::as_ptr(mesh)));
+        room = room.saturating_sub(bytes_of(own));
         let made = made.iter().flat_map(|made| &made.objects);
         let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
@@ -1866,12 +1835,7 @@ impl Library {
                 });
                 continue;
             }
-            let own: &[Arc<Mesh>] = match (&object.mesh, object.ground()) {
-                (Some(solid), _) => std::slice::from_ref(&solid.drawn().mesh),
-                (None, Some(terrain)) => &terrain.drawn().meshes,
-                (None, None) => &[],
-            };
-            let own: Vec<_> = (own.iter())
+            let own: Vec<_> = (own_meshes(object).iter())
                 .filter_map(|mesh| Some((scene_mesh(&mut scene, mesh)?, None)))
                 .collect();
             let is_own = object.mesh.is_some() || object.ground().is_some();
@@ -1879,12 +1843,59 @@ impl Library {
                 true => own.as_slice(),
                 false => &self.look(object).meshes,
             };
+            let graph = object.material.filter(|_| shared.is_some());
+            let graph = graph.and_then(|id| {
+                let graph = displacing.entry(id).or_insert_with(|| {
+                    let (_, graph, values) = document.material(id)?.resolve(&document.materials)?;
+                    graph.with_values(&values).displacing()
+                });
+                Some((id, graph.as_ref()?))
+            });
+            // The trunk of a tree has another material.
+            let is_bark = |index: usize, own: &Option<_>| own.is_none() && index > 0 && !is_own;
+            let displaced = graph.and_then(|(id, graph)| {
+                let made = self.displaced.displace(
+                    &displacement::Order {
+                        meshes: (parts.iter().enumerate())
+                            .filter(|(index, (_, own))| !is_bark(*index, own))
+                            .map(|(_, (mesh, _))| scene.meshes[*mesh].clone())
+                            .collect(),
+                        material: id,
+                        graph,
+                        transform: match place < document.objects.len() {
+                            true => object.transform(),
+                            false => displacement::shared_scale(object.transform()),
+                        },
+                        is_preview: false,
+                    },
+                    &find,
+                )?;
+                let is_new =
+                    |mesh: &&Arc<Mesh>| !scene.meshes.iter().any(|known| Arc::ptr_eq(known, mesh));
+                let bytes = bytes_of(made.iter().filter(is_new));
+                if bytes > room {
+                    log::warn!("{} has no room for its displacement", object.name);
+                    return None;
+                }
+                room -= bytes;
+                let mut made = made.iter();
+                let mut moved = Vec::new();
+                for (index, (mesh, own)) in parts.iter().enumerate() {
+                    let mesh = match is_bark(index, own) {
+                        true => *mesh,
+                        false => scene_mesh(&mut scene, made.next()?)?,
+                    };
+                    moved.push((mesh, *own));
+                }
+                Some(moved)
+            });
+            let parts = displaced.as_deref().unwrap_or(parts);
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
                     Some(own) => scene.material(*own),
-                    None if index == 0 || is_own => material,
-                    None => bark,
+                    None if is_bark(index, own) => bark,
+                    None => material,
                 };
                 let part = scene.add(*mesh, material, object.transform());
                 part.motion = motion.clone();
@@ -1918,6 +1929,22 @@ impl Library {
         scene.graphs = maker.graphs;
         scene.finish()
     }
+}
+
+/// The meshes that only this object and its copies have.
+fn own_meshes(object: &Object) -> &[Arc<Mesh>] {
+    match (&object.mesh, object.ground()) {
+        (Some(solid), _) => std::slice::from_ref(&solid.drawn().mesh),
+        (None, Some(terrain)) => &terrain.drawn().meshes,
+        (None, None) => &[],
+    }
+}
+
+/// How much room meshes take on the graphics card, going by what takes more: points or triangles.
+fn bytes_of<'a>(meshes: impl IntoIterator<Item = &'a Arc<Mesh>>) -> u64 {
+    let bytes = meshes.into_iter().map(|mesh| mesh.bytes());
+    let [points, triangles] = bytes.fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+    points.max(triangles)
 }
 
 /// The place of an object's own mesh in the scene. Copies of an object share theirs, so they are
@@ -1957,6 +1984,25 @@ fn light(object: &Object) -> Light {
         range: object.reach,
         motion: None,
         keys: None,
+    }
+}
+
+/// What scenes need, each file once.
+fn files_of<'a>(documents: &[&'a Document]) -> Files<'a> {
+    let documents = || documents.iter().copied();
+    let once = |paths: Vec<&'a PathBuf>| {
+        let mut seen = HashSet::new();
+        let paths = paths.into_iter().map(PathBuf::as_path);
+        paths.filter(|path| seen.insert(*path)).collect()
+    };
+    let objects = documents().flat_map(|document| &document.objects);
+    let mut models: Vec<_> = objects.flat_map(Object::models).collect();
+    models.sort();
+    let images = documents().flat_map(|document| &document.images);
+    Files {
+        models: once(models),
+        images: once(images.map(|image| &image.file).collect()),
+        skies: once(documents().flat_map(Document::skies).collect()),
     }
 }
 
@@ -2047,6 +2093,7 @@ mod tests {
     use super::*;
     use crate::animation::{Easing, Key};
     use crate::{scene, scenes};
+    use std::time::SystemTime;
 
     #[test]
     fn outer_points_are_the_furthest_of_many() {
@@ -2238,7 +2285,7 @@ mod tests {
         assert_eq!(piece.transform_at(0.5).w_axis.x, 0.5);
         assert!(moved.changing_materials.is_empty());
 
-        // Exported again, it is read again. In a scene without it, it is forgotten.
+        // Exported again, it is read again. A scene without it leaves it out.
         let text = std::fs::read_to_string(&model).unwrap();
         std::fs::write(&model, text.replace("[0, 3, 0]", "[0, 7, 0]")).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(9);

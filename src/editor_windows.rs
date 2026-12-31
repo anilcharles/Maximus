@@ -204,6 +204,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Shift or ⌘ + click", "Select more nodes"),
             ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
             ("C", "Put a comment around the selected nodes"),
+            ("F2, or double click a node", "Give it a name"),
+            ("Double click a wire", "Add a point to bend it"),
             (
                 "Drag with the right or middle mouse button",
                 "Move the view",
@@ -245,8 +247,8 @@ impl Editor {
             let place = name.with_min_x(name.left() + 40.0);
             text_in(ui, place, Align::Min, "Maximus", name_font(20.0), BRIGHT);
             ui.add_space(10.0);
-            if wide_button(ui, icons::PLUS, "New project", true, width).clicked() {
-                self.commands.push(Command::New);
+            if wide_button(ui, icons::PLUS, "New project…", true, width).clicked() {
+                self.commands.push(Command::NewProject);
             }
             if wide_button(ui, icons::FOLDER, "Open…", false, width).clicked() {
                 self.commands.push(Command::Open);
@@ -800,6 +802,7 @@ impl Editor {
             }
             return self.check_file_window();
         }
+        self.new_project_dialog(ctx);
         self.closing_dialog(ctx);
         self.delete_scene_dialog(ctx);
         self.waiting.as_ref()?;
@@ -838,6 +841,7 @@ impl Editor {
     /// True while keys belong to a window in front of the editor.
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
+            || self.new_project.is_some()
             || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
