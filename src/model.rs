@@ -602,13 +602,11 @@ fn files_beside(path: &Path, document: &gltf::Document) -> Vec<Stamp> {
     let uris = buffers
         .chain(images)
         .filter(|uri| !uri.starts_with("data:"));
-    // Joining a whole path to a folder gives that path.
-    uris.map(|uri| {
-        uri.strip_prefix("file://")
-            .or(uri.strip_prefix("file:"))
-            .unwrap_or(uri)
+    uris.map(|uri| match uri.strip_prefix("file:") {
+        // Read as it is by the glTF reader.
+        Some(whole) => Stamp::of(whole.strip_prefix("//").unwrap_or(whole)),
+        None => Stamp::of(folder.join(without_percents(uri))),
     })
-    .map(|uri| Stamp::of(folder.join(without_percents(uri))))
     .collect()
 }
 

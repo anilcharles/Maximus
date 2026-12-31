@@ -81,12 +81,12 @@ impl World {
 
     /// Keeps what was prepared and isn't in the scene now.
     fn rest(&mut self, known: Vec<Prepared>) {
-        let shown: HashSet<_> = self.blases.iter().map(Prepared::key).collect();
+        let shown: HashSet<_> = self.blases.iter().map(|shown| shown.key().0).collect();
         self.resting
-            .retain(|resting| !shown.contains(&resting.key()));
+            .retain(|resting| !shown.contains(&resting.key().0));
         let gone = known
             .into_iter()
-            .filter(|known| !shown.contains(&known.key()));
+            .filter(|known| !shown.contains(&known.key().0));
         self.resting.extend(gone.map(|gone| Resting {
             triangles: gone.source.indices.len() / 3,
             source: Arc::downgrade(&gone.source),
