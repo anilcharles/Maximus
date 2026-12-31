@@ -24,6 +24,7 @@ use crate::{
     settings::Settings,
     shadows::{self, Shadows},
     upscaler::{self, Upscaler},
+    virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
 };
@@ -41,6 +42,10 @@ const GBUFFER_FORMATS: [Format; 3] = [
 const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
 const SUN_RADIUS: f32 = 0.004_65;
+/// How often a picture is drawn, at most, to find the parts of images it needs before it is shown,
+/// and how often in a row nothing may be missing before that ends. A pixel only asks for one part.
+const MOST_TILE_ROUNDS: u32 = 300;
+const COMPLETE_TILE_ROUNDS: u32 = 4;
 
 /// Must match `Frame` in common.wgsl.
 #[repr(C)]
@@ -103,6 +108,8 @@ struct Targets {
     depth: wgpu::TextureView,
     /// The light that materials give off. Only a single pixel if none does.
     glow: wgpu::TextureView,
+    /// The tiles of images that each pixel asks for, with virtual texturing.
+    wanted: Option<Wanted>,
     hdr: wgpu::TextureView,
     occlusion: wgpu::TextureView,
     gtao: wgpu::BindGroup,
@@ -172,6 +179,11 @@ pub struct Renderer {
     /// Clusters are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
+    /// The same for the parts of images that can be seen: coarser ones are drawn at first. Otherwise
+    /// the first picture waits for them.
+    pub loads_in_background: bool,
+    /// Rays need whole images. Keeps them, so that path tracing and drawing can take turns.
+    pub keeps_whole_images: bool,
 }
 
 impl Renderer {
@@ -224,7 +236,7 @@ impl Renderer {
         let caster = &shadows.caster;
         let lamp_shadows =
             LampShadows::new(device, caster, &frame_buffer, &data, &visibility, false);
-        let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs);
+        let gbuffer_pipelines = create_gbuffer_pipelines(device, &scene.graphs, false);
         let compute = |label, source| {
             let module = gfx::shader(device, label, source);
             gfx::compute_pipeline(device, label, &module, "main")
@@ -283,6 +295,8 @@ impl Renderer {
             clustered: false,
             detail: 0.0,
             builds_in_background: false,
+            loads_in_background: false,
+            keeps_whole_images: false,
         }
     }
 
@@ -305,11 +319,7 @@ impl Renderer {
         let old = std::mem::replace(&mut self.scene, scene).graphs;
         let graphs = &self.scene.graphs;
         if old.glow != graphs.glow || old.shader_code() != graphs.shader_code() {
-            self.gbuffer_pipelines = create_gbuffer_pipelines(device, graphs);
-            shared.shadows.graphs_replaced(device, graphs);
-            if let Some(virtualized) = &mut shared.virtualized {
-                virtualized.replace_pipelines(create_cluster_pipelines(device, graphs));
-            }
+            self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
@@ -349,6 +359,48 @@ impl Renderer {
             self.previous = None;
         }
         Ok(edit)
+    }
+
+    /// Gets the images ready that drawing with `settings` reads: whole ones, or their tiles.
+    pub fn load_images(&mut self, settings: Settings) {
+        let wanted = settings.has("virtualtexturing");
+        let known = self.shared.data.virtual_textures.is_some();
+        let tiles = wanted || known && self.keeps_whole_images;
+        let whole = !wanted || self.keeps_whole_images;
+        let (device, shared) = (&self.device, &mut self.shared);
+        if !(shared.data).load_images(device, &self.queue, whole, tiles) {
+            return;
+        }
+        if tiles != known {
+            self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
+        }
+        self.bind_images();
+        if let Some(probes) = &mut self.shared.probes {
+            let inputs = probes::Inputs {
+                data: &self.shared.data,
+                frame_buffer: &self.shared.frame_buffer,
+                sampler: &self.shared.linear_sampler,
+                panorama: &self.shared.panorama,
+            };
+            let scene = &self.scene;
+            probes.scene_changed(&self.device, &self.queue, scene, inputs, Edit::Replaced);
+        }
+        // Waits for the tiles of the next picture.
+        self.previous = None;
+    }
+
+    /// Call when there are other images or tiles, for everything that draws with them. Nothing that a
+    /// `Side` has a part in changes, so those stay as they are.
+    fn bind_images(&mut self) {
+        let (device, shared) = (&self.device, &mut self.shared);
+        let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
+        let (visibility, caster) = (&shared.visibility, &shared.shadows.caster);
+        (shared.lamp_shadows).objects_replaced(device, caster, frame_buffer, data, visibility);
+        (shared.shadows).objects_replaced(device, frame_buffer, data, visibility);
+        if let Some(virtualized) = &mut shared.virtualized {
+            virtualized.objects_replaced();
+        }
+        self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
     }
 
     /// Prepares for another picture. It has to be thrown away after `edit` returned
@@ -395,6 +447,7 @@ impl Renderer {
     /// Makes new textures if the picture should be drawn at a different size, and probes if they
     /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
+        self.load_images(settings);
         let known = self.targets.settings;
         if settings.has("gi") && self.shared.probes.is_none() && self.can_bounce_light() {
             let shared = &self.shared;
@@ -430,6 +483,11 @@ impl Renderer {
                 glow,
             );
             self.previous = None;
+        }
+        let targets = &mut self.targets;
+        match &self.shared.data.virtual_textures {
+            Some(tiles) => tiles.fit(&self.device, &mut targets.wanted, targets.size.into()),
+            None => targets.wanted = None,
         }
     }
 
@@ -618,10 +676,15 @@ impl Renderer {
         mut profiler: Option<&mut Profiler>,
     ) {
         self.fit(frame.settings);
+        let uses_tiles = frame.settings.has("virtualtexturing");
+        self.update_tiles(false);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
         let uniform = self.prepare(frame);
+        if uses_tiles && reset && !self.loads_in_background {
+            self.wait_for_tiles(uniform);
+        }
         let bounce = frame.settings.has("gi");
         if bounce {
             self.start_probes(uniform, frame, still);
@@ -662,6 +725,10 @@ impl Renderer {
             probes.update(encoder, &mut profiler);
         }
         self.draw_gbuffer(encoder, &mut profiler, false);
+        if uses_tiles {
+            gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
+        }
+        let shared = &self.shared;
         if frame.settings.has("clusters") {
             // The shader has groups of 64 blocks in a row, instead of 8 x 8 pixels.
             gfx::compute(
@@ -716,6 +783,9 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+        if let Some(tiles) = &self.shared.data.virtual_textures {
+            tiles.submitted();
+        }
         if let Some(virtualized) = &mut self.shared.virtualized
             && self.clustered
         {
@@ -723,12 +793,67 @@ impl Renderer {
         }
     }
 
+    /// See `VirtualTextures::update`.
+    fn update_tiles(&mut self, waits: bool) -> u32 {
+        let (device, shared) = (&self.device, &mut self.shared);
+        let Some(tiles) = shared.data.virtual_textures.as_mut() else {
+            return 0;
+        };
+        let complete = tiles.update(device, &self.queue, waits);
+        if tiles.take_grown() {
+            self.bind_images();
+        }
+        complete
+    }
+
+    /// Loads the tiles of everything that is in view. `uniform` describes the frame.
+    fn wait_for_tiles(&mut self, uniform: FrameUniform) {
+        let mut complete = 0;
+        self.clustered = false;
+        for round in 0..MOST_TILE_ROUNDS {
+            // Every pixel asks for another one of its tiles.
+            self.write_frame(&FrameUniform {
+                number: !round,
+                ..uniform
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            if round == 0 {
+                self.shared.visibility.cull(&mut encoder, &mut None);
+            }
+            self.draw_gbuffer(&mut encoder, &mut None, false);
+            gather_tiles(
+                &mut self.shared.data,
+                &self.targets,
+                &mut encoder,
+                &mut None,
+            );
+            self.queue.submit([encoder.finish()]);
+            if let Some(tiles) = &self.shared.data.virtual_textures {
+                tiles.submitted();
+            }
+            if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                log::error!("could not wait for images: {error}");
+                break;
+            }
+            complete = match self.update_tiles(true) {
+                0 => 0,
+                new => complete + new,
+            };
+            if complete >= COMPLETE_TILE_ROUNDS {
+                break;
+            }
+        }
+        self.write_frame(&uniform);
+        self.shared.visibility.restart(&self.queue);
+    }
+
     /// True if virtualized geometry can draw this frame.
     fn prepare_clusters(&mut self) -> bool {
         let (device, graphs) = (&self.device, &self.scene.graphs);
         let shared = &mut self.shared;
         let virtualized = shared.virtualized.get_or_insert_with(|| {
-            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs))
+            let tiles = shared.data.virtual_textures.is_some();
+            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs, tiles))
         });
         virtualized.is_ready(
             device,
@@ -774,7 +899,8 @@ impl Renderer {
         from_behind: bool,
     ) {
         let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
-        let views = self.targets.gbuffer.iter().chain(glow);
+        let wanted = self.targets.wanted.as_ref().map(|wanted| &wanted.view);
+        let views = (self.targets.gbuffer.iter()).chain(glow).chain(wanted);
         let color_attachments = views.map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -957,6 +1083,7 @@ impl Targets {
             upscaler,
             gbuffer,
             glow,
+            wanted: None,
             depth,
             hdr,
             occlusion,
@@ -1051,24 +1178,16 @@ fn bind_gbuffer(
     shared: &Shared,
 ) -> [wgpu::BindGroup; 3] {
     pipelines.each_ref().map(|pipeline| {
-        gfx::bind(
-            device,
-            &pipeline.get_bind_group_layout(0),
-            &[
-                (0, shared.frame_buffer.as_entire_binding()),
-                (1, shared.data.objects.as_entire_binding()),
-                (2, shared.data.materials.as_entire_binding()),
-                (3, shared.visibility.visible()),
-                (4, shared.data.uvs.as_entire_binding()),
-                (5, view(&shared.data.colors)),
-                (6, view(&shared.data.values)),
-                (
-                    7,
-                    wgpu::BindingResource::Sampler(&shared.data.image_sampler),
-                ),
-                (8, shared.data.parameters.as_entire_binding()),
-            ],
-        )
+        let mut resources = vec![
+            (0, shared.frame_buffer.as_entire_binding()),
+            (1, shared.data.objects.as_entire_binding()),
+            (2, shared.data.materials.as_entire_binding()),
+            (3, shared.visibility.visible()),
+            (4, shared.data.uvs.as_entire_binding()),
+            (8, shared.data.parameters.as_entire_binding()),
+        ];
+        resources.extend(shared.data.image_bindings([5, 6, 7]));
+        gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
     })
 }
 
@@ -1078,23 +1197,56 @@ fn create_glow(device: &wgpu::Device, size: UVec2, has_glow: bool) -> wgpu::Text
     gfx::texture(device, "glow", size.into(), HDR_FORMAT, usage)
 }
 
-/// See `Renderer::gbuffer_pipelines`.
-fn create_gbuffer_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+fn gather_tiles(
+    data: &mut SceneData,
+    targets: &Targets,
+    encoder: &mut wgpu::CommandEncoder,
+    profiler: &mut Option<&mut Profiler>,
+) {
+    if let (Some(tiles), Some(wanted)) = (&mut data.virtual_textures, &targets.wanted) {
+        tiles.gather(encoder, profiler, wanted);
+    }
+}
+
+/// Again, for other graphs, or images in tiles or not any more. Returns the G-buffer's.
+fn replace_pipelines(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    shared: &mut Shared,
+) -> [wgpu::RenderPipeline; 3] {
+    let tiles = shared.data.virtual_textures.is_some();
+    shared.shadows.graphs_replaced(device, graphs, tiles);
+    if let Some(virtualized) = &mut shared.virtualized {
+        virtualized.replace_pipelines(create_cluster_pipelines(device, graphs, tiles));
+    }
+    create_gbuffer_pipelines(device, graphs, tiles)
+}
+
+/// See `Renderer::gbuffer_pipelines`. With `tiles`, images are read as virtual_textures.rs keeps them.
+fn create_gbuffer_pipelines(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    tiles: bool,
+) -> [wgpu::RenderPipeline; 3] {
     let source = gbuffer_source(graphs);
-    let module = gfx::shader_with(device, "gbuffer", &graphs.shader_code(), &source);
+    let module = gfx::material_shader(device, "gbuffer", graphs, &source, tiles);
     let buffers = [Some(wgpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
     })];
-    gbuffer_pipelines_of(device, graphs, &module, "vs_main", &buffers)
+    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_main", &buffers)
 }
 
 /// The same for the clusters of virtualized geometry, which read their own vertices.
-fn create_cluster_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 3] {
+fn create_cluster_pipelines(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    tiles: bool,
+) -> [wgpu::RenderPipeline; 3] {
     let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
-    let module = gfx::shader_with(device, "clusters", &graphs.shader_code(), &source);
-    gbuffer_pipelines_of(device, graphs, &module, "vs_cluster", &[])
+    let module = gfx::material_shader(device, "clusters", graphs, &source, tiles);
+    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[])
 }
 
 fn gbuffer_source(graphs: &Graphs) -> String {
@@ -1102,13 +1254,15 @@ fn gbuffer_source(graphs: &Graphs) -> String {
     if graphs.glow {
         source.replace("//#glow ", "")
     } else {
-        source.into()
+        // What a pixel asks for takes the place of the light that is missing.
+        source.replace("@location(4) wanted", "@location(3) wanted")
     }
 }
 
 fn gbuffer_pipelines_of(
     device: &wgpu::Device,
     graphs: &Graphs,
+    tiles: bool,
     module: &wgpu::ShaderModule,
     vertex: &str,
     buffers: &[Option<wgpu::VertexBufferLayout>],
@@ -1116,6 +1270,9 @@ fn gbuffer_pipelines_of(
     let mut formats = GBUFFER_FORMATS.to_vec();
     if graphs.glow {
         formats.push(HDR_FORMAT);
+    }
+    if tiles {
+        formats.push(WANTED_FORMAT);
     }
     [
         (Some(wgpu::Face::Back), "fs_main"),
@@ -1971,5 +2128,145 @@ mod tests {
             let difference = whole.sum().abs_diff(last.sum()) as f64 / whole.sum() as f64;
             assert!(difference < 0.02, "room for {room}: {difference}");
         }
+    }
+
+    /// A floor far into the distance with a detailed image, bumps and shine, and a cut-out sign.
+    fn detailed_scene(images: usize, size: u32) -> Scene {
+        use crate::{model::Image, scene};
+        let mut scene = crate::scenes::by_name("demo").unwrap();
+        let picture = |seed: u32| {
+            image::RgbaImage::from_fn(size, size, |x, y| {
+                let (u, v) = (x * 1024 / size, y * 1024 / size);
+                let lines = u32::from(u % 64 < 4 || v % 64 < 4) * 120;
+                let spot = ((u / 64 * 37 + v / 64 * 91 + seed * 53) % 200) as u8;
+                let fine = ((x ^ y) % 16) as u8 * 2;
+                let alpha = if (u / 32 + v / 32) % 4 == 0 { 0 } else { 255 };
+                image::Rgba([spot, (lines + 60) as u8, 90 + fine, alpha])
+            })
+        };
+        scene.images = (0..images as u32)
+            .map(|seed| Arc::new(Image::of(picture(seed))))
+            .collect();
+        for (index, material) in scene.materials.iter_mut().enumerate() {
+            let image = |offset| Some((index * 3 + offset) % images);
+            material.images = scene::Images {
+                color: image(0),
+                normal: image(1),
+                surface: image(2),
+                ..scene::Images::NONE
+            };
+            if index % 2 == 1 {
+                material.images.cutoff = 0.5;
+            }
+        }
+        for mesh in &mut scene.meshes {
+            let mut new = (**mesh).clone();
+            new.tiled = true;
+            *mesh = Arc::new(new);
+        }
+        scene
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_stay_right_when_another_picture_switches_virtual_texturing() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let plain = "none+lights+clusters";
+        let tiles = "none+lights+clusters+virtualtexturing";
+        let picture = |renderer: &mut Renderer, settings: &str, time: f32| {
+            let frame = Frame {
+                camera: (renderer.scene.path)(time),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let expected = picture(&mut renderer, plain, 5.0);
+        picture(&mut renderer, plain, 0.0);
+        let mut side = renderer.side(SIZE, Settings::parse(tiles).unwrap());
+        renderer.swap(&mut side);
+        picture(&mut renderer, tiles, 0.0);
+        renderer.swap(&mut side);
+        assert!(picture(&mut renderer, tiles, 5.0).difference(&expected) < 0.1);
+    }
+
+    /// Such a material needs another picture for its light, next to the one for what pixels ask for.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn materials_with_nodes_that_glow_work_with_virtual_texturing() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let scene = Library::new().scene(&with_graph(everything(1)), Moves::Game);
+        assert!(scene.graphs.glow);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [whole, tiled] = [false, true].map(|on| {
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings.switch("virtualtexturing", on);
+            frame.settings.switch("upscaling", false);
+            frame.settings.switch("gi", false);
+            (renderer.number, renderer.previous) = (0, None);
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        });
+        assert!(tiled.difference(&whole) < 0.1);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn virtual_texturing_draws_the_same_with_fewer_pixels() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = UVec2::new(640, 360);
+        let canvas = Canvas::new(&gpu, size);
+        // Close to the cube, over a floor that goes far away.
+        let camera = Camera::new(Vec3::new(1.1, 0.5, 1.3), Vec3::new(0.0, 0.3, 0.0));
+        let new = || Renderer::new(&gpu, detailed_scene(9, 1024), picture::FORMAT, size);
+        let picture = |renderer: &mut Renderer, settings: &str| {
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            canvas.read(&gpu).unwrap()
+        };
+        let mut renderer = new();
+        for plain in [
+            "none+sun+sky+shadows",
+            "none+sun+sky+shadows+virtualizedgeometry",
+        ] {
+            let tiles = format!("{plain}+virtualtexturing");
+            let mut first = |settings: &str| {
+                renderer.previous = None;
+                picture(&mut renderer, settings)
+            };
+            let whole = first(plain);
+            let tiled = first(&tiles);
+            let again = first(plain);
+            assert!(whole == again, "it left something behind");
+            let difference = tiled.difference(&whole);
+            println!("{tiles}: {difference}");
+            assert!(difference < 1.0, "{difference}");
+        }
+        // Without waiting it starts blurry, and gets there.
+        let whole = picture(&mut renderer, "none+sun+sky");
+        let mut renderer = new();
+        renderer.loads_in_background = true;
+        let tiles = "none+sun+sky+virtualtexturing";
+        let blurry = picture(&mut renderer, tiles).difference(&whole);
+        for _ in 0..40 {
+            picture(&mut renderer, tiles);
+        }
+        let sharp = picture(&mut renderer, tiles).difference(&whole);
+        let (loaded, all) = (renderer.shared.data.virtual_textures.as_ref())
+            .unwrap()
+            .counts();
+        println!("{blurry} at first, then {sharp}, with {loaded} of {all} tiles");
+        assert!(sharp < 1.0 && sharp * 2.0 < blurry);
+        assert!(loaded > 0 && loaded < all);
     }
 }

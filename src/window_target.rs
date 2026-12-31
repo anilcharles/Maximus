@@ -54,6 +54,8 @@ struct Preview {
     size: UVec2,
     /// What it shows, or nothing if the scene changed.
     shown: Option<Frame>,
+    /// How often it still has to be drawn, until the parts of images that it needs are there.
+    redraws: u32,
 }
 
 struct Tracing {
@@ -82,6 +84,8 @@ pub const fn preview(index: usize) -> egui::TextureId {
 pub const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most pixels that are drawn with four times as many, for smooth edges.
 const MOST_SMOOTH: u64 = 9_000_000;
+/// How often a preview is drawn with virtual texturing before it stays as it is.
+const PREVIEW_REDRAWS: u32 = 30;
 
 impl WindowTarget {
     pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
@@ -113,6 +117,7 @@ impl WindowTarget {
         let mut renderer = Renderer::new(&gpu, scene, config.format, size);
         // The window goes on drawing while clusters are made.
         renderer.builds_in_background = true;
+        renderer.loads_in_background = true;
         Self {
             renderer,
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
@@ -174,6 +179,7 @@ impl WindowTarget {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
                 self.renderer.builds_in_background = true;
+                self.renderer.loads_in_background = true;
                 self.path_tracer = None;
                 self.previews.clear();
             }
@@ -181,8 +187,9 @@ impl WindowTarget {
     }
 
     /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
-    /// looks the same.
+    /// looks the same, except for a while with virtual texturing, until the images are sharp.
     pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
+        self.renderer.keeps_whole_images = self.path_tracer.is_some();
         self.previews.resize_with(wanted.len(), || None);
         for (index, (frame, size)) in wanted.iter().enumerate() {
             let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
@@ -203,8 +210,14 @@ impl WindowTarget {
                 ),
                 size,
                 shown: None,
+                redraws: 0,
             });
             if known.shown != Some(frame) {
+                let loads = settings.has("virtualtexturing");
+                known.redraws = if loads { PREVIEW_REDRAWS } else { 0 };
+            }
+            if known.shown != Some(frame) || known.redraws > 0 {
+                known.redraws = known.redraws.saturating_sub(1);
                 self.renderer.swap(&mut known.side);
                 self.renderer.draw(&known.view, &frame, None);
                 self.renderer.swap(&mut known.side);
@@ -251,7 +264,10 @@ impl WindowTarget {
             self.renderer.swap(&mut side);
             // The picture may be of another place than the probes were lit for.
             self.renderer.restart_light();
+            // It is only drawn once, so everything has to be there.
+            self.renderer.loads_in_background = false;
             self.renderer.draw(&view, &frame, None);
+            self.renderer.loads_in_background = true;
             self.renderer.swap(&mut side);
             self.renderer.restart_light();
             return self.save_still(&still, view.texture(), UVec2::ZERO, size);
@@ -458,6 +474,7 @@ impl WindowTarget {
         if self.still.is_none() {
             self.painter.forget(STILL);
         }
+        self.renderer.keeps_whole_images = self.path_tracer.is_some();
         let device = &self.gpu.device;
         let textures = &mut interface.textures;
         self.painter

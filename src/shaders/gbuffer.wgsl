@@ -52,6 +52,8 @@ struct FragmentOutput {
     @location(2) motion: vec2f,
     // Light that it gives off, in addition to what it reflects. Only if a material does that.
     //#glow @location(3) glow: vec4f,
+    // The tile of an image that it asks for. Only with virtual texturing.
+    //#virtual @location(4) wanted: u32,
 }
 
 fn graph_place(in: VertexOutput, normal: vec3f, place: Place) -> GraphPlace {
@@ -82,8 +84,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         surface.normal = bumpy_normal(surface.normal, bump.xy * 0.5 + 0.5, place);
     } else if any(material.images != vec2u(0u)) {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
-        surface = add_images(
-            surface, material, place, sizes, colors, values, image_sampler);
+        surface = add_images(surface, material, place, sizes);
     }
     if in.tint != 0u {
         let number = in.tint * 0x9e3779b9u;
@@ -98,6 +99,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     out.normal = vec4f(encode_direction(surface.normal), surface.roughness,
         select(pack_leaf(translucency(material), material.dull), emission, emission > 0.0));
     //#glow out.glow = vec4f(glow, 0.0);
+    //#virtual out.wanted = wanted_tile;
     let now = in.now.xy / in.now.z - frame.jitter.xy;
     out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
     return out;
@@ -127,8 +129,7 @@ fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOu
         }
     } else {
         let image = max(material.images.x & 0xffffu, 1u) - 1u;
-        let alpha = textureSampleGrad(
-            colors, image_sampler, place.uv, image, place.uv_x, place.uv_y).a;
+        let alpha = read_image(true, image, place.uv, place.uv_x, place.uv_y).a;
         if alpha < cutoff(material) {
             discard;
         }

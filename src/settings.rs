@@ -34,6 +34,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "showclusters",
         "with virtualized geometry, give each cluster a color of its own",
     ),
+    (
+        "virtualtexturing",
+        "only keep the parts of images that can be seen in graphics memory",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
