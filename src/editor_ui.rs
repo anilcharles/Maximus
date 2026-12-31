@@ -1294,22 +1294,35 @@ impl Editor {
                 if object.shape == Shape::Decal {
                     return;
                 }
-                number(
+                let reset = property(
                     ui,
-                    "Light Through",
-                    &mut object.translucent,
-                    usual.translucent,
-                    0.0..=1.0,
-                    false,
+                    "Through",
+                    object.translucent != usual.translucent,
+                    |ui| {
+                        slider(ui, &mut object.translucent, 0.0..=1.0, false, "").on_hover_text(
+                            "How much light shines through to the other side, as in a leaf. Not for \
+                             what glows",
+                        );
+                    },
                 );
-                number(
+                if reset {
+                    object.translucent = usual.translucent;
+                }
+                let reset = property(
                     ui,
                     "Subsurface",
-                    &mut object.subsurface,
-                    usual.subsurface,
-                    0.0..=crate::subsurface::FURTHEST,
-                    false,
+                    object.subsurface != usual.subsurface,
+                    |ui| {
+                        let limits = 0.0..=crate::subsurface::FURTHEST;
+                        slider(ui, &mut object.subsurface, limits, false, " mm").on_hover_text(
+                            "How far light gets inside, as in skin, which has about 4 mm. Seen with \
+                             the technique Subsurface scattering, and not for what glows",
+                        );
+                    },
                 );
+                if reset {
+                    object.subsurface = usual.subsurface;
+                }
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
@@ -2167,7 +2180,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 27] = [
+pub const EXPLAINED: [Technique; 28] = [
     Technique {
         name: "sun",
         title: "Sun",

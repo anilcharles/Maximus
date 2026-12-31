@@ -676,7 +676,8 @@ const OBJECT: &[Field] = &[
     field(
         "translucent",
         Kind::Number(0.0, 1.0),
-        "How much light shines through to the other side. 0.4 is usual for leaves.",
+        "How much light shines through to the other side. 0.4 is usual for leaves. What glows has neither \
+         this nor subsurface.",
     ),
     field(
         "subsurface",
@@ -747,7 +748,7 @@ const OBJECT: &[Field] = &[
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, how high smoke and sparks get, or how far one can see into water, in \
+        "How far a lamp's light goes, how high smoke and sparks get (dust stays in its box), or how far one can see into water, in \
          meters.",
     ),
     field(
@@ -883,7 +884,7 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "bounce",
 ];
 
-/// Refuses what does nothing for a decal or water.
+/// Refuses what does nothing for a decal, water or particles.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let useless: &[&str] = match shape {
         Shape::Decal => &NOT_FOR_DECALS,

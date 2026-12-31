@@ -1429,6 +1429,7 @@ impl Renderer {
                 environment: &shared.panorama.view,
                 environment_sampler: &shared.panorama.sampler,
                 depth: &self.targets.depth,
+                cloud_noise: &shared.cloud_noise,
                 fog: air.map_or(&shared.cloud_noise.texture, |air| air.fog()),
                 hdr: &self.targets.hdr,
             };

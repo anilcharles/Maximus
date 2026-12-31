@@ -218,7 +218,7 @@ pub struct Object {
     /// How much of the light shines through to the other side, as in a leaf. From 0 to 1.
     pub translucent: f32,
     /// How far light gets inside of it, in millimeters, as in skin or wax. Then nothing shines
-    /// through. Skin has about 4.
+    /// through. Skin has about 4. What glows has neither.
     pub subsurface: f32,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
@@ -240,7 +240,8 @@ pub struct Object {
     pub mass: f32,
     /// How much of its speed is left after it hits something, from 0 to 1.
     pub bounce: f32,
-    /// How strong a lamp is, and how far its light reaches.
+    /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
+    /// there are and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
     /// What a `Shape::Sky` looks like.
@@ -493,6 +494,7 @@ impl Object {
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
+        take!(translucent, subsurface);
         take!(
             turning,
             tumbling,
@@ -746,6 +748,7 @@ impl Document {
                 color: material.color.to_array(),
                 roughness: material.roughness,
                 metallic: material.metallic > 0.5,
+                translucent: material.translucent,
                 ..Object::new(shape)
             };
             object.set_turn(turn);
@@ -2053,6 +2056,8 @@ mod tests {
             name: "Other".into(),
             position: vec3(0.0, 2.0, 0.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 0.0],
             ..before.clone()
         };
@@ -2062,6 +2067,8 @@ mod tests {
         let expected = Object {
             position: vec3(5.0, 2.0, 7.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 2.0],
             ..other.clone()
         };

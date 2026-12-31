@@ -379,7 +379,8 @@ a material in its details. Skin has about 4 mm. With `subsurface`, the matte lig
 places in the picture, as in "Approximate Reflectance Profiles for Efficient Subsurface Scattering" (Christensen and
 Burley, 2015). What is mirrored stays sharp. From far away it can't be seen, and then it is skipped.
 
-Leaves are different: light shines through them. **Light Through** says how much, and needs no technique. New trees
+Leaves are different: light shines through them. **Light Through** of a material, or **Through** of
+an object, says how much, and needs no technique. What glows has neither. New trees
 and grass have 0.4. Those in scenes from before stay as they were.
 
 Not in it: rays, so path tracing shows skin as a usual surface, though it does show light through leaves. An ear in front of
@@ -449,7 +450,7 @@ and `reflections`.
 ### Smoke, dust and sparks
 
 Add them from the Add menu. Smoke and sparks come out of the object's box, and dust fills it. **Amount** is how much
-there is, where 1 is usual, **Reach** how high it gets, and **In wind** how much the wind of the World tab takes it
+there is, where 1 is usual, **Reach** how high smoke and sparks get, and **In wind** how much the wind of the World tab takes it
 along. What an object that moves gives off stays behind it as a trail.
 
 Where a particle is follows from the time alone, so the same moment always looks the same, also when an animation is

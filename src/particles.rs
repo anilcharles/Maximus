@@ -51,7 +51,7 @@ struct Particle {
     kind: u32,
     /// How much it hides, before its shape.
     alpha: f32,
-    /// How much of its life is over.
+    /// In seconds for smoke. For sparks, how much of their life is over.
     age: f32,
     seed: f32,
     material: u32,
@@ -115,10 +115,10 @@ impl Emitter {
             let position = place.transform_point3(part - 0.5);
             found.push(Particle {
                 position,
-                radius: 0.0012 + 0.0018 * b * b,
+                radius: 0.002 + 0.004 * b * b,
                 tail: position,
                 kind: Kind::Dust as u32,
-                alpha: 0.75 * edge,
+                alpha: 0.9 * edge,
                 age: 0.0,
                 seed: c,
                 material: self.source.material as u32,
@@ -239,6 +239,7 @@ pub struct Inputs<'a> {
     pub environment: &'a TextureView,
     pub environment_sampler: &'a wgpu::Sampler,
     pub depth: &'a TextureView,
+    pub cloud_noise: &'a crate::air::CloudNoise,
     /// Of the technique `volumetrics`, or anything else without it.
     pub fog: &'a TextureView,
     pub hdr: &'a TextureView,
@@ -322,6 +323,8 @@ impl Particles {
                 (9, view(inputs.fog)),
                 (20, view(inputs.environment)),
                 (21, sampler(inputs.environment_sampler)),
+                (24, view(&inputs.cloud_noise.texture)),
+                (25, sampler(&inputs.cloud_noise.sampler)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

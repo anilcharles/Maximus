@@ -1,3 +1,4 @@
+//#use clouds
 // Draws smoke, dust and sparks on the lit picture. particles.rs finds where they are.
 
 // Must match `Particle` in particles.rs.
@@ -153,7 +154,8 @@ fn vs_main(
     if uses(USE_SUN) {
         let cosine = dot(direction, frame.sun_direction.xyz);
         let g = select(0.35, 0.6, particle.kind == DUST);
-        out.sun = frame.sun_color.rgb * sun_reaches(particle.position) * onward(cosine, g) * 0.5;
+        out.sun = frame.sun_color.rgb * sun_reaches(particle.position)
+            * cloud_shadow(particle.position) * onward(cosine, g) * 0.5;
     }
     let sun = frame.sun_direction.xyz;
     out.sun_side = vec3f(dot(right, sun), dot(up, sun), dot(back, sun));
@@ -203,7 +205,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
     let ball = sqrt(1.0 - middle);
     if particle.kind == DUST {
-        let light = color / PI * (in.around + in.sun);
+        // They glitter, so they are brighter than a wall of the same color.
+        let light = color / PI * (in.around + in.sun) * 3.0;
         let alpha = in.alpha * ball;
         return vec4f((light * in.fog.a + in.fog.rgb) * alpha, alpha);
     }
