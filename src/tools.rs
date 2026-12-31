@@ -681,6 +681,12 @@ const OBJECT: &[Field] = &[
         "While playing, degrees per second end over end.",
     ),
     field(
+        "sway",
+        Kind::Number(0.0, 5.0),
+        "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
+         with the technique wind.",
+    ),
+    field(
         "circling",
         Kind::Number(-360.0, 360.0),
         "While playing, degrees per second along a circle around its position.",
@@ -902,7 +908,8 @@ const WORLD: &[Field] = &[
     field(
         "wind",
         Kind::Number(0.0, 40.0),
-        "How fast the wind blows, in meters a second. It moves the clouds.",
+        "How fast the wind blows, in meters a second. It moves the clouds, and plants with the technique \
+         wind.",
     ),
     field(
         "wind_direction",
@@ -3049,6 +3056,7 @@ pub mod tests {
             glow: _,
             turning: _,
             tumbling: _,
+            sway: _,
             circling: _,
             circle: _,
             circle_start: _,

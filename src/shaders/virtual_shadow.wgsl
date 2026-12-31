@@ -33,7 +33,7 @@ fn vs_page(
     @builtin(instance_index) instance: u32,
 ) -> PageVertex {
     let pair = pairs[instance];
-    return on_page(transform_point(objects[pair.x].model, position), pages[pair.y]);
+    return on_page(place_now(objects[pair.x], position), pages[pair.y]);
 }
 
 struct PageCutoutVertex {
@@ -54,7 +54,7 @@ fn vs_page_cutout(
 ) -> PageCutoutVertex {
     let pair = pairs[instance];
     let object = &objects[pair.x];
-    let world = transform_point((*object).model, position);
+    let world = place_now(*object, position);
     let place = on_page(world, pages[pair.y]);
     var out: PageCutoutVertex;
     out.clip_position = place.clip_position;

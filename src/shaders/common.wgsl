@@ -57,7 +57,8 @@ struct Frame {
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
     air: vec4f,
-    // xy: how fast the wind blows along x and z, in meters a second
+    // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
+    // previous frame
     wind: vec4f,
 }
 
@@ -150,6 +151,11 @@ struct Object {
     batch: u32,
     // 1 if images repeat on it every meter, instead of being stretched over it.
     tiled: u32,
+    // How much it gives way to the wind.
+    sway: f32,
+    padding_0: u32,
+    padding_1: u32,
+    padding_2: u32,
 }
 
 // Must match `MaterialData` in scene_data.rs.
@@ -203,6 +209,49 @@ fn transform_point(rows: array<vec4f, 3>, point: vec3f) -> vec3f {
 }
 
 // Correct for any scaling. Not normalized.
+// How far something this high above the ground bends in a wind of 10 meters a second.
+fn bend(height: f32) -> f32 {
+    let square = height * height;
+    // As much as a tree, plus what counts for grass.
+    return 0.01 * square / (1.0 + 0.12 * height) + 0.3 * square / (1.0 + 3.0 * square);
+}
+
+// Where the wind has moved a point of an object to. All parts of a tree stand on the same place, and
+// so they bend together.
+fn swayed(object: Object, place: array<vec4f, 3>, point: vec3f, time: f32) -> vec3f {
+    let speed = length(frame.wind.xy);
+    if !uses(USE_WIND) || object.sway <= 0.0 || speed <= 0.0 {
+        return point;
+    }
+    let foot = vec3f(place[0].w, place[1].w, place[2].w);
+    let height = max(point.y - foot.y, 0.0);
+    let along = vec3f(frame.wind.x, 0.0, frame.wind.y) / speed;
+    let strength = object.sway * speed * 0.1;
+    // Gusts cross the land with the wind.
+    let gust = dot(foot, along) * 0.13 - time * speed * 0.13;
+    let push = 0.55 + 0.3 * sin(gust) + 0.15 * sin(gust * 2.7 + foot.z * 0.21);
+    let own = dot(foot.xz, vec2f(3.7, 5.3));
+    let swing = sin(time * 2.1 + own);
+    let across = sin(time * 1.5 + own * 1.7);
+    let far = bend(height) * strength;
+    let by = (along * (push + 0.3 * swing) + vec3f(-along.z, 0.0, along.x) * 0.25 * across) * far;
+    // Leaves and twigs tremble, each with those around it.
+    let tremble = sin(point.yzx * vec3f(2.3, 3.1, 2.7) + point.zxy * 1.9 + time * vec3f(6.1, 7.3, 5.3))
+        * (0.02 * min(height, 1.0) * strength * push);
+    // What bends also gets lower.
+    let lower = dot(by, by) / max(2.0 * height, 0.1);
+    return point + by + tremble - vec3f(0.0, lower, 0.0);
+}
+
+// The most that the wind can move anything in a ball around an object.
+fn sway_reach(object: Object, radius: f32) -> f32 {
+    if !uses(USE_WIND) || object.sway <= 0.0 {
+        return 0.0;
+    }
+    let strength = object.sway * length(frame.wind.xy) * 0.1;
+    return (bend(2.0 * radius) * 1.5 + 0.05) * strength;
+}
+
 fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
     let x = rows[0].xyz;
     let y = rows[1].xyz;

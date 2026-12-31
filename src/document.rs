@@ -182,6 +182,8 @@ pub struct Object {
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
+    /// How much it gives way to the wind. 1 is usual for plants. Its parts bend around `position`.
+    pub sway: f32,
     /// Half the width and depth of a level ellipse that it goes around while the scene plays.
     pub circle: [f32; 2],
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
@@ -236,6 +238,7 @@ impl Default for Object {
             glow: 0.0,
             turning: 0.0,
             tumbling: 0.0,
+            sway: 0.0,
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
@@ -266,8 +269,8 @@ impl Object {
             Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
-            Shape::Tree => object.color = [0.15, 0.26, 0.05],
-            Shape::Grass => object.color = [0.16, 0.27, 0.06],
+            Shape::Tree => (object.color, object.sway) = ([0.15, 0.26, 0.05], 1.0),
+            Shape::Grass => (object.color, object.sway) = ([0.16, 0.27, 0.06], 1.0),
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
@@ -401,6 +404,7 @@ impl Object {
         take!(
             turning,
             tumbling,
+            sway,
             circling,
             circle_start,
             body,
@@ -1485,7 +1489,9 @@ impl Library {
                     None if index == 0 => material,
                     None => bark,
                 };
-                scene.add(*mesh, material, object.transform()).motion = motion.clone();
+                let part = scene.add(*mesh, material, object.transform());
+                part.motion = motion.clone();
+                part.sway = object.sway;
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);

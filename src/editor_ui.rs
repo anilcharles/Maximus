@@ -1309,6 +1309,7 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
+            number(ui, "Sway", &mut object.sway, 0.0, 0.0..=5.0, false);
         };
         if moves {
             section(ui, "Motion", motion);
@@ -1964,7 +1965,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 21] = [
+pub const EXPLAINED: [Technique; 22] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2094,6 +2095,14 @@ pub const EXPLAINED: [Technique; 21] = [
                and clouds with their shadows. World has the settings for them. Path tracing shows \
                even fog instead, and no clouds.",
         is_light: true,
+    },
+    Technique {
+        name: "wind",
+        title: "Wind",
+        about: "Trees and grass sway in the wind.",
+        more: "Moves everything whose Sway is above 0, while the scene plays. World says how the \
+               wind blows. Bounced light, impostors and path tracing show plants standing still.",
+        is_light: false,
     },
     Technique {
         name: "occlusion",

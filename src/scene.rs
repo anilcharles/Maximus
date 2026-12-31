@@ -224,6 +224,8 @@ pub struct Object {
     pub material: usize,
     pub transform: Mat4,
     pub motion: Option<Motion>,
+    /// How much it gives way to the wind. 1 is usual for plants.
+    pub sway: f32,
 }
 
 impl Object {
@@ -438,6 +440,7 @@ impl Scene {
             material,
             transform,
             motion: None,
+            sway: 0.0,
         });
         self.objects.last_mut().expect("just added")
     }
@@ -501,6 +504,7 @@ mod tests {
     #[test]
     fn a_circle_moves_and_a_spin_does_not() {
         let object = |motion| Object {
+            sway: 0.0,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),

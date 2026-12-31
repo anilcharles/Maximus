@@ -358,6 +358,17 @@ above the clouds sees them behind everything else. With virtual shadow maps on, 
 the fog. It takes about 60 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
 preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
 
+### Wind
+
+With `wind`, everything whose `Sway` is above 0 bends in the wind while the scene plays, and its leaves tremble.
+Trees and grass from the Add menu have a sway of 1. For imported plants it is set in the inspector, on each of
+their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
+maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
+
+Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
+virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
@@ -564,7 +575,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
-7. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
+8. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

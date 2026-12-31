@@ -91,14 +91,13 @@ impl Caster {
         view: usize,
     ) -> Bindings {
         let solid = [
+            (0, frame_buffer.as_entire_binding()),
             (1, data.objects.as_entire_binding()),
             (2, visibility.visible()),
             (3, visibility.view(view)),
         ];
-        // Meshes with holes need to know the frame, too.
         let mut cutout = solid.to_vec();
         cutout.extend([
-            (0, frame_buffer.as_entire_binding()),
             (4, data.materials.as_entire_binding()),
             (5, data.uvs.as_entire_binding()),
             (9, data.parameters.as_entire_binding()),

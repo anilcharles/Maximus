@@ -25,6 +25,8 @@ pub struct ObjectData {
     mesh: u32,
     batch: u32,
     tiled: u32,
+    sway: f32,
+    padding: [u32; 3],
 }
 
 /// Must match `Material` in common.wgsl.
@@ -136,6 +138,8 @@ impl ObjectData {
     /// Something that isn't in the scene.
     pub fn new(place: Mat4, material: usize) -> Self {
         Self {
+            sway: 0.0,
+            padding: [0; 3],
             model: rows(place),
             previous_model: rows(place),
             material: material as u32,
@@ -161,6 +165,8 @@ fn object_data(
         mesh: object.mesh as u32,
         batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         tiled: u32::from(scene.meshes[object.mesh].tiled),
+        sway: object.sway,
+        padding: [0; 3],
     }
 }
 

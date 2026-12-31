@@ -49,6 +49,8 @@ const MOST_PAIRS: u64 = 1 << 20;
 /// better ones are drawn.
 const ALWAYS: [usize; 2] = [6, 8];
 const ALWAYS_AROUND: i32 = 2;
+/// In the levels from here on, the wind moves plants by less than about a texel.
+const SWAYING: usize = 6;
 /// How many more times a single picture is drawn at most, until all its pages are there.
 pub const SETTLES_AFTER: u32 = 4;
 
@@ -157,6 +159,15 @@ pub struct Inputs<'a> {
     pub data: &'a SceneData,
     pub visibility: &'a Visibility,
     pub frame_buffer: &'a wgpu::Buffer,
+}
+
+/// What a frame shows.
+pub struct Now {
+    pub camera: Vec3,
+    pub sun: Vec3,
+    pub time: f32,
+    /// Whether the wind moves plants.
+    pub is_windy: bool,
 }
 
 pub struct VirtualShadows {
@@ -425,8 +436,8 @@ impl VirtualShadows {
         }
         for (old, new) in old.objects.iter().zip(&new.objects) {
             let places = [old, new].map(|object| object.transform_at(time));
-            if places[0] != places[1] || old.material != new.material {
-                self.outdate_around(&inputs.data.meshes[new.mesh], places);
+            if places[0] != places[1] || old.material != new.material || old.sway != new.sway {
+                self.outdate_around(&inputs.data.meshes[new.mesh], places, LEVELS);
             }
         }
     }
@@ -449,7 +460,7 @@ impl VirtualShadows {
     }
 
     /// Draws again what shows a mesh at one of these places.
-    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2]) {
+    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2], levels: usize) {
         let Some(to_map) = self.sun.map(Sun::to_map) else {
             return;
         };
@@ -457,7 +468,7 @@ impl VirtualShadows {
             let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length());
             let radius = mesh.radius * axes.into_iter().fold(0.0, f32::max);
             let center = to_map.transform_point3(place.transform_point3(mesh.center));
-            for (level, first) in self.windows.iter().enumerate() {
+            for (level, first) in self.windows.iter().enumerate().take(levels) {
                 let size = page_size(level);
                 let around = Vec2::splat(radius + size * 0.05);
                 let [low, high] = [center.truncate() - around, center.truncate() + around]
@@ -525,7 +536,7 @@ impl VirtualShadows {
     }
 
     /// Draws again what moves.
-    fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, now: f32) {
+    fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, now: f32, is_windy: bool) {
         let before = std::mem::replace(&mut self.time, now);
         if before == now {
             return;
@@ -534,14 +545,18 @@ impl VirtualShadows {
             self.outdate_all();
             return;
         }
-        for object in scene
-            .objects
-            .iter()
-            .filter(|object| object.motion.is_some())
-        {
+        let is_windy = is_windy && (scene.sky)(now).weather.wind > 0.0;
+        for object in &scene.objects {
+            if is_windy && object.sway > 0.0 {
+                let places = [object.transform_at(now); 2];
+                self.outdate_around(&data.meshes[object.mesh], places, SWAYING);
+            }
+            if object.motion.is_none() {
+                continue;
+            }
             let places = [before, now].map(|time| object.transform_at(time));
             if places[0] != places[1] {
-                self.outdate_around(&data.meshes[object.mesh], places);
+                self.outdate_around(&data.meshes[object.mesh], places, LEVELS);
             }
         }
     }
@@ -568,9 +583,12 @@ impl VirtualShadows {
     pub fn draw_pages(
         &mut self,
         inputs: &Inputs,
-        camera: Vec3,
-        sun: Vec3,
-        time: f32,
+        Now {
+            camera,
+            sun,
+            time,
+            is_windy,
+        }: Now,
         all: bool,
         profiler: &mut Option<&mut Profiler>,
     ) {
@@ -605,7 +623,7 @@ impl VirtualShadows {
                 self.places.remove(&gone.name);
             }
         }
-        self.outdate_moving(inputs.scene, inputs.data, time);
+        self.outdate_moving(inputs.scene, inputs.data, time, is_windy);
 
         let mut needed: Vec<Name> = Vec::new();
         for level in ALWAYS {
@@ -844,6 +862,7 @@ fn bind(
     };
     let every: Vec<_> = (0..7).collect();
     let places = [
+        (0, inputs.frame_buffer.as_entire_binding()),
         (1, data.objects.as_entire_binding()),
         (10, params.as_entire_binding()),
         (11, pages.as_entire_binding()),
@@ -851,7 +870,6 @@ fn bind(
     ];
     let mut cutout = places.to_vec();
     cutout.extend([
-        (0, inputs.frame_buffer.as_entire_binding()),
         (4, data.materials.as_entire_binding()),
         (5, data.uvs.as_entire_binding()),
         (9, data.parameters.as_entire_binding()),
@@ -864,7 +882,7 @@ fn bind(
             cull(&pipelines.make_room, &[5, 6]),
             cull(&pipelines.write, &every),
         ],
-        empty: gfx::bind(device, &layout(&pipelines.empty), &places[2..3]),
+        empty: gfx::bind(device, &layout(&pipelines.empty), &places[3..4]),
         solid: gfx::bind(device, &layout(&pipelines.solid), &places),
         cutout: gfx::bind(device, &layout(&pipelines.cutout), &cutout),
         draws,
