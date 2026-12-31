@@ -3628,7 +3628,13 @@ mod tests {
             save_for_a_look(&other, &format!("particles{extra}"));
             let difference = other.difference(&picture);
             println!("particles{extra} in path tracer: {difference}");
-            assert!(difference < 8.0, "{extra}: {difference}");
+            // Fog changes all of the picture, so there it counts how much they add to that.
+            if extra == "+volumetrics" {
+                let added = other.difference(&draw(&mut new(&document), extra, 2.0));
+                assert!(added > 3.0, "{added}");
+            } else {
+                assert!(difference < 2.0, "{extra}: {difference}");
+            }
         }
     }
 
