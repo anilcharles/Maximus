@@ -99,6 +99,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/decals.rs` | Pictures on the surfaces of other objects |
 | `src/exposure.rs` | Automatic exposure |
 | `src/lens.rs` | Depth of field and motion blur |
+| `src/water.rs` | Water with waves |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/reflections.rs` | Mirroring what else is in the picture |

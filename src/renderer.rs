@@ -37,17 +37,15 @@ use crate::{
     virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
+    water::{self, Water},
 };
 
-const DEPTH_FORMAT: Format = Format::Depth32Float;
+pub const MOTION_FORMAT: Format = Format::Rg16Float;
+pub const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
-const GBUFFER_FORMATS: [Format; 3] = [
-    Format::Rgba8UnormSrgb,
-    Format::Rgba16Float,
-    Format::Rg16Float,
-];
+const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
 const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
@@ -158,6 +156,8 @@ struct Targets {
     air: Option<Air>,
     /// Only if there are some in the scene.
     decals: Option<Decals>,
+    /// The same.
+    water: Option<Water>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -264,6 +264,8 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
+    /// Made when there is some water.
+    water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
     /// The picture gets used to other light slowly. For the window, because everything else shows
@@ -406,6 +408,7 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            water_pipeline: None,
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -476,6 +479,7 @@ impl Renderer {
         }
         if edit != Edit::Kept {
             self.targets.decals = None;
+            self.targets.water = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -758,6 +762,32 @@ impl Renderer {
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
         }
+        if self.targets.water.is_none() && !self.scene.waters.is_empty() {
+            let device = &self.device;
+            let pipeline = self
+                .water_pipeline
+                .get_or_insert_with(|| water::create_pipeline(device));
+            let water = Water::new(device, pipeline.clone(), &self.water_inputs());
+            self.targets.water = Some(water);
+        }
+    }
+
+    fn water_inputs(&self) -> water::Inputs<'_> {
+        let (shared, targets) = (&self.shared, &self.targets);
+        water::Inputs {
+            data: &shared.data,
+            frame_buffer: &shared.frame_buffer,
+            views: shared.visibility.views(),
+            shadow_map: &shared.shadows.map,
+            shadow_sampler: &shared.shadows.sampler,
+            linear_sampler: &shared.linear_sampler,
+            environment: &shared.panorama.view,
+            environment_sampler: &shared.panorama.sampler,
+            cloud_noise: &shared.cloud_noise,
+            lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
+            depth: &targets.depth,
+            motion: &targets.gbuffer[2],
+        }
     }
 
     fn decal_inputs(&self) -> decals::Inputs<'_> {
@@ -957,7 +987,11 @@ impl Renderer {
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
-                Vec4::new(blur, frame.camera.focus, 0.0, 0.0)
+                // Fog and water look into the usual shadow map.
+                let has_maps = self.targets.sun.is_none()
+                    || self.targets.air.is_some()
+                    || !self.scene.waters.is_empty();
+                Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
         };
         self.write_frame(&uniform);
@@ -1141,8 +1175,7 @@ impl Renderer {
             };
             virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
         }
-        let has_maps = self.targets.sun.is_none() || self.targets.air.is_some();
-        if frame.settings.has("shadows") && has_maps {
+        if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
@@ -1227,6 +1260,9 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some(water) = &self.targets.water {
+            water.draw(encoder, &self.water_inputs(), &mut profiler);
+        }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
                 frame_buffer: &shared.frame_buffer,
@@ -1600,10 +1636,11 @@ impl Targets {
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
-            // Copied to put decals on.
+            // Copied to put decals and water on.
             GBUFFER_FORMATS.map(|format| texture("gbuffer", format, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC));
-        let depth = texture("depth", DEPTH_FORMAT, Usage::RENDER_ATTACHMENT);
-        let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
+        let drawn = Usage::RENDER_ATTACHMENT | Usage::COPY_SRC;
+        let depth = texture("depth", DEPTH_FORMAT, drawn);
+        let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
             .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
         let frame_buffer = &shared.frame_buffer;
@@ -1719,6 +1756,7 @@ impl Targets {
             pyramid,
             air,
             decals: None,
+            water: None,
             sun,
             has_history: false,
             nothing_known,
@@ -3471,6 +3509,99 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn water_mirrors_and_shows_what_is_below() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.6, 0.5, 0.35];
+        // A beach that goes down into it, a post that stands in it and a red wall behind it.
+        document.objects[0].position.y = -3.0;
+        let mut beach = Object::new(Shape::Cube);
+        beach.scale = Vec3::new(14.0, 1.0, 9.0);
+        beach.position = Vec3::new(0.0, -1.0, -1.5);
+        beach.rotation.x = -12.0;
+        beach.color = [0.6, 0.5, 0.35];
+        let mut post = Object::new(Shape::Cube);
+        post.scale = Vec3::new(0.3, 4.0, 0.3);
+        post.position = Vec3::new(-1.2, 0.0, -0.5);
+        post.color = [0.8, 0.8, 0.8];
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(5.0, 6.0, 0.4);
+        wall.position = Vec3::new(2.0, -0.5, -6.0);
+        wall.color = [0.7, 0.05, 0.03];
+        document.objects.extend([beach, post, wall]);
+        let without = document.clone();
+        let mut water = Object::new(Shape::Water);
+        water.scale = Vec3::new(30.0, 1.0, 30.0);
+        water.position = Vec3::ZERO;
+        document.objects.push(water);
+        let last = document.objects.len() - 1;
+
+        let camera = Camera::new(Vec3::new(0.0, 1.6, 7.0), Vec3::new(0.0, 0.2, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw_at = |renderer: &mut Renderer, extra: &str, time: f32, camera: Camera| {
+            let settings = format!("none+sun+sky+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let draw = |renderer: &mut Renderer, extra: &str| draw_at(renderer, extra, 0.0, camera);
+        let clean = draw(&mut new(&without), "");
+        let mut waves = new(&document);
+        let picture = draw(&mut waves, "");
+        let later = draw_at(&mut waves, "", 0.7, camera);
+        save_for_a_look(&clean, "water-without");
+        save_for_a_look(&picture, "water");
+        let mut calm = document.clone();
+        calm.objects[last].sway = 0.0;
+        let mut calm = new(&calm);
+        let mirror = draw(&mut calm, "");
+        let mirror_later = draw_at(&mut calm, "", 0.7, camera);
+        save_for_a_look(&mirror, "water-calm");
+        let change = picture.difference(&clean);
+        let moved = later.difference(&picture);
+        println!("water in path tracer: {change}, waves {moved}");
+        assert!(change > 5.0, "{change}");
+        assert!(moved > 0.5, "{moved}");
+        assert!(mirror_later.difference(&mirror) < 0.1);
+        let air = draw(&mut new(&document), "+volumetrics");
+        save_for_a_look(&air, "water-in-fog");
+        for extra in [
+            "+occlusion",
+            "+virtualizedgeometry",
+            "+virtualshadows",
+            "+reflections",
+        ] {
+            let other = draw(&mut new(&document), extra);
+            save_for_a_look(&other, &format!("water{extra}"));
+            let difference = other.difference(&picture);
+            println!("water with{extra} in path tracer: {difference}");
+            assert!(difference < 2.0, "{extra}: {difference}");
+        }
+        let low = Camera::new(Vec3::new(0.0, -0.4, -2.0), Vec3::new(0.0, 0.3, -6.0));
+        save_for_a_look(&draw_at(&mut waves, "", 0.0, low), "water-from-below");
+
+        // Adding, changing and removing it.
+        let mut edited = new(&without);
+        draw(&mut edited, "");
+        for (document, wanted) in [(&document, &picture), (&without, &clean)] {
+            let _ = edited.edit(library.scene(document, Moves::Game), 0.0);
+            assert!(draw(&mut edited, "").difference(wanted) < 0.5);
+        }
     }
 
     #[test]

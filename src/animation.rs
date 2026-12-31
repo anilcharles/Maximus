@@ -99,7 +99,7 @@ impl Property {
             Self::Scale => true,
             // A model has its own materials, or a shared one.
             Self::Color => shape != Shape::Model,
-            Self::Glow if shape == Shape::Decal => false,
+            Self::Glow if matches!(shape, Shape::Decal | Shape::Water) => false,
             Self::Rough | Self::Glow => !matches!(shape, Shape::Lamp | Shape::Model),
             Self::Power | Self::Reach => shape == Shape::Lamp,
         }
