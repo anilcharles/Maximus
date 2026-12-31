@@ -1,5 +1,6 @@
 //! Maximus: a small 3D game engine.
 
+mod air;
 mod animation;
 mod bench;
 mod camera;

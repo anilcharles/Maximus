@@ -1341,6 +1341,45 @@ impl Editor {
         let usual = World::default();
         section(ui, "Air", |ui| {
             number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
+            let (weather, usual) = (&mut world.weather, usual.weather);
+            number(
+                ui,
+                "Fog height",
+                &mut weather.fog_height,
+                usual.fog_height,
+                0.0..=1000.0,
+                false,
+            );
+            number(
+                ui,
+                "Clouds",
+                &mut weather.clouds,
+                usual.clouds,
+                0.0..=1.0,
+                false,
+            );
+            number(
+                ui,
+                "Cloud height",
+                &mut weather.cloud_height,
+                usual.cloud_height,
+                200.0..=5000.0,
+                false,
+            );
+            number(ui, "Wind", &mut weather.wind, usual.wind, 0.0..=40.0, false);
+            number(
+                ui,
+                "Wind direction",
+                &mut weather.wind_direction,
+                usual.wind_direction,
+                0.0..=360.0,
+                false,
+            );
+            if !self.settings.has("volumetrics") {
+                ui.label(soft(
+                    "Fog height and clouds are seen with Fog and clouds on in the Render tab.",
+                ));
+            }
         });
         section(ui, "Camera", |ui| {
             number(
@@ -1925,7 +1964,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 20] = [
+pub const EXPLAINED: [Technique; 21] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2045,6 +2084,15 @@ pub const EXPLAINED: [Technique; 20] = [
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
                something moves. Replaces the usual shadow map of Shadows, which has to be on. \
                Needs a graphics card with clip distances.",
+        is_light: true,
+    },
+    Technique {
+        name: "volumetrics",
+        title: "Fog and clouds",
+        about: "Light shines through fog, and clouds drift across the sky.",
+        more: "Shows beams of light where the sun or a lamp shines past something, fog that lies low, \
+               and clouds with their shadows. World has the settings for them. Path tracing shows \
+               even fog instead, and no clouds.",
         is_light: true,
     },
     Technique {

@@ -9,6 +9,7 @@ use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
+    air::{self, Air, CloudNoise},
     camera::{Camera, NEAR},
     environment::Panorama,
     gfx::{self, view},
@@ -81,6 +82,8 @@ pub struct FrameUniform {
     has_history: u32,
     longest: u32,
     previous_jitter: Vec4,
+    air: Vec4,
+    wind: Vec4,
 }
 
 impl FrameUniform {
@@ -147,6 +150,8 @@ struct Targets {
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
     many_lights: Option<ManyLights>,
+    /// Only with fog that light shines through.
+    air: Option<Air>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -226,6 +231,9 @@ struct Shared {
     impostors: Option<Impostors>,
     virtual_shadows: Option<VirtualShadows>,
     occlusion: Option<occlusion::Pipelines>,
+    air: Option<air::Pipelines>,
+    /// Hardly anything until there are clouds.
+    cloud_noise: CloudNoise,
 }
 
 pub struct Renderer {
@@ -353,6 +361,8 @@ impl Renderer {
             impostors: None,
             virtual_shadows: None,
             occlusion: None,
+            air: None,
+            cloud_noise: CloudNoise::none(device),
             no_probes: probes::Textures::empty(device),
             data,
             panorama,
@@ -656,6 +666,13 @@ impl Renderer {
         if virtual_shadows && self.shared.virtual_shadows.is_none() {
             self.shared.virtual_shadows = Some(VirtualShadows::new(&self.shadow_inputs()));
         }
+        let has_air = settings.has("volumetrics");
+        if has_air && self.shared.air.is_none() {
+            self.shared.air = Some(air::Pipelines::new(&self.device));
+            self.shared.cloud_noise = CloudNoise::new(&self.device, &self.queue);
+            let lighting = self.targets.bind_lighting(&self.device, &self.shared);
+            self.targets.lighting = lighting;
+        }
         let hides = hides(settings);
         if hides && self.shared.occlusion.is_none() {
             self.shared.occlusion = Some(occlusion::Pipelines::new(&self.device));
@@ -668,6 +685,7 @@ impl Renderer {
             || self.targets.many_lights.is_some() != many_lights
             || self.targets.sun.is_some() != virtual_shadows
             || self.targets.pyramid.is_some() != hides
+            || self.targets.air.is_some() != has_air
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
@@ -810,6 +828,9 @@ impl Renderer {
             // The shaders then use the other shadow map.
             settings.switch("virtualshadows", false);
         }
+        if self.targets.air.is_none() {
+            settings.switch("volumetrics", false);
+        }
         if self.targets.pyramid.is_none() {
             settings.switch("occlusion", false);
         }
@@ -847,6 +868,16 @@ impl Renderer {
             has_history: u32::from(has_history),
             longest,
             previous_jitter: previous.jitter.extend(0.0).extend(0.0),
+            air: Vec4::new(
+                match sky.weather.fog_height {
+                    height if height > 0.0 => 1.0 / height,
+                    _ => 0.0,
+                },
+                sky.weather.clouds,
+                sky.weather.cloud_height,
+                0.0,
+            ),
+            wind: sky.weather.wind().extend(0.0).extend(0.0),
         };
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
@@ -1024,7 +1055,8 @@ impl Renderer {
             };
             virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
         }
-        if frame.settings.has("shadows") && self.targets.sun.is_none() {
+        let has_maps = self.targets.sun.is_none() || self.targets.air.is_some();
+        if frame.settings.has("shadows") && has_maps {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
@@ -1106,6 +1138,33 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
+            let inputs = air::Inputs {
+                frame_buffer: &shared.frame_buffer,
+                views: shared.visibility.views(),
+                shadow_map: &shared.shadows.map,
+                shadow_sampler: &shared.shadows.sampler,
+                lights: &shared.data.lights,
+                clusters: &shared.clusters,
+                lamp_shadow_map: &shared.lamp_shadows.map,
+                linear_sampler: &shared.linear_sampler,
+                environment: &shared.panorama.view,
+                environment_sampler: &shared.panorama.sampler,
+                noise: &shared.cloud_noise,
+                depth: &self.targets.depth,
+                hdr: &self.targets.hdr,
+            };
+            let has_clouds = uniform.air.y > 0.0;
+            let device = &self.device;
+            air.draw(
+                device,
+                encoder,
+                pipelines,
+                &inputs,
+                has_clouds,
+                &mut profiler,
+            );
+        }
         if let Some((reflections, pipelines)) = mirrors {
             reflections.remember(encoder, pipelines, &mut profiler);
         }
@@ -1513,9 +1572,11 @@ impl Targets {
         let pyramid = (shared.occlusion.as_ref())
             .filter(|_| hides(settings))
             .map(|pipelines| Pyramid::new(device, pipelines, size, &depth));
+        let air = settings.has("volumetrics").then(|| Air::new(device, size));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
+        let lit = air.as_ref().map_or(&hdr, |air| &air.lit);
         let lighting = bind_lighting(
-            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, &hdr,
+            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let tonemap = bind_tonemap(device, shared, shown);
@@ -1543,6 +1604,7 @@ impl Targets {
             reflections,
             many_lights,
             pyramid,
+            air,
             sun,
             has_history: false,
             nothing_known,
@@ -1563,7 +1625,7 @@ impl Targets {
             (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
             (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
             (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
-            &self.hdr,
+            (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
         )
     }
 
@@ -1653,6 +1715,8 @@ fn bind_lighting(
             (19, view(mirrored)),
             (22, view(lamp_part)),
             (23, view(sun_part)),
+            (24, view(&shared.cloud_noise.texture)),
+            (25, sampler(&shared.cloud_noise.sampler)),
         ],
     )
 }
@@ -1938,7 +2002,7 @@ mod tests {
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
         reference::Live,
-        sky::{SkySettings, SkySource},
+        sky::{Lighting, SkySettings, SkySource},
         solid::SharedSolid,
     };
 
@@ -2983,6 +3047,72 @@ mod tests {
                     assert!(some[1] < all[1] * 3 / 4);
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn light_shines_through_fog_and_clouds() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let look = |name: &str, change: &dyn Fn(&mut Lighting), camera: Camera, on: bool| {
+            let mut document = long_shadows();
+            let mut lighting = Lighting {
+                physical_sky: true,
+                sun_height: 30.0,
+                sun_direction: 150.0,
+                fog: 0.0,
+                exposure: 0.35,
+                ..document.lighting()
+            };
+            change(&mut lighting);
+            document.objects.retain(|object| object.shape != Shape::Sun);
+            document.objects.retain(|object| object.shape != Shape::Sky);
+            document.set_lighting(&lighting, |_| true);
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let mut frame = Frame {
+                camera,
+                settings: Settings::parse("none+sun+lights+shadows+sky+lampshadows").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.settings.switch("volumetrics", on);
+            renderer.draw_settled(&canvas.view, &frame);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("air-{name}"));
+            picture
+        };
+        let level = Camera::new(Vec3::new(0.0, 1.8, 6.0), Vec3::new(0.0, 3.0, -5.0));
+        let up = Camera::new(Vec3::new(6.0, 1.8, 12.0), Vec3::new(8.0, 5.0, -5.0));
+        // Without fog and clouds, it changes nothing.
+        let plain = look("plain", &|_| {}, level, false);
+        let clear = look("clear", &|_| {}, level, true);
+        let difference = plain.difference(&clear);
+        println!("clear air in path tracer: {difference}");
+        assert!(difference < 0.1, "{difference}");
+        let even = look("even", &|light| light.fog = 0.03, level, false);
+        let shining = look("fog", &|light| light.fog = 0.03, level, true);
+        assert!(shining.difference(&even) > 5.0);
+        let low = |light: &mut Lighting| {
+            light.fog = 0.08;
+            light.weather.fog_height = 1.5;
+        };
+        look("low", &low, level, true);
+        let night = |light: &mut Lighting| {
+            light.sun_height = -8.0;
+            light.exposure = 1.0;
+            light.sky_strength = 0.02;
+            light.fog = 0.05;
+        };
+        look("night", &night, level, true);
+        let mut before = look("none", &|_| {}, up, true);
+        for (name, clouds) in [("few", 0.4), ("many", 0.7), ("all", 1.0)] {
+            let change = |light: &mut Lighting| light.weather.clouds = clouds;
+            let cloudy = look(name, &change, up, true);
+            assert!(cloudy.difference(&before) > 5.0, "{name}");
+            before = cloudy;
         }
     }
 

@@ -1,3 +1,4 @@
+//#use clouds
 //#use probes
 // Lights every pixel of the G-buffer.
 
@@ -143,7 +144,7 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
                 sun *= sun_visibility(surface.position, lit_side);
             }
         }
-        light += sun;
+        light += sun * cloud_shadow(surface.position);
     }
     if uses(USE_LIGHTS) {
         var lamps = vec3f(0.0);
@@ -247,7 +248,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             var diffuse = vec3f(0.0);
             var reflected = vec3f(0.0);
             if uses(USE_SKY) {
-                let front = sky_irradiance(surface.normal);
+                var front = sky_irradiance(surface.normal);
+                if has_clouds() && uses(USE_SUN) {
+                    // Clouds send on some of the sunlight they take, in all directions.
+                    let taken = 1.0 - cloud_shadow(position);
+                    front += frame.sun_color.rgb * max(frame.sun_direction.y, 0.0)
+                        * (taken * 0.25 * (0.5 + 0.5 * surface.normal.y));
+                }
                 diffuse = front;
                 if surface.translucent > 0.0 {
                     diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
@@ -288,5 +295,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             light += textureLoad(glow_texture, pixel, 0).rgb;
         }
     }
-    textureStore(output, pixel, vec4f(fog(light, -view, distance), 1.0));
+    if !uses(USE_VOLUMETRICS) {
+        // Otherwise air.wgsl adds it.
+        light = fog(light, -view, distance);
+    }
+    textureStore(output, pixel, vec4f(light, 1.0));
 }

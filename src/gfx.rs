@@ -55,6 +55,9 @@ pub fn full_source(extra: &str, source: &str) -> String {
     if uses("rays") {
         full += include_str!("shaders/rays.wgsl");
     }
+    if uses("clouds") {
+        full += include_str!("shaders/clouds.wgsl");
+    }
     if uses("probes") {
         full += include_str!("shaders/probes.wgsl");
     }

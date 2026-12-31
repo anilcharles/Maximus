@@ -54,6 +54,11 @@ struct Frame {
     longest: u32,
     // xy: `jitter` in the previous frame
     previous_jitter: vec4f,
+    // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
+    // y: how much of the sky is covered by clouds, z: how high they start
+    air: vec4f,
+    // xy: how fast the wind blows along x and z, in meters a second
+    wind: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
