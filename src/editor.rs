@@ -33,6 +33,7 @@ use crate::{
     mcp::AiTools,
     memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
+    new_project::NewProject,
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
     pictures::Pictures,
@@ -55,8 +56,12 @@ use crate::{
 /// Everything that a menu, a button or a key can do.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
-    /// A new project, with one scene.
+    /// A new project with one scene, which is in no file yet.
     New,
+    /// Asks for the name of a new project and where it is stored.
+    NewProject,
+    /// A new project in this file.
+    CreateProject(PathBuf),
     /// Adds, opens, renames or deletes one of the scenes of the project.
     Scene(SceneAct),
     Open,
@@ -556,6 +561,8 @@ pub struct Editor {
     pub explained: usize,
     /// What to do after asking about unsaved changes.
     pub waiting: Option<Command>,
+    /// While the person names a new project.
+    pub new_project: Option<NewProject>,
     /// While the person chooses a file.
     pub file_window: Option<FileWindow>,
     /// The window of the editor. That one stays in front of it if the system can do that.
@@ -682,6 +689,7 @@ impl Editor {
             levels: [true; 3],
             explained: 1,
             waiting: None,
+            new_project: None,
             file_window: None,
             window: None,
             alert: None,
@@ -793,7 +801,7 @@ impl Editor {
         }
     }
 
-    fn used(&mut self, path: &Path) {
+    pub fn used(&mut self, path: &Path) {
         let Some(file) = &self.preferences_file else {
             return;
         };
@@ -944,6 +952,7 @@ impl Editor {
         let leaves_document = matches!(
             command,
             Command::New
+                | Command::CreateProject(_)
                 | Command::Open
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
@@ -957,6 +966,7 @@ impl Editor {
         let works_anywhere = matches!(
             command,
             Command::ShowSettings(_)
+                | Command::NewProject
                 | Command::ToggleFullscreen
                 | Command::StopDemo
                 | Command::DropRecovered(_)
@@ -1041,10 +1051,9 @@ impl Editor {
             }
         }
         match command {
-            Command::New => {
-                self.show_document(Document::default(), None);
-                self.selected = vec![1];
-            }
+            Command::New => self.show_new(None),
+            Command::NewProject => self.ask_for_new_project(),
+            Command::CreateProject(file) => self.create_project(file),
             Command::Scene(act) => self.scene_act(act),
             Command::Open => {
                 self.ask_for_file(Purpose::Open);
@@ -1664,8 +1673,15 @@ impl Editor {
         let others = std::mem::take(&mut document.others);
         self.scenes = SceneTabs::new(others, std::mem::take(&mut document.place));
         self.recovery.forget();
+        self.new_project = None;
         self.path = path;
         self.show_scene(document)
+    }
+
+    /// Shows a project with only the scene that every new one has.
+    pub fn show_new(&mut self, path: Option<PathBuf>) {
+        self.show_document(Document::default(), path);
+        self.selected = vec![1];
     }
 
     /// Shows a scene, without the steps from before. Returns which models could not be read.
@@ -2358,7 +2374,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         return None;
     }
     Some(match (command, modifiers.shift, key) {
-        (true, false, Key::N) => Command::New,
+        (true, false, Key::N) => Command::NewProject,
         (true, true, Key::N) => Command::Scene(SceneAct::Add),
         (true, false, Key::O) => Command::Open,
         (true, false, Key::S) => Command::Save,

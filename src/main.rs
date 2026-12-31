@@ -48,6 +48,7 @@ mod mesh_edit;
 mod mesh_tools;
 mod mesh_ui;
 mod model;
+mod new_project;
 mod occlusion;
 mod particles;
 mod path_methods;
