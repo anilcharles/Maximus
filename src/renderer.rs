@@ -13,6 +13,7 @@ use crate::{
     environment::Panorama,
     gfx::{self, view},
     gpu::Gpu,
+    impostors::{self, Impostors},
     lamp_shadows::{self, FACES, LampShadows},
     many_lights::{self, ManyLights},
     materials::Graphs,
@@ -77,6 +78,20 @@ pub struct FrameUniform {
     has_history: u32,
     longest: u32,
     previous_jitter: Vec4,
+}
+
+impl FrameUniform {
+    /// Only what drawing surfaces takes, for a square picture.
+    pub fn plain(view_projection: Mat4, from: Vec3, size: f32) -> Self {
+        Self {
+            view_projection,
+            inverse_view_projection: view_projection.inverse(),
+            previous_view_projection: view_projection,
+            camera_position: from.extend(1.0),
+            size: Vec4::new(size, size, 1.0 / size, 1.0 / size),
+            ..Self::zeroed()
+        }
+    }
 }
 
 /// What to draw.
@@ -182,6 +197,8 @@ struct Shared {
     world: Option<World>,
     /// Made when it is first switched on.
     virtualized: Option<VirtualizedGeometry>,
+    /// The same.
+    impostors: Option<Impostors>,
 }
 
 pub struct Renderer {
@@ -205,9 +222,11 @@ pub struct Renderer {
     edited: bool,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
+    /// Whether this frame draws impostors.
+    flat: bool,
     /// The half a pixel of the last frame, as a length for each meter from the camera.
     detail: f32,
-    /// Clusters are made in the background, and whole meshes are drawn until they are there.
+    /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
     /// The same for the parts of images that can be seen: coarser ones are drawn at first. Otherwise
@@ -304,6 +323,7 @@ impl Renderer {
             many_lights: None,
             world: None,
             virtualized: None,
+            impostors: None,
             no_probes: probes::Textures::empty(device),
             data,
             panorama,
@@ -328,6 +348,7 @@ impl Renderer {
             hides_sky: false,
             edited: false,
             clustered: false,
+            flat: false,
             detail: 0.0,
             builds_in_background: false,
             loads_in_background: false,
@@ -359,7 +380,8 @@ impl Renderer {
                 edit = Edit::Replaced;
             }
         }
-        if old.glow != graphs.glow {
+        let glow_changed = old.glow != graphs.glow;
+        if glow_changed {
             self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
         }
         if let Some(world) = &mut shared.world {
@@ -397,10 +419,22 @@ impl Renderer {
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+            if let Some(mut impostors) = shared.impostors.take() {
+                let inputs = self.impostor_inputs();
+                if glow_changed {
+                    impostors.replace_pipelines(&inputs);
+                }
+                impostors.scene_changed(&inputs);
+                self.shared.impostors = Some(impostors);
+            }
+            let shared = &self.shared;
             self.targets.lighting = self.targets.bind_lighting(device, shared);
             self.targets.bind_many_lights(device, shared);
             // Earlier frames don't show what was added, and still show what was removed.
             self.previous = None;
+        } else if let Some(mut impostors) = shared.impostors.take() {
+            impostors.scene_changed(&self.impostor_inputs());
+            self.shared.impostors = Some(impostors);
         }
         Ok(edit)
     }
@@ -417,6 +451,12 @@ impl Renderer {
         }
         if tiles != known {
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
+            if let Some(mut impostors) = shared.impostors.take() {
+                let inputs = self.impostor_inputs();
+                impostors.replace_pipelines(&inputs);
+                impostors.scene_changed(&inputs);
+                self.shared.impostors = Some(impostors);
+            }
         }
         self.bind_images();
         let shared = &mut self.shared;
@@ -646,6 +686,10 @@ impl Renderer {
             .map(|light| light.at(frame.time))
             .collect();
         let shadowed_lamps = lamp_shadows::choose(&lamps, &frame.camera);
+        // Errors smaller than half a pixel of the finished picture, or than a texel of a
+        // shadow, can't be seen. When more pixels are drawn than that, those count.
+        let pixels = size.y.max(self.output_size.y as f32);
+        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -655,7 +699,7 @@ impl Renderer {
                 .camera
                 .slopes(size.x / size.y)
                 .extend(NEAR)
-                .extend(0.0),
+                .extend(half_pixel),
             jitter: (jitter.extend(frame.time)).extend(f32::from(self.hides_sky)),
             camera_position: frame.camera.position.extend(1.0),
             sun_direction: sky.sun_direction.extend(SUN_RADIUS),
@@ -682,10 +726,6 @@ impl Renderer {
             previous_jitter: previous.jitter.extend(0.0).extend(0.0),
         };
         self.write_frame(&uniform);
-        // Errors smaller than half a pixel of the finished picture, or than a texel of a
-        // shadow, can't be seen. When more pixels are drawn than that, those count.
-        let pixels = size.y.max(self.output_size.y as f32);
-        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
@@ -815,8 +855,15 @@ impl Renderer {
             profiler.start_frame();
         }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
+        self.flat = frame.settings.has("impostors");
+        if self.flat {
+            self.take_pictures();
+        }
         let shared = &self.shared;
         shared.visibility.cull(encoder, &mut profiler);
+        if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
+            impostors.choose(&self.queue, encoder, &mut profiler);
+        }
         if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
             let lod = frame.settings.has("lod");
             let choice = virtualized_geometry::Choice {
@@ -945,7 +992,7 @@ impl Renderer {
     /// Loads the tiles of everything that is in view. `uniform` describes the frame.
     fn wait_for_tiles(&mut self, uniform: FrameUniform) {
         let mut complete = 0;
-        self.clustered = false;
+        (self.clustered, self.flat) = (false, false);
         for round in 0..MOST_TILE_ROUNDS {
             // Every pixel asks for another one of its tiles.
             self.write_frame(&FrameUniform {
@@ -981,6 +1028,29 @@ impl Renderer {
         }
         self.write_frame(&uniform);
         self.shared.visibility.restart(&self.queue);
+    }
+
+    fn impostor_inputs(&self) -> impostors::Inputs<'_> {
+        impostors::Inputs {
+            device: &self.device,
+            queue: &self.queue,
+            scene: &self.scene,
+            data: &self.shared.data,
+            pipelines: (!self.shared.data.has_tiles()).then_some(&self.gbuffer_pipelines),
+            formats: gbuffer_formats(&self.scene.graphs),
+            depth_format: DEPTH_FORMAT,
+            frame_buffer: &self.shared.frame_buffer,
+            visibility: &self.shared.visibility,
+        }
+    }
+
+    /// Takes the pictures that impostors need.
+    fn take_pictures(&mut self) {
+        let known = self.shared.impostors.take();
+        let inputs = self.impostor_inputs();
+        let mut impostors = known.unwrap_or_else(|| Impostors::new(&inputs));
+        impostors.take_pictures(&inputs, !self.builds_in_background);
+        self.shared.impostors = Some(impostors);
     }
 
     /// True if virtualized geometry can draw this frame.
@@ -1065,6 +1135,11 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
             ..Default::default()
         });
+        // Those seen from behind belong to path tracing, which has every mesh.
+        let flat = self.flat && !from_behind;
+        if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
+            impostors.draw(&mut pass);
+        }
         let virtualized = self.shared.virtualized.as_ref();
         if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
             virtualized.draw(&mut pass);
@@ -1419,11 +1494,14 @@ fn replace_pipelines(
     if let Some(virtualized) = &mut shared.virtualized {
         virtualized.replace_pipelines(create_cluster_pipelines(device, graphs, tiles));
     }
+    if let Some(impostors) = &mut shared.impostors {
+        impostors.shaders_changed();
+    }
     create_gbuffer_pipelines(device, graphs, tiles)
 }
 
 /// See `Renderer::gbuffer_pipelines`. With `tiles`, images are read as virtual_textures.rs keeps them.
-fn create_gbuffer_pipelines(
+pub fn create_gbuffer_pipelines(
     device: &wgpu::Device,
     graphs: &Graphs,
     tiles: bool,
@@ -1459,6 +1537,17 @@ fn gbuffer_source(graphs: &Graphs) -> String {
     }
 }
 
+fn gbuffer_formats(graphs: &Graphs) -> &'static [Format] {
+    const WITH_GLOW: [Format; 4] = {
+        let [color, normal, motion] = GBUFFER_FORMATS;
+        [color, normal, motion, HDR_FORMAT]
+    };
+    match graphs.glow {
+        true => &WITH_GLOW,
+        false => &GBUFFER_FORMATS,
+    }
+}
+
 fn gbuffer_pipelines_of(
     device: &wgpu::Device,
     graphs: &Graphs,
@@ -1467,10 +1556,7 @@ fn gbuffer_pipelines_of(
     vertex: &str,
     buffers: &[Option<wgpu::VertexBufferLayout>],
 ) -> [wgpu::RenderPipeline; 3] {
-    let mut formats = GBUFFER_FORMATS.to_vec();
-    if graphs.glow {
-        formats.push(HDR_FORMAT);
-    }
+    let mut formats = gbuffer_formats(graphs).to_vec();
     if tiles {
         formats.push(WANTED_FORMAT);
     }
@@ -2500,6 +2586,103 @@ mod tests {
             let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn impostors_look_like_the_meshes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        for name in ["outdoor", "stress"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let mut look = |settings: &str| {
+                let mut camera = (renderer.scene.path)(0.0);
+                // Higher, so that more is in view.
+                camera.position.y += 6.0;
+                renderer.previous = None;
+                renderer.number = 0;
+                let frame = Frame {
+                    camera,
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                let picture = canvas.read(&gpu).unwrap();
+                let count = renderer.shared.impostors.as_ref();
+                (picture, count.map_or(0, |impostors| impostors.count(&gpu)))
+            };
+            let base = "low-upscaling+scale100";
+            let (meshes, _) = look(base);
+            let (flat, count) = look(&format!("{base}+impostors"));
+            let (clustered, _) = look(&format!("{base}+impostors+virtualizedgeometry"));
+            // What they hide shows how much of the picture they are.
+            save_for_a_look(&meshes, &format!("impostors-{name}-without"));
+            save_for_a_look(&flat, &format!("impostors-{name}-with"));
+            let far = meshes.difference(&flat);
+            println!("{name}: {count} impostors, difference {far} path tracer:");
+            assert!(count > 100, "{name}: {count}");
+            assert!(far < 9.0, "{name}: {far}");
+            let light = flat.sum() as f64 / meshes.sum() as f64;
+            assert!((light - 1.0).abs() < 0.02, "{name}: {light}");
+            assert!(clustered.difference(&flat) < 8.0);
+            let (tiles, _) = look(&format!("{base}+impostors+virtualtexturing"));
+            assert!(tiles.difference(&flat) < 1.0);
+            assert!(look(base).0 == meshes);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn impostors_follow_edits() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let library = Library::new();
+        let mut document = Document::default();
+        for (index, shape) in [Shape::Tree, Shape::Torus].into_iter().enumerate() {
+            let mut object = Object::new(shape);
+            object.position = Vec3::new(index as f32 * 3.0, 1.0, 0.0);
+            document.objects.push(object);
+        }
+        let mut documents = vec![document.clone()];
+        // Another color, another shape, one more, and one less.
+        document.objects[3].color = [0.9, 0.1, 0.1];
+        documents.push(document.clone());
+        document.objects[3].shape = Shape::Sphere;
+        documents.push(document.clone());
+        let mut object = Object::new(Shape::Rock);
+        object.position = Vec3::new(-3.0, 1.0, 0.0);
+        document.objects.push(object);
+        documents.push(document.clone());
+        document.objects.remove(2);
+        documents.push(document);
+        let draw = |renderer: &mut Renderer| {
+            renderer.number = 0;
+            renderer.previous = None;
+            let camera = Camera::new(Vec3::new(0.0, 20.0, 60.0), Vec3::ZERO);
+            let settings = Settings::parse("none+sun+sky+shadows+impostors").unwrap();
+            let frame = Frame {
+                camera,
+                settings,
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            let count = renderer.shared.impostors.as_ref().unwrap().count(&gpu);
+            (canvas.read(&gpu).unwrap(), count)
+        };
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        let mut edited = new(&documents[0]);
+        for (index, document) in documents.iter().enumerate() {
+            let scene = library.scene(document, Moves::Game);
+            assert!(edited.edit(scene, 0.0).is_ok(), "edit {index}");
+            let (picture, count) = draw(&mut edited);
+            assert!(count > 1, "edit {index}: {count}");
+            assert!((picture, count) == draw(&mut new(document)), "edit {index}");
         }
     }
 

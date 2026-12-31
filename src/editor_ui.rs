@@ -1914,7 +1914,7 @@ pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 16] = [
+pub const EXPLAINED: [Technique; 17] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2016,6 +2016,14 @@ pub const EXPLAINED: [Technique; 16] = [
         title: "Simpler meshes far away",
         about: "Draws simpler meshes where nobody can tell.",
         more: "Helps most in scenes with a great many objects.",
+        is_light: false,
+    },
+    Technique {
+        name: "impostors",
+        title: "Impostors",
+        about: "Draws small, distant objects as flat pictures of them.",
+        more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
+               models. Glowing things and materials made of nodes keep their meshes.",
         is_light: false,
     },
     Technique {

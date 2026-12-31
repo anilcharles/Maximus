@@ -20,6 +20,8 @@ struct MeshInfo {
 @group(0) @binding(4) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(6) var<storage, read> materials: array<Material>;
+// Which impostor can be drawn instead of each object, counted from 1. 0 is none.
+@group(0) @binding(7) var<storage, read> stand_ins: array<u32>;
 
 // Without its technique, or enough lamps, nothing looks at what is in a view.
 fn is_drawn(view: u32) -> bool {
@@ -61,9 +63,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let object = objects[id.x];
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
-    let rows = mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz);
-    let axes = transpose(rows);
-    let scale = max(length(axes[0]), max(length(axes[1]), length(axes[2])));
+    let scale = largest_scale(object.model);
     let radius = mesh.radius * scale;
 
     // The bulb that is drawn around a lamp would block all of its light.
@@ -73,6 +73,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);
     for (var view = 0u; view < VIEWS; view++) {
         if !is_drawn(view) || (glows && view >= FIRST_LAMP_VIEW) {
+            continue;
+        }
+        if view == 0u && is_impostor(stand_ins[id.x], center, radius) {
             continue;
         }
         if uses(USE_CULLING) && !in_view(view, center, radius) {

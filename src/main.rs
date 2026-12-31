@@ -19,6 +19,7 @@ mod gfx;
 mod gpu;
 mod graph_ui;
 mod icons;
+mod impostors;
 mod install;
 mod lamp_shadows;
 mod last_light;

@@ -2,9 +2,9 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Many-light sampling and screen-space
-reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
+**Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
+the comparison of many-light sampling, and DDGI from step 8. Impostors, many-light sampling and
+screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -94,7 +94,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
-   are still to be tested.
+   are built, and off in every preset until they are measured on the M1 Max.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -277,6 +277,30 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+reflections`.
 
+### Impostors
+
+A detailed model that covers a few pixels still costs its simplest mesh. With `impostors`, it is drawn as
+two triangles that show pictures of it (octahedral impostors, Brucks, 2018). Each mesh gets 121 pictures
+from all around, 48 pixels wide. They hold its color, direction, roughness and depth, so light, shadows,
+fog and movement work as on the mesh. The three pictures closest to the camera's direction are mixed.
+An object changes to them once it is less than 48 pixels wide, so that no pixel gets larger than one of the
+screen. Its shadow still comes from the mesh.
+
+The pictures are taken in the background, one row in each frame, and only when a mesh or its images
+change. Each model takes about 4.5 MB, up to 48 models. Glowing objects, materials made of nodes, and
+images that repeat every meter keep their meshes.
+
+At 480×270, with a camera 6 m higher than usual, on a software graphics card. The difference is from 0 to
+255, and comes mostly from outlines and leaves of a pixel:
+
+| Scene | Objects drawn as impostors | Difference from the meshes |
+|---|---|---|
+| `outdoor` | 596 | 5.8 |
+| `stress` | 6,399 | 8.0 |
+
+**The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
+tab, or with `--with high+impostors`.
+
 ### Shadows for every lamp
 
 Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
@@ -408,7 +432,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
   yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
-- **Impostors, virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -459,7 +483,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 ## Next steps
 
 1. Measure screen-space reflections: `--bench --with high,high+reflections`.
-2. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
+2. Measure impostors: `--bench --scene outdoor,stress --with high,high+impostors`, and the forest.
+3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

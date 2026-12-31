@@ -154,6 +154,7 @@ impl Lists {
                 (4, draw_buffer.as_entire_binding()),
                 (5, visible.as_entire_binding()),
                 (6, data.materials.as_entire_binding()),
+                (7, data.stand_ins.as_entire_binding()),
             ],
         );
         Self {

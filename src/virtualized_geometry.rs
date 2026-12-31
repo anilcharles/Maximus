@@ -337,7 +337,7 @@ pub struct VirtualizedGeometry {
 
 /// The bindings of each entry of cull.wgsl.
 const CULL_BINDINGS: [(&str, &[u32]); 4] = [
-    ("cull_objects", &[1, 2, 3, 4, 5, 9]),
+    ("cull_objects", &[0, 1, 2, 3, 4, 5, 9, 12]),
     ("count_chunks", &[4, 5, 8]),
     ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
     ("clamp_draws", &[5, 11]),
@@ -618,6 +618,7 @@ impl VirtualizedGeometry {
             (9, kinds.as_entire_binding()),
             (10, numbers.as_entire_binding()),
             (11, indices.as_entire_binding()),
+            (12, data.stand_ins.as_entire_binding()),
         ];
         let cull = std::array::from_fn(|entry| {
             let used: Vec<_> = (cull_resources.iter())
