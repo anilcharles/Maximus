@@ -368,12 +368,15 @@ impl Editor {
             });
             ui.add_enabled_ui(self.can_edit(), |ui| self.code_users(ui, id));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (icon, text, command) = match self.play {
-                    Play::Stopped => (icons::PLAY, "Play  F5", Command::Play),
-                    _ => (icons::STOP, "Stop  Esc", Command::Stop),
+                let (icon, text, hint, command) = match self.play {
+                    Play::Stopped => (icons::PLAY, "Play  F5", "Starts the game", Command::Play),
+                    _ => {
+                        let hint = "Stops the game and puts everything back";
+                        (icons::STOP, "Stop  Esc", hint, Command::Stop)
+                    }
                 };
                 let button = wide_button(ui, icon, text, true, 112.0);
-                if button.on_hover_text("Starts the game").clicked() {
+                if button.on_hover_text(hint).clicked() {
                     self.commands.push(command);
                 }
                 ui.add_space(8.0);
@@ -389,7 +392,7 @@ impl Editor {
             .hline(ui.max_rect().x_range(), ui.cursor().top(), line);
     }
 
-    /// The objects that a file belongs to, and a menu to change that.
+    /// The objects that a file belongs to, and a menu to give it to more.
     fn code_users(&mut self, ui: &mut Ui, id: u32) {
         let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
         let mut users = self.document.objects.iter().filter(|object| has_it(object));
@@ -803,7 +806,9 @@ impl Editor {
             let users = objects.filter(uses).count();
             ui.label(soft(count(users, "object")));
             if users == 0 {
-                ui.label(soft("Drag it from the assets onto an object to use it."));
+                ui.label(soft(
+                    "Open it and press Choose Object, or drag it from the assets onto an object.",
+                ));
             }
         });
     }
@@ -1001,6 +1006,7 @@ fn setting_row(ui: &mut Ui, script: u32, setting: &Setting, value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Body;
     use crate::{
         editor_ui::tests::{click, draw},
         scripts::PLAYER,
@@ -1150,6 +1156,13 @@ mod tests {
         editor.run_now(Command::Play);
         assert!(editor.play == Play::Stopped);
         assert!(editor.alert.take().unwrap().contains("Choose Object"));
+        // What falls needs no code to be played.
+        editor.document.objects[1].body = Body::Moving;
+        editor.run_now(Command::Play);
+        assert!(editor.play == Play::Playing);
+        editor.run_now(Command::Stop);
+        editor.document.objects[1].body = Body::None;
+        editor.run_now(Command::Code(CodeAct::Open(id)));
         let texts = draw(&mut editor, &context, Vec::new());
         place(&texts, "This code is on no object");
         let choose = place(&texts, "Choose Object");

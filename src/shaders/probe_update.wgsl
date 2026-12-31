@@ -56,6 +56,10 @@ fn texel_direction(texel: vec2u, tile: u32) -> vec3f {
 fn save(probe: u32, texel: vec2u, tile: u32, value: vec3f) {
     let index = (probe * tile + texel.y) * tile + texel.x;
     let share = 1.0 / f32(times_lit(probe) + 1);
+    if !is_finite(known[index].xyz) || !is_finite(vec3f(known[index].w)) {
+        // Mixing would keep what is no number forever, whatever its share is.
+        known[index] = vec4f(value, 0.0);
+    }
     let mixed = mix(known[index].xyz, value, share);
     let off = dot(value - known[index].xyz, vec3f(0.2126, 0.7152, 0.0722));
     known[index] = vec4f(mixed, mix(known[index].w, off * off, max(share, 0.1)));

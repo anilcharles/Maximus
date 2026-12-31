@@ -646,6 +646,12 @@ fn basis(n: vec3f) -> mat3x3f {
     );
 }
 
+// False for infinity and for what is no number. Compilers may drop `x != x`, so this looks at the bits.
+fn is_finite(v: vec3f) -> bool {
+    let exponent = vec3u(0x7f800000u);
+    return all((bitcast<vec3u>(v) & exponent) != exponent);
+}
+
 // The PCG hash, from "Hash Functions for GPU Rendering" (Jarzynski and Olano, 2020).
 var<private> random_state: u32;
 

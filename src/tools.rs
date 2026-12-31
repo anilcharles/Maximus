@@ -3144,6 +3144,10 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     } else {
         editor.run_for_tool(command);
     }
+    if matches!(given.action, PlayAction::Play) && editor.play == Play::Stopped {
+        let why = editor.alert.take();
+        return Err(why.unwrap_or_else(|| "The scene can't play now.".into()));
+    }
     Ok(Outcome::Done(what.into(), Value::Null))
 }
 

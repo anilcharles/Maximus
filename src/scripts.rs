@@ -821,16 +821,15 @@ fn type_name(module: &str) -> String {
     }
 }
 
-/// What a new file starts with.
 /// Marks the place for own code in a new file.
 pub const OWN_CODE: &str = "// Write your code here.";
 
-/// A new file already does something, and says how to play it.
+/// What a new file starts with. It already does something, and says how to play it.
 fn new_code(module: &str) -> String {
     let name = type_name(module);
     format!(
         "// How to play it:
-// 1. Choose Object, above: the object that this code belongs to.
+// 1. Choose the object that this code belongs to, above.
 // 2. Press Play, above, or F5. Maximus compiles the code by itself.
 // 3. Esc stops the game and puts everything back.
 
