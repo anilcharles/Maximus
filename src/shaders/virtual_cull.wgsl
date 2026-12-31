@@ -35,8 +35,8 @@ fn go_through(id: u32, writes: bool) {
         }
         var lod = 0u;
         if uses(USE_LOD) {
-            // Wrong by at most a texel.
-            let allowed = size / f32(PAGE_INSIDE) / scale;
+            // Wrong by at most two texels, which the soft edge of a shadow hides.
+            let allowed = 2.0 * size / f32(PAGE_INSIDE) / scale;
             lod = mesh.lod_count - 1u;
             while lod > 0u && mesh.errors[lod / 4u][lod % 4u] > allowed {
                 lod--;

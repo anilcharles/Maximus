@@ -42,6 +42,9 @@ const REMEMBERED: [u32; 3] = [1, 8, 60];
 const EDITED_ROUNDS: u32 = 3;
 /// With demand, how many probes are lit in a frame, and after an edit.
 const CHOSEN: [u32; 2] = [PER_FRAME / 4, PER_FRAME];
+/// A scene with more objects than this gets a quarter of `CHOSEN` in each frame, because rays take
+/// much longer to find their way through it. Light then follows changes later.
+const MANY_OBJECTS: u32 = 200_000;
 /// With demand, how many earlier frames still count: while something moves, and otherwise.
 const REMEMBERED_FRAMES: [u32; 2] = [12, REMEMBERED[2] * TURNS];
 /// With demand, how many earlier times always count: after an edit, and otherwise.
@@ -258,12 +261,16 @@ impl Probes {
 
     /// What the shaders need to know about the next probes to light, if the picture decides which.
     /// Call this only after the first turns, and after `prepare_demand`.
-    pub fn next_choice(&mut self, still: bool) -> [u32; 4] {
+    pub fn next_choice(&mut self, still: bool, objects: u32) -> [u32; 4] {
         self.by_demand = true;
         let edited = usize::from(self.edited > 0);
         self.edited = self.edited.saturating_sub(1);
         let remembered = REMEMBERED_FRAMES[usize::from(still && edited == 0)];
-        [0, CHOSEN[edited], remembered, LEAST_REMEMBERED[1 - edited]]
+        let chosen = match objects > MANY_OBJECTS {
+            true => CHOSEN[edited] / 4,
+            false => CHOSEN[edited],
+        };
+        [0, chosen, remembered, LEAST_REMEMBERED[1 - edited]]
     }
 
     /// What the shaders need to know about the next probes to light.

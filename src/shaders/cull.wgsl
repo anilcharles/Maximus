@@ -89,51 +89,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if uses(USE_CULLING) && !in_view(view, center, radius) {
             continue;
         }
+        // Smaller than what may be wrong. Only shadows have this for every distance.
+        if uses(USE_LOD) && radius < 0.5 * views[view].detail.y {
+            continue;
+        }
         var lod = 0u;
         if uses(USE_LOD) {
             lod = choose_lod(view, mesh, distance, scale);
         }
         add(view, id.x, mesh, lod);
     }
-}
-
-// False if everything in the box around an object is behind what is drawn so far.
-fn could_be_seen(center: vec3f, radius: f32) -> bool {
-    var low = vec2f(1.0);
-    var high = vec2f(-1.0);
-    var nearest = 0.0;
-    for (var i = 0u; i < 8u; i++) {
-        let side = vec3f(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u)) * 2.0 - 1.0;
-        let clip = views[0].view_projection * vec4f(center + side * radius, 1.0);
-        // It reaches behind the camera, or closer than anything can be drawn.
-        if clip.z >= clip.w || clip.w <= 0.0 {
-            return true;
-        }
-        let place = clip.xyz / clip.w;
-        low = min(low, place.xy);
-        high = max(high, place.xy);
-        nearest = max(nearest, place.z);
-    }
-    // From the top left.
-    let first = saturate(vec2f(low.x, -high.y) * 0.5 + 0.5);
-    let last = saturate(vec2f(high.x, -low.y) * 0.5 + 0.5);
-    let size = vec2f(textureDimensions(pyramid));
-    let pixels = (last - first) * size;
-    // It then covers at most three pixels in each direction.
-    let level = min(u32(max(ceil(log2(max(max(pixels.x, pixels.y), 1.0) * 0.5)), 0.0)),
-        textureNumLevels(pyramid) - 1u);
-    // Asking for the size of a level gave that of another object's level on a software graphics card.
-    let small = max(textureDimensions(pyramid) >> vec2u(level), vec2u(1u));
-    let from_pixel = min(vec2u(first * vec2f(small)), small - 1u);
-    let to_pixel = min(vec2u(last * vec2f(small)), small - 1u);
-    var farthest = 1.0;
-    for (var y = from_pixel.y; y <= to_pixel.y; y++) {
-        for (var x = from_pixel.x; x <= to_pixel.x; x++) {
-            farthest = min(farthest, textureLoad(pyramid, vec2u(x, y), level).r);
-        }
-    }
-    // Depth is reversed: what is closer has more.
-    return nearest >= farthest;
 }
 
 // Lists what the camera sees, but didn't in the last frame, and remembers what it sees now.
@@ -148,7 +113,7 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     let scale = largest_scale(object.model);
     let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
     if is_impostor(stand_ins[id.x], center, radius) || !in_view(0u, center, radius)
-        || !could_be_seen(center, radius) {
+        || !could_be_seen(pyramid, views[0].view_projection, center, radius) {
         seen[id.x] = 0u;
         return;
     }

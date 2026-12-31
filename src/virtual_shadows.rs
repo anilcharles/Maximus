@@ -53,9 +53,9 @@ const ALWAYS_AROUND: i32 = 2;
 const SWAYING: usize = 6;
 /// Further than this from the camera, in meters, shadows don't follow plants that only sway. In a
 /// forest, all pages would have to be drawn again in every frame.
-const SWAYS_WITHIN: f32 = 40.0;
+const SWAYS_WITHIN: f32 = 20.0;
 /// The most pages in a frame that are drawn again only because plants sway.
-const SWAYING_EACH_FRAME: usize = 16;
+const SWAYING_EACH_FRAME: usize = 8;
 /// How many more times a single picture is drawn at most, until all its pages are there.
 pub const SETTLES_AFTER: u32 = 4;
 

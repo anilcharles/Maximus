@@ -108,7 +108,14 @@ fn graph_side(
     if !varies || min(dot(uv_x, uv_x), dot(uv_y, uv_y)) > 0.0625 {
         return graph_image(reading, image, uv, uv_x, uv_y);
     }
-    let part = 8.0 * graph_noise(vec3f(uv * 0.31, 0.5), 2u);
+    // One smooth level of noise is enough, and this is asked for by every image of a material.
+    let place = uv * 0.31;
+    let corner = vec3i(vec2i(floor(place)), 0);
+    let f = fract(place);
+    let s = f * f * (3.0 - 2.0 * f);
+    let part = 8.0 * mix(
+        mix(graph_corner(corner), graph_corner(corner + vec3i(1, 0, 0)), s.x),
+        mix(graph_corner(corner + vec3i(0, 1, 0)), graph_corner(corner + vec3i(1, 1, 0)), s.x), s.y);
     let first = floor(part);
     let a = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * first), uv_x, uv_y);
     let b = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * (first + 1.0)), uv_x, uv_y);

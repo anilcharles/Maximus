@@ -204,11 +204,14 @@ struct Studio {
 
 struct Bindings {
     choose: wgpu::BindGroup,
+    choose_seen: wgpu::BindGroup,
     draw: wgpu::BindGroup,
 }
 
 pub struct Impostors {
     choose: wgpu::ComputePipeline,
+    /// Leaves out what is hidden.
+    choose_seen: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
     take: wgpu::ComputePipeline,
     shrink: wgpu::ComputePipeline,
@@ -350,6 +353,7 @@ impl Impostors {
         let bake = gfx::shader(device, "impostor pictures", bake);
         let mut impostors = Self {
             choose: gfx::compute_pipeline(device, "choose impostors", &module, "choose"),
+            choose_seen: gfx::compute_pipeline(device, "choose impostors", &module, "choose_seen"),
             draw: draw_pipeline(inputs, &module),
             take: gfx::compute_pipeline(device, "take pictures", &bake, "take"),
             shrink: gfx::compute_pipeline(device, "shrink pictures", &bake, "shrink"),
@@ -473,6 +477,11 @@ impl Impostors {
             choose: gfx::bind(
                 device,
                 &self.choose.get_bind_group_layout(0),
+                &[&shared[..], &choose].concat(),
+            ),
+            choose_seen: gfx::bind(
+                device,
+                &self.choose_seen.get_bind_group_layout(0),
                 &[&shared[..], &choose].concat(),
             ),
             draw: gfx::bind(
@@ -639,28 +648,36 @@ impl Impostors {
         inputs.queue.submit([encoder.finish()]);
     }
 
-    /// Finds the objects that are drawn as impostors in this frame.
+    /// Finds the objects that are drawn as impostors in this frame. With the `pyramid` of
+    /// occlusion.rs, only those that aren't behind what is drawn so far.
     pub fn choose(
         &self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        pyramid: Option<&TextureView>,
         profiler: &mut Option<&mut Profiler>,
     ) {
         let Some(bindings) = &self.bindings else {
             return;
         };
         queue.write_buffer(&self.count, 0, bytemuck::bytes_of(&[4u32, 0, 0, 0]));
-        // The shader has groups of 64 objects in a row, instead of 8 x 8 pixels.
-        let groups = (self.object_count.div_ceil(64) * 8, 1);
         let name = "choose impostors";
-        gfx::compute(
-            encoder,
-            profiler,
-            name,
-            &self.choose,
-            &bindings.choose,
-            groups,
-        );
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(name),
+            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
+        });
+        if let Some(pyramid) = pyramid {
+            let layout = self.choose_seen.get_bind_group_layout(1);
+            let pyramid = gfx::bind(device, &layout, &[(0, view(pyramid))]);
+            pass.set_pipeline(&self.choose_seen);
+            pass.set_bind_group(0, &bindings.choose_seen, &[]);
+            pass.set_bind_group(1, &pyramid, &[]);
+        } else {
+            pass.set_pipeline(&self.choose);
+            pass.set_bind_group(0, &bindings.choose, &[]);
+        }
+        pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
     }
 
     /// Draws them into the G-buffer.

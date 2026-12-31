@@ -14,7 +14,7 @@
 // Must match `SIDE` in water.rs.
 const SIDE = 160u;
 const WAVES = 9u;
-const MIRROR_STEPS = 32u;
+const MIRROR_STEPS = 24u;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -33,11 +33,9 @@ struct Wave {
 }
 
 // Longer ones first. They go with the wind, more or less.
-fn wave(number: u32, strength: f32) -> Wave {
-    let i = f32(number);
-    let wind = frame.wind.xy;
-    let turn = atan2(wind.y, wind.x) + sin(i * 2.4 + 0.7) * 0.9;
-    let length = 9.0 * pow(0.62, i);
+// `ahead` is where the wind goes, in radians.
+fn wave(number: u32, length: f32, ahead: f32, strength: f32) -> Wave {
+    let turn = ahead + sin(f32(number) * 2.4 + 0.7) * 0.9;
     let per_meter = 2.0 * PI / length;
     // As in deep water.
     return Wave(vec2f(cos(turn), sin(turn)) * per_meter, length * 0.0065 * strength, length,
@@ -56,9 +54,18 @@ fn waves(place: vec2f, time: f32, strength: f32, smallest: f32) -> vec4f {
     if strength <= 0.0 {
         return found;
     }
+    let ahead = atan2(frame.wind.y, frame.wind.x);
+    var length_now = 9.0 / 0.62;
     for (var i = 0u; i < WAVES; i++) {
-        let one = wave(i, strength);
+        length_now *= 0.62;
+        let one = wave(i, length_now, ahead, strength);
         let seen = saturate(one.length / (2.0 * smallest) - 1.0);
+        if seen == 0.0 {
+            // Too short to be seen, which leaves only how rough it makes the water.
+            let steep = length(one.along) * one.height;
+            found.w += steep * steep * 0.5;
+            continue;
+        }
         let phase = dot(one.along, place) - one.speed * time + f32(i) * 1.7;
         // Bent a little, or they would look like corrugated iron.
         let bent = phase + 0.6 * sin(dot(one.along.yx * vec2f(-0.37, 0.41), place) + f32(i));
@@ -157,7 +164,7 @@ fn mirrored(position: vec3f, direction: vec3f, shift: f32) -> vec4f {
                 saturate(edge * 12.0));
         }
         before = next;
-        next *= 1.24;
+        next *= 1.33;
     }
     return vec4f(0.0);
 }

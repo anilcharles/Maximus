@@ -291,6 +291,48 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     return pixels < 0.5 * f32(IMPOSTOR_TILE);
 }
 
+// False if everything in the box around an object is behind what is drawn so far. `pyramid` is
+// from occlusion.rs.
+fn could_be_seen(
+    pyramid: texture_2d<f32>, view_projection: mat4x4f, center: vec3f, radius: f32,
+) -> bool {
+    var low = vec2f(1.0);
+    var high = vec2f(-1.0);
+    var nearest = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let side = vec3f(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u)) * 2.0 - 1.0;
+        let clip = view_projection * vec4f(center + side * radius, 1.0);
+        // It reaches behind the camera, or closer than anything can be drawn.
+        if clip.z >= clip.w || clip.w <= 0.0 {
+            return true;
+        }
+        let place = clip.xyz / clip.w;
+        low = min(low, place.xy);
+        high = max(high, place.xy);
+        nearest = max(nearest, place.z);
+    }
+    // From the top left.
+    let first = saturate(vec2f(low.x, -high.y) * 0.5 + 0.5);
+    let last = saturate(vec2f(high.x, -low.y) * 0.5 + 0.5);
+    let size = vec2f(textureDimensions(pyramid));
+    let pixels = (last - first) * size;
+    // It then covers at most three pixels in each direction.
+    let level = min(u32(max(ceil(log2(max(max(pixels.x, pixels.y), 1.0) * 0.5)), 0.0)),
+        textureNumLevels(pyramid) - 1u);
+    // Asking for the size of a level gave that of another object's level on a software graphics card.
+    let small = max(textureDimensions(pyramid) >> vec2u(level), vec2u(1u));
+    let from_pixel = min(vec2u(first * vec2f(small)), small - 1u);
+    let to_pixel = min(vec2u(last * vec2f(small)), small - 1u);
+    var farthest = 1.0;
+    for (var y = from_pixel.y; y <= to_pixel.y; y++) {
+        for (var x = from_pixel.x; x <= to_pixel.x; x++) {
+            farthest = min(farthest, textureLoad(pyramid, vec2u(x, y), level).r);
+        }
+    }
+    // Depth is reversed: what is closer has more.
+    return nearest >= farthest;
+}
+
 // The pictures of an impostor: how many there are in each direction, and how many pixels wide they
 // are. Must match the constants in impostors.rs.
 const IMPOSTOR_SIDES = 11u;

@@ -35,6 +35,8 @@ const MARGIN = 1.06;
 // x: how close, y: how much is covered
 @group(0) @binding(11) var depths: texture_2d_array<f32>;
 @group(0) @binding(12) var picture_sampler: sampler;
+// See occlusion.rs.
+@group(1) @binding(0) var pyramid: texture_2d<f32>;
 
 struct Count {
     vertices: u32,
@@ -43,26 +45,42 @@ struct Count {
     first_instance: u32,
 }
 
-@compute @workgroup_size(64)
-fn choose(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= arrayLength(&objects) || stand_ins[id.x] == 0u {
-        return;
+// The ball around what an object shows as an impostor. Its radius is 0 if the object has none in this frame.
+fn ball_of(id: u32) -> vec4f {
+    if id >= arrayLength(&objects) || stand_ins[id] == 0u {
+        return vec4f(0.0);
     }
-    let object = objects[id.x];
-    let impostor = impostors[stand_ins[id.x] - 1u];
+    let object = objects[id];
+    let impostor = impostors[stand_ins[id] - 1u];
     let center = transform_point(object.model, impostor.center);
     let radius = impostor.radius * largest_scale(object.model);
-    if !is_impostor(stand_ins[id.x], center, radius) {
-        return;
+    if !is_impostor(stand_ins[id], center, radius) {
+        return vec4f(0.0);
     }
     if uses(USE_CULLING) {
         for (var i = 0u; i < 6u; i++) {
             if dot(view.planes[i], vec4f(center, 1.0)) < -radius {
-                return;
+                return vec4f(0.0);
             }
         }
     }
-    found[atomicAdd(&count.instances, 1u)] = id.x;
+    return vec4f(center, radius);
+}
+
+@compute @workgroup_size(64)
+fn choose(@builtin(global_invocation_id) id: vec3u) {
+    if ball_of(id.x).w > 0.0 {
+        found[atomicAdd(&count.instances, 1u)] = id.x;
+    }
+}
+
+// The same without those behind what is drawn so far.
+@compute @workgroup_size(64)
+fn choose_seen(@builtin(global_invocation_id) id: vec3u) {
+    let ball = ball_of(id.x);
+    if ball.w > 0.0 && could_be_seen(pyramid, frame.view_projection, ball.xyz, ball.w) {
+        found[atomicAdd(&count.instances, 1u)] = id.x;
+    }
 }
 
 struct VertexOutput {

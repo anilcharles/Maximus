@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 use crate::{
     gfx,
@@ -25,6 +25,8 @@ pub struct World {
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
     placed: Option<f32>,
+    /// Where the camera was when all objects were placed.
+    around: Vec3,
     detail: Detail,
 }
 
@@ -42,6 +44,13 @@ pub enum Detail {
 const ROUGH: f32 = 0.02;
 /// Objects with a smaller radius than this, in meters, are left out of a rough world.
 const SMALL: f32 = 0.35;
+/// Further than this from the camera, in meters, a rough world only has what is `LARGE`. The points
+/// that know the light are much closer.
+const FAR: f32 = 300.0;
+/// The radius of what is never left out, such as the parts of a terrain, in meters.
+const LARGE: f32 = 20.0;
+/// How far the camera goes before a rough world is made around it again.
+const MOVES_ON: f32 = 60.0;
 
 impl Detail {
     /// Which version of a mesh rays see.
@@ -53,13 +62,19 @@ impl Detail {
         }
     }
 
-    fn shows(self, mesh: &MeshRange, transform: Mat4) -> bool {
+    /// `around` is where the camera is.
+    fn shows(self, mesh: &MeshRange, transform: Mat4, around: Vec3) -> bool {
+        if self == Self::Everything {
+            return true;
+        }
         let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
-        let scale = axes
-            .map(|axis| axis.length())
-            .into_iter()
-            .fold(0.0, f32::max);
-        self == Self::Everything || mesh.radius * scale >= SMALL
+        let radius = mesh.radius
+            * axes
+                .map(|axis| axis.length())
+                .into_iter()
+                .fold(0.0, f32::max);
+        let near = || transform.transform_point3(mesh.center).distance(around) < FAR + radius;
+        radius >= LARGE || radius >= SMALL && near()
     }
 }
 
@@ -82,6 +97,7 @@ impl World {
             tlas: create_tlas(device, scene),
             meshes: create_meshes(device, scene, data, detail),
             placed: None,
+            around: Vec3::ZERO,
             detail,
         }
     }
@@ -137,8 +153,15 @@ impl World {
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         data: &SceneData,
+        camera: Vec3,
         time: f32,
     ) {
+        if self.detail == Detail::Rough && self.around.distance(camera) > MOVES_ON {
+            self.placed = None;
+        }
+        if self.placed.is_none() {
+            self.around = camera;
+        }
         let moves = || {
             !scene.changing_materials.is_empty()
                 || scene.objects.iter().any(|object| object.motion.is_some())
@@ -168,16 +191,23 @@ impl World {
             let material = &materials[object.material];
             let glows = material.emission > 0.0;
             // The mesh was prepared for its own material, but the object can have another.
+            // Rays that ask each leaf for its holes take most of the time in a forest.
             let flags = match (
+                self.detail,
                 self.blases[object.mesh].source.cutout,
                 material.is_cut_out(),
             ) {
-                (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
-                (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                (Detail::Rough, _, _) | (_, true, false) => {
+                    wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE
+                }
+                (_, false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
             };
             let transform = object.transform_at(time);
-            if !self.detail.shows(&data.meshes[object.mesh], transform) {
+            if !self
+                .detail
+                .shows(&data.meshes[object.mesh], transform, self.around)
+            {
                 self.tlas[index] = None;
                 continue;
             }

@@ -1120,8 +1120,13 @@ impl Renderer {
         let mut views = [(view_projection, [mesh_error, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
-        // With a virtual shadow map, only fog, water and particles look into this one.
-        let coarser = if self.targets.sun.is_some() { 4.0 } else { 1.0 };
+        // The soft edge of a shadow hides an error of two texels. With a virtual shadow map, only
+        // fog, water and particles look into this one.
+        let coarser = if self.targets.sun.is_some() {
+            12.0
+        } else {
+            2.0
+        };
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
             *view = (from_sun, [0.0, texel * coarser]);
         }
@@ -1161,7 +1166,25 @@ impl Renderer {
             let goes_on = known.edits == self.edits && (0.0..0.1).contains(&step);
             // Once everything stands still, all parts have to show the same moment.
             let stands_still = step == 0.0 && known.camera == frame.camera;
-            if goes_on && !stands_still && shadows::is_near(&known.camera, &frame.camera) {
+            let only_far = self.targets.sun.is_some();
+            if only_far
+                && goes_on
+                && !stands_still
+                && known.camera.position.distance(frame.camera.position) < 2.0
+            {
+                // Only fog, water and particles look into this map, and they are too blurry to show
+                // that it is a few frames old. So one part is drawn in each frame.
+                let last = known.drawn.iter().rposition(|drawn| *drawn).unwrap_or(0);
+                let next = (last + 1) % shadows::CASCADES;
+                for part in (0..shadows::CASCADES).filter(|part| *part != next) {
+                    plan.views[part] = known.views[part];
+                    plan.drawn[part] = false;
+                }
+            } else if !only_far
+                && goes_on
+                && !stands_still
+                && shadows::is_near(&known.camera, &frame.camera)
+            {
                 // The one that the last frame drew.
                 let kept = shadows::NEAR_PARTS + usize::from(!known.drawn[shadows::NEAR_PARTS]);
                 plan.views[kept] = known.views[kept];
@@ -1309,7 +1332,13 @@ impl Renderer {
         }
         if many_lights && let Some(world) = &mut self.shared.world {
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            world.follow(&mut encoder, &self.scene, &self.shared.data, frame.time);
+            world.follow(
+                &mut encoder,
+                &self.scene,
+                &self.shared.data,
+                frame.camera.position,
+                frame.time,
+            );
             self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
@@ -1338,8 +1367,12 @@ impl Renderer {
         }
         let shared = &mut self.shared;
         shared.visibility.cull(encoder, &mut profiler);
-        if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
-            impostors.choose(&self.queue, encoder, &mut profiler);
+        // With occlusion culling, they wait until it is known what hides them.
+        let (device, queue) = (&self.device, &self.queue);
+        let hides = self.targets.pyramid.is_some() && shared.occlusion.is_some();
+        let impostors = shared.impostors.as_ref().filter(|_| self.flat && !hides);
+        if let Some(impostors) = impostors {
+            impostors.choose(device, queue, encoder, None, &mut profiler);
         }
         if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
             let lod = frame.settings.has("lod");
@@ -1382,6 +1415,10 @@ impl Renderer {
                 &pyramid.all,
                 &mut profiler,
             );
+            if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
+                let (device, queue) = (&self.device, &self.queue);
+                impostors.choose(device, queue, encoder, Some(&pyramid.all), &mut profiler);
+            }
             self.draw_gbuffer(encoder, &mut profiler, Part::Late);
         }
         if uses_tiles {
@@ -1459,7 +1496,10 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
-        if let Some(subsurface) = &self.targets.subsurface {
+        // Without any material that light gets into, it would go through all pixels for nothing.
+        let gets_in = !self.scene.changing_materials.is_empty()
+            || (self.scene.materials.iter()).any(|material| material.scatter > 0.0);
+        if let Some(subsurface) = self.targets.subsurface.as_ref().filter(|_| gets_in) {
             let lit = (self.targets.air.as_ref()).map_or(&self.targets.hdr, |air| &air.lit);
             subsurface.draw(encoder, lit, &mut profiler);
         }
@@ -1678,7 +1718,8 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        world.follow(&mut encoder, &self.scene, &shared.data, frame.time);
+        let place = frame.camera.position;
+        world.follow(&mut encoder, &self.scene, &shared.data, place, frame.time);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
@@ -1696,7 +1737,7 @@ impl Renderer {
         }
         uniform.number = number;
         uniform.probe_turn = if frame.settings.has("demandprobes") {
-            probes.next_choice(still)
+            probes.next_choice(still, shared.data.object_count)
         } else {
             probes.next_turn(still)
         };
@@ -1748,7 +1789,11 @@ impl Renderer {
             ..Default::default()
         });
         // Those seen from behind belong to path tracing, which has every mesh.
-        let flat = self.flat && part == Part::Seen;
+        let flat = self.flat
+            && match self.targets.pyramid {
+                Some(_) => late,
+                None => part == Part::Seen,
+            };
         if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
             impostors.draw(&mut pass);
         }

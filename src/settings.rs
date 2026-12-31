@@ -97,15 +97,15 @@ pub const PRESETS: &[(&str, &str)] = &[
     ),
     (
         "high",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale67",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+occlusion+impostors+demandprobes+scale67",
     ),
     (
         "ultra",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+occlusion+impostors+demandprobes+scale80",
     ),
     (
         "cinematic",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+impostors+demandprobes+scale80",
     ),
 ];
 
