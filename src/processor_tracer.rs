@@ -560,7 +560,9 @@ mod tests {
             let started = Instant::now();
             loop {
                 processor.draw(&gpu, &mut scene, &view, &frame, paths());
-                if let Some(problem) = processor.take_problem() {
+                // A thread that ends says why first.
+                let is_over = processor.has_failed || !saves;
+                if is_over && let Some(problem) = processor.take_problem() {
                     assert!(problem.contains("too large"), "{problem}");
                     // The viewport can get smaller again, but a picture to save has failed.
                     assert_eq!(processor.has_failed, saves);

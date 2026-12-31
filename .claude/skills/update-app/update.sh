@@ -12,7 +12,7 @@ fi
 
 cargo build --locked --release
 ./get-denoiser.sh || echo "Going on without a new denoiser for path-traced pictures." >&2
-./get-cpu-renderer.sh || echo "Going on without path tracing on the processor." >&2
+./get-cpu-renderer.sh || echo "Going on without a new library for path tracing on the processor." >&2
 
 # The app of a release has another name for it.
 engine="$app/Contents/MacOS/engine"
