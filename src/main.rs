@@ -45,6 +45,7 @@ mod profiler;
 mod random;
 mod rays;
 mod reference;
+mod reflections;
 mod renderer;
 mod scene;
 mod scene_data;

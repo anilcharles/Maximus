@@ -3,7 +3,8 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
-many-light sampling, and DDGI from step 8. Next are screen-space reflections (step 9).**
+many-light sampling, and DDGI from step 8. Screen-space reflections (step 9) are built, but their speed
+on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -99,7 +100,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
-9. **Screen-space reflections**, falling back to the probes.
+9. **Screen-space reflections**, falling back to the probes. Built, and off in every preset until they
+   are measured on the M1 Max.
 10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
     than the engine can load today.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
@@ -250,6 +252,27 @@ reference. They were not taken again since those were added.
 ![night](images/night.jpg)
 ![stress](images/stress.jpg)
 
+### Screen-space reflections
+
+Smooth surfaces mirror what else is in the picture. A ray is followed across the depth of the picture,
+and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, and
+[AMD's SSSR](https://gpuopen.com/fidelityfx-sssr/)). What it hits is looked up in the previous frame, which
+is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
+the sky, as before. Nothing is random, so it needs no denoiser, and works without MetalFX too.
+
+What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
+the picture. There the probes and the sky are shown.
+
+A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
+samples of the path tracer, from 0 to 255, on a software graphics card:
+
+| | Without | With |
+|---|---|---|
+| Sun, lamps and sky only | 16.5 | 13.0 |
+
+**The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
+tab, or with `--with high+reflections`.
+
 ### Denoiser for path tracing
 
 Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light
@@ -356,7 +379,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   needs extra passes of its own.
 - **Virtualized geometry:** built, off in every preset. Not faster: see
   [virtualized geometry](virtualized-geometry.md#speed).
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -405,7 +428,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 ## Next steps
 
-1. Screen-space reflections that fall back to the probes.
+1. Measure screen-space reflections: `--bench --with high,high+reflections`.
 2. Shadows for more lamps, through many-light sampling, measured in `night`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:

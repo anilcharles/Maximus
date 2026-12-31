@@ -34,6 +34,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "showclusters",
         "with virtualized geometry, give each cluster a color of its own",
     ),
+    (
+        "reflections",
+        "let smooth surfaces mirror what else is in the picture",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

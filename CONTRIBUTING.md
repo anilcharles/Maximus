@@ -89,6 +89,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/shadows.rs` | The sun's shadow |
+| `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
