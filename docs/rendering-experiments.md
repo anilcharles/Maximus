@@ -267,7 +267,7 @@ the sky, as before. Nothing is random, so it needs no denoiser, and works withou
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
-What glows is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+What has **Glow** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
 
 A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64

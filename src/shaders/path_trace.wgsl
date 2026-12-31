@@ -123,7 +123,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     // How little is known about where the path went, from its most blurred bounce.
     var lowest_density = 1.0e30;
     // After the last bounce, only light straight from the sky and from what glows still counts.
-    var only_sky = false;
+    var is_last = false;
     var hit: Hit;
     for (var i = 0u; ; i++) {
         // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
@@ -145,7 +145,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             light += found;
             matte += found * share;
         }
-        if only_sky {
+        if is_last {
             break;
         }
         if i == 0u {
@@ -188,12 +188,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             share = matte_share(hit, direction);
         }
         lowest_density = min(lowest_density, next.density);
-        only_sky = i >= part.paths.bounces;
+        is_last = i >= part.paths.bounces;
         if next.glossy {
-            only_sky = only_sky || glossy >= part.paths.glossy;
+            is_last = is_last || glossy >= part.paths.glossy;
             glossy++;
         } else {
-            only_sky = only_sky || diffuse >= part.paths.diffuse;
+            is_last = is_last || diffuse >= part.paths.diffuse;
             diffuse++;
         }
         // Stop some of the paths that no longer matter, and count the rest for more.

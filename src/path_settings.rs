@@ -132,7 +132,7 @@ pub const OPTIONS: [PathOption; 12] = [
         group: GROUPS[1],
         name: "Glossy",
         about: "How often light may be reflected by shiny surfaces.",
-        more: "Never more than Bounces allows. With 0, mirrors only show lights and the sky.",
+        more: "Never more than Bounces allows. With 0, mirrors only show lights, what glows and the sky.",
         value: |paths| Value::Whole(&mut paths.glossy, 0..=32),
     },
     PathOption {

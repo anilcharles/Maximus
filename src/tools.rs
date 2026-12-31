@@ -688,7 +688,8 @@ const OBJECT: &[Field] = &[
     field(
         "glow",
         Kind::Number(0.0, 50.0),
-        "How brightly it glows. Only a lamp lights other things.",
+        "How brightly it glows. This lights nothing else: that takes a lamp, or a material with an \
+         emissive color.",
     ),
     field(
         "turning",
