@@ -28,6 +28,7 @@ use crate::{
     shadows::{self, Shadows},
     streaming,
     upscaler::{self, Upscaler},
+    virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
@@ -145,6 +146,8 @@ struct Targets {
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
     many_lights: Option<ManyLights>,
+    /// Only with virtual shadow maps.
+    sun: Option<virtual_shadows::Target>,
     /// Whether `reflections` and `many_lights` know the previous picture.
     has_history: bool,
     /// Stands in for `reflections` and `many_lights`.
@@ -202,6 +205,7 @@ struct Shared {
     virtualized: Option<VirtualizedGeometry>,
     /// The same.
     impostors: Option<Impostors>,
+    virtual_shadows: Option<VirtualShadows>,
 }
 
 pub struct Renderer {
@@ -327,6 +331,7 @@ impl Renderer {
             world: None,
             virtualized: None,
             impostors: None,
+            virtual_shadows: None,
             no_probes: probes::Textures::empty(device),
             data,
             panorama,
@@ -377,7 +382,8 @@ impl Renderer {
         let mut edit = shared.data.edit(device, &self.queue, &scene, time);
         let old = std::mem::replace(&mut self.scene, scene).graphs;
         let graphs = &self.scene.graphs;
-        if old.glow != graphs.glow || old.shader_code() != graphs.shader_code() {
+        let new_graphs = old.shader_code() != graphs.shader_code();
+        if old.glow != graphs.glow || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
@@ -439,6 +445,11 @@ impl Renderer {
             impostors.scene_changed(&self.impostor_inputs());
             self.shared.impostors = Some(impostors);
         }
+        if let Some(mut shadows) = self.shared.virtual_shadows.take() {
+            let replaced = edit != Edit::Kept;
+            shadows.scene_changed(&self.shadow_inputs(), replaced, new_graphs);
+            self.shared.virtual_shadows = Some(shadows);
+        }
         Ok(edit)
     }
 
@@ -489,6 +500,10 @@ impl Renderer {
             virtualized.objects_replaced();
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+        if let Some(mut shadows) = shared.virtual_shadows.take() {
+            shadows.scene_changed(&self.shadow_inputs(), true, false);
+            self.shared.virtual_shadows = Some(shadows);
+        }
     }
 
     /// Keeps detailed meshes only where they are needed, or all of them. Returns true if that is a
@@ -520,6 +535,9 @@ impl Renderer {
             return;
         }
         shared.visibility.meshes_moved(&self.queue, &shared.data);
+        if let Some(shadows) = &mut shared.virtual_shadows {
+            shadows.outdate_all();
+        }
         if let Some(world) = &mut shared.world {
             world.meshes_moved(&self.device, &self.queue, &self.scene, &shared.data, &moved);
         }
@@ -608,12 +626,17 @@ impl Renderer {
             shared.lamp_shadows =
                 LampShadows::new(&self.device, caster, frame_buffer, data, visibility, true);
         }
+        let virtual_shadows = self.has_virtual_shadows(settings);
+        if virtual_shadows && self.shared.virtual_shadows.is_none() {
+            self.shared.virtual_shadows = Some(VirtualShadows::new(&self.shadow_inputs()));
+        }
         let reflects = settings.has("reflections");
         if reflects && self.shared.reflections.is_none() {
             self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
         }
         if self.targets.reflections.is_some() != reflects
             || self.targets.many_lights.is_some() != many_lights
+            || self.targets.sun.is_some() != virtual_shadows
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
@@ -635,6 +658,22 @@ impl Renderer {
         match &self.shared.data.virtual_textures {
             Some(tiles) => tiles.fit(&self.device, &mut targets.wanted, targets.size.into()),
             None => targets.wanted = None,
+        }
+    }
+
+    fn has_virtual_shadows(&self, settings: Settings) -> bool {
+        let wanted = ["sun", "shadows", "virtualshadows"];
+        wanted.iter().all(|name| settings.has(name)) && VirtualShadows::is_possible(&self.device)
+    }
+
+    fn shadow_inputs(&self) -> virtual_shadows::Inputs<'_> {
+        virtual_shadows::Inputs {
+            device: &self.device,
+            queue: &self.queue,
+            scene: &self.scene,
+            data: &self.shared.data,
+            visibility: &self.shared.visibility,
+            frame_buffer: &self.shared.frame_buffer,
         }
     }
 
@@ -730,6 +769,11 @@ impl Renderer {
         // shadow, can't be seen. When more pixels are drawn than that, those count.
         let pixels = size.y.max(self.output_size.y as f32);
         let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
+        let mut settings = frame.settings;
+        if self.targets.sun.is_none() {
+            // The shaders then use the other shadow map.
+            settings.switch("virtualshadows", false);
+        }
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -757,7 +801,7 @@ impl Renderer {
             },
             probe_turn: [0; 4],
             light_count: self.scene.lights.len() as u32,
-            settings: frame.settings.bits(),
+            settings: settings.bits(),
             number: self.number,
             sample: 0,
             shadowed_lamps,
@@ -859,6 +903,18 @@ impl Renderer {
                 // Without this, a large picture could ask for too much at once.
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             }
+        } else if self.targets.sun.is_some() {
+            // The first tells which parts of the shadow it needs.
+            self.draw(output, frame, None);
+        }
+        for round in 0..virtual_shadows::SETTLES_AFTER {
+            let shadows = self.shared.virtual_shadows.as_ref();
+            // At first, it only knows about the picture before.
+            let is_complete = round > 0 && shadows.is_none_or(|shadows| shadows.is_complete());
+            if self.targets.sun.is_none() || is_complete {
+                break;
+            }
+            self.draw(output, frame, None);
         }
         self.draw(output, frame, None);
     }
@@ -872,6 +928,7 @@ impl Renderer {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
+        let before = self.previous.map_or(frame.time, |previous| previous.time);
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
         let uniform = self.prepare(frame);
@@ -896,12 +953,28 @@ impl Renderer {
         if let Some(profiler) = &mut profiler {
             profiler.start_frame();
         }
+        if self.targets.sun.is_some()
+            && let Some(mut shadows) = self.shared.virtual_shadows.take()
+        {
+            let sun = uniform.sun_direction.truncate();
+            let (camera, times) = (frame.camera.position, [before, frame.time]);
+            let all = !self.builds_in_background;
+            shadows.draw_pages(
+                &self.shadow_inputs(),
+                camera,
+                sun,
+                times,
+                all,
+                &mut profiler,
+            );
+            self.shared.virtual_shadows = Some(shadows);
+        }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
         }
-        let shared = &self.shared;
+        let shared = &mut self.shared;
         shared.visibility.cull(encoder, &mut profiler);
         if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
             impostors.choose(&self.queue, encoder, &mut profiler);
@@ -917,7 +990,7 @@ impl Renderer {
             };
             virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
         }
-        if frame.settings.has("shadows") {
+        if frame.settings.has("shadows") && self.targets.sun.is_none() {
             shared
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
@@ -935,6 +1008,11 @@ impl Renderer {
         self.draw_gbuffer(encoder, &mut profiler, false);
         if uses_tiles {
             gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
+        }
+        if let Some((shadows, target)) =
+            (self.shared.virtual_shadows.as_mut()).zip(self.targets.sun.as_ref())
+        {
+            shadows.light(encoder, target, &mut profiler);
         }
         let shared = &self.shared;
         if frame.settings.has("clusters") {
@@ -1025,8 +1103,15 @@ impl Renderer {
             return 0;
         };
         let complete = tiles.update(device, &self.queue, waits);
-        if tiles.take_grown() {
+        let (grown, moved) = (tiles.take_grown(), tiles.take_moved());
+        if grown {
             self.bind_images();
+        } else if moved
+            && shared.data.batches.iter().any(|batch| batch.cutout)
+            && let Some(shadows) = &mut shared.virtual_shadows
+        {
+            // The holes in them may have other edges now.
+            shadows.outdate_all();
         }
         complete
     }
@@ -1351,8 +1436,18 @@ impl Targets {
                 ManyLights::new(device, pipelines, size, inputs)
             });
         let part = (many_lights.as_ref()).map_or(&nothing_known, |known| &known.part);
+        let sun = (shared.virtual_shadows.as_ref())
+            .filter(|_| {
+                let wanted = ["sun", "shadows", "virtualshadows"];
+                wanted.iter().all(|name| settings.has(name))
+            })
+            .map(|shadows| {
+                let (normal, depth) = (&gbuffer[1], &depth);
+                virtual_shadows::Target::new(device, shadows, size, frame_buffer, normal, depth)
+            });
+        let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
         let lighting = bind_lighting(
-            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, &hdr,
+            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, &hdr,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let tonemap = bind_tonemap(device, shared, shown);
@@ -1379,6 +1474,7 @@ impl Targets {
             lighting,
             reflections,
             many_lights,
+            sun,
             has_history: false,
             nothing_known,
             tonemap,
@@ -1397,6 +1493,7 @@ impl Targets {
             &self.occlusion,
             (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
             (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
+            (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
             &self.hdr,
         )
     }
@@ -1451,6 +1548,7 @@ fn bind_lighting(
     occlusion: &wgpu::TextureView,
     mirrored: &wgpu::TextureView,
     lamp_part: &wgpu::TextureView,
+    sun_part: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let probes = match &shared.probes {
@@ -1485,6 +1583,7 @@ fn bind_lighting(
             (18, view(glow)),
             (19, view(mirrored)),
             (22, view(lamp_part)),
+            (23, view(sun_part)),
         ],
     )
 }
@@ -2728,6 +2827,105 @@ mod tests {
         }
     }
 
+    /// Posts and trees up to 300 m away, and a spinning cube.
+    fn long_shadows() -> Document {
+        let mut document = Document::default();
+        document.objects[0].scale = Vec3::new(700.0, 1.0, 700.0);
+        document.objects[1].turning = 90.0;
+        document.objects[1].scale = Vec3::new(1.5, 1.0, 0.5);
+        for index in 0..40 {
+            let shape = [Shape::Post, Shape::Tree, Shape::Cube][index % 3];
+            let mut object = Object::new(shape);
+            let far = 1.15f32.powi(index as i32) * 1.2;
+            let side = if index % 2 == 0 { -0.35 } else { 0.35 };
+            object.position = Vec3::new(side * far, 0.5, -far);
+            object.scale = Vec3::splat(1.0 + far / 40.0);
+            object.position.y *= object.scale.y;
+            document.objects.push(object);
+        }
+        document
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn virtual_shadows_are_sharp_far_away() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let scene = |document: &Document| library.scene(document, Moves::Game);
+        let new = |document: &Document| Renderer::new(&gpu, scene(document), picture::FORMAT, size);
+        // Through a long lens, at a tree 210 m away.
+        let far_away = Camera::new(Vec3::new(0.0, 30.0, 0.0), Vec3::new(70.0, 1.0, -211.0));
+        let far_away = far_away.with_slope(0.06);
+        let shown = |renderer: &Renderer, settings: &str, time: f32, camera: Camera| Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(renderer, time)
+        };
+        let document = long_shadows();
+        let mut renderer = new(&document);
+        let mut look = |settings: &str| {
+            let frame = shown(&renderer, settings, 0.0, far_away);
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let maps = look("none+sun+lod+culling+shadows");
+        let on = "none+sun+lod+culling+shadows+virtualshadows";
+        let pages = look(on);
+        save_for_a_look(&maps, "shadows-maps");
+        save_for_a_look(&pages, "shadows-virtual");
+        if Live::is_possible(&gpu) {
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                samples: 64,
+                denoise: false,
+                bounces: 0,
+                ..PathSettings::default()
+            };
+            let mut frame = shown(&renderer, "none+sun", 0.0, far_away);
+            frame.settings = frame.settings.path_traced();
+            for _ in 0..1000 {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                let (done, all) = live.samples();
+                if done >= all {
+                    break;
+                }
+            }
+            let expected = canvas.read(&gpu).unwrap();
+            save_for_a_look(&expected, "shadows-traced");
+            let far = [&maps, &pages].map(|picture| picture.difference(&expected));
+            println!("from the path tracer: maps {}, virtual {}", far[0], far[1]);
+            assert!(far[1] < far[0]);
+        }
+
+        // Pages that are kept show the same as new ones, whatever moved or changed.
+        let mut edited = document.clone();
+        edited.objects.remove(5);
+        edited.objects[6].position.x += 1.0;
+        for (step, (document, time, aside)) in [
+            (&document, 0.0, 0.0),
+            (&document, 0.4, 0.0),
+            (&document, 0.4, 3.0),
+            (&edited, 0.4, 3.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(renderer.edit(scene(document), time).is_ok());
+            let from = Vec3::new(aside, 3.0, 5.0);
+            let camera = Camera::new(from, from + Vec3::new(0.0, -0.12, -1.0));
+            let frame = shown(&renderer, on, time, camera);
+            renderer.draw_settled(&canvas.view, &frame);
+            let kept = canvas.read(&gpu).unwrap();
+            new(document).draw_settled(&canvas.view, &frame);
+            let difference = canvas.read(&gpu).unwrap().difference(&kept);
+            save_for_a_look(&kept, &format!("shadows-step-{step}"));
+            println!("step {step}: {difference}");
+            assert!(difference < 1.0, "step {step}: {difference}");
+        }
+    }
+
     /// A long row of large balls, each with a shape of its own.
     fn row_of_balls() -> Scene {
         let mut scene = crate::scenes::by_name("demo").unwrap();
@@ -2941,7 +3139,7 @@ mod tests {
                 settings: Settings::parse(settings).unwrap(),
                 ..frame(renderer, 0.0)
             };
-            renderer.draw(&canvas.view, &frame, None);
+            renderer.draw_settled(&canvas.view, &frame);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
             canvas.read(&gpu).unwrap()
         };
@@ -2949,6 +3147,7 @@ mod tests {
         for plain in [
             "none+sun+sky+shadows",
             "none+sun+sky+shadows+virtualizedgeometry",
+            "none+sun+sky+shadows+virtualshadows",
         ] {
             let tiles = format!("{plain}+virtualtexturing");
             let mut first = |settings: &str| {

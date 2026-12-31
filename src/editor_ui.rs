@@ -1914,7 +1914,7 @@ pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 18] = [
+pub const EXPLAINED: [Technique; 19] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2026,6 +2026,14 @@ pub const EXPLAINED: [Technique; 18] = [
                models. Simple shapes, glowing things, materials made of nodes and images that repeat \
                every meter keep their meshes.",
         is_light: false,
+    },
+    Technique {
+        name: "virtualshadows",
+        title: "Virtual shadows",
+        about: "Sharp shadows of the sun, close to the camera and far away.",
+        more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on.",
+        is_light: true,
     },
     Technique {
         name: "streaming",

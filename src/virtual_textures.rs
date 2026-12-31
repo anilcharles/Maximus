@@ -274,6 +274,8 @@ pub struct VirtualTextures {
     waiting: Vec<usize>,
     /// There is a new texture since the last call of `take_grown`.
     grown: bool,
+    /// Tiles came or went since the last call of `take_moved`.
+    moved: bool,
 }
 
 /// What one picture asks for.
@@ -361,6 +363,7 @@ impl VirtualTextures {
             }),
             waiting: Vec::new(),
             grown: false,
+            moved: false,
             residents: {
                 let [first, most] = [first, layers].map(|layers| per_row * per_row * layers);
                 Residents::new(table, first.min(room), most.min(room))
@@ -430,6 +433,11 @@ impl VirtualTextures {
     /// True if `bindings` changed since the last call.
     pub fn take_grown(&mut self) -> bool {
         std::mem::take(&mut self.grown)
+    }
+
+    /// True if images may look different since the last call.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 
     /// How many tiles are on the graphics card, and how many there are.
@@ -564,6 +572,7 @@ impl VirtualTextures {
             let bits = self.residents.coarser.to_bits();
             queue.write_buffer(&self.table, 0, bytemuck::bytes_of(&bits));
         }
+        self.moved |= !loaded.is_empty() || !is_same;
         all && loaded.is_empty() && is_same
     }
 

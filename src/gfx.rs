@@ -42,6 +42,9 @@ pub fn material_shader(
 pub fn full_source(extra: &str, source: &str) -> String {
     let uses = |name: &str| source.contains(&format!("//#use {name}\n"));
     let mut full = String::new();
+    if source.contains("@builtin(clip_distances)") {
+        full += "enable clip_distances;\n";
+    }
     if uses("rays") {
         // Extensions have to be named before anything else.
         full += "enable wgpu_ray_query;\n";
@@ -171,9 +174,15 @@ mod tests {
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
             // These are only read as a part of the others.
-            if ["common.wgsl", "graph.wgsl", "rays.wgsl", "probes.wgsl"]
-                .map(|part| path.ends_with(part))
-                .contains(&true)
+            if [
+                "common.wgsl",
+                "graph.wgsl",
+                "rays.wgsl",
+                "probes.wgsl",
+                "virtual_shadow.wgsl",
+            ]
+            .map(|part| path.ends_with(part))
+            .contains(&true)
             {
                 continue;
             }

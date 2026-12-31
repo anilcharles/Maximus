@@ -54,6 +54,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "streaming",
         "only keep detailed meshes in graphics memory near the camera",
     ),
+    (
+        "virtualshadows",
+        "sharp shadows of the sun at any distance, only drawn where they are seen",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

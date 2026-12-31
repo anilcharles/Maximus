@@ -3,7 +3,7 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, many-light sampling and
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, many-light sampling and
 screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -94,7 +94,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
-   and mesh streaming are built, and off in every preset until they are measured on the M1 Max.
+   mesh streaming and virtual shadow maps are built, and off in every preset until they are measured on the M1 Max.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -302,6 +302,23 @@ At 480×270, with a camera 6 m higher than usual, on a software graphics card. T
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+impostors`.
 
+### Virtual shadow maps
+
+The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
+as the picture shows anything, with texels no larger than its pixels. The shadow has ten levels of detail, cut into pages of 128×128 texels.
+Each frame notes which pages its pixels need, and only those are drawn, one or two frames later. Until
+then a coarser page is shown. Pages stay until something in them moves, the scene is edited or the sun
+turns, so where nothing moves, they cost no drawing.
+
+A tree 210 m away and its shadow, through a long lens, compared with the path tracer: the usual shadow maps show no
+shadow there, and virtual ones show the same shape as the path tracer. Pages that were kept while an object turned, the camera
+moved and an object was edited look the same as new ones (0.03 of 255 difference).
+
+It takes 128 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
+Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
@@ -455,7 +472,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
   yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
-- **Virtual shadow maps, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
