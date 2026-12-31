@@ -3287,7 +3287,7 @@ mod tests {
         spots.save(&file).unwrap();
         library.load_image(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
-        let mut new = |size: f32, grows_from: f32| {
+        let new = |size: f32, grows_from: f32| {
             let mut graph = Graph::default();
             let node = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
             for (setting, value) in [("image", 1.0), ("size", size), ("grows_from", grows_from)] {
@@ -3312,7 +3312,7 @@ mod tests {
         assert!(draw(&gpu, &mut later, 0.0).largest_difference(&expected) <= 2);
         assert!(draw(&gpu, &mut grown, 0.0).largest_difference(&expected) > 20);
         if Live::is_possible(&gpu) {
-            let mut traced = |renderer: &mut Renderer| {
+            let traced = |renderer: &mut Renderer| {
                 let mut live = Live::new(&gpu, renderer).unwrap();
                 trace(&gpu, renderer, &mut live, 0.0)
             };
