@@ -177,14 +177,18 @@ Go through the [website checklist](site/CHECKLIST.md) before calling a change to
 
 ## Making a change
 
-1. Make a branch and open a pull request to `main`.
+1. Make a branch from `main` and open a pull request to `main`. Name the branch by what it is for,
+   then a few words in lowercase with hyphens, such as `feature/scene-tabs`:
+   - `feature/` for something new
+   - `bugfix/` for a fix
+   - `docs/`, `chore/`, `ci/`, `test/` or `refactor/` where neither fits
 2. Give the pull request a title in this form. It becomes the commit message, and decides the
    next version:
    - `fix: …` for a bug fix (0.1.0 → 0.1.1)
    - `feat: …` for a new feature (0.1.0 → 0.2.0)
    - `feat!: …` for a change that breaks existing use (before 1.0: 0.1.0 → 0.2.0)
    - `docs: …`, `ci: …`, `test: …`, `refactor: …` or `chore: …` for the rest; these release nothing
-3. Wait for the checks to pass, then squash and merge.
+3. Wait for the checks to pass, then squash and merge. Delete the branch after the merge.
 
 ## Checklists
 
