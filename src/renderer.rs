@@ -4580,6 +4580,40 @@ mod tests {
         assert!(difference < 4.0, "{difference}");
     }
 
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn path_tracing_is_as_sharp_far_from_the_middle_of_the_world() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let traced = |away: Vec3| {
+            let mut document = Document::default();
+            for object in &mut document.objects {
+                object.position += away;
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            // A long lens has pixels as small as those of a large window.
+            let camera = Camera::new(Vec3::new(3.0, 2.5, 5.0) + away, away).with_slope(0.12);
+            let frame = Frame {
+                camera,
+                settings: Settings::parse("none+sun").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+            reference
+                .draw(&gpu, &mut renderer, &canvas.view, &frame, 32)
+                .unwrap();
+            canvas.read(&gpu).unwrap()
+        };
+        let near = traced(Vec3::ZERO);
+        let far = traced(Vec3::new(8192.0, 0.0, 8192.0));
+        save_for_a_look(&near, "traced-near");
+        save_for_a_look(&far, "traced-far");
+        let difference = near.difference(&far);
+        println!("far from the middle of the world: {difference}");
+        assert!(difference < 1.0, "{difference}");
+    }
+
     /// Posts and trees up to 300 m away, and a spinning cube.
     fn long_shadows() -> Document {
         let mut document = Document::default();

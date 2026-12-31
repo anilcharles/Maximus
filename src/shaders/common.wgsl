@@ -318,6 +318,14 @@ fn world_position(uv: vec2f, depth: f32) -> vec3f {
     return world.xyz / world.w;
 }
 
+// Which way the camera looks through a point of the picture, not normalized. `world_position` of a
+// point close to the camera would lose most of its digits, a few kilometers from the middle of the
+// world.
+fn camera_direction(uv: vec2f) -> vec3f {
+    let place = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * frame.slopes.xy;
+    return (vec4f(place, -1.0, 0.0) * frame.view).xyz;
+}
+
 // How far something is from the camera, along the direction the camera faces.
 fn view_distance(depth: f32) -> f32 {
     return frame.slopes.z / max(depth, 1e-9);
