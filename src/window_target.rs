@@ -205,7 +205,8 @@ impl WindowTarget {
             let mut settings = plain(frame.settings, 200);
             // The probes follow one camera. Small previews are not worth moving them.
             settings.switch("gi", false);
-            // They would take turns with the pages that the viewport needs.
+            // They would take turns with the pages and meshes that the viewport needs.
+            settings.switch("streaming", false);
             settings.switch("virtualshadows", false);
             // Its shadows need many frames, and a preview is only drawn once for each change.
             if settings.has("manylights") {

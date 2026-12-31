@@ -362,6 +362,8 @@ pub struct Editor {
     pub can_path_trace: bool,
     pub can_upscale: bool,
     pub can_bounce_light: bool,
+    /// Whether this computer can draw virtual shadow maps.
+    pub can_page_shadows: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The static picture has all of its samples, but is still being denoised.
@@ -478,6 +480,7 @@ impl Editor {
             can_path_trace: false,
             can_upscale: false,
             can_bounce_light: false,
+            can_page_shadows: false,
             path_samples: None,
             is_cleaning: false,
             camera,

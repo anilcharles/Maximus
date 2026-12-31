@@ -444,6 +444,7 @@ impl ApplicationHandler for App {
         ));
         self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
+        self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.can_path_trace = target.can_path_trace();
         self.editor.pictures.largest = target.largest_texture();

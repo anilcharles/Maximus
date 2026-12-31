@@ -9,7 +9,7 @@ use egui::{
 
 use crate::{
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, NO_RAYS, SHIFT, capitalized, example_picture, path_value},
+    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
     icons, mcp,
     path_settings::{GROUPS, OPTIONS, PathSettings},
     pictures::home,
@@ -466,7 +466,8 @@ impl Editor {
                                 let can = editor.can(technique.name);
                                 let shown = ui
                                     .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
-                                let response = shown.inner.on_disabled_hover_text(NO_RAYS);
+                                let response =
+                                    shown.inner.on_disabled_hover_text(why_not(technique.name));
                                 if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }

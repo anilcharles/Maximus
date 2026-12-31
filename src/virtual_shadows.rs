@@ -23,7 +23,7 @@ use crate::{
     materials::Graphs,
     profiler::Profiler,
     scene::Scene,
-    scene_data::SceneData,
+    scene_data::{MeshRange, SceneData},
     shadows,
     visibility::Visibility,
 };
@@ -119,6 +119,8 @@ struct Answer {
     buffer: wgpu::Buffer,
     /// The first page of each level then.
     windows: [IVec2; LEVELS],
+    /// How much coarser the levels were.
+    coarser: f32,
     frame: u64,
     state: Arc<AtomicBool>,
     is_waiting: bool,
@@ -173,9 +175,24 @@ pub struct VirtualShadows {
     sun: Option<Sun>,
     coarser: f32,
     frame: u64,
+    /// What the pages show is where it was then.
+    time: f32,
     /// Whether every page that was needed is drawn.
     is_complete: bool,
     windows: [IVec2; LEVELS],
+}
+
+/// How much coarser the levels have to be so that the pages fit, or how much finer they can be
+/// again, after a frame that was this much coarser needed this many.
+fn fitting(coarser: f32, needed: usize) -> f32 {
+    let room = ATLAS_PAGES.element_product() as usize;
+    if needed * 10 > room * 8 {
+        (coarser + 0.5).min(LEVELS as f32)
+    } else if needed * 3 < room {
+        (coarser - 0.5).max(0.0)
+    } else {
+        coarser
+    }
 }
 
 fn page_size(level: usize) -> f32 {
@@ -349,6 +366,7 @@ impl VirtualShadows {
                 BufferUsages::MAP_READ | BufferUsages::COPY_DST,
             ),
             windows: [IVec2::ZERO; LEVELS],
+            coarser: 0.0,
             frame: 0,
             state: Arc::default(),
             is_waiting: false,
@@ -378,25 +396,82 @@ impl VirtualShadows {
             sun: None,
             coarser: 0.0,
             frame: 0,
+            time: 0.0,
             is_complete: false,
             windows: [IVec2::ZERO; LEVELS],
         }
     }
 
     /// Call after every edit. `replaced` if there are new buffers.
-    pub fn scene_changed(&mut self, inputs: &Inputs, replaced: bool, new_graphs: bool) {
+    pub fn scene_changed(
+        &mut self,
+        inputs: &Inputs,
+        old: &Scene,
+        replaced: bool,
+        new_graphs: bool,
+    ) {
+        if replaced || new_graphs {
+            self.bind_again(inputs, new_graphs);
+        }
+        let (new, time) = (inputs.scene, self.time);
+        let same_look = old.materials == new.materials
+            && old.graphs.parameters == new.graphs.parameters
+            && old.objects.len() == new.objects.len();
+        if replaced || new_graphs || !same_look {
+            self.outdate_all();
+            return;
+        }
+        for (old, new) in old.objects.iter().zip(&new.objects) {
+            let places = [old, new].map(|object| object.transform_at(time));
+            if places[0] != places[1] || old.material != new.material {
+                self.outdate_around(&inputs.data.meshes[new.mesh], places);
+            }
+        }
+    }
+
+    /// Call when there are other images, or tiles of them.
+    pub fn images_replaced(&mut self, inputs: &Inputs) {
+        self.bind_again(inputs, false);
+        self.outdate_all();
+    }
+
+    fn bind_again(&mut self, inputs: &Inputs, new_graphs: bool) {
         let tiles = inputs.data.has_tiles();
-        let new_shader = new_graphs || self.pipelines.tiles != tiles;
-        if new_shader {
+        if new_graphs || self.pipelines.tiles != tiles {
             let graphs = &inputs.scene.graphs;
             self.pipelines.cutout = draw_pipeline(inputs.device, graphs, tiles, true);
             self.pipelines.tiles = tiles;
         }
-        if replaced || new_shader {
-            let shared = [&self.params, &self.pages_buffer, &self.pairs];
-            self.bindings = bind(&self.pipelines, shared, inputs);
+        let shared = [&self.params, &self.pages_buffer, &self.pairs];
+        self.bindings = bind(&self.pipelines, shared, inputs);
+    }
+
+    /// Draws again what shows a mesh at one of these places.
+    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2]) {
+        let Some(to_map) = self.sun.map(Sun::to_map) else {
+            return;
+        };
+        for place in places {
+            let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length());
+            let radius = mesh.radius * axes.into_iter().fold(0.0, f32::max);
+            let center = to_map.transform_point3(place.transform_point3(mesh.center));
+            for (level, first) in self.windows.iter().enumerate() {
+                let size = page_size(level);
+                let around = Vec2::splat(radius + size * 0.05);
+                let [low, high] = [center.truncate() - around, center.truncate() + around]
+                    .map(|corner| (corner / size).floor().as_ivec2());
+                let (low, high) = (low.max(*first), high.min(*first + WINDOW - 1));
+                for y in low.y..=high.y {
+                    for x in low.x..=high.x {
+                        if let Some(slot) = self.places.get(&(level, IVec2::new(x, y)))
+                            && let Some(page) = &mut self.pages[*slot]
+                        {
+                            page.is_old = true;
+                        }
+                    }
+                }
+            }
         }
-        self.outdate_all();
     }
 
     /// Draws every page again when there is time.
@@ -434,14 +509,16 @@ impl VirtualShadows {
                         word &= word - 1;
                     }
                 }
+                self.coarser = fitting(answer.coarser, self.wanted.len());
             }
             answer.buffer.unmap();
         }
     }
 
     /// Draws again what moves.
-    fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, to_map: Mat4, times: [f32; 2]) {
-        if times[0] == times[1] {
+    fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, now: f32) {
+        let before = std::mem::replace(&mut self.time, now);
+        if before == now {
             return;
         }
         if scene.graphs.change {
@@ -453,31 +530,9 @@ impl VirtualShadows {
             .iter()
             .filter(|object| object.motion.is_some())
         {
-            let [before, now] = times.map(|time| object.transform_at(time));
-            if before == now {
-                continue;
-            }
-            let mesh = &data.meshes[object.mesh];
-            for place in [before, now] {
-                let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length());
-                let radius = mesh.radius * axes.into_iter().fold(0.0, f32::max);
-                let center = to_map.transform_point3(place.transform_point3(mesh.center));
-                for (level, first) in self.windows.iter().enumerate() {
-                    let size = page_size(level);
-                    let around = Vec2::splat(radius + size * 0.05);
-                    let [low, high] = [center.truncate() - around, center.truncate() + around]
-                        .map(|corner| (corner / size).floor().as_ivec2());
-                    let (low, high) = (low.max(*first), high.min(*first + WINDOW - 1));
-                    for y in low.y..=high.y {
-                        for x in low.x..=high.x {
-                            if let Some(slot) = self.places.get(&(level, IVec2::new(x, y)))
-                                && let Some(page) = &mut self.pages[*slot]
-                            {
-                                page.is_old = true;
-                            }
-                        }
-                    }
-                }
+            let places = [before, now].map(|time| object.transform_at(time));
+            if places[0] != places[1] {
+                self.outdate_around(&data.meshes[object.mesh], places);
             }
         }
     }
@@ -505,7 +560,7 @@ impl VirtualShadows {
         inputs: &Inputs,
         camera: Vec3,
         sun: Vec3,
-        times: [f32; 2],
+        time: f32,
         all: bool,
         profiler: &mut Option<&mut Profiler>,
     ) {
@@ -534,7 +589,13 @@ impl VirtualShadows {
         self.windows = std::array::from_fn(|level| {
             (center / page_size(level)).floor().as_ivec2() - WINDOW / 2
         });
-        self.outdate_moving(inputs.scene, inputs.data, to_map, times);
+        // Nobody tells the others when something in them moves.
+        for page in &mut self.pages {
+            if let Some(gone) = page.take_if(|page| !is_inside(&self.windows, page.name)) {
+                self.places.remove(&gone.name);
+            }
+        }
+        self.outdate_moving(inputs.scene, inputs.data, time);
 
         let mut needed: Vec<Name> = Vec::new();
         for level in ALWAYS {
@@ -557,7 +618,6 @@ impl VirtualShadows {
                 page.used = self.frame;
             }
         }
-        self.fit(needed.len());
         let mut free: Vec<_> = (0..self.pages.len())
             .filter(|slot| self.pages[*slot].is_none_or(|page| page.used != self.frame))
             .collect();
@@ -580,10 +640,11 @@ impl VirtualShadows {
         // Those that show nothing yet before those that show how it was. While something changes in
         // each frame, all get their turn.
         old.sort_by_key(|(_, page)| page.drawn);
-        let limit = match (all, turned) {
-            (true, _) => usize::MAX,
-            (false, true) => TOGETHER,
-            (false, false) => EACH_FRAME,
+        // After the sun turned, the fine ones can't wait, or they would never come while it goes on.
+        let limit = if all || turned {
+            usize::MAX
+        } else {
+            EACH_FRAME
         };
         self.is_complete &= old.is_empty();
         old.truncate(limit);
@@ -619,16 +680,6 @@ impl VirtualShadows {
         });
         let moved: HashSet<_> = moved.collect();
         moved.into_iter().collect()
-    }
-
-    /// Chooses coarser levels if the pages would not fit, and finer ones again when they do.
-    fn fit(&mut self, needed: usize) {
-        let room = self.pages.len();
-        if needed * 10 > room * 9 {
-            self.coarser = (self.coarser + 0.5).min(LEVELS as f32);
-        } else if needed * 3 < room {
-            self.coarser = (self.coarser - 0.5).max(0.0);
-        }
     }
 
     fn write_params(&self, queue: &wgpu::Queue, to_map: Mat4, page_count: usize) {
@@ -743,6 +794,7 @@ impl VirtualShadows {
             encoder.copy_buffer_to_buffer(&self.wanted_buffer, 0, &answer.buffer, 0, size);
             answer.windows = self.windows;
             answer.frame = self.frame;
+            answer.coarser = self.coarser;
             answer.is_waiting = true;
             let state = answer.state.clone();
             encoder.map_buffer_on_submit(&answer.buffer, wgpu::MapMode::Read, .., move |result| {
@@ -854,6 +906,24 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_settle_when_answers_come_late() {
+        for wanted in [500.0f32, 1900.0, 2500.0, 4000.0, 9000.0] {
+            // What each frame used. Its answer comes three frames later.
+            let mut used = vec![0.0; 3];
+            for _ in 0..60 {
+                let known: f32 = used[used.len() - 3];
+                used.push(fitting(known, (wanted * 0.25f32.powf(known)) as usize));
+            }
+            let last = &used[used.len() - 12..];
+            assert!(
+                last.iter().all(|coarser| *coarser == last[0]),
+                "{wanted}: {last:?}"
+            );
+            assert!(wanted * 0.25f32.powf(last[0]) < 2048.0);
+        }
+    }
 
     #[test]
     fn every_page_around_the_camera_has_a_place_of_its_own() {

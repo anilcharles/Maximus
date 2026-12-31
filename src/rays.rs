@@ -17,7 +17,7 @@ const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
 
 pub struct World {
-    blases: Vec<(Arc<Mesh>, wgpu::Blas)>,
+    blases: Vec<Prepared>,
     pub tlas: wgpu::Tlas,
     /// Where each mesh starts, and whether it is seen from both sides.
     pub meshes: wgpu::Buffer,
@@ -78,7 +78,8 @@ impl World {
     ) {
         let mut encoder = device.create_command_encoder(&Default::default());
         for &mesh in moved {
-            self.blases[mesh].1 = create_blas(device, &mut encoder, data, mesh);
+            self.blases[mesh].blas = create_blas(device, &mut encoder, data, mesh);
+            self.blases[mesh].is_whole = data.meshes[mesh].is_whole;
         }
         let meshes = mesh_places(scene, data);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
@@ -116,14 +117,17 @@ impl World {
             let material = &materials[object.material];
             let glows = material.emission > 0.0;
             // The mesh was prepared for its own material, but the object can have another.
-            let flags = match (self.blases[object.mesh].0.cutout, material.is_cut_out()) {
+            let flags = match (
+                self.blases[object.mesh].source.cutout,
+                material.is_cut_out(),
+            ) {
                 (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
                 (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
             };
             let transform = scene_data::rows(object.transform_at(time));
             self.tlas[index] = Some(wgpu::TlasInstance::new(
-                &self.blases[object.mesh].1,
+                &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
                 index as u32,
                 if glows { GLOWING } else { NOT_GLOWING },
@@ -133,6 +137,15 @@ impl World {
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
     }
+}
+
+/// A mesh that rays can hit.
+#[derive(Clone)]
+struct Prepared {
+    source: Arc<Mesh>,
+    blas: wgpu::Blas,
+    /// Or only its simplest version.
+    is_whole: bool,
 }
 
 /// Room for all objects of a scene.
@@ -166,16 +179,21 @@ fn create_blases(
     queue: &wgpu::Queue,
     scene: &Scene,
     data: &SceneData,
-    known: &[(Arc<Mesh>, wgpu::Blas)],
-) -> Vec<(Arc<Mesh>, wgpu::Blas)> {
+    known: &[Prepared],
+) -> Vec<Prepared> {
     let mut encoder = device.create_command_encoder(&Default::default());
     let blases = (scene.meshes.iter().enumerate())
         .map(|(number, source)| {
-            if let Some(known) = known.iter().find(|(known, _)| Arc::ptr_eq(known, source)) {
-                return known.clone();
-            }
-            let blas = create_blas(device, &mut encoder, data, number);
-            (source.clone(), blas)
+            let is_whole = data.meshes[number].is_whole;
+            // The simplest version of a mesh has triangles of its own.
+            let known = known
+                .iter()
+                .find(|known| known.is_whole == is_whole && Arc::ptr_eq(&known.source, source));
+            known.cloned().unwrap_or_else(|| Prepared {
+                source: source.clone(),
+                blas: create_blas(device, &mut encoder, data, number),
+                is_whole,
+            })
         })
         .collect();
     queue.submit([encoder.finish()]);

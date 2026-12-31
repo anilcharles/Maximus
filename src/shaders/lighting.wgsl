@@ -20,9 +20,9 @@
 // What each pixel mirrors of the picture, and how much of that is known. Or a single empty pixel.
 @group(0) @binding(19) var mirrored_texture: texture_2d<f32>;
 // Which part of the light of all lamps arrives. Or a single pixel, if only shadow maps say it.
+@group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
 // How much of the sun arrives, with virtual shadow maps. Or a single pixel.
 @group(0) @binding(23) var sun_part_texture: texture_2d<f32>;
-@group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.

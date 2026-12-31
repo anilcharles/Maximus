@@ -31,7 +31,7 @@ struct ViewData {
     padding: [Vec4; 5],
 }
 
-/// Must match `MeshInfo` in cull.wgsl.
+/// Must match `MeshInfo` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MeshInfo {
@@ -218,7 +218,7 @@ impl Visibility {
         self.lists.visible.as_entire_binding()
     }
 
-    /// What cull.wgsl knows about each batch of objects.
+    /// What shaders know about each batch of objects.
     pub fn infos(&self) -> wgpu::BindingResource<'_> {
         self.lists.infos.as_entire_binding()
     }

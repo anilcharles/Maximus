@@ -380,7 +380,8 @@ impl Renderer {
             return Err(Box::new(scene));
         }
         let mut edit = shared.data.edit(device, &self.queue, &scene, time);
-        let old = std::mem::replace(&mut self.scene, scene).graphs;
+        let old_scene = std::mem::replace(&mut self.scene, scene);
+        let old = &old_scene.graphs;
         let graphs = &self.scene.graphs;
         let new_graphs = old.shader_code() != graphs.shader_code();
         if old.glow != graphs.glow || new_graphs {
@@ -447,7 +448,7 @@ impl Renderer {
         }
         if let Some(mut shadows) = self.shared.virtual_shadows.take() {
             let replaced = edit != Edit::Kept;
-            shadows.scene_changed(&self.shadow_inputs(), replaced, new_graphs);
+            shadows.scene_changed(&self.shadow_inputs(), &old_scene, replaced, new_graphs);
             self.shared.virtual_shadows = Some(shadows);
         }
         Ok(edit)
@@ -501,7 +502,7 @@ impl Renderer {
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
         if let Some(mut shadows) = shared.virtual_shadows.take() {
-            shadows.scene_changed(&self.shadow_inputs(), true, false);
+            shadows.images_replaced(&self.shadow_inputs());
             self.shared.virtual_shadows = Some(shadows);
         }
     }
@@ -524,10 +525,14 @@ impl Renderer {
 
     /// Brings the detailed meshes that this frame needs, or some of them.
     fn stream_meshes(&mut self, frame: &Frame) {
+        if !frame.settings.has("streaming") {
+            return;
+        }
         let shared = &mut self.shared;
         let view = streaming::View {
             position: frame.camera.position,
             detail: self.detail,
+            time: frame.time,
         };
         let all = !self.builds_in_background;
         let moved = shared.data.stream(&self.queue, &self.scene, view, all);
@@ -661,9 +666,14 @@ impl Renderer {
         }
     }
 
+    /// False if the graphics card can't draw virtual shadow maps.
+    pub fn can_page_shadows(&self) -> bool {
+        VirtualShadows::is_possible(&self.device)
+    }
+
     fn has_virtual_shadows(&self, settings: Settings) -> bool {
         let wanted = ["sun", "shadows", "virtualshadows"];
-        wanted.iter().all(|name| settings.has(name)) && VirtualShadows::is_possible(&self.device)
+        wanted.iter().all(|name| settings.has(name)) && self.can_page_shadows()
     }
 
     fn shadow_inputs(&self) -> virtual_shadows::Inputs<'_> {
@@ -895,6 +905,8 @@ impl Renderer {
     /// The same for a picture that is only drawn once. What gets smoother over many frames is given
     /// enough of them.
     pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {
+        // This picture has to have everything.
+        let later = std::mem::replace(&mut self.builds_in_background, false);
         self.fit(frame.settings);
         if self.targets.many_lights.is_some() {
             self.targets.has_history = false;
@@ -917,6 +929,7 @@ impl Renderer {
             self.draw(output, frame, None);
         }
         self.draw(output, frame, None);
+        self.builds_in_background = later;
     }
 
     fn draw_once(
@@ -928,7 +941,6 @@ impl Renderer {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
-        let before = self.previous.map_or(frame.time, |previous| previous.time);
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
         let uniform = self.prepare(frame);
@@ -957,16 +969,9 @@ impl Renderer {
             && let Some(mut shadows) = self.shared.virtual_shadows.take()
         {
             let sun = uniform.sun_direction.truncate();
-            let (camera, times) = (frame.camera.position, [before, frame.time]);
+            let (camera, time) = (frame.camera.position, frame.time);
             let all = !self.builds_in_background;
-            shadows.draw_pages(
-                &self.shadow_inputs(),
-                camera,
-                sun,
-                times,
-                all,
-                &mut profiler,
-            );
+            shadows.draw_pages(&self.shadow_inputs(), camera, sun, time, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
@@ -2908,6 +2913,9 @@ mod tests {
             (&document, 0.4, 0.0),
             (&document, 0.4, 3.0),
             (&edited, 0.4, 3.0),
+            // Far away, and back after something moved.
+            (&edited, 1.0, 90.0),
+            (&edited, 1.0, 3.0),
         ]
         .into_iter()
         .enumerate()
@@ -2957,14 +2965,15 @@ mod tests {
         let memory = streamed.data().mesh_memory();
         println!("memory in path tracer: {everything}, streamed {memory}");
         assert!(memory < everything * 7 / 10);
-        let draw = |renderer: &mut Renderer, z: f32| {
+        let draw = |renderer: &mut Renderer, z: f32, gi: bool| {
             let from = Vec3::new(0.0, 1.6, z);
             let mut frame = Frame {
                 camera: Camera::new(from, from + Vec3::new(0.0, -0.05, -1.0)),
                 ..frame(renderer, 0.0)
             };
             frame.settings.switch("upscaling", false);
-            frame.settings.switch("gi", false);
+            frame.settings.switch("gi", gi);
+            frame.settings.switch("streaming", true);
             if gpu_traces(&gpu) {
                 frame.settings.switch("manylights", true);
             }
@@ -2982,10 +2991,11 @@ mod tests {
                 5.0 - 4.0 * step as f32
             };
             if step % 15 != 0 {
-                draw(&mut streamed, z);
+                draw(&mut streamed, z, false);
                 continue;
             }
-            let [expected, found] = [&mut whole, &mut streamed].map(|renderer| draw(renderer, z));
+            let [expected, found] =
+                [&mut whole, &mut streamed].map(|renderer| draw(renderer, z, false));
             let difference = expected.difference(&found);
             let is_whole = streamed.data().meshes.iter().enumerate();
             let is_whole = is_whole
@@ -3002,7 +3012,13 @@ mod tests {
         }
         assert!(seen.len() > 30, "{}", seen.len());
         assert!(streamed.stream(false));
-        assert!(draw(&mut streamed, 5.0) == draw(&mut whole, 5.0));
+        assert!(draw(&mut streamed, 5.0, false) == draw(&mut whole, 5.0, false));
+        // Bounced light reads what its rays hit from the meshes.
+        let [expected, found] =
+            [&mut whole, &mut streamed].map(|renderer| draw(renderer, 5.0, true));
+        let difference = expected.difference(&found);
+        println!("with bounced light after streaming in path tracer: {difference}");
+        assert!(difference < 0.5, "{difference}");
     }
 
     fn gpu_traces(gpu: &Gpu) -> bool {
