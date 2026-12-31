@@ -95,15 +95,15 @@ Foundations first, then techniques that others depend on, then the most complex.
 1. **Foundations.** Done.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
-4. **GPU-driven rendering and LOD.** Done. Impostors, mesh streaming,
-   virtual shadow maps and occlusion culling are built, and off in every preset until they are measured on the M1 Max.
+4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
+   preset until they are measured on the M1 Max. Virtual shadow maps and occlusion culling are only on in Cinematic until then.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
-9. **Screen-space reflections**, falling back to the probes. Built, and off in every preset until they
+9. **Screen-space reflections**, falling back to the probes. Built, and only on in Cinematic until they
    are measured on the M1 Max.
 10. **Shader precompilation, ECS, world streaming.** Streaming of meshes is built, see step 4. The
     others need larger content than the engine can load today.
@@ -150,7 +150,7 @@ stricter (half a pixel instead of one) and cracks in it were fixed. A quick run 
 Imported plants with leaves cut out by alpha have simpler versions too, since 30 December 2026. Each loose piece, such as a twig,
 is simplified on its own. After that, every second small piece is left out and the other
 small ones grow, so that they
-cover as much as before (Cook et al., 2007). In the forest from `docs/forest.py`, at 1280×720, lit by the
+cover as much as before (Cook et al., 2007). When a mesh could have 5 simpler versions instead of 9, in the forest from `docs/forest.py`, at 1280×720, lit by the
 sun and the sky only, without shadows and ambient occlusion:
 
 | | Before | After |
@@ -217,7 +217,7 @@ Cinematic also has virtual shadow maps, fog that light shines through, clouds, c
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-The rest is on in every preset. Change it with `--with ultra` or in the Render menu. Without
+Every other technique that was measured is on in every preset. Change it with `--with ultra` or in the Render menu. Without
 MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 
@@ -295,7 +295,7 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 |---|---|---|
 | Sun, lamps and sky only | 16.5 | 12.9 |
 
-**The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
+**The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render
 tab, or with `--with high+reflections`.
 
 ### Impostors
@@ -338,7 +338,7 @@ moved and an object was edited look the same as new ones (0.03 of 255 difference
 It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
 Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
 likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
-measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+virtualshadows`.
 
 ### Occlusion culling
 
@@ -359,7 +359,7 @@ How much the camera draws, at 480×270 with LOD:
 So it pays off between houses or walls, and only costs time in the open, where nothing hides much. In the
 stress scene, drawing everything takes 0.34 ms on the M1 Max, and it can't save more than that there. It is meant for
 worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry doesn't use
-it. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab,
+it. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab,
 or with `--with high+occlusion`.
 
 ### Fog and clouds
@@ -376,7 +376,7 @@ it is 0 in every scene until someone changes that.
 Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
 above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
 the fog (and for water, smoke and dust, also without fog). It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
-preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
+preset but Cinematic. Switch it on in the Render tab, or with `--with high+volumetrics`.
 
 ### Wind
 
@@ -387,7 +387,7 @@ maps and virtualized geometry follow. Motion vectors do too, so that temporal up
 
 Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
-measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
+measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
 ### Subsurface scattering
 
@@ -403,7 +403,7 @@ and grass have 0.4. Those in scenes from before stay as they were.
 
 Not in it: rays, so path tracing shows skin as a usual surface, though it does show light through leaves. An ear in front of
 the sun doesn't glow red, because it is a surface with subsurface scattering or with light through it, not both. It
-takes 16 MB at 1920×1080. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in
+takes 16 MB at 1920×1080. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic. Switch it on in
 the Render tab, or with `--with high+subsurface`.
 
 ### Depth of field and motion blur
@@ -432,7 +432,7 @@ picture shows, in 16 steps. It works for the sun, and for the two lamps with sha
 In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
 
 It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
-and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset.
+and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic.
 Switch it on in the Render tab, or with `--with high+contactshadows`.
 
 ### Automatic exposure

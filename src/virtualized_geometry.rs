@@ -128,6 +128,22 @@ fn ball(bounds: &meshopt::ClodBounds) -> [f32; 4] {
     [x, y, z, bounds.radius]
 }
 
+/// Locks the points that a mesh shares with the meshes beside it: those of sides with one triangle.
+fn edge(mesh: &Mesh) -> Vec<meshopt::SimplifyVertex> {
+    let mut sides = std::collections::HashMap::new();
+    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            *sides.entry((from.min(to), from.max(to))).or_insert(0) += 1;
+        }
+    }
+    let mut locks = vec![meshopt::SimplifyVertex::None; mesh.vertices.len()];
+    for ((from, to), _) in sides.into_iter().filter(|(_, count)| *count == 1) {
+        locks[from as usize] = meshopt::SimplifyVertex::Lock;
+        locks[to as usize] = meshopt::SimplifyVertex::Lock;
+    }
+    locks
+}
+
 impl Clusters {
     fn new(mesh: &Mesh) -> Self {
         aggregate::build(mesh).unwrap_or_else(|| Self::of_surface(mesh))
@@ -145,7 +161,9 @@ impl Clusters {
                 [x, y, z, u, v]
             })
             .collect();
+        let edge = mesh.keeps_edge.then(|| edge(mesh));
         let input = meshopt::ClodMesh {
+            vertex_lock: edge.as_deref(),
             vertex_attributes: attributes.as_flattened(),
             vertex_attributes_stride: size_of::<[f32; 5]>(),
             attribute_weights: &[0.5, 0.5, 0.5, 0.5, 0.5],

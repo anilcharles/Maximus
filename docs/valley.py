@@ -181,7 +181,7 @@ def main():
          "volume": {"blend": 30, "fog": 0.0012, "look": None}},
     ]
     scene = {
-        "version": 6, "view": view, "images": images, "materials": [landscape(images)],
+        "version": 7, "view": view, "images": images, "materials": [landscape(images)],
         "world": {
             "fog": 0.0005, "fog_height": 80, "exposure": 1.0, "wind": 3, "clouds": 0.35, "cloud_height": 900,
             "film_tone": True, "bloom": 0.2, "contrast": 1.2, "saturation": 1.2, "temperature": 0.05,

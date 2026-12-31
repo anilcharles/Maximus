@@ -20,6 +20,7 @@ use crate::{
     document::{Body, Document, Library, Object, Shape},
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
+    terrain::SharedTerrain,
 };
 
 /// Steps are always this long, so that a slow computer gets the same result as a fast one.
@@ -118,7 +119,8 @@ impl Physics {
             let Some(collider) = collider(object, library, &mut hulls) else {
                 continue;
             };
-            let moves = object.body == Body::Moving;
+            // A terrain stays where it is.
+            let moves = object.body == Body::Moving && object.shape != Shape::Terrain;
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
             let pushes = animated.is_some() || object.motion().is_some();
@@ -349,12 +351,25 @@ struct Hulls {
 }
 
 /// What decides how an object looks at a scale of 1: its shape, its model and the piece of it, or its
-/// own mesh.
-type Look = (Shape, Option<PathBuf>, usize, Option<SharedSolid>);
+/// own mesh or terrain.
+type Look = (
+    Shape,
+    Option<PathBuf>,
+    usize,
+    Option<SharedSolid>,
+    Option<SharedTerrain>,
+);
 
 fn look(object: &Object) -> Look {
     let mesh = object.mesh.clone();
-    (object.shape, object.model.clone(), object.piece, mesh)
+    let terrain = object.ground().cloned();
+    (
+        object.shape,
+        object.model.clone(),
+        object.piece,
+        mesh,
+        terrain,
+    )
 }
 
 impl Hulls {
@@ -490,6 +505,34 @@ mod tests {
         assert!((place(2).y - 1.5).abs() < 0.02, "one box is on the other");
         assert!(place(3).distance(place(4)) > 1.98, "balls push each other");
         assert!((place(6).y - 0.5).abs() < 0.02, "nothing is in the way");
+    }
+
+    #[test]
+    fn each_terrain_has_its_own_ground() {
+        let terrain = |height, x| Object {
+            terrain: Some(
+                crate::terrain::Terrain {
+                    size: 100.0,
+                    river: 0.0,
+                    height,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            // Even if a file says so, it doesn't fall.
+            ..object(Shape::Terrain, Body::Moving, vec3(x, 20.0, 0.0))
+        };
+        let (flat, high) = (terrain(0.0, 0.0), terrain(60.0, 200.0));
+        let from = vec3(240.0, 200.0, 40.0);
+        let ground = 200.0
+            - Library::new()
+                .hit(&high, from - high.position, Vec3::NEG_Y)
+                .unwrap();
+        let mut stone = object(Shape::Sphere, Body::Moving, from.with_y(ground + 1.5));
+        stone.scale = Vec3::splat(0.5);
+        let physics = play(vec![flat, high, stone], 0.5);
+        let place = physics.place_at(3, 0.5).unwrap().0;
+        assert!(ground > 25.0 && place.y > ground - 1.0, "{ground} {place}");
     }
 
     #[test]

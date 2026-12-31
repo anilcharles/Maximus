@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 /// What the graphics card can tell apart in one material without getting slow.
-const MOST_IMAGES: usize = 16;
+pub const MOST_IMAGES: usize = 16;
 const MOST_VALUES: usize = 128;
 
 /// A setting of a node.
@@ -1522,7 +1522,7 @@ impl<'a> Builder<'a> {
             Kind::SmoothStep => {
                 // Also if both ends are the same.
                 let (low, high) = (code(0), code(1));
-                let text = format!("smoothstep({low}, max({high}, {low} + 1e-5), {})", code(2));
+                let text = format!("graph_smooth_step({low}, {high}, {})", code(2));
                 Part::new(1, text)
             }
             Kind::HeightBlend => {

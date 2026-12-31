@@ -203,8 +203,19 @@ impl Look {
         looks.find(|(_, look)| look == self).map(|(name, _)| *name)
     }
 
-    pub fn is_finite(&self) -> bool {
-        self.numbers().iter().all(|number| number.is_finite())
+    /// Whether each number is within what the inspector and the AI tools allow.
+    pub fn is_possible(&self) -> bool {
+        let limits = [
+            0.0..=1.0,
+            0.5..=2.0,
+            0.0..=2.0,
+            -1.0..=1.0,
+            -1.0..=1.0,
+            0.0..=1.0,
+            0.0..=1.0,
+        ];
+        let mut numbers = self.numbers().into_iter().zip(limits);
+        numbers.all(|(number, limits)| limits.contains(&number))
     }
 
     fn numbers(&self) -> [f32; 7] {

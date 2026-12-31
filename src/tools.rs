@@ -70,6 +70,11 @@ the surfaces inside it, such as a forest on a hill. Its position is the middle o
 the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
 A model that it should place has to be in the scene once first, and can be deleted afterwards.
 
+An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
+with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
+shape volume is a Post Process Volume: a box in which the fog, the exposure or the look is different \
+while the camera is inside. Set it with change_volume.
+
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
 a file with render_cameras. The editor's own camera is another one: move_camera moves it.
@@ -231,7 +236,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models and generators keep their shape. If anything \
+         What isn't named stays as it is. Imported models, terrain, volumes and generators keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -271,7 +276,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, generators and imported models."
     ),
     tool!(
         "add_mesh",

@@ -62,7 +62,7 @@ impl VolumeSettings {
             && self
                 .exposure
                 .is_none_or(|exposure| within(exposure, EXPOSURE))
-            && self.look.is_none_or(|look| look.is_finite());
+            && self.look.is_none_or(|look| look.is_possible());
         match is_right {
             true => Ok(()),
             false => Err("has a volume with a number that is too large or too small".into()),
@@ -205,5 +205,18 @@ mod tests {
             ..VolumeSettings::default()
         };
         assert!(wrong.check().is_err());
+    }
+
+    #[test]
+    fn impossible_looks_are_refused() {
+        let with = |contrast| VolumeSettings {
+            look: Some(Look {
+                contrast,
+                ..Look::default()
+            }),
+            ..VolumeSettings::default()
+        };
+        assert!(with(1.2).check().is_ok());
+        assert!(with(-1.0).check().is_err() && with(f32::NAN).check().is_err());
     }
 }

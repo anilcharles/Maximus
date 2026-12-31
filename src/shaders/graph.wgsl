@@ -167,6 +167,11 @@ fn graph_world_image(
     return vec4f(normalize(found), sum.w);
 }
 
+fn graph_smooth_step(low: f32, high: f32, value: f32) -> f32 {
+    let part = saturate((value - low) / max(high - low, 1e-5));
+    return part * part * (3.0 - 2.0 * part);
+}
+
 // How much of B there is where each has a height, for an even `alpha`.
 fn graph_height_blend(alpha: f32, a: f32, b: f32, sharpness: f32) -> f32 {
     let soft = max(1.0 - saturate(sharpness), 0.02);
