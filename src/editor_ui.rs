@@ -70,6 +70,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
+        Shape::Generator => icons::GENERATOR,
         Shape::Model => icons::CUBE,
     }
 }
@@ -382,6 +383,10 @@ impl Editor {
                     "Create Camera Here".into()
                 }
                 Shape::Sun => {
+                    menu_line(ui);
+                    format!("Add {name}")
+                }
+                Shape::Generator => {
                     menu_line(ui);
                     format!("Add {name}")
                 }
@@ -1151,7 +1156,9 @@ impl Editor {
                 }
             });
         }
-        if object.shape.is_far() {
+        if object.shape == Shape::Generator {
+            self.generator_sections(ui, index, object);
+        } else if object.shape.is_far() {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
             self.camera_section(ui, index, object);
@@ -1209,13 +1216,16 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else if object.shape != Shape::Camera && !object.shape.is_far() {
+            } else if object.mesh.is_some()
+                || object.shape.has_material()
+                || object.shape == Shape::Lamp
+            {
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         let shapes = SHAPES.into_iter();
-                        // A camera is something else.
-                        let shapes =
-                            shapes.filter(|(_, shape)| *shape != Shape::Camera && !shape.is_far());
+                        // Cameras and the like are something else.
+                        let shapes = shapes
+                            .filter(|(_, shape)| shape.has_material() || *shape == Shape::Lamp);
                         for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
@@ -1238,7 +1248,7 @@ impl Editor {
             });
         });
         // Both are only seen while the scene plays.
-        let moves = object.shape != Shape::Camera && !object.shape.is_far();
+        let moves = object.shape.has_material() || object.shape == Shape::Lamp;
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Grass {
                 ui.label(soft("Everything goes through grass."));
@@ -1562,6 +1572,10 @@ impl Editor {
                             Shape::Camera => {
                                 "Click to create it where you are looking from, or drag it into \
                                  the scene"
+                            }
+                            Shape::Generator => {
+                                "Procedural Generation: places trees, rocks and other models by \
+                                 rules. Click to add, or drag into the scene"
                             }
                             _ => "Click to add, or drag into the scene",
                         });

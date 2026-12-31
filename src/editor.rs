@@ -93,6 +93,8 @@ pub enum Command {
     CameraToObject,
     /// Moves the main selected object to where the view is from.
     ObjectToCamera,
+    /// Replaces a generator with the objects that it places, which can then be changed one by one.
+    TurnIntoObjects(usize),
     /// Shows what a selected camera sees in the corner of the viewport, or no longer.
     PreviewCameras,
     /// Keeps showing what a camera sees, or no longer.
@@ -703,6 +705,7 @@ impl Editor {
         if self.document == self.last {
             return;
         }
+        self.document.follow_renamed_surfaces(&self.last);
         let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
         if !busy && !is_held {
             self.keep_step();
@@ -1008,6 +1011,11 @@ impl Editor {
                 object.position = self.free_place(&object, point);
                 self.add(vec![object]);
             }
+            Command::TurnIntoObjects(index) => {
+                if let Err(error) = self.turn_into_objects(index) {
+                    self.fail(error);
+                }
+            }
             Command::Animate(action) => self.animate(action),
             Command::Duplicate if self.timeline.has_selected_keys() => {
                 self.animate(Action::DuplicateKeys);
@@ -1239,6 +1247,8 @@ impl Editor {
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
+            // Around the floor, which can go up and down.
+            Shape::Generator => 0.0,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
@@ -1261,7 +1271,9 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky => return None,
+                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
+                        return None;
+                    }
                     // Things can stand in grass, which can be everywhere.
                     Shape::Grass => 0.1,
                     _ => 0.9,
@@ -1585,6 +1597,10 @@ impl Editor {
         let objects = self.document.objects.iter().enumerate();
         let hits = objects.filter(|(index, object)| self.is_shown(*index) && counts(object));
         let hits = hits.filter_map(|(index, object)| {
+            if object.shape == Shape::Generator {
+                // Trees can reach out of its box.
+                return Some((index, self.hit_made(object, direction)?));
+            }
             let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
@@ -1592,6 +1608,19 @@ impl Editor {
             Some((index, self.library.hit(object, from, along)?))
         });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// How far away the first thing is that a generator placed, in lengths of `direction`.
+    fn hit_made(&self, generator: &Object, direction: Vec3) -> Option<f32> {
+        let made = self.library.made_by(&self.document, generator);
+        let hits = made.objects.iter().filter_map(|object| {
+            let inverse = object.transform_at(self.time).inverse();
+            let from = inverse.transform_point3(self.camera.position);
+            let along = inverse.transform_vector3(direction);
+            hit_box(from, along, self.library.corners(object))?;
+            self.library.hit(object, from, along)
+        });
+        hits.min_by(f32::total_cmp)
     }
 
     /// The objects whose middle is seen inside a part of the window.

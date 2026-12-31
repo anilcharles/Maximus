@@ -26,6 +26,7 @@ use crate::{
     path_settings::PathSettings,
     physics::Physics,
     pictures::{Output, WIDTHS},
+    procedural_tools::{ChangeGenerator, change_generator, shown_generation},
     renderer::Frame,
     scene::Scene,
     scenes::SCENES,
@@ -61,6 +62,11 @@ at a time. A property with keys follows them instead of its own value. Physics: 
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
+
+An object with the shape generator is Procedural Generation: a box in which rules place many things on \
+the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
+the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
+A model that it should place has to be in the scene once first, and can be deleted afterwards.
 
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
@@ -223,8 +229,18 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models keep their shape. If anything \
+         What isn't named stays as it is. Imported models and generators keep their shape. If anything \
          is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_generator",
+        "Change procedural generation",
+        Changes,
+        ChangeGenerator,
+        change_generator,
+        "Changes the rules of an object with the shape generator: the surface that things stand on, \
+         the seed, and its layers. Answers with the rules and how many things each layer placed. Can \
+         also turn them into objects of their own. If anything is wrong, nothing is changed."
     ),
     tool!(
         "get_mesh",
@@ -233,7 +249,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps and imported models."
+         each face looks. Not for trees, grass, lamps, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -636,7 +652,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps and cameras can't have one.",
+         do nothing while it has one. Lamps, cameras and generators can't have one.",
     ),
     field(
         "color",
@@ -749,6 +765,7 @@ const NOT_FOR_SUNS: [&str; 7] = [
     "reach",
     "body",
 ];
+const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
 const NOT_FOR_SKIES: [&str; 10] = [
     "position",
     "rotation",
@@ -762,19 +779,23 @@ const NOT_FOR_SKIES: [&str; 10] = [
     "body",
 ];
 
-/// Refuses what does nothing for the sun or the sky.
+/// Refuses what does nothing for the sun, the sky or a generator.
 fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let allowed: &[&str] = match shape {
         Shape::Sun => &FOR_SUNS,
         Shape::Sky => &FOR_SKIES,
+        Shape::Generator => &FOR_GENERATORS,
         _ => return Ok(()),
     };
     let mut names = set.keys().map(String::as_str);
     match names.find(|name| *name != "shape" && !allowed.contains(name)) {
         None => Ok(()),
         Some(name) => Err(format!(
-            "{name} does nothing for the {}",
-            shape.name().to_lowercase()
+            "{name} does nothing for {}",
+            match shape {
+                Shape::Generator => "a generator".into(),
+                _ => format!("the {}", shape.name().to_lowercase()),
+            }
         )),
     }
 }
@@ -986,11 +1007,12 @@ impl Kind {
                 "a file or null".into(),
             ),
             Self::Shape => {
-                let names = SHAPES.map(|(name, _)| name.to_lowercase());
-                let known = value
-                    .as_str()
-                    .is_some_and(|name| names.iter().any(|n| n == name));
-                (known, format!("one of {}", names.join(", ")))
+                let names = SHAPES.map(|(_, shape)| shown(&shape));
+                let texts: Vec<_> = names.iter().filter_map(Value::as_str).collect();
+                (
+                    names.contains(value),
+                    format!("one of {}", texts.join(", ")),
+                )
             }
             // `with_ids` looked up the name.
             Self::Material => (value.is_u64() || value.is_null(), "a name or null".into()),
@@ -1842,6 +1864,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             value.remove("sky");
+            if let Some(generation) = shown_generation(editor, object) {
+                value.insert("generation".into(), generation);
+                value.retain(|name, _| {
+                    let name = name.as_str();
+                    ["shape", "generation", "keys"].contains(&name)
+                        || FOR_GENERATORS.contains(&name)
+                });
+            }
             let useless: &[&str] = match object.shape {
                 Shape::Model => &NOT_FOR_MODELS,
                 Shape::Camera => &NOT_FOR_CAMERAS,
@@ -2118,7 +2148,7 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
                 continue;
             }
             object.position = editor.free_place(&object, None);
-            if object.shape != Shape::Lamp {
+            if !matches!(object.shape, Shape::Lamp | Shape::Generator) {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
@@ -2150,7 +2180,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
-        return Err("lamps and cameras have no material".into());
+        return Err("lamps, cameras and generators have no material".into());
     }
     Ok(())
 }
@@ -2225,11 +2255,12 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
         if change
             .set
             .get("shape")
-            .is_some_and(|shape| shape == "sun" || shape == "sky")
-            || old.shape.is_far() && change.set.contains_key("shape")
+            .is_some_and(|shape| shape == "sun" || shape == "sky" || shape == "generator")
+            || (old.shape.is_far() || old.shape == Shape::Generator)
+                && change.set.contains_key("shape")
         {
             return Err(format!(
-                "{}: the sun and the sky keep their shape, and nothing else becomes one.",
+                "{}: the sun, the sky and generators keep their shape, and nothing else becomes one.",
                 change.object
             ));
         }
@@ -2926,6 +2957,7 @@ pub mod tests {
         Command::Material(Act::Close(_)) | Command::CopyNodes => "",
         Command::Pilot(_) | Command::TogglePilot | Command::CameraToObject => "move_camera",
         Command::ObjectToCamera => "change_objects",
+        Command::TurnIntoObjects(_) => "change_generator",
         Command::Screenshot(_) => "take_picture",
         Command::Render(_) => "render_cameras",
         Command::StopRendering => "stop_rendering",
@@ -3003,6 +3035,8 @@ pub mod tests {
             focal_length: _,
             tracks: _,
             sky: _,
+            // For change_generator.
+            generation: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
@@ -3024,6 +3058,8 @@ pub mod tests {
             all.remove("tracks");
             // Changed with `change_world`.
             all.remove("sky");
+            // Changed with `change_generator`.
+            all.remove("generation");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
         let world = Lighting::default();

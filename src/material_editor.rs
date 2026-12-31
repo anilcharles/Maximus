@@ -35,7 +35,7 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
-    /// Gives objects a material, or their own simple color. Lamps and cameras have
+    /// Gives objects a material, or their own simple color. Lamps, cameras and generators have
     /// none.
     Assign(Vec<usize>, Option<u32>),
     /// Makes an instance follow another material.
@@ -187,7 +187,7 @@ impl Document {
     /// How many objects have a material.
     pub fn users(&self, id: u32) -> usize {
         let objects = self.objects.iter();
-        objects.filter(|object| object.material == Some(id)).count()
+        objects.filter(|object| object.uses(id)).count()
     }
 
     /// The instances that follow a material directly.
@@ -232,7 +232,7 @@ impl Document {
         let mut shapes = objects.iter().map(|index| Ok(known(index)?.shape));
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
-            return Err("Lamps and cameras have no material.".into());
+            return Err("Lamps, cameras and generators have no material.".into());
         }
         for &index in objects {
             let object = &mut self.objects[index];

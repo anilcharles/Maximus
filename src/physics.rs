@@ -74,7 +74,7 @@ impl Physics {
                 && !object.hidden
                 && !matches!(
                     object.shape,
-                    Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky
+                    Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator
                 )
         };
         if !document.objects.iter().any(falls) {
@@ -86,7 +86,18 @@ impl Physics {
         let mut falling = Vec::new();
         let mut pushing = Vec::new();
         let mut hulls = Hulls::default();
-        for object in &document.objects {
+        let made = library.all_made(document);
+        let made = made.iter().flat_map(|made| &made.objects);
+        // Each size of a mesh needs its own triangles, so thousands of sizes become a few. None is
+        // off by more than 3%.
+        let made = made.map(|object| Object {
+            scale: object
+                .scale
+                .map(|side| ((side.log2() * 12.0).round() / 12.0).exp2()),
+            ..object.clone()
+        });
+        let made: Vec<_> = made.collect();
+        for object in document.objects.iter().chain(&made) {
             falling.push(None);
             if object.hidden || object.body == Body::None {
                 continue;
@@ -278,7 +289,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
             let points = || vec![ring(0.0, 0.2).chain(ring(4.6, 0.07)).collect()];
             ColliderBuilder::new(hulls.get(object, points)?.pop()?)
         }
-        Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky => return None,
+        Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => return None,
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);
