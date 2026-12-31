@@ -258,6 +258,17 @@ fn bind(
     std::array::from_fn(|index| caster.bind(device, frame_buffer, data, visibility, index + 1))
 }
 
+/// How the vertices of meshes are read.
+pub fn vertices() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    }
+}
+
 fn create_pipeline(
     device: &wgpu::Device,
     cutout: bool,
@@ -273,11 +284,7 @@ fn create_pipeline(
             module: &module,
             entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
+            buffers: &[Some(vertices())],
         },
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {

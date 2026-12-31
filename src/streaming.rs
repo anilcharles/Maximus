@@ -39,6 +39,8 @@ pub struct Geometry {
 pub struct View {
     pub position: Vec3,
     pub detail: f32,
+    /// Objects can move closer.
+    pub time: f32,
 }
 
 /// A mesh that comes and goes.
@@ -85,6 +87,11 @@ impl Pool {
         }
         self.taken.push(start..start + length);
         Some(start..start + length)
+    }
+
+    fn room(&self) -> u64 {
+        let taken: usize = self.taken.iter().map(ExactSizeIterator::len).sum();
+        self.all.len() as u64 - taken as u64
     }
 
     fn give_back(&mut self, part: &Range<u32>) {
@@ -260,8 +267,7 @@ impl Streaming {
                 continue;
             };
             let mesh = &meshes[object.mesh];
-            // Where it was put. Few things move far, and those are drawn a little simpler for it.
-            let place = object.transform;
+            let place = object.transform_at(view.time);
             let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length_squared());
             let scale = axes.into_iter().fold(0.0, f32::max).sqrt();
             let away = place.transform_point3(mesh.center).distance(view.position);
@@ -270,6 +276,22 @@ impl Streaming {
             urgent[number] = urgent[number].max(error / (view.detail * distance).max(1e-9));
         }
         urgent
+    }
+
+    /// Call when objects are somewhere else, or there are others.
+    pub fn objects_changed(&mut self) {
+        self.settled = None;
+    }
+
+    /// Whether a mesh with these lengths would fit if all of these were gone, gaps aside.
+    fn could_fit(&self, size: [u64; 2], gone: impl Iterator<Item = usize>) -> bool {
+        let mut room = [&self.vertices, &self.indices].map(Pool::room);
+        for places in gone.filter_map(|number| self.meshes[number].places.as_ref()) {
+            for (room, place) in room.iter_mut().zip(places) {
+                *room += place.len() as u64;
+            }
+        }
+        room[0] >= size[0] && room[1] >= size[1]
     }
 
     pub fn update(
@@ -282,7 +304,9 @@ impl Streaming {
         all: bool,
     ) -> Vec<usize> {
         let near = |known: View| {
-            known.detail == view.detail && known.position.distance(view.position) < 0.5
+            known.detail == view.detail
+                && known.position.distance(view.position) < 0.5
+                && (known.time - view.time).abs() < 0.25
         };
         if self.settled.is_some_and(near) {
             return Vec::new();
@@ -309,6 +333,10 @@ impl Streaming {
                 self.settled = None;
                 break;
             }
+            let less_urgent = |gone: &usize| urgent[*gone] * MORE_URGENT < urgent[number];
+            if !self.could_fit(size, can_go.iter().copied().filter(less_urgent)) {
+                continue;
+            }
             let places = loop {
                 let places = [&mut self.vertices, &mut self.indices];
                 let [vertices, indices] = places;
@@ -321,17 +349,15 @@ impl Streaming {
                 if let Some(found) = found {
                     vertices.give_back(&found);
                 }
-                let Some(gone) =
-                    (can_go.pop()).filter(|gone| urgent[*gone] * MORE_URGENT < urgent[number])
-                else {
+                let Some(gone) = can_go.pop_if(|gone| less_urgent(gone)) else {
                     break None;
                 };
                 self.unload(gone, meshes);
                 changed.push(self.meshes[gone].mesh);
             };
-            // Everything that is left is less urgent, and has less room.
+            // The gaps are too small for it, but maybe not for another.
             let Some([vertices, indices]) = places else {
-                break;
+                continue;
             };
             sent += bytes(size);
             load(queue, buffers, source, [&vertices, &indices]);

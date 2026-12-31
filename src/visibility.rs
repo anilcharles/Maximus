@@ -31,7 +31,7 @@ struct ViewData {
     padding: [Vec4; 5],
 }
 
-/// Must match `MeshInfo` in cull.wgsl.
+/// Must match `MeshInfo` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MeshInfo {
@@ -63,6 +63,7 @@ struct Lists {
     /// The first draw of each batch, and how many versions its mesh has.
     batch_draws: Vec<(usize, usize)>,
     visible: wgpu::Buffer,
+    infos: wgpu::Buffer,
     object_count: u32,
     bindings: wgpu::BindGroup,
 }
@@ -154,6 +155,7 @@ impl Lists {
             draws_per_view: draws.len(),
             batch_draws,
             visible,
+            infos,
             object_count: data.object_count,
             bindings,
         };
@@ -216,6 +218,16 @@ impl Visibility {
         self.lists.visible.as_entire_binding()
     }
 
+    /// What shaders know about each batch of objects.
+    pub fn infos(&self) -> wgpu::BindingResource<'_> {
+        self.lists.infos.as_entire_binding()
+    }
+
+    /// The indirect draws of one view, before anything is found to be visible in it.
+    pub fn empty_draws(&self) -> &[u32] {
+        &self.lists.empty_draws[..self.lists.draws_per_view * DRAW_LENGTH]
+    }
+
     /// All views, for shaders that need to know where they are.
     pub fn views(&self) -> wgpu::BindingResource<'_> {
         self.views.as_entire_binding()
@@ -272,13 +284,26 @@ impl Visibility {
         view: usize,
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
+        let first = view * self.lists.draws_per_view;
+        self.draw_with(pass, data, &self.lists.draw_buffer, first, choose);
+    }
+
+    /// The same with other draws, in the order of `empty_draws`, that start at `first_draw`.
+    pub fn draw_with(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        data: &SceneData,
+        draws: &wgpu::Buffer,
+        first_draw: usize,
+        choose: impl Fn(&crate::scene_data::Batch) -> bool,
+    ) {
         pass.set_vertex_buffer(0, data.vertices.slice(..));
         pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
         for (batch, (first, count)) in data.batches.iter().zip(&self.lists.batch_draws) {
             if choose(batch) {
                 for draw in *first..first + count {
-                    let offset = (view * self.lists.draws_per_view + draw) * DRAW_LENGTH * 4;
-                    pass.draw_indexed_indirect(&self.lists.draw_buffer, offset as u64);
+                    let offset = (first_draw + draw) * DRAW_LENGTH * 4;
+                    pass.draw_indexed_indirect(draws, offset as u64);
                 }
             }
         }

@@ -21,6 +21,8 @@
 @group(0) @binding(19) var mirrored_texture: texture_2d<f32>;
 // Which part of the light of all lamps arrives. Or a single pixel, if only shadow maps say it.
 @group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
+// How much of the sun arrives, with virtual shadow maps. Or a single pixel.
+@group(0) @binding(23) var sun_part_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -132,10 +134,14 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     if uses(USE_SUN) {
         var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
         if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
-            // The sun can shine through from the other side.
-            let is_behind = dot(surface.normal, frame.sun_direction.xyz) < 0.0;
-            let lit_side = select(surface.normal, -surface.normal, is_behind);
-            sun *= sun_visibility(surface.position, lit_side);
+            if uses(USE_VIRTUALSHADOWS) {
+                sun *= textureLoad(sun_part_texture, vec2u(uv * frame.size.xy), 0).r;
+            } else {
+                // The sun can shine through from the other side.
+                let is_behind = dot(surface.normal, frame.sun_direction.xyz) < 0.0;
+                let lit_side = select(surface.normal, -surface.normal, is_behind);
+                sun *= sun_visibility(surface.position, lit_side);
+            }
         }
         light += sun;
     }

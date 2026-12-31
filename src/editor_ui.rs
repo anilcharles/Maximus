@@ -1371,7 +1371,7 @@ impl Editor {
                 let mut on = self.has(name);
                 let text = technique(name).title;
                 let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, text));
-                let response = shown.inner.on_disabled_hover_text(NO_RAYS);
+                let response = shown.inner.on_disabled_hover_text(why_not(name));
                 if response.on_hover_text(*about).changed() {
                     self.settings.toggle(index);
                 }
@@ -1393,7 +1393,10 @@ impl Editor {
 
     /// False if this computer can't do a technique.
     pub fn can(&self, technique: &str) -> bool {
-        !NEEDS_RAYS.contains(&technique) || self.can_bounce_light
+        match technique {
+            PAGED => self.can_page_shadows,
+            _ => !NEEDS_RAYS.contains(&technique) || self.can_bounce_light,
+        }
     }
 
     /// True if a technique is on and this computer can do it.
@@ -1910,11 +1913,19 @@ pub struct Technique {
 }
 
 pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
-/// The techniques that do.
+const PAGED: &str = "virtualshadows";
+/// What to say about a technique that this computer can't do.
+pub fn why_not(technique: &str) -> &'static str {
+    match technique {
+        PAGED => "This needs a graphics card with clip distances.",
+        _ => NO_RAYS,
+    }
+}
+/// The techniques that need them.
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 18] = [
+pub const EXPLAINED: [Technique; 19] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2026,6 +2037,15 @@ pub const EXPLAINED: [Technique; 18] = [
                models. Simple shapes, glowing things, materials made of nodes and images that repeat \
                every meter keep their meshes.",
         is_light: false,
+    },
+    Technique {
+        name: "virtualshadows",
+        title: "Virtual shadows",
+        about: "Sharp shadows of the sun, close to the camera and far away.",
+        more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on. \
+               Needs a graphics card with clip distances.",
+        is_light: true,
     },
     Technique {
         name: "streaming",

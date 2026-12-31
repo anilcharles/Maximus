@@ -1,17 +1,5 @@
 // Lists the objects that each view can see, and counts them in the view's indirect draws.
 
-// Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
-struct MeshInfo {
-    // A ball around the mesh.
-    center: vec3f,
-    radius: f32,
-    draw: u32,
-    first_slot: u32,
-    object_count: u32,
-    lod_count: u32,
-    // How far each simpler version is from the full mesh.
-    errors: array<vec4f, 2>,
-}
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> meshes: array<MeshInfo>;
@@ -29,7 +17,7 @@ fn is_drawn(view: u32) -> bool {
         return true;
     }
     if view < FIRST_LAMP_VIEW {
-        return uses(USE_SHADOWS);
+        return uses(USE_SHADOWS) && !uses(USE_VIRTUALSHADOWS);
     }
     let lamp = frame.shadowed_lamps[(view - FIRST_LAMP_VIEW) / 6u];
     return uses(USE_LAMPSHADOWS) && lamp < frame.light_count;

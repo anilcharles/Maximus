@@ -424,6 +424,9 @@ impl SceneData {
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
+        if let Some(streaming) = &mut self.streaming {
+            streaming.objects_changed();
+        }
         let batches = batches(scene);
         let new_images = !self.has_images_of(scene);
         if new_images {

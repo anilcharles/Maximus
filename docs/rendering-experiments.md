@@ -3,7 +3,7 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, many-light sampling and
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, many-light sampling and
 screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -17,8 +17,8 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections and shadows for every lamp can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects can be switched on |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, and streaming of detailed meshes, can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -93,8 +93,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 1. **Foundations.** Done.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
-4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
-   and mesh streaming are built, and off in every preset until they are measured on the M1 Max.
+4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors,
+   mesh streaming and virtual shadow maps are built, and off in every preset until they are measured on the M1 Max.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -103,12 +103,13 @@ Foundations first, then techniques that others depend on, then the most complex.
    SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes. Built, and off in every preset until they
    are measured on the M1 Max.
-10. **Shader precompilation, ECS, world streaming.** These need larger content than the engine can
-    load today. [Virtual texturing](virtual-texturing.md) is built, and off by default until it is
+10. **Shader precompilation, ECS, world streaming.** Streaming of meshes is built, see step 4. The
+    others need larger content than the engine can load today.
+    [Virtual texturing](virtual-texturing.md) is built, and off by default until it is
     timed on a graphics card.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
-    [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
+    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, without 64-bit atomics, and off by
     default. It was not faster than whole meshes on the M1 Max.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
@@ -302,12 +303,29 @@ At 480×270, with a camera 6 m higher than usual, on a software graphics card. T
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+impostors`.
 
+### Virtual shadow maps
+
+The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
+as the picture shows anything, with texels about as small as its pixels. The shadow has ten levels of detail, cut into pages of 128×128 texels.
+Each frame notes which pages its pixels need, and only those are drawn, one or two frames later, or a few more if there are many. Until
+then a coarser page is shown. Pages stay until something in them moves, the scene is edited or the sun
+turns, so where nothing moves, they cost no drawing.
+
+A tree 210 m away and its shadow, through a long lens, compared with the path tracer: the usual shadow maps show no
+shadow there, and virtual ones show the same shape as the path tracer. Pages that were kept while an object turned, the camera
+moved and an object was edited look the same as new ones (0.03 of 255 difference).
+
+It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
+Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
 of each stays there, so a distant tower never disappears. A detailed one comes once the camera is so close
 that the simplest version would be wrong by more than half a pixel. All detailed models share up to 256 MiB,
-and those that are needed least make room. At most 8 MB, or one model, comes in each frame.
+and those that are needed least make room. At most 8 MB, or one model, comes in each frame, except right after it is switched on.
 
 A row of 60 balls with about 19,000 triangles each, no two alike, at 160×90 and with a limit of 8 MB, on a software
 graphics card. The difference is from 0 to 255:
@@ -455,7 +473,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
   yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
-- **Virtual shadow maps, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -508,6 +526,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 1. Measure screen-space reflections: `--bench --with high,high+reflections`.
 2. Measure impostors: `--bench --scene outdoor,stress --with high,high+impostors`, and the forest.
 3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
+4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
+5. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

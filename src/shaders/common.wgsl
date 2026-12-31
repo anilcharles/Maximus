@@ -75,6 +75,64 @@ struct View {
     padding: array<vec4f, 5>,
 }
 
+// Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
+struct MeshInfo {
+    // A ball around the mesh.
+    center: vec3f,
+    radius: f32,
+    draw: u32,
+    first_slot: u32,
+    object_count: u32,
+    lod_count: u32,
+    // How far each simpler version is from the full mesh.
+    errors: array<vec4f, 2>,
+}
+
+// The sun's shadow with virtual shadow maps: a map for each level, twice as large as the one before
+// and as detailed as its pages are. Must match the constants in virtual_shadows.rs.
+const SUN_LEVELS = 10u;
+// How many pages of each level there can be, around the camera, in both directions.
+const SUN_WINDOW = 64u;
+const PAGE_INSIDE = 120u;
+const PAGE_BORDER = 4u;
+const ATLAS_PAGES = vec2u(64u, 32u);
+
+// Must match `SunPages` in virtual_shadows.rs.
+struct SunPages {
+    // From the world to the map: meters to the right and up, and how far from the sun.
+    to_map: array<vec4f, 3>,
+    // xy: the first page of each level that can be there.
+    windows: array<vec4i, SUN_LEVELS>,
+    // How many levels to go up, for pages that would not all fit.
+    coarser: f32,
+    // How many are drawn at once.
+    page_count: u32,
+    padding: vec2u,
+}
+
+// Must match `PageToDraw` in virtual_shadows.rs.
+struct PageToDraw {
+    // Which page of its level it is, and where it is in the atlas.
+    place: vec2i,
+    level: u32,
+    slot: u32,
+}
+
+fn on_sun_map(sun: SunPages, position: vec3f) -> vec3f {
+    return transform_point(sun.to_map, position);
+}
+
+// In meters.
+fn page_size(level: u32) -> f32 {
+    return 0.25 * f32(1u << level);
+}
+
+// Where a page is in the table. No two pages around the camera have the same place.
+fn page_entry(level: u32, page: vec2i) -> u32 {
+    let wrapped = vec2u(page & vec2i(i32(SUN_WINDOW) - 1));
+    return (level * SUN_WINDOW + wrapped.y) * SUN_WINDOW + wrapped.x;
+}
+
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
 struct Object {
     model: array<vec4f, 3>,
