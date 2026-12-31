@@ -144,7 +144,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog), the camera, what is selected, \
+        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),
@@ -767,7 +767,8 @@ const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 7] = [
+const NOT_FOR_SUNS: [&str; 8] = [
+    "sway",
     "scale",
     "material",
     "roughness",
@@ -777,7 +778,8 @@ const NOT_FOR_SUNS: [&str; 7] = [
     "body",
 ];
 const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
-const NOT_FOR_SKIES: [&str; 10] = [
+const NOT_FOR_SKIES: [&str; 11] = [
+    "sway",
     "position",
     "rotation",
     "scale",
@@ -824,7 +826,7 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 17] = [
+const NOT_FOR_CAMERAS: [&str; 18] = [
     "shape",
     "material",
     "scale",
@@ -834,6 +836,7 @@ const NOT_FOR_CAMERAS: [&str; 17] = [
     "glow",
     "turning",
     "tumbling",
+    "sway",
     "circling",
     "circle",
     "circle_start",

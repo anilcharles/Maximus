@@ -1243,6 +1243,7 @@ impl Editor {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.sway = Object::new(shape).sway;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1327,7 +1328,7 @@ impl Editor {
                 number(ui, name, value, 0.0, limits, false);
             }
             if object.shape != Shape::Decal {
-                number(ui, "Sway", &mut object.sway, 0.0, 0.0..=5.0, false);
+                number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };
         if moves {
@@ -1399,6 +1400,9 @@ impl Editor {
                 ui.label(soft(
                     "Fog height and clouds are seen with Fog and clouds on in the Render tab.",
                 ));
+            }
+            if !self.settings.has("wind") {
+                ui.label(soft("Plants sway with Wind on in the Render tab."));
             }
         });
         section(ui, "Camera", |ui| {
@@ -2102,7 +2106,8 @@ pub const EXPLAINED: [Technique; 22] = [
         title: "Virtual shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
-               something moves. Replaces the usual shadow map of Shadows, which has to be on. \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
+               in fog that light shines through. \
                Needs a graphics card with clip distances.",
         is_light: true,
     },

@@ -153,6 +153,8 @@ struct Targets {
     many_lights: Option<ManyLights>,
     /// Only with fog that light shines through.
     air: Option<Air>,
+    /// Only if there are some in the scene.
+    decals: Option<Decals>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -233,7 +235,7 @@ struct Shared {
     virtual_shadows: Option<VirtualShadows>,
     occlusion: Option<occlusion::Pipelines>,
     air: Option<air::Pipelines>,
-    /// Hardly anything until there are clouds.
+    /// Hardly anything until fog and clouds are switched on.
     cloud_noise: CloudNoise,
 }
 
@@ -248,9 +250,7 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
-    /// Made when there are some.
-    decals: Option<Decals>,
-    /// Kept when `decals` have to be made again.
+    /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
     targets: Targets,
     output_size: UVec2,
@@ -383,7 +383,6 @@ impl Renderer {
             scene,
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
-            decals: None,
             decal_pipeline: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
@@ -451,7 +450,7 @@ impl Renderer {
             probes.scene_changed(device, &self.scene, inputs, edit);
         }
         if edit != Edit::Kept {
-            self.decals = None;
+            self.targets.decals = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -514,7 +513,6 @@ impl Renderer {
             }
         }
         self.bind_images();
-        self.decals = None;
         let shared = &mut self.shared;
         if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
@@ -638,6 +636,7 @@ impl Renderer {
         if self.targets.images != images {
             // It may have been away as a `Side` while the images were replaced.
             self.targets.images = images;
+            self.targets.decals = None;
             self.targets.bind_many_lights(&self.device, &self.shared);
         }
         let known = self.targets.settings;
@@ -711,7 +710,6 @@ impl Renderer {
                 &self.shared,
                 glow,
             );
-            self.decals = None;
             self.previous = None;
         }
         let targets = &mut self.targets;
@@ -719,13 +717,14 @@ impl Renderer {
             Some(tiles) => tiles.fit(&self.device, &mut targets.wanted, targets.size.into()),
             None => targets.wanted = None,
         }
-        if self.decals.is_none() && !self.scene.decals.is_empty() {
+        if self.targets.decals.is_none() && !self.scene.decals.is_empty() {
             let pipeline = self.decal_pipeline.get_or_insert_with(|| {
                 let [color, normal, _] = GBUFFER_FORMATS;
                 decals::create_pipeline(&self.device, &self.scene.graphs, [color, normal])
             });
             let pipeline = pipeline.clone();
-            self.decals = Some(Decals::new(&self.device, pipeline, &self.decal_inputs()));
+            let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
+            self.targets.decals = Some(decals);
         }
     }
 
@@ -1132,7 +1131,7 @@ impl Renderer {
         if uses_tiles {
             gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
         }
-        if let Some(decals) = &self.decals {
+        if let Some(decals) = &self.targets.decals {
             decals.draw(encoder, &self.decal_inputs(), &mut profiler);
         }
         if let Some((shadows, target)) =
@@ -1651,6 +1650,7 @@ impl Targets {
             many_lights,
             pyramid,
             air,
+            decals: None,
             sun,
             has_history: false,
             nothing_known,
@@ -3146,6 +3146,18 @@ mod tests {
                 assert!(difference < 1.0, "{extra} {time}: {difference}");
                 before = moved;
             }
+            // Another wind bends them otherwise, also while the time stands still.
+            for wind in [25.0, 0.0] {
+                document.world.weather.wind = wind;
+                let scene = library.scene(&document, Moves::Game);
+                assert!(renderer.edit(scene, 2.0).is_ok());
+                let changed = draw(&mut renderer, extra, 2.0);
+                let expected = draw(&mut new(&document), extra, 2.0);
+                let difference = changed.difference(&expected);
+                assert!(changed.difference(&before) > 3.0, "{extra} {wind}");
+                assert!(difference < 0.5, "{extra} {wind}: {difference}");
+            }
+            document.world.weather.wind = 12.0;
         }
     }
 
@@ -3258,11 +3270,30 @@ mod tests {
             assert!(difference < 0.1, "{index}: {difference}");
         }
         assert!(new(&moved).scene.decals.len() == 5);
+        let settings = Settings::parse("none+sun+sky+culling+lod+shadows+gtao").unwrap();
+        let small = Canvas::new(&gpu, size / 2);
+        let draw_small = |renderer: &mut Renderer| {
+            let frame = Frame {
+                camera,
+                settings,
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&small.view, &frame);
+        };
+        // In a larger picture, and in another one in between, as for a camera.
+        let mut resized = new(&document);
+        resized.resize(size / 2);
+        draw_small(&mut resized);
+        resized.resize(size);
+        let mut side = resized.side(size / 2, settings);
+        resized.swap(&mut side);
+        draw_small(&mut resized);
+        resized.swap(&mut side);
+        assert!(draw(&mut resized, "").difference(&picture) < 0.1);
         // One that turns while the scene plays.
         document.objects[first].turning = 90.0;
         let mut turning = new(&document);
         let still = draw(&mut turning, "");
-        let settings = Settings::parse("none+sun+sky+culling+lod+shadows+gtao").unwrap();
         let later = Frame {
             camera,
             settings,

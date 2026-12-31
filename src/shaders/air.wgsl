@@ -146,6 +146,11 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
     }
     // Neighbours look at other distances, which hides the steps between cells.
     let start = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))) + turn);
+    var sun = frame.sun_color.rgb;
+    if uses(USE_SUN) && has_clouds() {
+        let far = cell_distance((f32(id.z) + 0.5) / f32(size.z));
+        sun *= cloud_shadow(from_camera + ray_direction(middle) * far);
+    }
     for (var i = 0u; i < SAMPLES; i++) {
         let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 0.5 - 0.25;
         let uv = middle + corner / vec2f(size.xy);
@@ -156,7 +161,7 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
         let thick = fog_density(position.y);
         var here = sky_light(direction);
         if uses(USE_SUN) {
-            here += frame.sun_color.rgb * sun_reaches(position)
+            here += sun * sun_reaches(position)
                 * spread(dot(direction, frame.sun_direction.xyz), 0.6);
         }
         if uses(USE_LIGHTS) {
@@ -164,14 +169,6 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
         }
         light += here * thick;
         density += thick;
-    }
-    if uses(USE_SUN) && has_clouds() {
-        let direction = ray_direction(middle);
-        let position = from_camera
-            + direction * cell_distance((f32(id.z) + 0.5) / f32(size.z));
-        // The part that is lit by the sun, or not by it.
-        let sky = sky_light(direction) * density;
-        light = mix(min(sky, light), light, cloud_shadow(position));
     }
     textureStore(cells_out, id, vec4f(light, density) / f32(SAMPLES));
 }

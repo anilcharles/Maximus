@@ -355,13 +355,13 @@ it is 0 in every scene until someone changes that.
 
 Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
 above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
-the fog. It takes about 60 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
+the fog. It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
 preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
 
 ### Wind
 
 With `wind`, everything whose `Sway` is above 0 bends in the wind while the scene plays, and its leaves tremble.
-Trees and grass from the Add menu have a sway of 1. For imported plants it is set in the inspector, on each of
+Trees and grass from the Add menu have a sway of 1, also in older scenes. For imported plants it is set in the inspector, on each of
 their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
 maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
 
@@ -550,7 +550,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces.
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind` or decals, so FLIP says
+  nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
 - To choose between options, add `--quick`: 120 frames for each run and one picture. Its results are

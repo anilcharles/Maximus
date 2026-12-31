@@ -188,6 +188,7 @@ pub struct Object {
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
     /// How much it gives way to the wind. 1 is usual for plants. Its parts bend around `position`.
+    #[serde(default = "unknown_sway")]
     pub sway: f32,
     /// Half the width and depth of a level ellipse that it goes around while the scene plays.
     pub circle: [f32; 2],
@@ -218,6 +219,11 @@ pub struct Object {
     /// Which of `Document::object_folders` the hierarchy shows it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+/// For files from before there was wind. `Document::parse` puts what is usual in its place.
+fn unknown_sway() -> f32 {
+    f32::NAN
 }
 
 fn is_first(piece: &usize) -> bool {
@@ -744,6 +750,11 @@ impl Document {
             }
             let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
             document.add(old.world.objects().into());
+        }
+        for object in &mut document.objects {
+            if object.sway.is_nan() {
+                object.sway = Object::new(object.shape).sway;
+            }
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
@@ -1645,6 +1656,15 @@ mod tests {
         let kept = document.save(&path).unwrap().unwrap();
         assert!(kept.ends_with("Clearing (old).json"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn plants_from_before_there_was_wind_sway_too() {
+        let text = r#"{"version": 5, "objects": [{"shape": "tree"}, {"shape": "cube"},
+            {"shape": "grass", "sway": 0.0}]}"#;
+        let document = Document::parse(text).unwrap();
+        let sway: Vec<_> = document.objects.iter().map(|object| object.sway).collect();
+        assert_eq!(sway, [1.0, 0.0, 0.0]);
     }
 
     #[test]
