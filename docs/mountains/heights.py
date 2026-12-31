@@ -42,9 +42,7 @@ def one(cx,cy,size,step):
         for a in e.map(go,use): out=np.where(np.isnan(out),a,out)
     return out
 
-WX,WY); x east, z south
-from fetch import *
-from PIL import Image
+# The middle of the world. x goes east and z south.
 WX,WY=644096,5336064      # between the lake and the peak
 def fill(size,step,cx,cy):
     a=one(cx,cy,size,step); b=ten(cx,cy,size,step); m=np.isnan(a); print("missing",m.mean())
