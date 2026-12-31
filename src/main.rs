@@ -66,6 +66,7 @@ mod reflections;
 mod renderer;
 mod scene;
 mod scene_data;
+mod scene_tabs;
 mod scenery_tools;
 mod scenery_ui;
 mod scenes;

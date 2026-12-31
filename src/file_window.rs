@@ -80,7 +80,8 @@ impl Editor {
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
             Purpose::Save(_) => {
-                let answer = dialog.set_file_name("scene.json").save_file();
+                let name = self.name().replace(['/', '\\', ':'], "-");
+                let answer = dialog.set_file_name(format!("{name}.json")).save_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
             Purpose::Folder => {

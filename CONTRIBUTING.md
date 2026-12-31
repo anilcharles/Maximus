@@ -49,6 +49,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
 | `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/scene_tabs.rs` | The scenes of a project and their tabs |
 | `src/materials.rs` | Materials and images that objects share |
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
