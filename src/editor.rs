@@ -2046,12 +2046,12 @@ fn snapped(place: Vec3, step: f32) -> Vec3 {
     (place / step).round() * step
 }
 
-/// How far a ray goes until it is in a box, in lengths of `along`.
 /// False for what other things aren't put on.
 fn is_solid(object: &Object) -> bool {
     object.shape != Shape::Decal && !object.shape.is_particles()
 }
 
+/// How far a ray goes until it is in a box, in lengths of `along`.
 fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
     let (a, b) = ((low - from) / along, (high - from) / along);
     let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());

@@ -35,6 +35,7 @@ use crate::{
     shadows::{self, Shadows},
     sky::Look,
     streaming,
+    subsurface::{self, Subsurface},
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
@@ -174,7 +175,10 @@ struct Targets {
     air: Option<Air>,
     /// Only if there are some in the scene.
     decals: Option<Decals>,
-    /// The same.
+    /// The light that `subsurface` spreads.
+    matte: wgpu::TextureView,
+    subsurface: Option<Subsurface>,
+    /// The same as for `decals`.
     water: Option<Water>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
@@ -284,6 +288,8 @@ pub struct Renderer {
     gbuffer_bindings: [wgpu::BindGroup; 3],
     /// Made when there is something that makes some.
     particles: Option<Particles>,
+    /// Made when it is first wanted.
+    subsurface_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there is some water.
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
@@ -438,6 +444,7 @@ impl Renderer {
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
             water_pipeline: None,
+            subsurface_pipeline: None,
             particles: None,
             takes_time: false,
             measures: false,
@@ -771,6 +778,7 @@ impl Renderer {
             || other_lens
             || self.targets.lens.is_some() != lens::is_wanted(settings)
             || known.scale != settings.scale
+            || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
         {
             let glow = self.scene.graphs.glow;
@@ -798,6 +806,17 @@ impl Renderer {
             let pipeline = pipeline.clone();
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
+        }
+        if self.targets.subsurface.is_none() && settings.has("subsurface") {
+            let device = &self.device;
+            let pipeline = self
+                .subsurface_pipeline
+                .get_or_insert_with(|| subsurface::create_pipeline(device));
+            let targets = &self.targets;
+            let textures = [&targets.gbuffer[0], &targets.depth, &targets.matte];
+            let frame_buffer = &self.shared.frame_buffer;
+            let subsurface = Subsurface::new(device, pipeline, frame_buffer, textures);
+            self.targets.subsurface = Some(subsurface);
         }
         if self.particles.is_none() && !self.scene.emitters.is_empty() {
             self.particles = Some(Particles::new(&self.device));
@@ -971,6 +990,9 @@ impl Renderer {
         }
         if self.targets.pyramid.is_none() {
             settings.switch("occlusion", false);
+        }
+        if self.targets.subsurface.is_none() {
+            settings.switch("subsurface", false);
         }
         self.measures = settings.has("autoexposure");
         let now = std::time::Instant::now();
@@ -1357,6 +1379,10 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some(subsurface) = &self.targets.subsurface {
+            let lit = (self.targets.air.as_ref()).map_or(&self.targets.hdr, |air| &air.lit);
+            subsurface.draw(encoder, lit, &mut profiler);
+        }
         if let Some(water) = &self.targets.water {
             water.draw(encoder, &self.water_inputs(), &mut profiler);
         }
@@ -1403,6 +1429,7 @@ impl Renderer {
                 environment: &shared.panorama.view,
                 environment_sampler: &shared.panorama.sampler,
                 depth: &self.targets.depth,
+                cloud_noise: &shared.cloud_noise,
                 fog: air.map_or(&shared.cloud_noise.texture, |air| air.fog()),
                 hdr: &self.targets.hdr,
             };
@@ -1841,8 +1868,10 @@ impl Targets {
         let air = settings.has("volumetrics").then(|| Air::new(device, size));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
         let lit = air.as_ref().map_or(&hdr, |air| &air.lit);
+        let matte = subsurface::matte_light(device, size, settings.has("subsurface"));
         let lighting = bind_lighting(
             device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
+            &matte,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let lens = (shared.lens.as_ref())
@@ -1887,6 +1916,8 @@ impl Targets {
             pyramid,
             air,
             decals: None,
+            matte,
+            subsurface: None,
             water: None,
             sun,
             has_history: false,
@@ -1911,6 +1942,7 @@ impl Targets {
             (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
             (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
+            &self.matte,
         )
     }
 
@@ -1966,6 +1998,7 @@ fn bind_lighting(
     lamp_part: &wgpu::TextureView,
     sun_part: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
+    matte: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let probes = match &shared.probes {
         Some(probes) => &probes.textures,
@@ -2002,6 +2035,7 @@ fn bind_lighting(
             (23, view(sun_part)),
             (24, view(&shared.cloud_noise.texture)),
             (25, sampler(&shared.cloud_noise.sampler)),
+            (26, view(matte)),
         ],
     )
 }
@@ -3722,10 +3756,10 @@ mod tests {
         // It takes a while, but not if there is only one picture.
         let mut renderer = new(0.02);
         let settled = draw(&mut renderer, "+autoexposure");
+        renderer.takes_time = true;
         assert!(draw(&mut renderer, "+autoexposure") == settled);
         let bright = new(1.0).scene;
         assert!(renderer.edit(bright, 0.0).is_ok());
-        renderer.takes_time = true;
         let first = average(&draw(&mut renderer, "+autoexposure"));
         std::thread::sleep(std::time::Duration::from_millis(300));
         let later = average(&draw(&mut renderer, "+autoexposure"));
@@ -3817,6 +3851,95 @@ mod tests {
                 assert!(difference < 2.0, "{extra}: {difference}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn light_gets_into_skin_and_through_leaves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.2, 0.2, 0.2];
+        // About as large as a head, with thin bars that throw sharp shadows on it.
+        let mut head = Object::new(Shape::Sphere);
+        head.scale = Vec3::splat(0.24);
+        head.position = Vec3::new(0.0, 1.0, 0.0);
+        head.color = [0.75, 0.47, 0.36];
+        head.roughness = 0.5;
+        document.objects.push(head);
+        let place = document.objects.len() - 1;
+        let sun = (library.scene(&document, Moves::Game).sky)(0.0).sun_direction;
+        for number in -2..=2 {
+            let mut bar = Object::new(Shape::Cube);
+            bar.scale = Vec3::new(0.012, 0.012, 0.4);
+            bar.position = Vec3::Y + sun * 0.3 + Vec3::X * (number as f32 * 0.04);
+            document.objects.push(bar);
+        }
+        let hard = document.clone();
+        document.objects[place].subsurface = 8.0;
+        let camera = Camera::new(Vec3::new(0.0, 1.12, 0.42), Vec3::new(0.0, 1.02, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str, camera: Camera| {
+            let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut new(&hard), "", camera);
+        // The technique leaves everything else alone, and nothing happens without it.
+        assert!(draw(&mut new(&hard), "+subsurface", camera) == clean);
+        let mut skin = new(&document);
+        assert!(draw(&mut skin, "", camera).difference(&clean) < 0.01);
+        let soft = draw(&mut skin, "+subsurface", camera);
+        save_for_a_look(&clean, "skin-hard");
+        save_for_a_look(&soft, "skin");
+        let sum = |picture: &Picture| {
+            let mut sum = [0.0f64; 3];
+            for pixel in picture.pixels() {
+                for (sum, value) in sum.iter_mut().zip(pixel) {
+                    *sum += f64::from(*value);
+                }
+            }
+            sum
+        };
+        let change = soft.difference(&clean);
+        let ([red, .., blue], [red_before, .., blue_before]) = (sum(&soft), sum(&clean));
+        let (red, blue) = (red / red_before, blue / blue_before);
+        println!("skin in path tracer: {change}, red {red}, blue {blue}");
+        assert!(change > 0.3, "{change}");
+        // Light only goes somewhere else.
+        assert!((red - 1.0).abs() < 0.04 && (blue - 1.0).abs() < 0.04);
+        let fog = draw(&mut skin, "+subsurface+volumetrics", camera);
+        assert!(fog.difference(&draw(&mut skin, "+volumetrics", camera)) > 0.3);
+        // From far away, nobody sees it.
+        let far = Camera::new(Vec3::new(0.0, 1.0, 40.0), Vec3::new(0.0, 1.0, 0.0));
+        let change = draw(&mut skin, "+subsurface", far).difference(&draw(&mut skin, "", far));
+        assert!(change < 0.05, "{change}");
+
+        // A leaf in front of the light is brighter if light shines through.
+        let mut leaf = Document::default();
+        leaf.objects.remove(1);
+        let mut tree = Object::new(Shape::Tree);
+        tree.scale = Vec3::splat(0.5);
+        leaf.objects.push(tree);
+        let sun = Camera::new(Vec3::new(0.0, 0.6, 3.0), Vec3::new(0.0, 1.4, 0.0));
+        let green = draw(&mut new(&leaf), "", sun);
+        leaf.objects.last_mut().unwrap().translucent = 0.0;
+        let dark = draw(&mut new(&leaf), "", sun);
+        save_for_a_look(&green, "leaves-through");
+        save_for_a_look(&dark, "leaves-dark");
+        println!("leaves in path tracer: {}", green.difference(&dark));
+        assert!(green.difference(&dark) > 0.5);
     }
 
     #[test]

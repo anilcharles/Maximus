@@ -215,6 +215,11 @@ pub struct Object {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: bool,
+    /// How much of the light shines through to the other side, as in a leaf. From 0 to 1.
+    pub translucent: f32,
+    /// How far light gets inside of it, in millimeters, as in skin or wax. Then nothing shines
+    /// through. Skin has about 4. What glows has neither.
+    pub subsurface: f32,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
@@ -235,7 +240,8 @@ pub struct Object {
     pub mass: f32,
     /// How much of its speed is left after it hits something, from 0 to 1.
     pub bounce: f32,
-    /// How strong a lamp is, and how far its light reaches.
+    /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
+    /// there are and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
     /// What a `Shape::Sky` looks like.
@@ -285,6 +291,8 @@ impl Default for Object {
             color: [0.6; 3],
             roughness: 0.6,
             metallic: false,
+            translucent: 0.0,
+            subsurface: 0.0,
             glow: 0.0,
             turning: 0.0,
             tumbling: 0.0,
@@ -316,13 +324,16 @@ impl Object {
             shape,
             ..Self::default()
         };
+        if matches!(shape, Shape::Tree | Shape::Grass) {
+            (object.sway, object.translucent) = (1.0, 0.4);
+        }
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
             Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
-            Shape::Tree => (object.color, object.sway) = ([0.15, 0.26, 0.05], 1.0),
-            Shape::Grass => (object.color, object.sway) = ([0.16, 0.27, 0.06], 1.0),
+            Shape::Tree => object.color = [0.15, 0.26, 0.05],
+            Shape::Grass => object.color = [0.16, 0.27, 0.06],
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
@@ -483,6 +494,7 @@ impl Object {
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
+        take!(translucent, subsurface);
         take!(
             turning,
             tumbling,
@@ -736,6 +748,7 @@ impl Document {
                 color: material.color.to_array(),
                 roughness: material.roughness,
                 metallic: material.metallic > 0.5,
+                translucent: material.translucent,
                 ..Object::new(shape)
             };
             object.set_turn(turn);
@@ -1688,6 +1701,8 @@ fn material(object: &Object) -> Material {
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
+        translucent: object.translucent,
+        scatter: object.subsurface / 1000.0,
         ..Material::plain([0.0; 3], 0.0)
     }
 }
@@ -2041,6 +2056,8 @@ mod tests {
             name: "Other".into(),
             position: vec3(0.0, 2.0, 0.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 0.0],
             ..before.clone()
         };
@@ -2050,6 +2067,8 @@ mod tests {
         let expected = Object {
             position: vec3(5.0, 2.0, 7.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 2.0],
             ..other.clone()
         };

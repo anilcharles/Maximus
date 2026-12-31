@@ -184,6 +184,8 @@ struct Material {
     // The nodes that it is made of, and where their settings start. 0 is none.
     graph: u32,
     parameters: u32,
+    // How far light gets inside of it, in meters.
+    scatter: f32,
 }
 
 // Must match `LightData` in scene_data.rs.
@@ -207,6 +209,8 @@ struct Surface {
     translucent: f32,
     // How much weaker it mirrors than most things, if it isn't metal.
     dull: f32,
+    // How far light gets inside of it, in meters.
+    scatter: f32,
 }
 
 fn uses(technique: u32) -> bool {
@@ -538,15 +542,27 @@ fn translucency(material: Material) -> f32 {
     return f32(material.images.y >> 24u) / 255.0;
 }
 
+// In meters. Must match `FURTHEST` in subsurface.rs.
+const FURTHEST_LIGHT = 0.02;
+
 // `translucent` and `dull` as one number that is 0 or less, for the G-buffer. `dull` gets 16 steps.
-fn pack_leaf(translucent: f32, dull: f32) -> f32 {
+// Light that gets around inside takes the place of what shines through, with 64 added.
+fn pack_leaf(translucent: f32, dull: f32, scatter: f32) -> f32 {
+    if scatter > 0.0 {
+        let steps = clamp(round(sqrt(scatter / FURTHEST_LIGHT) * 16.0), 1.0, 16.0);
+        return -(64.0 + 2.0 * round(dull * 15.0) + steps / 16.0);
+    }
     return -(2.0 * round(dull * 15.0) + translucent);
 }
 
-// x: translucent, y: dull
-fn unpack_leaf(packed: f32) -> vec2f {
-    let steps = floor(-packed * 0.5);
-    return vec2f(-packed - 2.0 * steps, steps / 15.0);
+// x: translucent, y: dull, z: scatter
+fn unpack_leaf(packed: f32) -> vec3f {
+    let scatters = packed <= -64.0;
+    let rest = select(-packed, -packed - 64.0, scatters);
+    let steps = floor(rest * 0.5);
+    let part = rest - 2.0 * steps;
+    return select(vec3f(part, steps / 15.0, 0.0),
+        vec3f(0.0, steps / 15.0, part * part * FURTHEST_LIGHT), scatters);
 }
 
 // How much light from `light` a surface sends to the camera, including the cosine.
@@ -570,6 +586,13 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
     let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
         * (1.0 - surface.translucent);
     return (diffuse + specular) * n_l;
+}
+
+// The part of `brdf` that isn't mirrored.
+fn matte_brdf(surface: Surface, light: vec3f) -> vec3f {
+    let n_l = saturate(dot(surface.normal, light));
+    let v_h = saturate(dot(surface.view, normalize(light + surface.view)));
+    return (1.0 - fresnel(surface, v_h)) * (1.0 - surface.metallic) * surface.color * (n_l / PI);
 }
 
 // The color that a surface gives to matte light, and to glossy light from all around. Dividing by

@@ -345,6 +345,33 @@ impl Editor {
                     edits.push(Edit::Blend(true, clip));
                 }
             }
+            let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
+            let reset = wide_property(ui, "Light Through", NAMES, translucent != 0.0, |ui| {
+                slider(ui, &mut translucent, 0.0..=1.0, false, "")
+                    .on_hover_text("How much light shines through to the other side, as in a leaf");
+            });
+            if reset {
+                translucent = 0.0;
+            }
+            let reset = wide_property(ui, "Subsurface", NAMES, subsurface != 0.0, |ui| {
+                slider(
+                    ui,
+                    &mut subsurface,
+                    0.0..=crate::subsurface::FURTHEST,
+                    false,
+                    " mm",
+                )
+                .on_hover_text(
+                    "How far light gets inside, as in skin, which has about 4 mm. Seen with the \
+                         technique Subsurface scattering",
+                );
+            });
+            if reset {
+                subsurface = 0.0;
+            }
+            if (translucent, subsurface) != (graph.translucent, graph.subsurface) {
+                edits.push(Edit::Inside(translucent, subsurface));
+            }
         });
         section(ui, "When Nothing Is Connected", |ui| {
             for setting in main.kind.info().settings {

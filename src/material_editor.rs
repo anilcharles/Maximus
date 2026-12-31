@@ -35,8 +35,8 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
-    /// Gives objects a material, or their own simple color. Lamps, cameras and generators have
-    /// none.
+    /// Gives objects a material, or their own simple color. Shapes without a material,
+    /// such as lamps, stay as they are.
     Assign(Vec<usize>, Option<u32>),
     /// Makes an instance follow another material.
     SetParent(u32, u32),
@@ -88,6 +88,8 @@ pub enum Edit {
     MakeParameter(u32),
     /// Whether there are holes, and from which value of the mask on.
     Blend(bool, f32),
+    /// How much light shines through, and how far it gets inside.
+    Inside(f32, f32),
     /// Removes the nodes that change nothing.
     Clean,
 }
@@ -717,6 +719,13 @@ impl Editor {
                     return Err("That number is too large.".into());
                 }
                 (next.masked, next.clip) = (masked, clip);
+            }
+            Edit::Inside(translucent, subsurface) => {
+                if !translucent.is_finite() || !subsurface.is_finite() {
+                    return Err("That number is too large.".into());
+                }
+                next.translucent = translucent.clamp(0.0, 1.0);
+                next.subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
             }
             Edit::Clean => {
                 let unused = next.unused();

@@ -1294,6 +1294,35 @@ impl Editor {
                 if object.shape == Shape::Decal {
                     return;
                 }
+                let reset = property(
+                    ui,
+                    "Through",
+                    object.translucent != usual.translucent,
+                    |ui| {
+                        slider(ui, &mut object.translucent, 0.0..=1.0, false, "").on_hover_text(
+                            "How much light shines through to the other side, as in a leaf. Not for \
+                             what glows",
+                        );
+                    },
+                );
+                if reset {
+                    object.translucent = usual.translucent;
+                }
+                let reset = property(
+                    ui,
+                    "Subsurface",
+                    object.subsurface != usual.subsurface,
+                    |ui| {
+                        let limits = 0.0..=crate::subsurface::FURTHEST;
+                        slider(ui, &mut object.subsurface, limits, false, " mm").on_hover_text(
+                            "How far light gets inside, as in skin, which has about 4 mm. Seen with \
+                             the technique Subsurface scattering, and not for what glows",
+                        );
+                    },
+                );
+                if reset {
+                    object.subsurface = usual.subsurface;
+                }
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
@@ -1331,6 +1360,7 @@ impl Editor {
                                 let new = Object::new(shape);
                                 (object.sway, object.reach, object.power) =
                                     (new.sway, new.reach, new.power);
+                                object.translucent = new.translucent;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -2150,7 +2180,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 27] = [
+pub const EXPLAINED: [Technique; 28] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2305,6 +2335,15 @@ pub const EXPLAINED: [Technique; 27] = [
         more: "Looks for small things next to each point that are too fine for the other shadows. \
                For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
                the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "subsurface",
+        title: "Subsurface scattering",
+        about: "Light gets into skin and wax, which makes them soft.",
+        more: "For objects and materials whose Subsurface is above 0. Light comes out next to \
+               where it went in, red light the furthest. Only sees what is in the picture. Path \
+               tracing leaves it out.",
         is_light: true,
     },
     Technique {

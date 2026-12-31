@@ -227,7 +227,7 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     let side = sign(dot(object.model[0].xyz, cross(object.model[1].xyz, object.model[2].xyz)));
     out.normal = vec4f(
         encode_direction(normalize(transform_normal(object.model, normal) * side)),
-        values.x * material.roughness, pack_leaf(translucency(material), material.dull));
+        values.x * material.roughness, pack_leaf(translucency(material), material.dull, material.scatter));
     let now = clip.xy / clip.w - frame.jitter.xy;
     out.motion = (now - previous.xy / previous.w) * vec2f(0.5, -0.5);
     //#glow out.glow = vec4f(0.0);

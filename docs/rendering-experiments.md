@@ -4,7 +4,7 @@ Which techniques give Maximus the best picture for the least cost, measured in t
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
 the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, occlusion culling, many-light sampling,
-screen-space reflections (step 9), fog and clouds, wind, decals, water, particles, contact shadows, depth of field, motion blur
+screen-space reflections (step 9), fog and clouds, wind, decals, water, particles, contact shadows, subsurface scattering, depth of field, motion blur
 and automatic exposure are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -371,6 +371,23 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Subsurface scattering
+
+Light gets into skin, wax and marble, and comes out next to where it went in, red light the furthest. That softens
+shadows and small bumps on them. **Subsurface** says how far it gets, up to 20 mm, for an object in the Inspector or for
+a material in its details. Skin has about 4 mm. With `subsurface`, the matte light of such surfaces is spread over 32
+places in the picture, as in "Approximate Reflectance Profiles for Efficient Subsurface Scattering" (Christensen and
+Burley, 2015). What is mirrored stays sharp. From far away it can't be seen, and then it is skipped.
+
+Leaves are different: light shines through them. **Light Through** of a material, or **Through** of
+an object, says how much, and needs no technique. What glows has neither. New trees
+and grass have 0.4. Those in scenes from before stay as they were.
+
+Not in it: rays, so path tracing shows skin as a usual surface, though it does show light through leaves. An ear in front of
+the sun doesn't glow red, because it is a surface with subsurface scattering or with light through it, not both. It
+takes 16 MB at 1920×1080. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in
+the Render tab, or with `--with high+subsurface`.
+
 ### Depth of field and motion blur
 
 With `depthoffield`, what is out of focus is blurred by as much as a real lens does. Each camera has an `Aperture`
@@ -433,7 +450,7 @@ and `reflections`.
 ### Smoke, dust and sparks
 
 Add them from the Add menu. Smoke and sparks come out of the object's box, and dust fills it. **Amount** is how much
-there is, where 1 is usual, **Reach** how high it gets, and **In wind** how much the wind of the World tab takes it
+there is, where 1 is usual, **Reach** how high smoke and sparks get, and **In wind** how much the wind of the World tab takes it
 along. What an object that moves gives off stays behind it as a trail.
 
 Where a particle is follows from the time alone, so the same moment always looks the same, also when an animation is
@@ -654,7 +671,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `subsurface`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
   nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
@@ -673,7 +690,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
-- Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
+- Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
+  new ones in the editor do.
 - Outside of path tracing, thick things that let light through are too bright, because the sky lights
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
@@ -699,7 +717,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 11. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 12. Measure the film look: `--bench --with high,high-film`, with a saved scene that has a look.
 13. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
-14. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
+14. Measure subsurface scattering, which needs a scene with skin: `--with high,high+subsurface`.
+15. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

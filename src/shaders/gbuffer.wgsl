@@ -99,7 +99,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     var out: FragmentOutput;
     out.color = vec4f(surface.color, surface.metallic);
     out.normal = vec4f(encode_direction(surface.normal), surface.roughness,
-        select(pack_leaf(translucency(material), material.dull), emission, emission > 0.0));
+        select(pack_leaf(translucency(material), material.dull, material.scatter), emission, emission > 0.0));
     //#glow out.glow = vec4f(glow, 0.0);
     //#virtual out.wanted = wanted_tile;
     let now = in.now.xy / in.now.z - frame.jitter.xy;

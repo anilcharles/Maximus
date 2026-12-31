@@ -297,6 +297,8 @@ impl<'a> Maker<'a> {
         Material {
             graph: number,
             parameters: first,
+            translucent: graph.translucent,
+            scatter: graph.subsurface / 1000.0,
             images: Images {
                 cutoff: if compiled.masked { 1.0 } else { 0.0 },
                 ..Images::NONE

@@ -2,7 +2,7 @@
 // Follows light through the scene, for the reference pictures and for the editor's viewport while
 // it is path tracing. Takes no shortcuts, unless `Paths` asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
-// pictures comes from the engine's techniques. Only `volumetrics`, `wind`, `depthoffield`,
+// pictures comes from the engine's techniques. Only `volumetrics`, `subsurface`, `wind`, `depthoffield`,
 // `motionblur`, decals, water and particles show something else than it does.
 
 @group(0) @binding(8) var<storage, read_write> total: array<vec4f>;
