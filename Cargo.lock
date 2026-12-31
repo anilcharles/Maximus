@@ -1732,6 +1732,7 @@ dependencies = [
  "getrandom 0.4.4",
  "glam 0.34.4",
  "gltf",
+ "half",
  "http-body-util",
  "hyper",
  "hyper-util",

@@ -19,7 +19,7 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
-    path_settings::{PathSettings, PathUniform},
+    path_settings::{Guides, PathSettings, PathUniform},
     rays::World,
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
@@ -81,7 +81,7 @@ impl Reference {
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(PathSettings::default());
         let part = gfx::buffer(device, "part", &[usual], part);
-        let total = create_total(device, renderer);
+        let total = create_total(device, renderer, false);
         let spread = create_spread(device, renderer);
         let for_denoiser = denoiser::create_samples(device, (1, 1));
         Ok(Self {
@@ -183,10 +183,19 @@ fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipel
     gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
-fn create_total(device: &wgpu::Device, renderer: &Renderer) -> wgpu::Buffer {
+/// With `guides`, there is also room for the color and the normal of every pixel, if so much fits.
+fn create_total(device: &wgpu::Device, renderer: &Renderer, guides: bool) -> wgpu::Buffer {
+    let light = u64::from(renderer.size().element_product()) * 16;
+    let limits = device.limits();
+    let largest = (limits.max_buffer_size).min(limits.max_storage_buffer_binding_size);
+    let size = if guides && light * 3 <= largest {
+        light * 3
+    } else {
+        light
+    };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("total light"),
-        size: u64::from(renderer.size().element_product()) * 16,
+        size,
         usage: Usage::STORAGE,
         mapped_at_creation: false,
     })
@@ -263,9 +272,11 @@ const LARGEST_BLOCK: u32 = 16;
 const SETTLING: u32 = 12;
 /// How many samples the light from blocks counts for, with the first real one.
 const PREVIEW_WORTH: u32 = 6;
-/// The most frames that the denoiser keeps light for: after an edit, while the scene moves, while
-/// only the camera moves, and while nothing does.
-const LONGEST: [f32; 4] = [3.0, 8.0, 48.0, 4096.0];
+/// The most frames that the denoiser keeps light for after an edit, and while nothing moves.
+const AFTER_EDIT: f32 = 3.0;
+const STANDING: f32 = 4096.0;
+/// How many times as many it keeps while only the camera moves as while the scene does.
+const ONLY_CAMERA: f32 = 6.0;
 /// The exact picture has replaced the denoised one after this many samples, or after all of them.
 const EXACT: u32 = 512;
 
@@ -296,6 +307,8 @@ pub struct Live {
     is_denoiser_ready: bool,
     /// Cleans the picture up now and then, if it is a static one and that is turned on.
     still: Option<StillDenoiser>,
+    /// The samples also have what Open Image Denoise can know about the surfaces.
+    has_guides: bool,
     /// What went wrong, for the person to know.
     pub problem: Option<String>,
     /// How many whole pictures the denoiser got, to follow other paths in each.
@@ -331,6 +344,7 @@ impl Live {
             denoiser: None,
             is_denoiser_ready: false,
             still: None,
+            has_guides: false,
             problem: None,
             previews: 0,
             settled: 0,
@@ -407,12 +421,21 @@ impl Live {
         }
         let known = &self.reference;
         // Objects that start or stop to glow change what the denoiser reads.
-        let resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();
+        let mut resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();
+        // Once they are there they stay, so that the picture only starts again the first time.
+        if paths.denoise_static
+            && paths.denoise_guides != Guides::None
+            && !self.has_guides
+            && still_denoiser::library().is_some()
+        {
+            self.has_guides = true;
+            resized = true;
+        }
         if resized {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
             known.glow = renderer.glow().clone();
-            known.total = create_total(&gpu.device, renderer);
+            known.total = create_total(&gpu.device, renderer, self.has_guides);
             known.spread = create_spread(&gpu.device, renderer);
         }
         if resized || paths.denoise != self.denoiser.is_some() {
@@ -450,17 +473,18 @@ impl Live {
         let size = renderer.size();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         // Time alone changes nothing if nothing moves, so the samples stay right.
-        let mut longest = LONGEST[0];
+        let history = paths.denoise_history as f32;
+        let mut longest = AFTER_EDIT.min(history);
         let frame = match self.shown {
             Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => {
-                longest = LONGEST[2];
+                longest = history * ONLY_CAMERA;
                 Frame {
                     time: known.time,
                     ..frame
                 }
             }
             Some(_) => {
-                longest = LONGEST[1];
+                longest = history;
                 frame
             }
             None => frame,
@@ -472,7 +496,7 @@ impl Live {
                 still.restart();
             } else if (self.part.first_row == 0 || self.samples >= paths.samples)
                 && self.part.block == 1
-                && still.is_due(self.samples, paths.samples)
+                && still.is_due(self.samples, paths.denoise_start, paths.samples)
             {
                 still.send(gpu, renderer, &self.reference.total, self.samples);
             }
@@ -480,7 +504,7 @@ impl Live {
         let (uniform, rows) = match known {
             Some(_) if self.samples >= paths.samples => return,
             Some((_, uniform)) => {
-                longest = LONGEST[3];
+                longest = STANDING;
                 let rows = match self.is_settling() {
                     true => size.y,
                     false => self.rows_in_budget(size),
@@ -633,6 +657,17 @@ impl Live {
             self.still = Some(StillDenoiser::new(gpu));
         }
         let Some(still) = &mut self.still else { return };
+        still.follow(paths.clean_up());
+        // Until there are enough samples, the picture shows what it is without.
+        if self.samples < paths.denoise_start.min(paths.samples)
+            && still.shown().is_some()
+            && self.shown.is_some()
+        {
+            still.restart();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            renderer.tonemap(&mut encoder, output, &mut None);
+            gpu.queue.submit([encoder.finish()]);
+        }
         match still.receive(gpu, renderer) {
             Ok(false) => {}
             Ok(true) => {
@@ -880,7 +915,7 @@ mod tests {
                 block: 4,
                 seed: number,
                 moved: 1,
-                longest: LONGEST[1],
+                longest: 8.0,
                 exact: 0.0,
                 preview_block: 4,
                 samples: 0,
@@ -1177,9 +1212,10 @@ mod tests {
             let mut live = Live::new(&gpu, &renderer).unwrap();
             let canvas = Canvas::new(&gpu, SIZE);
             let frame = frame(&renderer, 59);
-            let mut draw = |samples, denoise_static| {
+            let mut draw = |samples, denoise_static, denoise_strength| {
                 let paths = PathSettings {
                     samples,
+                    denoise_strength,
                     denoise: false,
                     denoise_static,
                     ..usual()
@@ -1199,17 +1235,24 @@ mod tests {
                 }
                 panic!("the picture was never finished");
             };
-            let exact = draw(16, false);
-            let clean = draw(16, true);
+            let exact = draw(16, false, 1.0);
+            let clean = draw(16, true, 1.0);
             let [before, after] = [&exact, &clean].map(|picture| picture.difference(&expected));
             println!("{name}: {before:.1} without, {after:.1} with");
             assert!(after < before * 0.7, "{name}");
+            // The same samples are cleaned up again in the new way.
+            let half = draw(16, true, 0.5);
+            let [some, all] = [&half, &clean].map(|picture| picture.difference(&exact));
             assert!(
-                draw(16, false) == exact,
+                0.0 < some && some < all * 0.8,
+                "{name}: {some:.1} of {all:.1}"
+            );
+            assert!(
+                draw(16, false, 1.0) == exact,
                 "turning it off shows the exact picture"
             );
             // More samples go on from there.
-            assert!(draw(24, true).difference(&expected) < before);
+            assert!(draw(24, true, 1.0).difference(&expected) < before);
             // As if the samples were lowered while a part of the next one is drawn.
             (live.samples, live.part.first_row) = (25, 8);
             let fewer = PathSettings {

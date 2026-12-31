@@ -33,8 +33,10 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off, or Clean Up on or off. After `./get-denoiser.sh`, the
+   path tracing setting starts it again, except those in Denoising. Of those, only turning Denoise on, and choosing Guides for the first time, may do it. After `./get-denoiser.sh`, the
    picture should get clean at 4 samples while nothing plays, and turning both off should show the exact one at once.
+   With Start at 200 and Denoise off, it should stay noisy until then. Changing Quality, Guides, Prefilter, Strength or
+   Use GPU should change the picture soon, without starting it again.
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
@@ -88,14 +90,17 @@ Do these by hand:
 17. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-18. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+18. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
+   click it in Assets with a changed scene open.
+19. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
    the website's are made:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
    - `assets/material-editor.png`: the same window with a material open, 3840×2400. On Linux,
      `WINIT_X11_SCALE_FACTOR=2.6666667` gives a window of that size the usual layout
    - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
-     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays.
+     `v8` is cut out of it too, path traced
    - `assets/shapes`: with `MAXIMUS_TEST_PICTURES` set to a folder, run
      `cargo test pictures_of_the_shapes -- --ignored`, then
      `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
