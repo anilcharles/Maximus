@@ -98,7 +98,10 @@ Do these by hand:
    the gate.
 19. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
    click it in Assets with a changed scene open.
-20. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+20. Change a scene, wait half a minute and end Maximus by force. Start it again: the start screen offers the
+   unsaved work. Recover it, save it, and start again: nothing is offered. Do it once more, choose Don't Save when
+   quitting, and once with two windows of Maximus open at the same time.
+21. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
    the website's are made:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
