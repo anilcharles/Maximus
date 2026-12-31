@@ -23,6 +23,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
    corner that several triangles share is only moved once. Three indirect draws put them into the
    G-buffer, so they are lit, shaded and upscaled like everything else.
 
+With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters.
+
 There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
 million with holes, which takes up to 576 MiB, less on a graphics card with small buffers. If a view
 needs more, everything gets coarser until it fits, also with **Simpler meshes far away** off, and
@@ -45,10 +47,25 @@ takes a few frames, so a saved picture of such a view can have holes. The log sa
 
 ## Speed
 
-It is not faster than whole meshes. On an M1 Max, the forest took 38 ms for a frame without it and
-41 ms with it, in the editor at High, while other programs were running. In the benchmark, `stress`
-and `outdoor` were about 10% slower, measured before plants got their room for 32 million triangles.
-Compare with:
+It is not clearly faster than whole meshes. On an M1 Max at 2560 x 1440 and High, each number the middle
+one of several runs:
+
+| | Off | On |
+|---|---|---|
+| Forest, standing still | 47.6 ms | 45.6 ms |
+| Forest, moving slowly | 45.5 ms | 44.6 ms |
+| Forest, all graphics memory | 1490 MiB | 2224 MiB |
+| Generated wood of 24,234 things, standing still | 12.3 ms | 13.2 ms |
+| The same, moving slowly | 12.3 ms | 13.1 ms |
+| The same, all graphics memory | 492 MiB | 583 MiB |
+
+**The forest doesn't look right with it yet.** The crowns of distant trees get thinner, so that sky shows through
+them, and 21% of the pixels change clearly. There was no room for all clusters after switching it on, which
+made everything coarser for a while, but the crowns were also thinner once the detail was back. Its memory
+is not given back when it is switched off.
+
+In the benchmark, `stress` and `outdoor` were about 10% slower, measured before plants got their room for
+32 million triangles. Compare with:
 
 ```sh
 cargo run --release --features flip -- --bench --with high,high+virtualizedgeometry

@@ -93,6 +93,8 @@ pub enum Command {
     CameraToObject,
     /// Moves the main selected object to where the view is from.
     ObjectToCamera,
+    /// Replaces a generator with the objects that it places, which can then be changed one by one.
+    TurnIntoObjects(usize),
     /// Shows what a selected camera sees in the corner of the viewport, or no longer.
     PreviewCameras,
     /// Keeps showing what a camera sees, or no longer.
@@ -360,6 +362,8 @@ pub struct Editor {
     pub can_path_trace: bool,
     pub can_upscale: bool,
     pub can_bounce_light: bool,
+    /// Whether this computer can draw virtual shadow maps.
+    pub can_page_shadows: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The static picture has all of its samples, but is still being denoised.
@@ -476,6 +480,7 @@ impl Editor {
             can_path_trace: false,
             can_upscale: false,
             can_bounce_light: false,
+            can_page_shadows: false,
             path_samples: None,
             is_cleaning: false,
             camera,
@@ -703,6 +708,7 @@ impl Editor {
         if self.document == self.last {
             return;
         }
+        self.document.follow_renamed_surfaces(&self.last);
         let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
         if !busy && !is_held {
             self.keep_step();
@@ -1005,8 +1011,18 @@ impl Editor {
             Command::Add(Shape::Camera, point) => self.add_camera(point),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
+                if shape == Shape::Decal
+                    && let Some(normal) = point.and_then(|point| self.surface_at(point))
+                {
+                    object.lie_on(normal);
+                }
                 object.position = self.free_place(&object, point);
                 self.add(vec![object]);
+            }
+            Command::TurnIntoObjects(index) => {
+                if let Err(error) = self.turn_into_objects(index) {
+                    self.fail(error);
+                }
             }
             Command::Animate(action) => self.animate(action),
             Command::Duplicate if self.timeline.has_selected_keys() => {
@@ -1239,17 +1255,23 @@ impl Editor {
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
+            // Around the floor, which can go up and down.
+            Shape::Generator => 0.0,
+            // Its middle is on the surface.
+            Shape::Decal => 0.0,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
             let from = self.camera.position;
             let along = self.viewport.ray(point);
             let floor = Some(-from.y / along.y).filter(|&far| far > 0.0 && far < 200.0);
-            let hit = self.hit(point).map(|(_, far)| far);
+            let hit = self.hit_along(along, |other| other.shape != Shape::Decal);
+            let hit = hit.map(|(_, far)| far);
             let far = hit.into_iter().chain(floor).fold(f32::INFINITY, f32::min);
             let far = if far.is_finite() { far } else { self.distance };
             let mut place = from + along * far;
-            if self.snapping {
+            // A step could take a decal off its surface.
+            if self.snapping && shape != Shape::Decal {
                 place = snapped(place, STEPS[0]);
             }
             return place + Vec3::Y * above;
@@ -1261,9 +1283,11 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky => return None,
-                    // Things can stand in grass, which can be everywhere.
-                    Shape::Grass => 0.1,
+                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
+                        return None;
+                    }
+                    // Things can stand in grass, which can be everywhere, and on decals.
+                    Shape::Grass | Shape::Decal => 0.1,
                     _ => 0.9,
                 };
                 let place = self.shown(other).transform_at(self.time).w_axis.truncate();
@@ -1573,6 +1597,26 @@ impl Editor {
         self.hit_along(self.viewport.ray(point), |_| true)
     }
 
+    /// Which way what is seen at a point in the window faces, without decals.
+    fn surface_at(&self, point: Pos2) -> Option<Vec3> {
+        let place = |x: f32, y: f32| {
+            let along = self.viewport.ray(point + egui::vec2(x, y));
+            let (index, far) = self.hit_along(along, |other| other.shape != Shape::Decal)?;
+            Some((index, self.camera.position + along * far))
+        };
+        let (index, middle) = place(0.0, 0.0)?;
+        // On either side, because it can be next to an edge.
+        for side in [1.0, -1.0] {
+            if let (Some((a, right)), Some((b, down))) = (place(side, 0.0), place(0.0, side))
+                && (a, b) == (index, index)
+            {
+                let normal = (down - middle).cross(right - middle).normalize_or_zero();
+                return (normal != Vec3::ZERO).then_some(normal);
+            }
+        }
+        None
+    }
+
     /// The first object from the camera along a line, and how many times its length away.
     pub fn hit_along(
         &self,
@@ -1585,6 +1629,10 @@ impl Editor {
         let objects = self.document.objects.iter().enumerate();
         let hits = objects.filter(|(index, object)| self.is_shown(*index) && counts(object));
         let hits = hits.filter_map(|(index, object)| {
+            if object.shape == Shape::Generator {
+                // Trees can reach out of its box.
+                return Some((index, self.hit_made(object, direction)?));
+            }
             let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
@@ -1592,6 +1640,19 @@ impl Editor {
             Some((index, self.library.hit(object, from, along)?))
         });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// How far away the first thing is that a generator placed, in lengths of `direction`.
+    fn hit_made(&self, generator: &Object, direction: Vec3) -> Option<f32> {
+        let made = self.library.made_by(&self.document, generator);
+        let hits = made.objects.iter().filter_map(|object| {
+            let inverse = object.transform_at(self.time).inverse();
+            let from = inverse.transform_point3(self.camera.position);
+            let along = inverse.transform_vector3(direction);
+            hit_box(from, along, self.library.corners(object))?;
+            self.library.hit(object, from, along)
+        });
+        hits.min_by(f32::total_cmp)
     }
 
     /// The objects whose middle is seen inside a part of the window.
@@ -2253,6 +2314,29 @@ mod tests {
         run(&mut editor, Command::Stop);
         assert!(editor.physics.is_none());
         assert_eq!(height(editor.take_changed_scene().unwrap()), 5.0);
+    }
+
+    #[test]
+    fn a_decal_lies_where_it_was_dropped() {
+        let mut editor = editor();
+        // On the front of the cube, or on the floor.
+        editor.document.objects[1].rotation = Vec3::ZERO;
+        editor.document.objects[1].turning = 0.0;
+        let cube = editor.document.objects[1].position;
+        for (place, normal) in [
+            (cube + Vec3::new(0.1, 0.1, 0.5), Vec3::Z),
+            (Vec3::new(-2.0, 0.0, 1.0), Vec3::Y),
+        ] {
+            let point = editor.viewport.project(place).unwrap();
+            for _ in 0..2 {
+                run(&mut editor, Command::Add(Shape::Decal, Some(point)));
+                let decal = editor.document.objects.last().unwrap();
+                assert!(decal.position.distance(place) < 1e-3);
+                assert!((decal.turn() * Vec3::Y).distance(normal) < 1e-2);
+            }
+            // It can be chosen with a click.
+            assert_eq!(editor.pick(point), Some(editor.document.objects.len() - 2));
+        }
     }
 
     #[test]

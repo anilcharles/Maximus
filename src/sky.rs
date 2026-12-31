@@ -2,7 +2,7 @@
 
 use std::{f32::consts::PI, path::PathBuf};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -81,7 +81,43 @@ impl SkySettings {
     }
 }
 
-/// The sun, the sky, the fog and the exposure as one list of values. AI tools change them like
+/// The wind, and what it carries. A part of `World`.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Weather {
+    /// How many meters up it takes fog to get about a third as thick. 0 if it is the same everywhere.
+    pub fog_height: f32,
+    /// How much of the sky is covered, from 0 to 1.
+    pub clouds: f32,
+    /// Where they start, in meters.
+    pub cloud_height: f32,
+    /// In meters a second.
+    pub wind: f32,
+    /// Where it blows to, in degrees: 0 is +z, 90 is +x.
+    pub wind_direction: f32,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            fog_height: 0.0,
+            clouds: 0.0,
+            cloud_height: 1200.0,
+            wind: 3.0,
+            wind_direction: 70.0,
+        }
+    }
+}
+
+impl Weather {
+    /// How fast the wind blows along x and z.
+    pub fn wind(&self) -> Vec2 {
+        let (x, z) = self.wind_direction.to_radians().sin_cos();
+        Vec2::new(x, z) * self.wind
+    }
+}
+
+/// The sun, the sky, the fog, the weather and the exposure as one list of values. AI tools change them like
 /// this, older files have them like this, and so do the examples.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -105,6 +141,8 @@ pub struct Lighting {
     pub sky_background: bool,
     pub fog: f32,
     pub exposure: f32,
+    #[serde(flatten)]
+    pub weather: Weather,
 }
 
 impl Default for Lighting {
@@ -127,6 +165,7 @@ impl Default for Lighting {
             sky_background: sky.background,
             fog: world.fog,
             exposure: world.exposure,
+            weather: world.weather,
         }
     }
 }
@@ -146,6 +185,7 @@ impl Lighting {
             haze: sky.haze,
             fog: sky.fog,
             exposure: sky.exposure,
+            weather: sky.weather,
             ..Self::default()
         }
     }
@@ -154,6 +194,7 @@ impl Lighting {
         World {
             fog: self.fog,
             exposure: self.exposure,
+            weather: self.weather,
         }
     }
 
@@ -186,11 +227,12 @@ impl Lighting {
 }
 
 impl Document {
-    /// The sun, the sky, the fog and the exposure as one list of values.
+    /// The sun, the sky, the fog, the weather and the exposure as one list of values.
     pub fn lighting(&self) -> Lighting {
         let mut lighting = Lighting {
             fog: self.world.fog,
             exposure: self.world.exposure,
+            weather: self.world.weather,
             ..Lighting::default()
         };
         if let Some(sun) = self.objects.iter().find(|o| o.shape == Shape::Sun) {
@@ -297,6 +339,7 @@ pub fn scene_sky(
         fog: world.fog,
         exposure: world.exposure,
         map,
+        weather: world.weather,
     }
 }
 
@@ -334,6 +377,7 @@ fn clear_sky(sun_height: f32) -> Sky {
         fog: 0.0,
         exposure: 1.0,
         map: None,
+        weather: Weather::default(),
     }
 }
 

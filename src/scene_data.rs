@@ -10,19 +10,33 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::{Image, decompress},
-    scene::{Light, Material, Object, Scene},
+    scene::{Images, Light, Material, Object, Scene},
+    streaming::{self, Geometry, Streaming},
+    virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ObjectData {
+pub struct ObjectData {
     model: [Vec4; 3],
     previous_model: [Vec4; 3],
     material: u32,
     mesh: u32,
     batch: u32,
     tiled: u32,
+    sway: f32,
+    padding: [u32; 3],
+}
+
+/// Must match `Decal` in decal.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DecalData {
+    model: [Vec4; 3],
+    inverse: [Vec4; 3],
+    up: [f32; 3],
+    material: u32,
 }
 
 /// Must match `Material` in common.wgsl.
@@ -59,6 +73,9 @@ pub struct MeshRange {
     /// A ball around the mesh.
     pub center: Vec3,
     pub radius: f32,
+    /// False while only its simplest version is on the graphics card. All of `lods` are that one
+    /// then.
+    pub is_whole: bool,
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
@@ -87,11 +104,17 @@ pub struct SceneData {
     pub indices: wgpu::Buffer,
     /// Where each vertex is on the images of its material.
     pub uvs: wgpu::Buffer,
-    /// Every image, read as colors and as plain numbers.
+    /// Every image, read as colors and as plain numbers. Small ones until `load_images` is called.
     pub colors: wgpu::TextureView,
     pub values: wgpu::TextureView,
     pub image_sampler: wgpu::Sampler,
+    /// The parts of larger images that can be seen, if that was asked for.
+    pub virtual_textures: Option<VirtualTextures>,
+    /// The most pixels on each side of `colors` and `values`.
+    largest_image: u32,
     pub objects: wgpu::Buffer,
+    /// For each object, which of `Impostors` can be drawn instead, counted from 1. 0 is none.
+    pub stand_ins: wgpu::Buffer,
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
     pub parameters: wgpu::Buffer,
@@ -100,6 +123,12 @@ pub struct SceneData {
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
+    pub decals: wgpu::Buffer,
+    pub decal_count: u32,
+    /// Which meshes are whole, if not all of them have to be.
+    streaming: Option<Streaming>,
+    /// Whether the next `edit` should have `streaming`.
+    streams: bool,
     material_count: usize,
     parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
@@ -117,6 +146,22 @@ pub fn rows(transform: Mat4) -> [Vec4; 3] {
     [transform.row(0), transform.row(1), transform.row(2)]
 }
 
+impl ObjectData {
+    /// Something that isn't in the scene.
+    pub fn new(place: Mat4, material: usize) -> Self {
+        Self {
+            sway: 0.0,
+            padding: [0; 3],
+            model: rows(place),
+            previous_model: rows(place),
+            material: material as u32,
+            mesh: 0,
+            batch: 0,
+            tiled: 0,
+        }
+    }
+}
+
 fn object_data(
     scene: &Scene,
     batches: &[Batch],
@@ -132,7 +177,22 @@ fn object_data(
         mesh: object.mesh as u32,
         batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         tiled: u32::from(scene.meshes[object.mesh].tiled),
+        sway: object.sway,
+        padding: [0; 3],
     }
+}
+
+fn decal_data(scene: &Scene, time: f32) -> Vec<DecalData> {
+    let decals = scene.decals.iter().map(|decal| {
+        let model = decal.transform_at(time);
+        DecalData {
+            model: rows(model),
+            inverse: rows(model.inverse()),
+            up: model.y_axis.truncate().normalize_or_zero().to_array(),
+            material: decal.material as u32,
+        }
+    });
+    decals.collect()
 }
 
 fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
@@ -158,6 +218,23 @@ fn image_numbers(material: &Material) -> [u32; 2] {
         number(images.color) | number(images.normal) << 16,
         number(images.surface) | cutoff << 16 | translucent << 24,
     ]
+}
+
+/// A material that is only its images: they are multiplied with 1.
+pub fn plain_images(device: &wgpu::Device, images: Images) -> wgpu::Buffer {
+    let material = Material {
+        metallic: 1.0,
+        images,
+        ..Material::plain([1.0; 3], 1.0)
+    };
+    let data = MaterialData {
+        color: [1.0; 3],
+        roughness: 1.0,
+        metallic: 1.0,
+        images: image_numbers(&material),
+        ..MaterialData::zeroed()
+    };
+    gfx::buffer(device, "plain images", &[data], Usage::STORAGE)
 }
 
 fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
@@ -204,9 +281,11 @@ fn batches(scene: &Scene) -> Vec<Batch> {
 /// The buffers that depend on how much is in the scene.
 struct Changing {
     objects: wgpu::Buffer,
+    stand_ins: wgpu::Buffer,
     materials: wgpu::Buffer,
     parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
+    decals: wgpu::Buffer,
     object_copy: Vec<ObjectData>,
 }
 
@@ -218,62 +297,12 @@ impl Changing {
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
+            stand_ins: gfx::buffer(device, "stand-ins", &vec![0u32; object_copy.len()], usage),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
+            decals: gfx::buffer(device, "decals", &decal_data(scene, time), usage),
             object_copy,
-        }
-    }
-}
-
-/// The buffers with every mesh.
-struct Geometry {
-    vertices: wgpu::Buffer,
-    uvs: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    meshes: Vec<MeshRange>,
-}
-
-impl Geometry {
-    fn new(device: &wgpu::Device, scene: &Scene) -> Self {
-        let mut vertices = Vec::new();
-        let mut uvs: Vec<[f32; 2]> = Vec::new();
-        let mut indices = Vec::new();
-        let mut meshes = Vec::new();
-        for mesh in &scene.meshes {
-            let first_vertex = vertices.len() as u32;
-            vertices.extend_from_slice(&mesh.vertices);
-            uvs.extend_from_slice(&mesh.uvs);
-            uvs.resize(vertices.len(), [0.0; 2]);
-            let mut add = |new: &[u32], error| {
-                let first = indices.len() as u32;
-                indices.extend_from_slice(new);
-                (first..indices.len() as u32, error)
-            };
-            let mut lods = vec![add(&mesh.indices, 0.0)];
-            lods.extend(mesh.lods.iter().map(|lod| add(&lod.indices, lod.error)));
-            let (center, radius) = mesh.bounds();
-            meshes.push(MeshRange {
-                center,
-                radius,
-                lods,
-                vertices: first_vertex..vertices.len() as u32,
-                cutout: mesh.cutout,
-            });
-        }
-
-        let mut usage = Usage::STORAGE;
-        if device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-        {
-            usage |= Usage::BLAS_INPUT;
-        }
-        Self {
-            vertices: gfx::buffer(device, "vertices", &vertices, usage | Usage::VERTEX),
-            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
-            indices: gfx::buffer(device, "indices", &indices, usage | Usage::INDEX),
-            meshes,
         }
     }
 }
@@ -285,14 +314,18 @@ impl SceneData {
             uvs,
             indices,
             meshes,
-        } = Geometry::new(device, scene);
-        let [colors, values] = upload_images(device, queue, &scene.images);
+            streaming,
+        } = Geometry::new(device, queue, scene, false);
+        let largest_image = virtual_textures::TILE;
+        let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
         let batches = batches(scene);
         let Changing {
             objects,
+            stand_ins,
             materials,
             parameters,
             lights,
+            decals,
             object_copy,
         } = Changing::new(device, scene, &batches, 0.0);
         Self {
@@ -301,6 +334,9 @@ impl SceneData {
             uvs,
             colors,
             values,
+            virtual_textures: None,
+            largest_image,
+            stand_ins,
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("images"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -308,15 +344,19 @@ impl SceneData {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 8,
+                anisotropy_clamp: virtual_textures::ANISOTROPY,
                 ..Default::default()
             }),
             objects,
             materials,
             parameters,
             lights,
+            decals,
+            decal_count: scene.decals.len() as u32,
             meshes,
             batches,
+            streaming,
+            streams: false,
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
@@ -345,6 +385,58 @@ impl SceneData {
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let images = &self.image_sources;
+        [self.colors, self.values] = upload_images(device, queue, images, self.largest_image);
+    }
+
+    /// Gets the images ready: `whole` ones, and what can be seen of them as tiles. Returns true if
+    /// they have to be bound again.
+    pub fn load_images(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        whole: bool,
+        tiles: bool,
+    ) -> bool {
+        let mut changed = false;
+        if tiles != self.virtual_textures.is_some() {
+            self.virtual_textures =
+                tiles.then(|| VirtualTextures::new(device, queue, &self.image_sources, None));
+            changed = true;
+        }
+        self.largest_image = if whole {
+            LARGEST_WHOLE
+        } else {
+            virtual_textures::TILE
+        };
+        let size = image_size(device, &self.image_sources, self.largest_image);
+        if size != self.colors.texture().width() {
+            self.upload(device, queue);
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn has_tiles(&self) -> bool {
+        self.virtual_textures.is_some()
+    }
+
+    /// What shaders need to read images, at these places. The rest is at the same one everywhere.
+    pub fn image_bindings(
+        &self,
+        [colors, values, sampler]: [u32; 3],
+    ) -> impl Iterator<Item = (u32, wgpu::BindingResource<'_>)> {
+        let tiles = self.virtual_textures.iter();
+        [
+            (colors, gfx::view(&self.colors)),
+            (values, gfx::view(&self.values)),
+            (sampler, wgpu::BindingResource::Sampler(&self.image_sampler)),
+        ]
+        .into_iter()
+        .chain(tiles.flat_map(VirtualTextures::bindings))
+    }
+
     /// Changes to an edited version of the scene. Meshes that didn't change stay where they are.
     pub fn edit(
         &mut self,
@@ -358,20 +450,28 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene);
+        let same_meshes = self.has_meshes_of(scene) && self.streams == self.streaming.is_some();
         if !same_meshes {
-            let new = Geometry::new(device, scene);
+            let new = Geometry::new(device, queue, scene, self.streams);
+            self.streaming = new.streaming;
             self.vertices = new.vertices;
             self.uvs = new.uvs;
             self.indices = new.indices;
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
+        if let Some(streaming) = &mut self.streaming {
+            streaming.objects_changed();
+        }
         let batches = batches(scene);
         let new_images = !self.has_images_of(scene);
         if new_images {
-            [self.colors, self.values] = upload_images(device, queue, &scene.images);
             self.image_sources = scene.images.clone();
+            self.upload(device, queue);
+            if let Some(last) = &self.virtual_textures {
+                let new = VirtualTextures::new(device, queue, &scene.images, Some(last));
+                self.virtual_textures = Some(new);
+            }
         }
         if !same_meshes
             || new_images
@@ -379,13 +479,17 @@ impl SceneData {
             || self.batches != batches
             || self.parameter_count != scene.graphs.parameters.len()
             || self.light_count as usize != scene.lights.len()
+            || self.decal_count as usize != scene.decals.len()
             || self.material_count != scene.materials.len()
         {
             let new = Changing::new(device, scene, &batches, time);
             self.objects = new.objects;
+            self.stand_ins = new.stand_ins;
             self.materials = new.materials;
             self.parameters = new.parameters;
             self.lights = new.lights;
+            self.decals = new.decals;
+            self.decal_count = scene.decals.len() as u32;
             self.object_copy = new.object_copy;
             self.batches = batches;
             self.object_count = scene.objects.len() as u32;
@@ -407,7 +511,41 @@ impl SceneData {
         queue.write_buffer(&self.parameters, 0, parameters);
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+        let decals = decal_data(scene, time);
+        queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
         Edit::Kept
+    }
+
+    /// True if only some meshes are whole.
+    pub fn streams(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// From the next `edit` on, meshes are only whole where the camera can tell.
+    pub fn set_streams(&mut self, streams: bool) {
+        self.streams = streams;
+    }
+
+    /// Brings meshes that the camera comes close to, and returns the ones that changed. With `all`,
+    /// it doesn't leave any of them for the next frames.
+    pub fn stream(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        view: streaming::View,
+        all: bool,
+    ) -> Vec<usize> {
+        let Some(streaming) = &mut self.streaming else {
+            return Vec::new();
+        };
+        let buffers = [&self.vertices, &self.uvs, &self.indices];
+        streaming.update(queue, buffers, scene, &mut self.meshes, view, all)
+    }
+
+    /// How many bytes of the graphics card's memory the meshes take.
+    #[cfg(test)]
+    pub fn mesh_memory(&self) -> u64 {
+        self.vertices.size() + self.uvs.size() + self.indices.size()
     }
 
     /// Moves everything that moves to where it is at `time`.
@@ -426,6 +564,10 @@ impl SceneData {
             let materials = material_data(scene, time);
             queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
         }
+        if scene.decals.iter().any(|decal| decal.motion.is_some()) {
+            let decals = decal_data(scene, time);
+            queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
+        }
         if self.lights_move {
             let lights = light_data(scene, time);
             queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
@@ -435,17 +577,27 @@ impl SceneData {
 
 /// The most memory that images may take on the graphics card, in bytes.
 const IMAGE_MEMORY: usize = 1 << 30;
+/// The most pixels on each side of an image that is not cut into tiles.
+const LARGEST_WHOLE: u32 = 2048;
 
 /// The size that all images get: that of the largest one, or less if there are too many.
-fn image_size(images: &[Arc<Image>], pixel_bytes: usize) -> u32 {
+fn image_size(device: &wgpu::Device, images: &[Arc<Image>], largest: u32) -> u32 {
+    let images = shown(device, images);
+    let pixel_bytes = if is_compressed(device) { 1 } else { 4 };
     let mut size = images.iter().map(|image| image.size()).max().unwrap_or(1);
     // Compressed images have at least one block.
-    size = size.max(4);
+    size = size.clamp(4, largest);
     // The smaller versions take a third more.
     while size > 4 && images.len() * (size as usize).pow(2) * pixel_bytes * 4 / 3 > IMAGE_MEMORY {
         size /= 2;
     }
     size
+}
+
+/// The images that there is a layer for.
+fn shown<'a>(device: &wgpu::Device, images: &'a [Arc<Image>]) -> &'a [Arc<Image>] {
+    let most = device.limits().max_texture_array_layers as usize;
+    &images[..images.len().min(most)]
 }
 
 /// Puts all images in one array, because a shader can only choose freely within one. Returns it
@@ -454,22 +606,20 @@ fn upload_images(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     images: &[Arc<Image>],
+    largest: u32,
 ) -> [wgpu::TextureView; 2] {
-    let most = device.limits().max_texture_array_layers as usize;
-    if images.len() > most {
-        log::warn!("only {most} of {} images are shown", images.len());
+    let size = image_size(device, images, largest);
+    let count = images.len();
+    let images = shown(device, images);
+    if images.len() < count {
+        log::warn!("only {} of {count} images are shown", images.len());
     }
-    let images = &images[..images.len().min(most)];
-    // Graphics cards of computers have it. Others get plain pixels.
-    let compressed = device
-        .features()
-        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-    let (color_format, value_format, pixel_bytes) = if compressed {
-        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm, 1)
+    let compressed = is_compressed(device);
+    let (color_format, value_format) = if compressed {
+        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm)
     } else {
-        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm, 4)
+        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm)
     };
-    let size = image_size(images, pixel_bytes);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("images"),
         size: wgpu::Extent3d {

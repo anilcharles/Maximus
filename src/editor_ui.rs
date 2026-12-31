@@ -67,9 +67,11 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Decal => icons::DECAL,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
+        Shape::Generator => icons::GENERATOR,
         Shape::Model => icons::CUBE,
     }
 }
@@ -382,6 +384,10 @@ impl Editor {
                     "Create Camera Here".into()
                 }
                 Shape::Sun => {
+                    menu_line(ui);
+                    format!("Add {name}")
+                }
+                Shape::Generator => {
                     menu_line(ui);
                     format!("Add {name}")
                 }
@@ -1151,7 +1157,9 @@ impl Editor {
                 }
             });
         }
-        if object.shape.is_far() {
+        if object.shape == Shape::Generator {
+            self.generator_sections(ui, index, object);
+        } else if object.shape.is_far() {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
             self.camera_section(ui, index, object);
@@ -1195,11 +1203,23 @@ impl Editor {
                     0.03..=1.0,
                     false,
                 );
+                // The surface below keeps its own light, and paint is no metal.
+                if object.shape == Shape::Decal {
+                    return;
+                }
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
                     check(ui, &mut object.metallic, "");
                 });
+            });
+        }
+        if object.shape == Shape::Decal {
+            section(ui, "Decal", |ui| {
+                ui.label(soft(
+                    "Puts its material on every surface in its box that faces its upper side. A \
+                     transparent image keeps its shape. Path tracing leaves decals out.",
+                ));
             });
         }
         section(ui, "Object", |ui| {
@@ -1209,17 +1229,21 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else if object.shape != Shape::Camera && !object.shape.is_far() {
+            } else if object.mesh.is_some()
+                || object.shape.has_material()
+                || object.shape == Shape::Lamp
+            {
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         let shapes = SHAPES.into_iter();
-                        // A camera is something else.
-                        let shapes =
-                            shapes.filter(|(_, shape)| *shape != Shape::Camera && !shape.is_far());
+                        // Cameras and the like are something else.
+                        let shapes = shapes
+                            .filter(|(_, shape)| shape.has_material() || *shape == Shape::Lamp);
                         for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.sway = Object::new(shape).sway;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1238,8 +1262,12 @@ impl Editor {
             });
         });
         // Both are only seen while the scene plays.
-        let moves = object.shape != Shape::Camera && !object.shape.is_far();
+        let moves = object.shape.has_material() || object.shape == Shape::Lamp;
         let physics = |ui: &mut Ui| {
+            if object.shape == Shape::Decal {
+                ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
             if object.shape == Shape::Grass {
                 ui.label(soft("Everything goes through grass."));
                 return;
@@ -1278,7 +1306,7 @@ impl Editor {
             section(ui, "Physics", physics);
         }
         let motion = |ui: &mut Ui| {
-            if object.body == Body::Moving && object.shape != Shape::Grass {
+            if object.body == Body::Moving && !matches!(object.shape, Shape::Grass | Shape::Decal) {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
                     false => {
@@ -1298,6 +1326,9 @@ impl Editor {
                 ("Start", &mut object.circle_start, 0.0..=360.0),
             ] {
                 number(ui, name, value, 0.0, limits, false);
+            }
+            if object.shape != Shape::Decal {
+                number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };
         if moves {
@@ -1331,6 +1362,48 @@ impl Editor {
         let usual = World::default();
         section(ui, "Air", |ui| {
             number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
+            let (weather, usual) = (&mut world.weather, usual.weather);
+            number(
+                ui,
+                "Fog height",
+                &mut weather.fog_height,
+                usual.fog_height,
+                0.0..=1000.0,
+                false,
+            );
+            number(
+                ui,
+                "Clouds",
+                &mut weather.clouds,
+                usual.clouds,
+                0.0..=1.0,
+                false,
+            );
+            number(
+                ui,
+                "Cloud height",
+                &mut weather.cloud_height,
+                usual.cloud_height,
+                200.0..=5000.0,
+                false,
+            );
+            number(ui, "Wind", &mut weather.wind, usual.wind, 0.0..=40.0, false);
+            number(
+                ui,
+                "Wind direction",
+                &mut weather.wind_direction,
+                usual.wind_direction,
+                0.0..=360.0,
+                false,
+            );
+            if !self.settings.has("volumetrics") {
+                ui.label(soft(
+                    "Fog height and clouds are seen with Fog and clouds on in the Render tab.",
+                ));
+            }
+            if !self.settings.has("wind") {
+                ui.label(soft("Plants sway with Wind on in the Render tab."));
+            }
         });
         section(ui, "Camera", |ui| {
             number(
@@ -1361,7 +1434,7 @@ impl Editor {
                 let mut on = self.has(name);
                 let text = technique(name).title;
                 let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, text));
-                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                let response = shown.inner.on_disabled_hover_text(why_not(name));
                 if response.on_hover_text(*about).changed() {
                     self.settings.toggle(index);
                 }
@@ -1383,7 +1456,10 @@ impl Editor {
 
     /// False if this computer can't do a technique.
     pub fn can(&self, technique: &str) -> bool {
-        technique != "gi" || self.can_bounce_light
+        match technique {
+            PAGED => self.can_page_shadows,
+            _ => !NEEDS_RAYS.contains(&technique) || self.can_bounce_light,
+        }
     }
 
     /// True if a technique is on and this computer can do it.
@@ -1562,6 +1638,10 @@ impl Editor {
                             Shape::Camera => {
                                 "Click to create it where you are looking from, or drag it into \
                                  the scene"
+                            }
+                            Shape::Generator => {
+                                "Procedural Generation: places trees, rocks and other models by \
+                                 rules. Click to add, or drag into the scene"
                             }
                             _ => "Click to add, or drag into the scene",
                         });
@@ -1895,10 +1975,20 @@ pub struct Technique {
     pub is_light: bool,
 }
 
-pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
+pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
+const PAGED: &str = "virtualshadows";
+/// What to say about a technique that this computer can't do.
+pub fn why_not(technique: &str) -> &'static str {
+    match technique {
+        PAGED => "This needs a graphics card with clip distances.",
+        _ => NO_RAYS,
+    }
+}
+/// The techniques that need them.
+pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 13] = [
+pub const EXPLAINED: [Technique; 24] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1936,6 +2026,14 @@ pub const EXPLAINED: [Technique; 13] = [
         is_light: true,
     },
     Technique {
+        name: "manylights",
+        title: "Shadows for every lamp",
+        about: "Every lamp casts shadows, however many there are.",
+        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
+               smooth the result. Replaces Lamp shadows. Needs a graphics card with ray queries.",
+        is_light: true,
+    },
+    Technique {
         name: "shadows",
         title: "Shadows",
         about: "Shadows cast by the sun, sharper near the camera.",
@@ -1947,6 +2045,14 @@ pub const EXPLAINED: [Technique; 13] = [
         title: "Contact shading",
         about: "Darkens the light from all around where things block it.",
         more: "Corners and the foot of objects look darker, as they do in real light.",
+        is_light: true,
+    },
+    Technique {
+        name: "reflections",
+        title: "Reflections",
+        about: "Smooth surfaces mirror what else is in the picture.",
+        more: "Only what the camera sees can be mirrored. Everything else comes from the sky and \
+               the bounced light, as without it.",
         is_light: true,
     },
     Technique {
@@ -1965,6 +2071,14 @@ pub const EXPLAINED: [Technique; 13] = [
         is_light: false,
     },
     Technique {
+        name: "virtualtexturing",
+        title: "Virtual texturing",
+        about: "Only keeps the parts of images that can be seen in graphics memory.",
+        more: "Shows images with up to 4096 instead of 2048 pixels on each side. What comes into \
+               view can be blurry for a moment.",
+        is_light: false,
+    },
+    Technique {
         name: "culling",
         title: "Skip what is out of view",
         about: "Only draws what the camera can see.",
@@ -1976,6 +2090,76 @@ pub const EXPLAINED: [Technique; 13] = [
         title: "Simpler meshes far away",
         about: "Draws simpler meshes where nobody can tell.",
         more: "Helps most in scenes with a great many objects.",
+        is_light: false,
+    },
+    Technique {
+        name: "impostors",
+        title: "Impostors",
+        about: "Draws small, distant objects as flat pictures of them.",
+        more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
+               models. Simple shapes, glowing things, materials made of nodes and images that repeat \
+               every meter keep their meshes.",
+        is_light: false,
+    },
+    Technique {
+        name: "virtualshadows",
+        title: "Virtual shadows",
+        about: "Sharp shadows of the sun, close to the camera and far away.",
+        more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
+               in fog that light shines through. \
+               Needs a graphics card with clip distances.",
+        is_light: true,
+    },
+    Technique {
+        name: "volumetrics",
+        title: "Fog and clouds",
+        about: "Light shines through fog, and clouds drift across the sky.",
+        more: "Shows beams of light where the sun or a lamp shines past something, fog that lies low, \
+               and clouds with their shadows. World has the settings for them. Path tracing shows \
+               even fog instead, and no clouds.",
+        is_light: true,
+    },
+    Technique {
+        name: "wind",
+        title: "Wind",
+        about: "Trees and grass sway in the wind.",
+        more: "Moves everything whose Sway is above 0, while the scene plays. World says how the \
+               wind blows. Bounced light, impostors and path tracing show plants standing still.",
+        is_light: false,
+    },
+    Technique {
+        name: "occlusion",
+        title: "Occlusion culling",
+        about: "Skips objects that are hidden behind others.",
+        more: "Draws what the last frame showed, then compares everything else with that. The \
+               picture stays the same. Virtualized geometry doesn't use it.",
+        is_light: false,
+    },
+    Technique {
+        name: "contactshadows",
+        title: "Contact shadows",
+        about: "Fine shadows where things touch.",
+        more: "Looks for small things next to each point that are too fine for the other shadows. \
+               For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
+               the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "autoexposure",
+        title: "Automatic exposure",
+        about: "Shows dark places brighter and bright ones darker.",
+        more: "Gets used to the light like an eye, faster when it gets brighter. A night still looks \
+               darker than a day. Exposure in the World tab makes everything brighter or darker than \
+               that. Works with path tracing too.",
+        is_light: true,
+    },
+    Technique {
+        name: "streaming",
+        title: "World streaming",
+        about: "Only keeps detailed models in graphics memory where the camera is close.",
+        more: "The simplest version of every model stays, so distant things never disappear. For \
+               worlds with many different models. Path tracing always has all of them.",
         is_light: false,
     },
     Technique {

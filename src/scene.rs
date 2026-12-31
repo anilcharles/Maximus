@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image};
+use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image, sky::Weather};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -26,6 +26,10 @@ impl Images {
         surface: None,
         cutoff: 0.0,
     };
+
+    pub fn any(&self) -> bool {
+        self.color.is_some() || self.normal.is_some() || self.surface.is_some()
+    }
 
     /// The same images in a list where they start at `first`.
     pub fn moved(self, first: usize) -> Self {
@@ -220,6 +224,8 @@ pub struct Object {
     pub material: usize,
     pub transform: Mat4,
     pub motion: Option<Motion>,
+    /// How much it gives way to the wind. 1 is usual for plants.
+    pub sway: f32,
 }
 
 impl Object {
@@ -301,6 +307,7 @@ pub struct Sky {
     pub exposure: f32,
     /// Shows `Scene::environment` instead of `zenith` and `horizon`.
     pub map: Option<SkyMap>,
+    pub weather: Weather,
 }
 
 /// How an HDRI is shown.
@@ -356,6 +363,8 @@ pub struct Scene {
     /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
     /// cut out come last.
     pub objects: Vec<Object>,
+    /// Boxes that put their material on what is inside. They have no meaningful mesh.
+    pub decals: Vec<Object>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
@@ -382,6 +391,7 @@ impl Scene {
         };
         a == b
             || self.objects.iter().all(same_object)
+                && self.decals.iter().all(same_object)
                 && self.lights.iter().all(same_light)
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
@@ -410,6 +420,7 @@ impl Scene {
             graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
+            decals: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
             environment: None,
@@ -433,6 +444,7 @@ impl Scene {
             material,
             transform,
             motion: None,
+            sway: 0.0,
         });
         self.objects.last_mut().expect("just added")
     }
@@ -469,6 +481,7 @@ mod tests {
             haze: 0.0,
             exposure: 1.0,
             map: None,
+            weather: Weather::default(),
         };
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");
@@ -495,6 +508,7 @@ mod tests {
     #[test]
     fn a_circle_moves_and_a_spin_does_not() {
         let object = |motion| Object {
+            sway: 0.0,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),

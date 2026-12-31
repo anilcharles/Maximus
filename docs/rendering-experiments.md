@@ -2,8 +2,9 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
-many-light sampling, and DDGI from step 8. Next are screen-space reflections (step 9).**
+**Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, occlusion culling, many-light sampling and
+screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -16,8 +17,8 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | The graphics card picks what each view draws, and how detailed |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -92,20 +93,24 @@ Foundations first, then techniques that others depend on, then the most complex.
 1. **Foundations.** Done.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
-4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
-   are still to be tested.
-5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
+4. **GPU-driven rendering and LOD.** Done. Impostors, mesh streaming,
+   virtual shadow maps and occlusion culling are built, and off in every preset until they are measured on the M1 Max.
+5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
+   is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
-9. **Screen-space reflections**, falling back to the probes.
-10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
-    than the engine can load today.
+9. **Screen-space reflections**, falling back to the probes. Built, and off in every preset until they
+   are measured on the M1 Max.
+10. **Shader precompilation, ECS, world streaming.** Streaming of meshes is built, see step 4. The
+    others need larger content than the engine can load today.
+    [Virtual texturing](virtual-texturing.md) is built, and off by default: it saves
+    memory, but a frame takes longer.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
-    [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
-    default. It was not faster than whole meshes on the M1 Max.
+    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, without 64-bit atomics, and off by
+    default. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -250,6 +255,198 @@ reference. They were not taken again since those were added.
 ![night](images/night.jpg)
 ![stress](images/stress.jpg)
 
+### Screen-space reflections
+
+Smooth surfaces mirror what else is in the picture. A ray is followed across the depth of the picture,
+and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, and
+[AMD's SSSR](https://gpuopen.com/fidelityfx-sssr/)). What it hits is looked up in the previous frame, which
+is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
+the sky, as before. Nothing is random, so it needs no denoiser, and works without MetalFX too.
+
+What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
+the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
+What glows is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+first picture is drawn twice, so that saved pictures have reflections too.
+
+A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
+samples of the path tracer, from 0 to 255, on a software graphics card:
+
+| | Without | With |
+|---|---|---|
+| Sun, lamps and sky only | 16.5 | 12.9 |
+
+**The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
+tab, or with `--with high+reflections`.
+
+### Impostors
+
+A detailed model that covers a few pixels still costs its simplest mesh. With `impostors`, it is drawn as
+two triangles that show pictures of it (octahedral impostors, Brucks, 2018). Each mesh gets 121 pictures
+from all around, 48 pixels wide. They hold its color, direction, roughness and depth, so light, shadows,
+fog and movement work as on the mesh. The three pictures closest to the camera's direction are mixed.
+An object changes to them once it is less than 48 pixels wide, so that no pixel gets larger than one of the
+screen. Its shadow still comes from the mesh.
+
+The pictures are taken in the background, one row in each frame, and only when a mesh or its images
+change. Each model takes about 4.5 MB, up to 48 models. Meshes that are down
+to fewer than 100 triangles at that size, glowing objects, materials made of nodes, and images that repeat
+every meter keep their meshes.
+
+At 480×270, with a camera 6 m higher than usual, on a software graphics card. The difference is from 0 to
+255, and comes mostly from outlines and leaves of a pixel:
+
+| Scene | Objects drawn as impostors | Difference from the meshes |
+|---|---|---|
+| `outdoor` | 596 | 5.8 |
+| `stress` | 6,399 | 8.0 |
+
+**The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
+tab, or with `--with high+impostors`.
+
+### Virtual shadow maps
+
+The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
+as the picture shows anything, with texels about as small as its pixels. The shadow has ten levels of detail, cut into pages of 128×128 texels.
+Each frame notes which pages its pixels need, and only those are drawn, one or two frames later, or a few more if there are many. Until
+then a coarser page is shown. Pages stay until something in them moves, the scene is edited or the sun
+turns, so where nothing moves, they cost no drawing.
+
+A tree 210 m away and its shadow, through a long lens, compared with the path tracer: the usual shadow maps show no
+shadow there, and virtual ones show the same shape as the path tracer. Pages that were kept while an object turned, the camera
+moved and an object was edited look the same as new ones (0.03 of 255 difference).
+
+It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
+Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+
+### Occlusion culling
+
+With `occlusion`, objects that are hidden behind others aren't drawn. Each frame first draws what the last
+one showed, makes smaller and smaller pictures of its depth, and compares every other object with those.
+What isn't hidden is drawn too, so nothing is missing, not even after the camera jumps. In all of these scenes, the
+pictures are exactly the same with and without it.
+
+How much the camera draws, at 480×270 with LOD:
+
+| Scene | Objects without | with | Triangles without | with |
+|---|---|---|---|---|
+| A city of 1,600 houses, seen from a street | 5,250 | 220 | 967,506 | 31,442 |
+| `stress`, with high walls | 6,512 | 1,834 | 1,305,174 | 368,774 |
+| `outdoor`, a meadow | 10,757 | 10,704 | 775,489 | 773,764 |
+| `indoor`, one room | 23 | 23 | 1,380 | 1,380 |
+
+So it pays off between houses or walls, and only costs time in the open, where nothing hides much. In the
+stress scene, drawing everything takes 0.34 ms on the M1 Max, and it can't save more than that there. It is meant for
+worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry doesn't use
+it. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab,
+or with `--with high+occlusion`.
+
+### Fog and clouds
+
+The usual fog hides distant things in the color of the sky. With `volumetrics`, light shines through it: the air
+around the camera is cut into 160×90×80 cells up to 400 m away, and each collects light from the sun, the sky
+and the lamps, with their shadow maps. So there are beams of light behind trees and glows around lamps.
+Fog can also lie low, with `Fog height` in the World tab.
+
+Clouds are drawn at half the width and height of the picture, with 40 steps through a layer 700 m thick. They
+shade the ground, and drift with the wind. `Clouds` in the World tab says how much of the sky they cover, and
+it is 0 in every scene until someone changes that.
+
+Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
+above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
+the fog. It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
+preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
+
+### Wind
+
+With `wind`, everything whose `Sway` is above 0 bends in the wind while the scene plays, and its leaves tremble.
+Trees and grass from the Add menu have a sway of 1, also in older scenes. For imported plants it is set in the inspector, on each of
+their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
+maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
+
+Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
+virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
+
+### Contact shadows
+
+A shadow map can't show the shadow of a pebble or a coin, because its texels are larger, and it has to look a
+little above each surface. With `contactshadows`, the light is also followed for the last 20 cm to 1.5 m in what the
+picture shows, in 16 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
+In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
+
+It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
+and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset.
+Switch it on in the Render tab, or with `--with high+contactshadows`.
+
+### Automatic exposure
+
+With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
+light. It counts how bright the finished picture is in 160×90 places, leaves out the darkest 40% and the
+brightest 5%, and moves the rest four fifths of the way to middle gray, so a night still looks darker than a
+day. In the window that takes a second or two, and less when it gets brighter. Single pictures get the right
+brightness at once. `Exposure` in the World tab counts on top of it, so scenes that were made with a high or low
+exposure may need another one. It works with path tracing too. **The speed on the M1 Max is not measured yet**, but it looks at
+the same few places in a picture of any size. It is off in every preset. Switch it on in the Render tab,
+or with `--with high+autoexposure`.
+
+### Decals
+
+A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
+menu, or drag it onto a wall, and it lies flat on that. An image dropped on a decal keeps its transparent
+parts. Surfaces that face away from the decal's upper side stay as they are, and so does what glows.
+
+Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
+nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
+at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
+path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+measured yet.**
+
+### World streaming
+
+A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
+of each stays there, so a distant tower never disappears. A detailed one comes once the camera is so close
+that the simplest version would be wrong by more than half a pixel. All detailed models share up to 256 MiB,
+and those that are needed least make room. At most 8 MB, or one model, comes in each frame, except right after it is switched on.
+
+A row of 60 balls with about 19,000 triangles each, no two alike, at 160×90 and with a limit of 8 MB, on a software
+graphics card. The difference is from 0 to 255:
+
+| | Memory for meshes | Difference from all meshes |
+|---|---|---|
+| All meshes | 47 MB | |
+| Streamed, at five places along the row | 9.5 MB | 0.2 at most |
+
+It only helps with many *different* models, because copies of one share its mesh. The scene file is still
+loaded as a whole into the computer's own memory. It only streams meshes, and
+[virtual texturing](virtual-texturing.md) does it for images. Virtualized geometry keeps a
+copy of all meshes, so with both on little is saved. Path tracing always has all meshes. **The speed on the
+M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab, or with
+`--with high+streaming`.
+
+### Shadows for every lamp
+
+Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
+every lamp casts shadows, at a price that hardly depends on how many there are. The lamps' light without
+shadows is known exactly. Each pixel then picks one lamp, more likely one that shines there brightly, and
+follows a single ray to it (Heitz et al., 2018). Earlier frames and neighbouring pixels turn that into
+smooth shadows. Where nothing is in the way there is no noise at all, because every ray says the same.
+
+`night` with its 160 lamps, and only their light, at 320×180 after 40 frames of moving, compared with 32
+samples of the path tracer, from 0 to 255, on a software graphics card. Most of what is left are edges,
+which only the path tracer smooths there:
+
+| Shadows | Difference |
+|---|---|
+| None | 22.4 |
+| The two strongest lamps, with shadow maps | 8.1 |
+| Every lamp, with one ray for each pixel | 7.0 |
+
+It needs ray queries. Previews of cameras use shadow maps instead. Where something moves, shadows are up to about 12 frames behind and a little blurry.
+**The speed on the M1 Max is not measured yet**, and that chip follows rays in software, so it is off in
+every preset. Switch it on in the Render tab, or with `--with high+manylights`.
+
 ### Denoiser for path tracing
 
 Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light
@@ -341,22 +538,22 @@ The usual difference between the two pictures in Realtime was 0.6 of 255. The co
 textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
 compressor took 3 to 4 times as long and gained less than 1 dB.
 
-All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
+Without [virtual texturing](virtual-texturing.md), all textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
 that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
 graphics memory are as before.
 
-Compressing takes about 0.2 s for each texture with 4 cores. The result is kept in a file, so that only
+Compressing takes about 0.2 s for each texture of 2048×2048 with 4 cores, and about four times as long
+for the largest, 4096×4096. The result is kept in a file, so that only
 happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested
 
-- **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
-  0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
-  needs extra passes of its own.
-- **Virtualized geometry:** built, off in every preset. Not faster: see
+- **Virtualized geometry:** built, off in every preset. Not clearly faster, and distant trees get thinner: see
   [virtualized geometry](virtualized-geometry.md#speed).
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtual texturing:** built, off in every preset. It takes less memory, and a frame takes 8 to 12%
+  longer on the M1 Max: see [virtual texturing](virtual-texturing.md#memory-and-speed).
+- **ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -375,7 +572,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces.
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind` or decals, so FLIP says
+  nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
 - To choose between options, add `--quick`: 120 frames for each run and one picture. Its results are
@@ -386,7 +584,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
   until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
-- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing.
+- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
+  with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
@@ -405,8 +604,16 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 ## Next steps
 
-1. Screen-space reflections that fall back to the probes.
-2. Shadows for more lamps, through many-light sampling, measured in `night`.
+1. Measure screen-space reflections: `--bench --with high,high+reflections`.
+2. Measure impostors: `--bench --scene outdoor,stress --with high,high+impostors`, and the forest.
+3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
+4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
+5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
+6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
+7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
+8. Measure contact shadows: `--bench --scene outdoor,night --with high,high+contactshadows`.
+9. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+10. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

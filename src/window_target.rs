@@ -54,6 +54,8 @@ struct Preview {
     size: UVec2,
     /// What it shows, or nothing if the scene changed.
     shown: Option<Frame>,
+    /// How often it still has to be drawn, until the parts of images that it needs are there.
+    redraws: u32,
 }
 
 struct Tracing {
@@ -82,6 +84,8 @@ pub const fn preview(index: usize) -> egui::TextureId {
 pub const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most pixels that are drawn with four times as many, for smooth edges.
 const MOST_SMOOTH: u64 = 9_000_000;
+/// How often a preview is drawn with virtual texturing before it stays as it is.
+const PREVIEW_REDRAWS: u32 = 30;
 
 impl WindowTarget {
     pub async fn new(window: Arc<Window>, scene: Scene) -> Self {
@@ -113,6 +117,7 @@ impl WindowTarget {
         let mut renderer = Renderer::new(&gpu, scene, config.format, size);
         // The window goes on drawing while clusters are made.
         renderer.builds_in_background = true;
+        renderer.loads_in_background = true;
         Self {
             renderer,
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
@@ -165,6 +170,7 @@ impl WindowTarget {
                 }
                 for preview in self.previews.iter_mut().flatten() {
                     preview.shown = None;
+                    preview.side.forget_history();
                 }
                 if let Some(path_tracer) = &mut self.path_tracer {
                     path_tracer.scene_changed(&self.gpu, &self.renderer, edit);
@@ -174,15 +180,24 @@ impl WindowTarget {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
                 self.renderer.builds_in_background = true;
+                self.renderer.loads_in_background = true;
                 self.path_tracer = None;
                 self.previews.clear();
             }
         }
     }
 
+    fn stream(&mut self, on: bool) {
+        if self.renderer.stream(on) {
+            self.path_tracer = None;
+            self.previews.clear();
+        }
+    }
+
     /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
-    /// looks the same.
+    /// looks the same, except for a while with virtual texturing, until the images are sharp.
     pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
+        self.renderer.keeps_whole_images = self.path_tracer.is_some();
         self.previews.resize_with(wanted.len(), || None);
         for (index, (frame, size)) in wanted.iter().enumerate() {
             let size = size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture()));
@@ -190,6 +205,16 @@ impl WindowTarget {
             let mut settings = plain(frame.settings, 200);
             // The probes follow one camera. Small previews are not worth moving them.
             settings.switch("gi", false);
+            // They would take turns with the pages and meshes that the viewport needs.
+            settings.switch("streaming", false);
+            // It would forget what the viewport saw.
+            settings.switch("occlusion", false);
+            settings.switch("virtualshadows", false);
+            // Its shadows need many frames, and a preview is only drawn once for each change.
+            if settings.has("manylights") {
+                settings.switch("manylights", false);
+                settings.switch("lampshadows", true);
+            }
             let frame = Frame { settings, ..*frame };
             let known = self.previews[index].take_if(|known| known.size == size);
             let mut known = known.unwrap_or_else(|| Preview {
@@ -203,8 +228,14 @@ impl WindowTarget {
                 ),
                 size,
                 shown: None,
+                redraws: 0,
             });
             if known.shown != Some(frame) {
+                let loads = settings.has("virtualtexturing");
+                known.redraws = if loads { PREVIEW_REDRAWS } else { 0 };
+            }
+            if known.shown != Some(frame) || known.redraws > 0 {
+                known.redraws = known.redraws.saturating_sub(1);
                 self.renderer.swap(&mut known.side);
                 self.renderer.draw(&known.view, &frame, None);
                 self.renderer.swap(&mut known.side);
@@ -251,11 +282,15 @@ impl WindowTarget {
             self.renderer.swap(&mut side);
             // The picture may be of another place than the probes were lit for.
             self.renderer.restart_light();
-            self.renderer.draw(&view, &frame, None);
+            // It is only drawn once, so everything has to be there.
+            self.renderer.loads_in_background = false;
+            self.renderer.draw_settled(&view, &frame);
+            self.renderer.loads_in_background = true;
             self.renderer.swap(&mut side);
             self.renderer.restart_light();
             return self.save_still(&still, view.texture(), UVec2::ZERO, size);
         };
+        self.stream(false);
         let mut path_tracer = match self.path_tracer.take() {
             Some(path_tracer) => path_tracer,
             None => Live::new(&self.gpu, &self.renderer).map_err(|error| error.to_string())?,
@@ -399,11 +434,17 @@ impl WindowTarget {
             path_tracer.set(gpu, paths);
             path_tracer.draw(gpu, &mut renderer, &canvas.view, &frame, paths.samples)?;
         } else {
+            renderer.stream(frame.settings.has("streaming"));
             // Upscaling gets sharper with every frame.
             let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
-            for _ in 0..if upscales { 32 } else { 1 } {
+            for _ in 1..if upscales { 32 } else { 1 } {
                 renderer.draw(&canvas.view, frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            }
+            if upscales {
+                renderer.draw(&canvas.view, frame, None);
+            } else {
+                renderer.draw_settled(&canvas.view, frame);
             }
         }
         canvas.read(gpu)
@@ -434,7 +475,6 @@ impl WindowTarget {
         size: Option<UVec2>,
         path_trace: Option<PathSettings>,
     ) -> bool {
-        let device = &self.gpu.device;
         self.scene_is_hidden = size.is_none();
         let size = size.map_or_else(
             || self.viewport_size(),
@@ -443,12 +483,18 @@ impl WindowTarget {
         let tracing = self.is_tracing_still();
         if size != self.viewport_size() && !tracing {
             let format = self.config.format;
-            self.viewport = create_shown(device, &mut self.painter, VIEWPORT, format, size);
+            self.viewport =
+                create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
             self.renderer.resize(size);
+        }
+        let traces = path_trace.is_some() && self.can_path_trace();
+        if !tracing && !self.scene_is_hidden {
+            // Path tracing shows everything exactly as it is.
+            self.stream(frame.settings.has("streaming") && !traces);
         }
         if tracing || self.scene_is_hidden {
             // It needs the path tracer, or the picture it has so far stays for later.
-        } else if path_trace.is_none() || !self.can_path_trace() {
+        } else if !traces {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
             self.path_tracer = Live::new(&self.gpu, &self.renderer)
@@ -458,6 +504,7 @@ impl WindowTarget {
         if self.still.is_none() {
             self.painter.forget(STILL);
         }
+        self.renderer.keeps_whole_images = self.path_tracer.is_some();
         let device = &self.gpu.device;
         let textures = &mut interface.textures;
         self.painter
@@ -500,7 +547,11 @@ impl WindowTarget {
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
-            None => self.renderer.draw(&self.viewport, frame, None),
+            None => {
+                self.renderer.takes_time = true;
+                self.renderer.draw(&self.viewport, frame, None);
+                self.renderer.takes_time = false;
+            }
         }
         let size = UVec2::new(self.config.width, self.config.height);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);

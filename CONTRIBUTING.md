@@ -56,6 +56,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/graph_ui.rs` | The nodes in the Material Editor |
 | `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
 | `src/material_tools.rs` | What AI tools can do with materials |
+| `src/procedural.rs` | Procedural generation: rules that place things on surfaces |
+| `src/procedural_ui.rs` | How it looks in the inspector |
+| `src/procedural_tools.rs` | What AI tools can do with it |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
@@ -87,8 +90,18 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
+| `src/impostors.rs` | Drawing small, distant objects as flat pictures |
+| `src/virtual_shadows.rs` | The sun's shadow in pages, sharp at any distance |
+| `src/occlusion.rs` | The depth in small sizes, to find what is hidden |
+| `src/air.rs` | Fog that light shines through, and clouds |
+| `src/decals.rs` | Pictures on the surfaces of other objects |
+| `src/exposure.rs` | Automatic exposure |
+| `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
+| `src/reflections.rs` | Mirroring what else is in the picture |
+| `src/many_lights.rs` | Shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |

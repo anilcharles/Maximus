@@ -35,9 +35,11 @@ fn vs_cluster(@builtin(vertex_index) index: u32) -> VertexOutput {
     let object = &objects[item.object];
     let position = vec3f(vertex.x, vertex.y, vertex.z);
     let normal = unpack_direction(vertex.normal);
-    let world = transform_point((*object).model, position);
+    let still = transform_point((*object).model, position);
+    let world = swayed(*object, (*object).model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
-    let previous_world = transform_point((*object).previous_model, position);
+    let previous_still = transform_point((*object).previous_model, position);
+    let previous_world = swayed(*object, (*object).previous_model, previous_still, frame.wind.z);
     let previous = frame.previous_view_projection * vec4f(previous_world, 1.0);
     out.clip_position = clip;
     out.normal = transform_normal((*object).model, normal);

@@ -12,7 +12,8 @@ struct Frame {
     // From the world to the camera. x: right, y: up, z: towards the viewer.
     view: mat4x4f,
     // xy: how far the edges of the picture are from its center, at a distance of 1.
-    // z: the closest distance that is drawn.
+    // z: the closest distance that is drawn. w: half a pixel of the finished picture, at a distance
+    // of 1.
     slopes: vec4f,
     // xy: how far the whole picture is moved to the side, for temporal upscaling. z: the time in
     // seconds. w: 1 if nothing is drawn where the sky would be.
@@ -47,6 +48,18 @@ struct Frame {
     sample: u32,
     // The lamps that cast shadows. The largest number there is stands for none.
     shadowed_lamps: vec2u,
+    // 1 if the lit picture of the previous frame is known.
+    has_history: u32,
+    // The most earlier frames that shadows of lamps are kept for.
+    longest: u32,
+    // xy: `jitter` in the previous frame
+    previous_jitter: vec4f,
+    // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
+    // y: how much of the sky is covered by clouds, z: how high they start
+    air: vec4f,
+    // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
+    // previous frame
+    wind: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -57,7 +70,9 @@ const CASCADES = 4u;
 const SHADOWED_LAMPS = 2u;
 // The camera, then the parts of the sun's shadow, then six sides for each lamp with a shadow.
 const FIRST_LAMP_VIEW = 1u + CASCADES;
-const VIEWS = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
+// What the camera sees, but didn't in the last frame.
+const LATE_VIEW = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
+const VIEWS = LATE_VIEW + 1u;
 
 // Must match `ViewData` in visibility.rs.
 struct View {
@@ -66,6 +81,64 @@ struct View {
     // The largest error that can't be seen: x for each meter from the camera, plus y.
     detail: vec4f,
     padding: array<vec4f, 5>,
+}
+
+// Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
+struct MeshInfo {
+    // A ball around the mesh.
+    center: vec3f,
+    radius: f32,
+    draw: u32,
+    first_slot: u32,
+    object_count: u32,
+    lod_count: u32,
+    // How far each simpler version is from the full mesh.
+    errors: array<vec4f, 2>,
+}
+
+// The sun's shadow with virtual shadow maps: a map for each level, twice as large as the one before
+// and as detailed as its pages are. Must match the constants in virtual_shadows.rs.
+const SUN_LEVELS = 10u;
+// How many pages of each level there can be, around the camera, in both directions.
+const SUN_WINDOW = 64u;
+const PAGE_INSIDE = 120u;
+const PAGE_BORDER = 4u;
+const ATLAS_PAGES = vec2u(64u, 32u);
+
+// Must match `SunPages` in virtual_shadows.rs.
+struct SunPages {
+    // From the world to the map: meters to the right and up, and how far from the sun.
+    to_map: array<vec4f, 3>,
+    // xy: the first page of each level that can be there.
+    windows: array<vec4i, SUN_LEVELS>,
+    // How many levels to go up, for pages that would not all fit.
+    coarser: f32,
+    // How many are drawn at once.
+    page_count: u32,
+    padding: vec2u,
+}
+
+// Must match `PageToDraw` in virtual_shadows.rs.
+struct PageToDraw {
+    // Which page of its level it is, and where it is in the atlas.
+    place: vec2i,
+    level: u32,
+    slot: u32,
+}
+
+fn on_sun_map(sun: SunPages, position: vec3f) -> vec3f {
+    return transform_point(sun.to_map, position);
+}
+
+// In meters.
+fn page_size(level: u32) -> f32 {
+    return 0.25 * f32(1u << level);
+}
+
+// Where a page is in the table. No two pages around the camera have the same place.
+fn page_entry(level: u32, page: vec2i) -> u32 {
+    let wrapped = vec2u(page & vec2i(i32(SUN_WINDOW) - 1));
+    return (level * SUN_WINDOW + wrapped.y) * SUN_WINDOW + wrapped.x;
 }
 
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
@@ -78,6 +151,11 @@ struct Object {
     batch: u32,
     // 1 if images repeat on it every meter, instead of being stretched over it.
     tiled: u32,
+    // How much it gives way to the wind.
+    sway: f32,
+    padding_0: u32,
+    padding_1: u32,
+    padding_2: u32,
 }
 
 // Must match `MaterialData` in scene_data.rs.
@@ -130,12 +208,94 @@ fn transform_point(rows: array<vec4f, 3>, point: vec3f) -> vec3f {
     return vec3f(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p));
 }
 
+// How far something this high above the ground bends in a wind of 10 meters a second.
+fn bend(height: f32) -> f32 {
+    let square = height * height;
+    // As much as a tree, plus what counts for grass.
+    return 0.01 * square / (1.0 + 0.12 * height) + 0.3 * square / (1.0 + 3.0 * square);
+}
+
+// Where the wind has moved a point of an object to. All parts of a tree stand on the same place, and
+// so they bend together.
+fn swayed(object: Object, place: array<vec4f, 3>, point: vec3f, time: f32) -> vec3f {
+    let speed = length(frame.wind.xy);
+    if !uses(USE_WIND) || object.sway <= 0.0 || speed <= 0.0 {
+        return point;
+    }
+    let foot = vec3f(place[0].w, place[1].w, place[2].w);
+    let height = max(point.y - foot.y, 0.0);
+    let along = vec3f(frame.wind.x, 0.0, frame.wind.y) / speed;
+    let strength = object.sway * speed * 0.1;
+    // Gusts cross the land with the wind.
+    let gust = dot(foot, along) * 0.13 - time * speed * 0.13;
+    let push = 0.55 + 0.3 * sin(gust) + 0.15 * sin(gust * 2.7 + foot.z * 0.21);
+    let own = dot(foot.xz, vec2f(3.7, 5.3));
+    let swing = sin(time * 2.1 + own);
+    let across = sin(time * 1.5 + own * 1.7);
+    let far = bend(height) * strength;
+    let by = (along * (push + 0.3 * swing) + vec3f(-along.z, 0.0, along.x) * 0.25 * across) * far;
+    // Leaves and twigs tremble, each with those around it.
+    let tremble = sin(point.yzx * vec3f(2.3, 3.1, 2.7) + point.zxy * 1.9 + time * vec3f(6.1, 7.3, 5.3))
+        * (0.02 * min(height, 1.0) * strength * push);
+    // What bends also gets lower.
+    let lower = dot(by, by) / max(2.0 * height, 0.1);
+    return point + by + tremble - vec3f(0.0, lower, 0.0);
+}
+
+// The most that the wind can move anything of an object that is in a ball. Must match `sway_reach`
+// in virtual_shadows.rs.
+fn sway_reach(object: Object, center: vec3f, radius: f32) -> f32 {
+    if !uses(USE_WIND) || object.sway <= 0.0 {
+        return 0.0;
+    }
+    let strength = object.sway * length(frame.wind.xy) * 0.1;
+    let height = max(center.y + radius - object.model[1].w, 0.0);
+    return (bend(height) * 1.5 + 0.05) * strength;
+}
+
 // Correct for any scaling. Not normalized.
 fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
     let x = rows[0].xyz;
     let y = rows[1].xyz;
     let z = rows[2].xyz;
     return vec3f(dot(cross(y, z), normal), dot(cross(z, x), normal), dot(cross(x, y), normal));
+}
+
+fn largest_scale(model: array<vec4f, 3>) -> f32 {
+    let axes = transpose(mat3x3f(model[0].xyz, model[1].xyz, model[2].xyz));
+    return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
+}
+
+// True if the camera sees flat pictures of an object instead of its mesh, because it is this small.
+// `stand_in` is what `SceneData::stand_ins` has for it.
+fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
+    if !uses(USE_IMPOSTORS) || stand_in == 0u {
+        return false;
+    }
+    // Every pixel of the pictures then covers at most one of the finished picture.
+    let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
+    return pixels < 0.5 * f32(IMPOSTOR_TILE);
+}
+
+// The pictures of an impostor: how many there are in each direction, and how many pixels wide they
+// are. Must match the constants in impostors.rs.
+const IMPOSTOR_SIDES = 11u;
+const IMPOSTOR_TILE = 48u;
+
+// The direction that one of the pictures was taken from. Must match `direction` in impostors.rs.
+fn impostor_direction(number: u32) -> vec3f {
+    let p = vec2f(vec2u(number % IMPOSTOR_SIDES, number / IMPOSTOR_SIDES)) / f32(IMPOSTOR_SIDES - 1u) * 2.0 - 1.0;
+    let y = 1.0 - abs(p.x) - abs(p.y);
+    let fold = max(-y, 0.0);
+    return normalize(vec3f(
+        p.x - select(-fold, fold, p.x >= 0.0), y, p.y - select(-fold, fold, p.y >= 0.0)));
+}
+
+// Right and up in that picture. Must match `axes` in impostors.rs.
+fn impostor_axes(direction: vec3f) -> mat2x3f {
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(direction.y) > 0.99);
+    let right = normalize(cross(up, direction));
+    return mat2x3f(right, cross(direction, right));
 }
 
 fn world_position(uv: vec2f, depth: f32) -> vec3f {
@@ -325,7 +485,8 @@ fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f 
     let z = vec3f(object.model[0].z, object.model[1].z, object.model[2].z);
     // One image for each meter, upright on every side.
     let p = (place + 0.5) * vec3f(length(x), length(y), length(z));
-    // Modelled meshes say which side of a box each face is most like, from 1 to 6.
+    // Modelled meshes, and imported ones that have images but don't say where they go, say which
+    // side of a box each face is most like, from 1 to 6.
     var facing = normal;
     if uv.x > 0.5 {
         let number = u32(uv.x + 0.5) - 1u;
@@ -356,40 +517,6 @@ fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
     let b = bump * 2.0 - 1.0;
     let up = sqrt(max(1.0 - dot(b, b), 0.0));
     return normalize((right * b.x - down * b.y) / sqrt(size) + normal * up);
-}
-
-// How rough and metallic something is, its color and its small bumps, all from its images.
-// `sizes` is how far `uv` moves within a pixel, or zero for the largest images.
-fn add_images(
-    plain: Surface,
-    material: Material,
-    place: Place,
-    sizes: mat2x2f,
-    colors: texture_2d_array<f32>,
-    values: texture_2d_array<f32>,
-    image_sampler: sampler,
-) -> Surface {
-    var surface = plain;
-    let color = material.images.x & 0xffffu;
-    if color != 0u {
-        let found = textureSampleGrad(
-            colors, image_sampler, place.uv, color - 1u, sizes[0], sizes[1]);
-        surface.color *= found.rgb;
-    }
-    let bumps = material.images.x >> 16u;
-    if bumps != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, bumps - 1u, sizes[0], sizes[1]);
-        surface.normal = bumpy_normal(surface.normal, found.xy, place);
-    }
-    let rough = material.images.y & 0xffffu;
-    if rough != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, rough - 1u, sizes[0], sizes[1]);
-        surface.roughness *= found.g;
-        surface.metallic *= found.b;
-    }
-    return surface;
 }
 
 // The least alpha that is solid. 0 if nothing is cut out.

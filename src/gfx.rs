@@ -2,7 +2,7 @@
 
 use wgpu::TextureUsages as Usage;
 
-use crate::{profiler::Profiler, settings::Settings};
+use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
@@ -22,13 +22,31 @@ pub fn shader_with(
     })
 }
 
+/// A shader that draws materials. With `tiles`, it reads images as virtual_textures.rs keeps them.
+pub fn material_shader(
+    device: &wgpu::Device,
+    label: &str,
+    graphs: &Graphs,
+    source: &str,
+    tiles: bool,
+) -> wgpu::ShaderModule {
+    if !tiles {
+        return shader_with(device, label, &graphs.shader_code(), source);
+    }
+    let source = virtual_textures::with_tiles(&(graphs.shader_code() + source));
+    shader(device, label, &source)
+}
+
 /// A shader that starts with `//#use rays` or `//#use probes` gets that file too. `extra` is the
 /// code of the materials' graphs, which whatever follows rays needs.
 pub fn full_source(extra: &str, source: &str) -> String {
     let uses = |name: &str| source.contains(&format!("//#use {name}\n"));
     let mut full = String::new();
+    // Extensions have to be named before anything else.
+    if source.contains("@builtin(clip_distances)") {
+        full += "enable clip_distances;\n";
+    }
     if uses("rays") {
-        // Extensions have to be named before anything else.
         full += "enable wgpu_ray_query;\n";
     }
     full += &Settings::shader_constants();
@@ -36,6 +54,9 @@ pub fn full_source(extra: &str, source: &str) -> String {
     full += extra;
     if uses("rays") {
         full += include_str!("shaders/rays.wgsl");
+    }
+    if uses("clouds") {
+        full += include_str!("shaders/clouds.wgsl");
     }
     if uses("probes") {
         full += include_str!("shaders/probes.wgsl");
@@ -148,7 +169,6 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::materials::Graphs;
 
     /// Also shows what is wrong and where, which `wgpu` leaves out.
     #[test]
@@ -157,9 +177,15 @@ mod tests {
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
             // These are only read as a part of the others.
-            if ["common.wgsl", "graph.wgsl", "rays.wgsl", "probes.wgsl"]
-                .map(|part| path.ends_with(part))
-                .contains(&true)
+            if [
+                "common.wgsl",
+                "graph.wgsl",
+                "rays.wgsl",
+                "probes.wgsl",
+                "virtual_shadow.wgsl",
+            ]
+            .map(|part| path.ends_with(part))
+            .contains(&true)
             {
                 continue;
             }
@@ -177,6 +203,12 @@ mod tests {
             if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
                 let name = path.display().to_string();
                 panic!("{}", error.emit_to_string_with_path(&source, &name));
+            }
+            if source.contains("//#virtual ") && !source.contains("//#use rays\n") {
+                let source = virtual_textures::with_tiles(&source);
+                if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
+                    panic!("{}", error.emit_to_string_with_path(&source, "with tiles"));
+                }
             }
             count += 1;
         }

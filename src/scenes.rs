@@ -10,6 +10,7 @@ use crate::{
     mesh,
     random::Random,
     scene::{Light, Material, Motion, Scene, Sky},
+    sky::Weather,
 };
 
 type Builder = fn() -> Scene;
@@ -105,6 +106,7 @@ fn demo() -> Scene {
         haze: 0.0,
         exposure: 1.0,
         map: None,
+        weather: Weather::default(),
     };
     // One lap every 10 seconds.
     let path = |time: f32| {
@@ -140,6 +142,7 @@ fn indoor() -> Scene {
         haze: 0.0,
         exposure: 1.5,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let (sin, cos) = (time * TAU / 10.0).sin_cos();
@@ -238,6 +241,7 @@ fn outdoor() -> Scene {
             haze: 0.0,
             exposure: 1.0,
             map: None,
+            weather: Weather::default(),
         }
     };
     let path = |time: f32| {
@@ -285,8 +289,8 @@ fn outdoor() -> Scene {
             continue;
         }
         let transform = turned(position, angle, Vec3::splat(size));
-        scene.add(trees[kind].0, bark, transform);
-        scene.add(trees[kind].1, leaf, transform);
+        scene.add(trees[kind].0, bark, transform).sway = 1.0;
+        scene.add(trees[kind].1, leaf, transform).sway = 1.0;
     }
     let rock = scene.mesh(mesh::bumpy_sphere(24, |d| {
         1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
@@ -308,7 +312,8 @@ fn outdoor() -> Scene {
         let (angle, size) = (random.between(0.0, TAU), random.between(0.7, 1.4));
         let tuft = tufts[random.below(tufts.len())];
         let blade = blades[random.below(blades.len())];
-        scene.add(tuft, blade, turned(position, angle, Vec3::splat(size)));
+        let tuft = scene.add(tuft, blade, turned(position, angle, Vec3::splat(size)));
+        tuft.sway = 1.0;
     }
     scene.finish()
 }
@@ -324,6 +329,7 @@ fn night() -> Scene {
         haze: 0.0,
         exposure: 2.2,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let position = vec3(1.2 * (time * 0.5).sin(), 2.4, 26.0 - 2.2 * time);
@@ -426,6 +432,7 @@ fn stress() -> Scene {
         haze: 0.0,
         exposure: 1.0,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let position = vec3(-40.0 + 5.0 * time, 3.0 + 0.5 * (time * 0.7).sin(), 2.0);

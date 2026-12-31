@@ -4,7 +4,7 @@ use std::error::Error;
 
 use crate::gpu::Gpu;
 
-const MAX_PASSES: u32 = 32;
+const MAX_PASSES: u32 = 96;
 const QUERIES: u32 = MAX_PASSES * 2; // Each pass has a start and an end.
 /// The results of one frame. Also a multiple of 256, as copying them requires.
 const FRAME_BYTES: u64 = QUERIES as u64 * 8;

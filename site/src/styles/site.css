@@ -55,6 +55,7 @@ main:has(> .band:last-child) + footer { margin-top: 0; border: 0; }
 .prose > * + * { margin-top: 18px; }
 .prose { min-width: 0; }
 code, kbd { font-family: var(--mono); font-size: 0.9em; }
+p code { overflow-wrap: anywhere; }
 pre { background: #151618; color: var(--bright); border: 1px solid var(--line); padding: 18px 20px; overflow-x: auto; font-size: 15px; line-height: 1.7; }
 table { border-collapse: collapse; width: 100%; font-size: 16px; }
 th, td { text-align: left; font-weight: 400; padding: 10px 20px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }

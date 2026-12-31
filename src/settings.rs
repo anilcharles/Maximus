@@ -34,6 +34,41 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "showclusters",
         "with virtualized geometry, give each cluster a color of its own",
     ),
+    (
+        "reflections",
+        "let smooth surfaces mirror what else is in the picture",
+    ),
+    (
+        "virtualtexturing",
+        "only keep the parts of images that can be seen in graphics memory",
+    ),
+    (
+        "manylights",
+        "shadows for every lamp, with one ray for each pixel",
+    ),
+    (
+        "impostors",
+        "draw small, distant objects as flat pictures of them",
+    ),
+    (
+        "streaming",
+        "only keep detailed meshes in graphics memory near the camera",
+    ),
+    (
+        "virtualshadows",
+        "sharp shadows of the sun at any distance, only drawn where they are seen",
+    ),
+    ("volumetrics", "fog that light shines through, and clouds"),
+    ("wind", "trees and grass sway in the wind"),
+    ("occlusion", "skips objects that are hidden behind others"),
+    (
+        "contactshadows",
+        "fine shadows where things touch, from what the picture shows",
+    ),
+    (
+        "autoexposure",
+        "show dark places brighter and bright ones darker, like an eye that gets used to the light",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -88,7 +123,7 @@ impl Settings {
         scale: 100,
     };
 
-    fn bit(name: &str) -> Option<u32> {
+    pub fn bit(name: &str) -> Option<u32> {
         let index = TECHNIQUES.iter().position(|(known, _)| *known == name)?;
         Some(1 << index)
     }
@@ -174,7 +209,8 @@ impl Settings {
 
     /// Only what changes a path-traced picture, which is always drawn at the final size.
     pub fn path_traced(self) -> Self {
-        let lights = ["sun", "lights", "sky"].map(|name| Self::bit(name).expect("a known name"));
+        let lights = ["sun", "lights", "sky", "autoexposure"]
+            .map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
             scale: 100,

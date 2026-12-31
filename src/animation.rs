@@ -91,7 +91,7 @@ impl Property {
     /// Whether it does anything for a shape.
     pub fn fits(self, shape: Shape) -> bool {
         match self {
-            _ if shape == Shape::Sky => false,
+            _ if matches!(shape, Shape::Sky | Shape::Generator) => false,
             // Only its direction and light count, not where its icon is.
             _ if shape == Shape::Sun => matches!(self, Self::Rotation | Self::Color | Self::Power),
             Self::Location | Self::Rotation => true,
@@ -99,6 +99,7 @@ impl Property {
             Self::Scale => true,
             // A model has its own materials, or a shared one.
             Self::Color => shape != Shape::Model,
+            Self::Glow if shape == Shape::Decal => false,
             Self::Rough | Self::Glow => !matches!(shape, Shape::Lamp | Shape::Model),
             Self::Power | Self::Reach => shape == Shape::Lamp,
         }

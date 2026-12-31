@@ -1,6 +1,9 @@
 //! Vertex data: the built-in shapes, and what imported models are made of.
 
-use std::f32::consts::{PI, TAU};
+use std::{
+    collections::HashMap,
+    f32::consts::{PI, TAU},
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3, vec3};
@@ -112,6 +115,36 @@ impl Mesh {
             }
         }
         self.grid(first, 1, sides);
+    }
+
+    /// Repeats images on it every meter if it doesn't say where they go, as with some tree trunks in
+    /// files. Without this, all of it would have the color of one corner of the image.
+    ///
+    /// With `has_images`, all corners of a triangle get the same side of a box, so that no image is
+    /// torn. That takes more vertices and makes simpler versions worse, so others go without:
+    /// an image that they get later can be torn where their sides meet.
+    pub fn tile_without_uvs(&mut self, has_images: bool) {
+        if !self.uvs.is_empty() {
+            return;
+        }
+        self.tiled = true;
+        if !has_images {
+            return;
+        }
+        let old = std::mem::take(&mut self.vertices);
+        let mut known = HashMap::new();
+        for triangle in self.indices.as_chunks_mut::<3>().0 {
+            // Not from its own direction, which changes too often on a rough surface.
+            let normals = triangle.map(|index| Vec3::from(old[index as usize].normal));
+            let side = side_of(normals.into_iter().sum());
+            for index in triangle {
+                *index = *known.entry((*index, side)).or_insert_with(|| {
+                    self.vertices.push(old[*index as usize]);
+                    self.uvs.push([side as f32, 0.0]);
+                    self.vertices.len() as u32 - 1
+                });
+            }
+        }
     }
 
     /// Adds simpler versions for when the mesh is far away, each with half the triangles.
@@ -469,6 +502,18 @@ pub fn grass(random: &mut Random, blades: u32) -> Mesh {
     mesh
 }
 
+/// The side of a box that a face is most like, counted from 1: x, -x, y, -y, z and -z. All corners
+/// of a face get their images from the same side, or they would be torn apart.
+pub fn side_of(normal: Vec3) -> u32 {
+    let sizes = normal.abs();
+    let axis = match () {
+        () if sizes.y > sizes.x.max(sizes.z) => 1,
+        () if sizes.x > sizes.z => 0,
+        () => 2,
+    };
+    axis * 2 + 1 + u32::from(normal[axis as usize] < 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +558,21 @@ mod tests {
                 // The triangles that meet at a pole have no size.
                 assert!(facing.length() < 1e-6 || facing.dot(normals) > 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn no_triangle_of_a_tiled_mesh_is_on_two_sides_of_a_box() {
+        let mut round = sphere(24);
+        round.uvs.clear();
+        let triangles = round.indices.len();
+        round.tile_without_uvs(true);
+        assert!(round.tiled);
+        assert_eq!(round.indices.len(), triangles);
+        assert_eq!(round.uvs.len(), round.vertices.len());
+        for triangle in round.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| round.uvs[index as usize]);
+            assert!(a == b && b == c);
         }
     }
 }

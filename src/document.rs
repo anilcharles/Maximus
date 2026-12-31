@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -19,9 +19,10 @@ use crate::{
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     physics::Physics,
+    procedural::{self, Generation},
     random::Random,
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
-    sky::{Lighting, SkySettings, SkySource, scene_sky},
+    sky::{Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     texture_cache::TextureCache,
 };
@@ -39,7 +40,9 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
+/// The first one whose files have the sun and the sky as objects.
+const WITH_SKY: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,18 +56,22 @@ pub enum Shape {
     Tree,
     Grass,
     Lamp,
+    /// Puts its material on what is inside its box, such as dirt or a sign.
+    Decal,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
     Sun,
     /// What is seen far away, which also lights the scene. See `Object::sky`.
     Sky,
+    /// A box in which rules place things. See `Object::generation`.
+    Generator,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 12] = [
+pub const SHAPES: [(&str, Shape); 14] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -74,15 +81,17 @@ pub const SHAPES: [(&str, Shape); 12] = [
     ("Tree", Shape::Tree),
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
+    ("Decal", Shape::Decal),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
+    ("Procedural Generation", Shape::Generator),
 ];
 
 impl Shape {
-    /// Lamps have a color, and cameras can't be seen.
+    /// Lamps have a color, and cameras and generators can't be seen.
     pub fn has_material(self) -> bool {
-        !matches!(self, Self::Lamp | Self::Camera) && !self.is_far()
+        !matches!(self, Self::Lamp | Self::Camera | Self::Generator) && !self.is_far()
     }
 
     /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
@@ -105,10 +114,12 @@ impl Shape {
             Self::Tree
                 | Self::Grass
                 | Self::Lamp
+                | Self::Decal
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
                 | Self::Sky
+                | Self::Generator
         )
     }
 
@@ -116,7 +127,8 @@ impl Shape {
     fn meshes(self) -> &'static [usize] {
         match self {
             Self::Plane => &[0],
-            Self::Cube => &[1],
+            // A decal is the box that it is looked for in, for picking it in the editor.
+            Self::Cube | Self::Decal => &[1],
             Self::Sphere | Self::Lamp => &[2],
             Self::Torus => &[3],
             Self::Post => &[4],
@@ -127,7 +139,7 @@ impl Shape {
             // Only the editor shows it.
             Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
-            Self::Model | Self::Sun | Self::Sky => &[],
+            Self::Model | Self::Sun | Self::Sky | Self::Generator => &[],
         }
     }
 }
@@ -175,6 +187,9 @@ pub struct Object {
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
+    /// How much it gives way to the wind. 1 is usual for plants. Its parts bend around `position`.
+    #[serde(default = "unknown_sway")]
+    pub sway: f32,
     /// Half the width and depth of a level ellipse that it goes around while the scene plays.
     pub circle: [f32; 2],
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
@@ -191,6 +206,9 @@ pub struct Object {
     /// What a `Shape::Sky` looks like.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<SkySettings>,
+    /// The rules of a `Shape::Generator`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
     /// What a camera takes its picture with.
     pub filmback: Filmback,
     /// In millimeters.
@@ -201,6 +219,11 @@ pub struct Object {
     /// Which of `Document::object_folders` the hierarchy shows it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+/// For files from before there was wind. `Document::parse` puts what is usual in its place.
+fn unknown_sway() -> f32 {
+    f32::NAN
 }
 
 fn is_first(piece: &usize) -> bool {
@@ -226,6 +249,7 @@ impl Default for Object {
             glow: 0.0,
             turning: 0.0,
             tumbling: 0.0,
+            sway: 0.0,
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
@@ -235,6 +259,7 @@ impl Default for Object {
             power: 8.0,
             reach: 15.0,
             sky: None,
+            generation: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             tracks: Vec::new(),
@@ -255,11 +280,16 @@ impl Object {
             Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
-            Shape::Tree => object.color = [0.15, 0.26, 0.05],
-            Shape::Grass => object.color = [0.16, 0.27, 0.06],
+            Shape::Tree => (object.color, object.sway) = ([0.15, 0.26, 0.05], 1.0),
+            Shape::Grass => (object.color, object.sway) = ([0.16, 0.27, 0.06], 1.0),
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
+            }
+            Shape::Decal => {
+                object.color = [0.09, 0.065, 0.045];
+                object.roughness = 0.9;
+                object.scale = vec3(1.0, 0.5, 1.0);
             }
             Shape::Sun => {
                 object.position = vec3(-3.0, 3.0, 0.0);
@@ -268,6 +298,10 @@ impl Object {
                 object.set_sun(45.0, 40.0);
             }
             Shape::Sky => object.sky = Some(SkySettings::default()),
+            Shape::Generator => {
+                object.scale = vec3(20.0, 10.0, 20.0);
+                object.generation = Some(Generation::default());
+            }
         }
         object
     }
@@ -276,8 +310,29 @@ impl Object {
     pub fn kind(&self) -> &'static str {
         match self.mesh {
             Some(_) => "Mesh",
+            // Its name is too long for a column.
+            None if self.shape == Shape::Generator => "Generator",
             None => self.shape.name(),
         }
+    }
+
+    /// The files of its model, or of those that it places.
+    fn models(&self) -> Vec<&PathBuf> {
+        let placed = self.generation.iter().flat_map(Generation::objects);
+        let placed = placed.filter_map(|object| object.model.as_ref());
+        self.model.iter().chain(placed).collect()
+    }
+
+    fn models_mut(&mut self) -> Vec<&mut PathBuf> {
+        let placed = self.generation.iter_mut().flat_map(Generation::objects_mut);
+        let placed = placed.filter_map(|object| object.model.as_mut());
+        self.model.iter_mut().chain(placed).collect()
+    }
+
+    /// Whether it has a material, or places something that does.
+    pub fn uses(&self, material: u32) -> bool {
+        let mut placed = self.generation.iter().flat_map(Generation::objects);
+        self.material == Some(material) || placed.any(|object| object.material == Some(material))
     }
 
     pub fn can_be_modelled(&self) -> bool {
@@ -298,6 +353,11 @@ impl Object {
         }
         if let Some(sky) = &self.sky {
             sky.check()
+                .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
+        if let Some(generation) = &self.generation {
+            generation
+                .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
         }
         if !cameras::LENSES.contains(&self.focal_length) {
@@ -349,14 +409,18 @@ impl Object {
         if before.sky != after.sky {
             self.sky.clone_from(&after.sky);
         }
-        if self.shape == Shape::Camera {
-            // It stays a camera, and has no material or motion.
+        if self.shape == Shape::Generator && before.generation != after.generation {
+            self.generation.clone_from(&after.generation);
+        }
+        if matches!(self.shape, Shape::Camera | Shape::Generator) {
+            // It stays what it is, and has no material or motion.
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
         take!(
             turning,
             tumbling,
+            sway,
             circling,
             circle_start,
             body,
@@ -385,6 +449,26 @@ impl Object {
     pub fn set_turn(&mut self, turn: Quat) {
         let (y, x, z) = turn.to_euler(EulerRot::YXZ);
         self.rotation = vec3(x, y, z).map(f32::to_degrees);
+    }
+
+    /// Turns a decal so that it lies on a surface, and is upright on a wall.
+    pub fn lie_on(&mut self, normal: Vec3) {
+        let up = Vec3::Y - normal * normal.y;
+        self.set_turn(match up.length() {
+            // About a sixth of a right angle from level.
+            ..0.26 => {
+                Quat::from_rotation_arc(Vec3::Y * normal.y.signum(), normal)
+                    * Quat::from_rotation_x(if normal.y < 0.0 {
+                        std::f32::consts::PI
+                    } else {
+                        0.0
+                    })
+            }
+            length => {
+                let down = -up / length;
+                Quat::from_mat3(&Mat3::from_cols(normal.cross(down), normal, down))
+            }
+        });
     }
 
     pub fn transform(&self) -> Mat4 {
@@ -445,6 +529,8 @@ impl Object {
 pub struct World {
     pub fog: f32,
     pub exposure: f32,
+    #[serde(flatten)]
+    pub weather: Weather,
 }
 
 impl Default for World {
@@ -452,6 +538,7 @@ impl Default for World {
         Self {
             fog: 0.005,
             exposure: 1.0,
+            weather: Weather::default(),
         }
     }
 }
@@ -634,8 +721,7 @@ impl Document {
             .map_err(|error| format!("Could not open {name}: {error}"))?;
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
-        let models = document.objects.iter_mut();
-        for model in models.filter_map(|object| object.model.as_mut()) {
+        for model in document.objects.iter_mut().flat_map(Object::models_mut) {
             *model = folder_of(path).join(&model);
         }
         for image in &mut document.images {
@@ -656,7 +742,7 @@ impl Document {
             return Err(NEWER.into());
         }
         // Older files have the sun and the sky in the world.
-        if document.version < VERSION {
+        if document.version < WITH_SKY {
             #[derive(Deserialize)]
             struct Old {
                 #[serde(default)]
@@ -664,6 +750,16 @@ impl Document {
             }
             let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
             document.add(old.world.objects().into());
+        }
+        let sways = |object: &mut Object| {
+            if object.sway.is_nan() {
+                object.sway = Object::new(object.shape).sway;
+            }
+        };
+        for object in &mut document.objects {
+            let things = object.generation.iter_mut();
+            things.flat_map(Generation::objects_mut).for_each(sways);
+            sways(object);
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
@@ -825,9 +921,7 @@ impl Document {
             }
         };
         for object in &mut document.objects {
-            if let Some(model) = &mut object.model {
-                make_near(model);
-            }
+            object.models_mut().into_iter().for_each(make_near);
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 make_near(file);
             }
@@ -981,6 +1075,8 @@ pub struct Library {
     pub cache: Option<TextureCache>,
     /// Stands for a model whose file can't be read: an empty box.
     missing: Look,
+    /// What generators placed.
+    pub made: procedural::Cache,
 }
 
 impl Library {
@@ -1016,6 +1112,10 @@ impl Library {
                     if shape.is_far() {
                         look.corners = [Vec3::splat(-0.3), Vec3::splat(0.3)];
                     }
+                    if *shape == Shape::Generator {
+                        look.corners = procedural::HALF_BOX;
+                        look.outer_points = outer_points(mesh::cube().vertices.iter());
+                    }
                     look
                 })
                 .collect(),
@@ -1033,6 +1133,7 @@ impl Library {
                 outer_points: outer_points(mesh::cube().vertices.iter()),
             },
             meshes,
+            made: procedural::Cache::default(),
         }
     }
 
@@ -1102,6 +1203,7 @@ impl Library {
             ));
         }
         self.images.extend(model.images);
+        self.made.clear();
         if let Some(known) = known {
             self.models.remove(known);
         }
@@ -1187,11 +1289,8 @@ impl Library {
             self.images.clear();
             self.meshes.truncate(self.own_meshes);
         }
-        let mut paths: Vec<_> = document
-            .objects
-            .iter()
-            .filter_map(|o| o.model.as_ref())
-            .collect();
+        self.made.clear();
+        let mut paths: Vec<_> = document.objects.iter().flat_map(Object::models).collect();
         paths.sort();
         paths.dedup();
         self.pictures.clear();
@@ -1387,9 +1486,14 @@ impl Library {
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
-        let objects = document.objects.iter().enumerate();
+        // After the others, so that those keep their places.
+        let made = self.all_made(document);
+        let made = made.iter().flat_map(|made| &made.objects);
+        let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
-            !object.hidden && object.shape != Shape::Camera && !object.shape.is_far()
+            !object.hidden
+                && !matches!(object.shape, Shape::Camera | Shape::Generator)
+                && !object.shape.is_far()
         }) {
             // Physics decides where something is that falls, whatever its keys say.
             let falls = physics.and_then(|physics| physics.placed(place));
@@ -1416,6 +1520,16 @@ impl Library {
                 }))),
                 None => own_motion.clone(),
             };
+            if object.shape == Shape::Decal && object.mesh.is_none() {
+                scene.decals.push(crate::scene::Object {
+                    mesh: 0,
+                    material,
+                    transform: object.transform(),
+                    motion,
+                    sway: 0.0,
+                });
+                continue;
+            }
             let parts = match &object.mesh {
                 Some(solid) => scene_mesh(&mut scene, &solid.drawn().mesh).map(|mesh| (mesh, None)),
                 None => None,
@@ -1431,7 +1545,9 @@ impl Library {
                     None if index == 0 => material,
                     None => bark,
                 };
-                scene.add(*mesh, material, object.transform()).motion = motion.clone();
+                let part = scene.add(*mesh, material, object.transform());
+                part.motion = motion.clone();
+                part.sway = object.sway;
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
@@ -1545,6 +1661,44 @@ mod tests {
         let kept = document.save(&path).unwrap().unwrap();
         assert!(kept.ends_with("Clearing (old).json"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn plants_from_before_there_was_wind_sway_too() {
+        let text = r#"{"version": 5, "objects": [{"shape": "tree"}, {"shape": "cube"},
+            {"shape": "grass", "sway": 0.0}]}"#;
+        let document = Document::parse(text).unwrap();
+        let sway: Vec<_> = document.objects.iter().map(|object| object.sway).collect();
+        assert_eq!(sway, [1.0, 0.0, 0.0]);
+
+        // What a generator places is saved in the same way.
+        let mut document = Document::default();
+        document.objects.push(Object::new(Shape::Generator));
+        let mut json = serde_json::to_value(&document).unwrap();
+        let generator = json["objects"].as_array_mut().unwrap().last_mut();
+        let layers = generator.unwrap()["generation"]["layers"].as_array_mut();
+        let mut forgotten = 0;
+        for layer in layers.unwrap() {
+            for thing in layer["things"].as_array_mut().unwrap() {
+                let object = thing["object"].as_object_mut().unwrap();
+                forgotten += usize::from(object.remove("sway").is_some());
+            }
+        }
+        assert!(forgotten > 1);
+        assert!(Document::parse(&json.to_string()).unwrap().objects == document.objects);
+    }
+
+    #[test]
+    fn a_decal_lies_on_any_surface() {
+        let slope = vec3(0.3, 0.9, -0.2).normalize();
+        for normal in [Vec3::Y, -Vec3::Y, Vec3::X, -Vec3::Z, slope] {
+            let mut decal = Object::new(Shape::Decal);
+            decal.lie_on(normal);
+            let turn = decal.turn();
+            assert!((turn * Vec3::Y).distance(normal) < 1e-4, "{normal}");
+            // The upper edge of its image is up.
+            assert!(normal.y.abs() > 0.5 || (turn * -Vec3::Z).y > 0.9);
+        }
     }
 
     #[test]
