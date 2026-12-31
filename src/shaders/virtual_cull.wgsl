@@ -17,8 +17,9 @@ fn go_through(id: u32, writes: bool) {
     let object = objects[id];
     let mesh = meshes[object.batch];
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale;
-    let center = on_sun_map(sun, transform_point(object.model, mesh.center)).xy;
+    let place = transform_point(object.model, mesh.center);
+    let radius = mesh.radius * scale + sway_reach(object, place, mesh.radius * scale);
+    let center = on_sun_map(sun, place).xy;
     for (var i = 0u; i < sun.page_count; i++) {
         let page = pages[i];
         let size = page_size(page.level);

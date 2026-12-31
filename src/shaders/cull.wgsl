@@ -71,7 +71,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale;
+    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
 
     // The bulb that is drawn around a lamp would block all of its light.
     let glows = materials[object.material].emission > 0.0;
@@ -146,7 +146,7 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale;
+    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
     if is_impostor(stand_ins[id.x], center, radius) || !in_view(0u, center, radius)
         || !could_be_seen(center, radius) {
         seen[id.x] = 0u;

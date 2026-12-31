@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping with the scene's look: glow, exposure and colors |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
@@ -79,6 +79,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
 | [Khronos PBR Neutral](https://github.com/KhronosGroup/ToneMapping) tone mapper | Apache-2.0 | In use, rewritten in WGSL |
+| AgX tone mapper, as in [glsl-tone-map](https://github.com/dmnsgn/glsl-tone-map) | MIT | In use for the film look, rewritten in WGSL |
 | `meshopt` 0.7 (meshoptimizer) | MIT or Apache-2.0 | In use, to make simpler meshes. Contains C++ code |
 | `png` 0.18 | MIT or Apache-2.0 | In use, for every picture that is saved or shown |
 | `rapier3d` 0.36 | Apache-2.0 | In use, for objects that fall and collide |
@@ -355,8 +356,55 @@ it is 0 in every scene until someone changes that.
 
 Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
 above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
-the fog. It takes about 60 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
+the fog. It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
 preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
+
+### Wind
+
+With `wind`, everything whose `Sway` is above 0 bends in the wind while the scene plays, and its leaves tremble.
+Trees and grass from the Add menu have a sway of 1, also in older scenes. For imported plants it is set in the inspector, on each of
+their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
+maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
+
+Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
+virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
+measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
+
+### Decals
+
+A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
+menu, or drag it onto a wall, and it lies flat on that. An image dropped on a decal keeps its transparent
+parts. Surfaces that face away from the decal's upper side stay as they are, and so does what glows.
+
+Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
+nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
+at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
+path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+measured yet.**
+
+### Film look
+
+The Look section of the World tab does what a film camera, its lens and the lab do to a picture: a film tone curve
+(AgX), automatic exposure, glow around bright things, contrast, saturation, warmth, tint, dark corners and grain.
+Plain, Film, Warm and Bleak are ready-made. It is saved with the scene. New scenes and the examples are Plain, which
+shows the light as before and costs nothing extra.
+
+Glow is made from smaller and smaller copies of the picture. Automatic exposure measures the average brightness, and gets used
+to a change at the same speed at any frame rate. The technique is called `film` and is on in every preset, so
+`--with high-film` shows a scene without its look. Path tracing has the look too. **The speed on the M1 Max is
+not measured yet.**
+
+### Cheaper ambient occlusion and far shadows
+
+- **GTAO** is worked out for every second pixel in each direction, a quarter of them, and spread to the others where they lie on the
+  same surface. Lit by the sun and the sky only, at 1280×720 on a software graphics card, the usual difference from
+  working it out for every pixel is 1.6 of 255 in `indoor`, where GTAO itself changes 10.5. In the grass of `outdoor` it is 7.4,
+  where GTAO changes 26.4: as bright as before, but with more grain.
+- **Far shadows:** the sun's shadow has four parts. While the camera moves slowly, the two far ones take turns, one in each frame.
+  The largest difference from drawing all four was 0.2 of 255 in a flight through `outdoor`. They are all drawn when the scene is edited,
+  the camera jumps or turns quickly, or everything stands still.
+
+**The speed of both on the M1 Max is not measured yet.** The results above are from before.
 
 ### World streaming
 
@@ -518,6 +566,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   the fastest 3 agree within 5%. If they never do, the result is marked as unsteady. Without this,
   another program using the graphics card made the same scene look up to 6 times slower.
 - When several sets of techniques are measured, their runs take turns.
+- `--scene` also takes files of saved scenes, such as `--scene outdoor,target/forest/forest.json`. The camera wanders
+  around the place it was saved at.
 - Each frame waits for the one before it, so GPU times don't overlap. A very light scene may
   therefore run the graphics card below full speed, which makes its times look longer.
 - GPU time is from the start of the first pass to the end of the last. Checked against a clock on
@@ -527,7 +577,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces.
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind` or decals, so FLIP says
+  nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
 - To choose between options, add `--quick`: 120 frames for each run and one picture. Its results are
@@ -542,7 +593,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
-- GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
+- GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones can.
@@ -564,7 +615,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
-7. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
+8. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

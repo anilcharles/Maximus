@@ -38,7 +38,8 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
-    if !in_view(center, mesh.bounds.w * scale)
+    let radius = mesh.bounds.w * scale;
+    if !in_view(center, radius + sway_reach(object, center, radius))
         || is_impostor(stand_ins[id.x], center, mesh.radius * scale) {
         return;
     }
@@ -92,7 +93,8 @@ fn cull_clusters(
         return;
     }
     let center = transform_point(object.model, cluster.bounds.xyz);
-    if !in_view(center, cluster.bounds.w * scale) {
+    let radius = cluster.bounds.w * scale;
+    if !in_view(center, radius + sway_reach(object, center, radius)) {
         return;
     }
     let slot = atomicAdd(&arguments.clusters[chunk.kind], 1u);

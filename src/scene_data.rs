@@ -25,6 +25,18 @@ pub struct ObjectData {
     mesh: u32,
     batch: u32,
     tiled: u32,
+    sway: f32,
+    padding: [u32; 3],
+}
+
+/// Must match `Decal` in decal.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DecalData {
+    model: [Vec4; 3],
+    inverse: [Vec4; 3],
+    up: [f32; 3],
+    material: u32,
 }
 
 /// Must match `Material` in common.wgsl.
@@ -111,6 +123,8 @@ pub struct SceneData {
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
+    pub decals: wgpu::Buffer,
+    pub decal_count: u32,
     /// Which meshes are whole, if not all of them have to be.
     streaming: Option<Streaming>,
     /// Whether the next `edit` should have `streaming`.
@@ -136,6 +150,8 @@ impl ObjectData {
     /// Something that isn't in the scene.
     pub fn new(place: Mat4, material: usize) -> Self {
         Self {
+            sway: 0.0,
+            padding: [0; 3],
             model: rows(place),
             previous_model: rows(place),
             material: material as u32,
@@ -161,7 +177,22 @@ fn object_data(
         mesh: object.mesh as u32,
         batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         tiled: u32::from(scene.meshes[object.mesh].tiled),
+        sway: object.sway,
+        padding: [0; 3],
     }
+}
+
+fn decal_data(scene: &Scene, time: f32) -> Vec<DecalData> {
+    let decals = scene.decals.iter().map(|decal| {
+        let model = decal.transform_at(time);
+        DecalData {
+            model: rows(model),
+            inverse: rows(model.inverse()),
+            up: model.y_axis.truncate().normalize_or_zero().to_array(),
+            material: decal.material as u32,
+        }
+    });
+    decals.collect()
 }
 
 fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
@@ -254,6 +285,7 @@ struct Changing {
     materials: wgpu::Buffer,
     parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
+    decals: wgpu::Buffer,
     object_copy: Vec<ObjectData>,
 }
 
@@ -269,6 +301,7 @@ impl Changing {
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
+            decals: gfx::buffer(device, "decals", &decal_data(scene, time), usage),
             object_copy,
         }
     }
@@ -292,6 +325,7 @@ impl SceneData {
             materials,
             parameters,
             lights,
+            decals,
             object_copy,
         } = Changing::new(device, scene, &batches, 0.0);
         Self {
@@ -317,6 +351,8 @@ impl SceneData {
             materials,
             parameters,
             lights,
+            decals,
+            decal_count: scene.decals.len() as u32,
             meshes,
             batches,
             streaming,
@@ -443,6 +479,7 @@ impl SceneData {
             || self.batches != batches
             || self.parameter_count != scene.graphs.parameters.len()
             || self.light_count as usize != scene.lights.len()
+            || self.decal_count as usize != scene.decals.len()
             || self.material_count != scene.materials.len()
         {
             let new = Changing::new(device, scene, &batches, time);
@@ -451,6 +488,8 @@ impl SceneData {
             self.materials = new.materials;
             self.parameters = new.parameters;
             self.lights = new.lights;
+            self.decals = new.decals;
+            self.decal_count = scene.decals.len() as u32;
             self.object_copy = new.object_copy;
             self.batches = batches;
             self.object_count = scene.objects.len() as u32;
@@ -472,6 +511,8 @@ impl SceneData {
         queue.write_buffer(&self.parameters, 0, parameters);
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+        let decals = decal_data(scene, time);
+        queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
         Edit::Kept
     }
 
@@ -522,6 +563,10 @@ impl SceneData {
         if !scene.changing_materials.is_empty() {
             let materials = material_data(scene, time);
             queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+        }
+        if scene.decals.iter().any(|decal| decal.motion.is_some()) {
+            let decals = decal_data(scene, time);
+            queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
         }
         if self.lights_move {
             let lights = light_data(scene, time);

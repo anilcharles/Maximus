@@ -230,6 +230,8 @@ pub struct Object {
     pub material: usize,
     pub transform: Mat4,
     pub motion: Option<Motion>,
+    /// How much it gives way to the wind. 1 is usual for plants.
+    pub sway: f32,
 }
 
 impl Object {
@@ -368,6 +370,8 @@ pub struct Scene {
     /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
     /// cut out come last.
     pub objects: Vec<Object>,
+    /// Boxes that put their material on what is inside. They have no meaningful mesh.
+    pub decals: Vec<Object>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
@@ -394,6 +398,7 @@ impl Scene {
         };
         a == b
             || self.objects.iter().all(same_object)
+                && self.decals.iter().all(same_object)
                 && self.lights.iter().all(same_light)
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
@@ -422,6 +427,7 @@ impl Scene {
             graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
+            decals: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
             environment: None,
@@ -445,6 +451,7 @@ impl Scene {
             material,
             transform,
             motion: None,
+            sway: 0.0,
         });
         self.objects.last_mut().expect("just added")
     }
@@ -509,6 +516,7 @@ mod tests {
     #[test]
     fn a_circle_moves_and_a_spin_does_not() {
         let object = |motion| Object {
+            sway: 0.0,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),
