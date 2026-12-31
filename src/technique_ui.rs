@@ -72,7 +72,7 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
     Some(match name {
         // Without them there is nothing to see, or nothing to measure.
         "sun" | "lights" | "sky" | "showclusters" => return None,
-        "shadows" | "gtao" | "gi" | LAMPS => (
+        "shadows" | "gtao" | "gi" | "wind" | LAMPS => (
             "Costs time",
             WARNING,
             "Measured on a Mac with an M1 Max: a frame takes longer with it.",
@@ -94,10 +94,22 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
             "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Drawn \
              at is below 100%.",
         ),
-        "demandprobes" => (
+        "occlusion" => (
+            "Saves time",
+            GO,
+            "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready in about half \
+             the time.",
+        ),
+        "demandprobes" | "virtualshadows" => (
+            "Saves time",
+            GO,
+            "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready sooner with \
+             it. In small scenes, it hardly matters.",
+        ),
+        "contactshadows" | "volumetrics" | "autoexposure" | "film" => (
             "Same speed",
             DIM,
-            "A prototype, measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
+            "Measured on a Mac with an M1 Max: it takes less than one millisecond of a frame.",
         ),
         "virtualizedgeometry" => (
             "More memory",

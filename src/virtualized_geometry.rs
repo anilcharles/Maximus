@@ -50,10 +50,10 @@ const MOST_WAITING: u32 = 1 << 19;
 /// The most triangles of each kind that there is room for. Plants are mostly of the last kind, and a
 /// forest draws about 27 million of theirs.
 const MOST_TRIANGLES: [u64; 3] = [8 << 20, 8 << 20, 32 << 20];
-/// How much coarser everything gets each time there was no room for some clusters.
-const COARSER: f32 = 1.5;
-/// Coarser than this looks worse than whole meshes, which are drawn then.
-const COARSEST: f32 = 8.0;
+/// How much closer an object has to be to be drawn as clusters each time there was no room for some.
+const CLOSER: f32 = 2.0;
+/// Closer than this, clusters are not worth it, so only whole meshes are drawn then.
+const CLOSEST: f32 = 1000.0;
 
 /// Must match `Cluster` in shared.wgsl.
 #[repr(C)]
@@ -351,9 +351,10 @@ pub struct VirtualizedGeometry {
     buffers: Option<Buffers>,
     /// The scene's data is too large for this graphics card.
     too_large: bool,
-    /// How many times the usual error clusters may have, so that all of them fit.
-    coarseness: f32,
-    /// Even the coarsest clusters didn't fit, so whole meshes are drawn.
+    /// How many times closer than usual an object has to be to be drawn as clusters, so that all of
+    /// them fit. The others are drawn whole, which looks the same.
+    closeness: f32,
+    /// Not even the clusters of the closest objects fit, so whole meshes are drawn.
     gave_up: bool,
     /// The most triangles of each kind that there is room for.
     most: [u64; 3],
@@ -421,7 +422,7 @@ impl VirtualizedGeometry {
             params,
             buffers: None,
             too_large: false,
-            coarseness: 1.0,
+            closeness: 1.0,
             gave_up: false,
             most: MOST_TRIANGLES,
             lost: device.create_buffer(&wgpu::BufferDescriptor {
@@ -452,9 +453,9 @@ impl VirtualizedGeometry {
         !self.too_large && !self.gave_up
     }
 
-    /// Finds out whether the last frames had room for all clusters. If not, the next ones are
-    /// coarser, because leaving clusters out would leave holes, and finer again once there is room
-    /// for that. Call after submitting a frame.
+    /// Finds out whether the last frames had room for all clusters. If not, the next ones
+    /// draw more objects whole, because leaving clusters out would leave holes, and fewer again once
+    /// there is room for that. Call after submitting a frame.
     pub fn check_room(&mut self) {
         match self.reading.load(Ordering::Acquire) {
             COPIED => {
@@ -484,25 +485,25 @@ impl VirtualizedGeometry {
         // It is only counted on from the first to the second time.
         let lost = first[STARTS_AGAIN].max(second[STARTS_AGAIN]);
         let indices = |kind: usize| first[kind * 5].max(second[kind * 5]);
-        if lost > 0 && self.coarseness * COARSER > COARSEST {
+        if lost > 0 && self.closeness * CLOSER > CLOSEST {
             self.gave_up = true;
             log::error!(
                 "virtualized geometry: there is no room for this view, so whole meshes are drawn"
             );
         } else if lost > 0 {
-            self.coarseness *= COARSER;
-            log::error!(
-                "virtualized geometry: no room for {lost} clusters, so everything gets {} times \
-                 as coarse",
-                self.coarseness
+            self.closeness *= CLOSER;
+            log::info!(
+                "virtualized geometry: no room for {lost} clusters, so only objects {} times as \
+                 close get them",
+                self.closeness
             );
-        } else if self.coarseness > 1.0
-            // About as many more triangles as it gets finer, with some to spare.
+        } else if self.closeness > 1.0
+            // With room for all that could be added, and some to spare.
             && (0..3).all(|kind| {
-                (f64::from(indices(kind)) * f64::from(COARSER) * 1.2) <= room[kind] as f64
+                (f64::from(indices(kind)) * f64::from(CLOSER).powi(2) * 1.2) <= room[kind] as f64
             })
         {
-            self.coarseness = (self.coarseness / COARSER).max(1.0);
+            self.closeness = (self.closeness / CLOSER).max(1.0);
         }
     }
 
@@ -753,11 +754,7 @@ impl VirtualizedGeometry {
                 [Vec4::W; 6]
             },
             first: buffers.first,
-            error_per_meter: match self.coarseness > 1.0 {
-                // Without "lod" it is 0, which is then not enough to make anything coarser.
-                true => choice.error_per_meter.max(1e-4) * self.coarseness,
-                false => choice.error_per_meter,
-            },
+            error_per_meter: choice.error_per_meter,
             show_clusters: u32::from(choice.show_clusters),
             first_waiting: buffers.first[3] * 3,
             most_waiting: buffers.most_waiting,
@@ -844,6 +841,15 @@ impl VirtualizedGeometry {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
             pass.draw_indexed_indirect(&buffers.arguments, kind as u64 * 20);
+        }
+    }
+
+    /// See `is_drawn_whole` in common.wgsl. `error_per_meter` is that of whole meshes.
+    pub fn error_of_whole(&self, error_per_meter: f32) -> f32 {
+        match self.closeness > 1.0 {
+            true => error_per_meter.max(1e-4) * self.closeness,
+            // Without "lod" it is 0. Then only what has few triangles anyway is drawn whole.
+            false => error_per_meter.max(1e-30),
         }
     }
 

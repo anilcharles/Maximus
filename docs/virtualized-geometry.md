@@ -27,8 +27,9 @@ With `impostors` on too, small, distant objects are drawn as flat pictures inste
 
 There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
 million with holes, which takes up to 576 MiB, less on a graphics card with small buffers. If a view
-needs more, everything gets coarser until it fits, also with **Simpler meshes far away** off, and
-finer again when there is room. If even 8 times as coarse doesn't fit, whole meshes are drawn. This
+needs more, only closer objects are drawn as clusters until it fits, and the others as whole meshes, which
+looks the same. The distance grows again when there is room. Objects that are so far away that a version
+with about 1,000 triangles is exact enough are always drawn whole, because clusters of them only take room. This
 takes a few frames, so a saved picture of such a view can have holes. The log says when it happens.
 
 ## What the M1 Max allows

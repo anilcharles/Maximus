@@ -500,11 +500,12 @@ mod tests {
     }
 
     /// A large map with a more detailed one on it, off the middle.
-    fn nested() -> [HeightMap; 2] {
-        let large = write("large.png", 257, |x, z| {
+    /// `test` keeps the files of tests apart that run at the same time.
+    fn nested(test: &str) -> [HeightMap; 2] {
+        let large = write(&format!("{test}-large.png"), 257, |x, z| {
             bumps(x as f32 * 8.0 - 1024.0, z as f32 * 8.0 - 1024.0)
         });
-        let fine = write("fine.png", 513, |x, z| {
+        let fine = write(&format!("{test}-fine.png"), 513, |x, z| {
             bumps(x as f32 - 128.0, z as f32 - 512.0)
         });
         let fine = HeightMap {
@@ -517,7 +518,7 @@ mod tests {
 
     #[test]
     fn ground_is_as_high_as_its_maps() {
-        let meshes = draw(&nested());
+        let meshes = draw(&nested("ground"));
         assert!(meshes.len() > 4, "{}", meshes.len());
         let count: usize = meshes.iter().map(|mesh| mesh.own_vertices().len()).sum();
         assert!(count < meshes.len() * PATCH * PATCH / 2, "{count}");
@@ -532,7 +533,7 @@ mod tests {
 
     #[test]
     fn parts_meet_without_gaps() {
-        let maps = nested().map(|map| Heights::read(&map).unwrap());
+        let maps = nested("parts").map(|map| Heights::read(&map).unwrap());
         let ground = Ground::new(maps.into());
         let leaves = ground.parts.iter().filter(|part| part.parts.is_none());
         let leaves: Vec<_> = leaves.collect();

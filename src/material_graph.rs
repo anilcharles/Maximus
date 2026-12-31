@@ -1984,6 +1984,45 @@ pub mod tests {
     }
 
     #[test]
+    fn images_that_a_point_does_not_show_are_not_read() {
+        let mut graph = Graph::default();
+        let [low, high, steep, blend] = [
+            Kind::TextureSample,
+            Kind::TextureSample,
+            Kind::Slope,
+            Kind::Lerp,
+        ]
+        .map(|kind| graph.add(kind, [0.0; 2]).unwrap());
+        for texture in [low, high] {
+            graph.set(texture, "image", Value::Number(1.0)).unwrap();
+        }
+        for (from, output, to, input) in [
+            (low, "rgb", blend, "a"),
+            (high, "rgb", blend, "b"),
+            (steep, "out", blend, "alpha"),
+            (blend, "out", 1, "base_color"),
+        ] {
+            graph.connect(from, output, to, input).unwrap();
+        }
+        let code = graph.compile(None).code;
+        for (image, when) in [(low, "< 1.0"), (high, "> 0.0")] {
+            assert!(
+                code.contains(&format!("let w{image} = (n{steep} {when});")),
+                "{code}"
+            );
+            assert!(
+                code.contains(&format!("if w{image} {{ n{image} = ")),
+                "{code}"
+            );
+        }
+        // It is read everywhere once something else always needs it.
+        graph.connect(low, "r", 1, "roughness").unwrap();
+        let code = graph.compile(None).code;
+        assert!(!code.contains(&format!("if w{low} ")), "{code}");
+        assert!(code.contains(&format!("if w{high} ")), "{code}");
+    }
+
+    #[test]
     fn every_kind_of_node_becomes_valid_code() {
         use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
         let graph = everything(1);

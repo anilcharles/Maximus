@@ -1372,13 +1372,13 @@ impl Renderer {
             self.shared.virtual_shadows = Some(shadows);
         }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
-        // Without "lod", only what has few triangles anyway is drawn whole.
-        let wrong = if frame.settings.has("lod") {
+        let exact = if frame.settings.has("lod") {
             self.detail
         } else {
-            1e-30
+            0.0
         };
-        let wrong = if self.clustered { wrong } else { 0.0 };
+        let clusters = self.shared.virtualized.as_ref().filter(|_| self.clustered);
+        let wrong = clusters.map_or(0.0, |clusters| clusters.error_of_whole(exact));
         let place = std::mem::offset_of!(FrameUniform, lens) + 3 * size_of::<f32>();
         (self.queue).write_buffer(
             &self.shared.frame_buffer,

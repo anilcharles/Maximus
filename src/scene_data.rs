@@ -83,13 +83,16 @@ pub struct MeshRange {
 const SIMPLE: u32 = 1024;
 
 impl MeshRange {
-    /// How far the first version with few triangles is from the full mesh. Very far if none has.
+    /// How far the first version with few triangles is from the full mesh, or the simplest if none
+    /// has: leaves can't get as simple as a rock.
     pub fn simple_error(&self) -> f32 {
         let simple = |(indices, _): &&(Range<u32>, f32)| indices.len() as u32 <= SIMPLE * 3;
-        self.lods
-            .iter()
-            .find(simple)
-            .map_or(1e30, |(_, error)| *error)
+        match (self.lods.iter().find(simple), self.lods.last()) {
+            (Some((_, error)), _) => *error,
+            // Clusters also leave out what is hidden, which is worth it nearby.
+            (None, Some((_, error))) => error.max(self.radius * 0.001),
+            (None, None) => 0.0,
+        }
     }
 }
 
