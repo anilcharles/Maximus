@@ -2415,11 +2415,10 @@ pub const EXPLAINED: [Technique; 29] = [
     },
     Technique {
         name: "demandprobes",
-        title: "Demand-driven light probes",
+        title: "Demand-driven probes",
         about: "Spends the rays of bounced light where the picture needs them.",
-        more: "With a quarter of the rays. Bounced light gets more accurate indoors. At night, and \
-               even more in the open, there is little to see of it. Turning around quickly may show \
-               older light for a moment. Needs Bounced light.",
+        more: "More accurate indoors, with a quarter of the rays. Little to see at night or in the \
+               open. After a quick turn, older light may show for a moment.",
         is_light: true,
     },
     Technique {

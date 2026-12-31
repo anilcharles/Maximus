@@ -95,9 +95,9 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
              at is below 100%.",
         ),
         "demandprobes" => (
-            "About as fast",
+            "Same speed",
             DIM,
-            "Measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
+            "A prototype, measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
         ),
         "virtualizedgeometry" => (
             "More memory",

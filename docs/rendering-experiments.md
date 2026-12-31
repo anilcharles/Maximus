@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -249,13 +249,22 @@ Each was switched off in High, to see what it adds:
 Bounced light stays within the 4 ms planned for GI and reflections. Without it, lamp shadows change
 little indoors, because the sky lights everything far too much.
 
-#### Demand-driven light probes
+Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
+reference. They were not taken again since those were added.
+
+![indoor](images/indoor.jpg)
+![outdoor](images/outdoor.jpg)
+![night](images/night.jpg)
+![stress](images/stress.jpg)
+
+### Demand-driven light probes
 
 `demandprobes` lights 128 probes a frame instead of 512, a quarter of the rays: those that the picture
 depends on most, instead of every probe in turn. After an edit it is 512 until the light has settled. How it
 works, and every measurement, is in
 [Demand-driven light probes](research/demand-driven-light-probes.pdf). A prototype was measured on a
-MacBook Pro with an M1 Max at 2560×1440:
+MacBook Pro with an M1 Max, the errors at 640×360 and the times at 2560×1440. Each error is from one run, so
+a few percent can be chance:
 
 | Scene | Error of the bounced light | GPU ms off → on |
 |---|---|---|
@@ -264,16 +273,11 @@ MacBook Pro with an M1 Max at 2560×1440:
 | stress | 2% lower | 11.7 → 11.3 |
 | outdoor | the same | 19.6 → 18.3 |
 
+These are errors of the bounced light alone. Of the whole picture, FLIP in `indoor` went from 0.316 to
+0.310 with the finished version, at 2560×1440 with a software graphics card, so without upscaling.
+
 It is off in every preset, because outside of rooms there is little to see of it. Switch it on in the
 **Render** tab, or with `--with high+demandprobes`.
-
-Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
-reference. They were not taken again since those were added.
-
-![indoor](images/indoor.jpg)
-![outdoor](images/outdoor.jpg)
-![night](images/night.jpg)
-![stress](images/stress.jpg)
 
 ### Screen-space reflections
 
@@ -757,6 +761,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 13. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
 14. Measure subsurface scattering, which needs a scene with skin: `--with high,high+subsurface`.
 15. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
+16. Measure the finished demand-driven light probes: `--bench --with high,high+demandprobes`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
