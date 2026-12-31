@@ -462,6 +462,8 @@ pub struct Editor {
     /// What it can do that with.
     pub devices: Devices,
     pub can_upscale: bool,
+    /// False if the scene is too large for virtualized geometry.
+    pub clusters_fit: bool,
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
@@ -616,6 +618,7 @@ impl Editor {
             can_path_trace: false,
             devices: Devices::default(),
             can_upscale: false,
+            clusters_fit: true,
             can_bounce_light: false,
             can_page_shadows: false,
             path_samples: None,

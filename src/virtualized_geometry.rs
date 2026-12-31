@@ -416,6 +416,11 @@ impl VirtualizedGeometry {
         self.gave_up = false;
     }
 
+    /// False if there is no room for this scene.
+    pub fn fits(&self) -> bool {
+        !self.too_large && !self.gave_up
+    }
+
     /// Finds out whether the last frames had room for all clusters. If not, the next ones are
     /// coarser, because leaving clusters out would leave holes, and finer again once there is room
     /// for that. Call after submitting a frame.

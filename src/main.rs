@@ -420,6 +420,11 @@ impl App {
     /// different by itself.
     fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<(Picture, Duration)> {
         let (window, input) = (self.window.clone()?, self.input.as_mut()?);
+        if let Some(target) = &self.target {
+            // Both can change while a scene is open.
+            self.editor.can_upscale = target.renderer.can_upscale();
+            self.editor.clusters_fit = target.renderer.clusters_fit();
+        }
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;

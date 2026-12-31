@@ -202,8 +202,9 @@ struct Targets {
 }
 
 /// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
-fn hides(settings: Settings) -> bool {
-    settings.has("occlusion") && !settings.has("virtualizedgeometry")
+/// `clustered` is false while whole meshes stand in for it.
+fn hides(settings: Settings, clustered: bool) -> bool {
+    settings.has("occlusion") && !clustered
 }
 
 /// What is drawn of the surfaces that the camera sees.
@@ -462,7 +463,15 @@ impl Renderer {
             measures: false,
             shown_at: None,
             gbuffer_pipelines,
-            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
+            targets: Targets::new(
+                device,
+                &gpu.queue,
+                size,
+                Settings::NONE,
+                &shared,
+                glow,
+                false,
+            ),
             output_size: size,
             shared,
             previous: None,
@@ -680,6 +689,7 @@ impl Renderer {
                 settings,
                 &self.shared,
                 self.scene.graphs.glow,
+                self.clustered,
             ),
             output_size: size,
             previous: None,
@@ -708,6 +718,7 @@ impl Renderer {
             settings,
             &self.shared,
             glow,
+            self.clustered,
         );
         self.previous = None;
         self.known_shadows = None;
@@ -800,7 +811,7 @@ impl Renderer {
             let lighting = self.targets.bind_lighting(&self.device, &self.shared);
             self.targets.lighting = lighting;
         }
-        let hides = hides(settings);
+        let hides = hides(settings, self.clustered);
         if hides && self.shared.occlusion.is_none() {
             self.shared.occlusion = Some(occlusion::Pipelines::new(&self.device));
         }
@@ -836,6 +847,7 @@ impl Renderer {
                 settings,
                 &self.shared,
                 glow,
+                self.clustered,
             );
             self.previous = None;
         }
@@ -945,6 +957,12 @@ impl Renderer {
     /// False if this computer can't trace rays.
     pub fn can_bounce_light(&self) -> bool {
         World::is_possible(&self.device)
+    }
+
+    /// False once virtualized geometry had no room for this scene, so whole meshes are drawn.
+    pub fn clusters_fit(&self) -> bool {
+        let virtualized = self.shared.virtualized.as_ref();
+        virtualized.is_none_or(|virtualized| virtualized.fits())
     }
 
     pub fn can_upscale(&self) -> bool {
@@ -1267,6 +1285,8 @@ impl Renderer {
             frame.settings.switch("upscaling", false);
         }
         let frame = &frame;
+        // Before `fit`, because occlusion culling depends on it.
+        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         self.fit(frame.settings);
         if self.targets.reflections.is_some() && !self.targets.has_history {
             // Mirrors show the frame before, so the first picture needs one too.
@@ -1360,7 +1380,8 @@ impl Renderer {
             shadows.draw_pages(&self.shadow_inputs(), now, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
-        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
+        // Again, because the scene's buffers may be new. It only gets ready before `fit`.
+        self.clustered = self.clustered && self.prepare_clusters();
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
@@ -1901,6 +1922,7 @@ impl Targets {
         settings: Settings,
         shared: &Shared,
         has_glow: bool,
+        clustered: bool,
     ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
         let upscaler = settings
@@ -1992,7 +2014,7 @@ impl Targets {
                 virtual_shadows::Target::new(device, shadows, size, frame_buffer, normal, depth)
             });
         let pyramid = (shared.occlusion.as_ref())
-            .filter(|_| hides(settings))
+            .filter(|_| shared.occlusion.is_some() && hides(settings, clustered))
             .map(|pipelines| Pyramid::new(device, pipelines, size, &depth));
         let air = settings.has("volumetrics").then(|| Air::new(device, size));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);

@@ -349,6 +349,9 @@ impl Editor {
             None if !can || name == "upscaling" && !self.can_upscale => {
                 Some(("Not on this computer".into(), DIM))
             }
+            None if name == "virtualizedgeometry" && !self.clusters_fit => {
+                Some(("Scene too large".into(), WARNING))
+            }
             None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
         };
         if let Some((tag, color)) = tag {
@@ -371,6 +374,11 @@ impl Editor {
             }
             if !can || name == "upscaling" && !self.can_upscale {
                 ui.label(why_not(name));
+            }
+            if name == "virtualizedgeometry" && !self.clusters_fit {
+                ui.label(
+                    "This scene is too large for it, so whole meshes are drawn, as without it.",
+                );
             }
         });
     }
