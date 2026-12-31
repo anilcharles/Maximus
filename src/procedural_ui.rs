@@ -401,6 +401,15 @@ fn rules(ui: &mut Ui, layer: &mut Layer) {
             check(ui, &mut layer.turn, "");
         });
     });
+    about(
+        ui,
+        "Its front looks downhill, more or less. For things such as cliffs, whose back is open",
+        |ui| {
+            property(ui, "Downhill", false, |ui| {
+                check(ui, &mut layer.downhill, "");
+            });
+        },
+    );
     about(ui, "Other objects collide with it in the game", |ui| {
         property(ui, "Solid", false, |ui| {
             check(ui, &mut layer.solid, "");

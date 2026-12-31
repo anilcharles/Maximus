@@ -40,6 +40,11 @@ pub const HEIGHT: [f32; 2] = [-10_000.0, 10_000.0];
 pub const PATCH: [f32; 2] = [0.1, 1000.0];
 pub const SINK: [f32; 2] = [-10.0, 10.0];
 
+/// Ground whose direction points up more than this has no side that is downhill.
+const LEVEL: f32 = 0.999;
+/// How far from downhill things look that are also turned at random, in radians.
+const AROUND_DOWNHILL: f32 = 0.5;
+
 /// What a `Shape::Generator` makes.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,6 +84,9 @@ pub struct Layer {
     pub patch: f32,
     /// Turned at random around the upright axis.
     pub turn: bool,
+    /// Its front looks downhill instead, more or less. For things such as cliffs, whose back is open.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub downhill: bool,
     /// How much it leans with the ground, from 0 to 1.
     pub lean: f32,
     /// How deep it stands in the ground, in meters.
@@ -116,6 +124,7 @@ impl Default for Layer {
             coverage: 1.0,
             patch: 8.0,
             turn: true,
+            downhill: false,
             lean: 0.0,
             sink: 0.0,
             solid: true,
@@ -693,6 +702,10 @@ fn make(
                 true => random.between(0.0, std::f32::consts::TAU),
                 false => 0.0,
             };
+            let turn = match layer.downhill && normal.y < LEVEL {
+                true => normal.x.atan2(normal.z) + turn.sin() * AROUND_DOWNHILL,
+                false => turn,
+            };
             let up = Vec3::Y.lerp(normal, layer.lean).normalize_or(Vec3::Y);
             let mut object = thing.object.clone();
             object.set_turn(
@@ -887,6 +900,25 @@ mod tests {
         let generation = document.objects[1].generation.as_mut().unwrap();
         generation.surface = Some("Sea".into());
         assert!(places(&document).is_empty());
+    }
+
+    #[test]
+    fn cliffs_look_downhill() {
+        let mut document = scene(Layer {
+            slope: [0.0, 90.0],
+            downhill: true,
+            ..Layer::default()
+        });
+        document.objects[0].rotation.z = 40.0;
+        let made = made(&document);
+        assert!(made.objects.len() > 3);
+        // The ground falls towards -x.
+        let fronts = made.objects.iter().map(|object| object.turn() * Vec3::Z);
+        assert!(
+            fronts.clone().all(|front| front.x < -0.8),
+            "{:?}",
+            fronts.collect::<Vec<_>>()
+        );
     }
 
     #[test]

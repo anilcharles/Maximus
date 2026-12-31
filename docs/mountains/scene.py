@@ -264,11 +264,11 @@ def main():
     if options.scans:
         boulders = things("tundra_boulder", share=2) + things("granite_rock", share=2, size=1.6)
         outcrops = things("tundra_rocks", share=2) + things("tundra_wall")
-        cliffs = things("granite_cliff") + things("tundra_wall")
+        cliffs, faces = things("granite_cliff"), things("tundra_wall")
     else:
         boulders = things("boulder_01", share=2) + stones
         outcrops = things("namaqualand_boulder_02", size=2) + things("boulder_01", size=3)
-        cliffs = things("boulder_01", size=6)
+        cliffs = faces = things("boulder_01", size=6)
     grass = (things("grass_medium_01", lambda name: "tiny" not in name and "small" not in name, 2.0, **plant)
              + things("grass_medium_02", share=1.5, **plant))
 
@@ -313,9 +313,13 @@ def main():
                 layer("High firs", young, density=0.22, spacing=6, clearance=3, size=[0.8, 1.9], slope=[0, 40],
                       height=[1880, 2060], coverage=0.5, patch=60, sink=0.15),
                 layer("Outcrops", outcrops, density=0.012, spacing=30, clearance=4, size=[0.6, 1.5], slope=[12, 50],
-                      sink=0.8, lean=0.7),
-                layer("Cliffs", cliffs, density=0.03, spacing=26, clearance=6, size=[0.7, 1.7], slope=[44, 75],
-                      sink=2.5, lean=0.35),
+                      sink=1, lean=0.95, downhill=True),
+                # These scans have no back, so it has to be in the mountain. Cliffs stand upright by
+                # themselves, and faces lie flat.
+                layer("Cliffs", cliffs, density=0.015, spacing=26, clearance=6, size=[0.7, 1.7], slope=[48, 75],
+                      sink=2.5, lean=0.5, downhill=True),
+                layer("Faces", faces, density=0.02, spacing=26, clearance=16, size=[0.7, 1.5], slope=[40, 72],
+                      sink=1.5, lean=1, downhill=True),
                 layer("Boulders", boulders, density=0.12, spacing=8, clearance=2, size=[0.5, 1.8], slope=[0, 45],
                       height=[shore, 5000], sink=0.35, lean=0.8),
             ]))
