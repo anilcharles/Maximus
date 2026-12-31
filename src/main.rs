@@ -58,6 +58,8 @@ mod probes;
 mod procedural;
 mod procedural_tools;
 mod procedural_ui;
+mod processor;
+mod processor_tracer;
 mod profiler;
 mod random;
 mod rays;
@@ -112,7 +114,7 @@ use winit::{
 use editor::{Command, Editor, FrameRate, Level, Mode, Play, Request};
 use gpu::Gpu;
 use material_editor::{Act, is_image};
-use path_settings::PathSettings;
+use path_settings::{Device, NEEDED, PathSettings};
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
@@ -363,6 +365,8 @@ impl App {
             ..self.editor.path_settings
         });
         let is_static = self.editor.mode() == Mode::Static;
+        target.wait_for_screen(self.editor.vsync);
+        target.time_frames(self.editor.show_frame_rate);
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
         let is_busy = target.is_making_still()
@@ -392,6 +396,11 @@ impl App {
             self.editor.frame_rate.rest(passed);
         } else if shown {
             self.editor.frame_rate.count(passed);
+            if path_trace.is_some() {
+                self.editor.frame_rate.forget_work();
+            } else if let Some(seconds) = target.work_time() {
+                self.editor.frame_rate.worked(seconds);
+            }
         } else {
             self.editor.frame_rate = FrameRate::default();
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
@@ -481,6 +490,8 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.editor.keep_before_exit();
         self.editor.updates.install_if_chosen();
+        // Waits for the threads that path trace.
+        self.target = None;
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -511,11 +522,11 @@ impl ApplicationHandler for App {
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.set_largest_buffer(target.largest_buffer());
-        self.editor.can_path_trace = target.can_path_trace();
+        self.editor.devices = target.devices();
+        self.editor.can_path_trace = !self.editor.devices.is_empty();
         self.editor.pictures.largest = target.largest_texture();
         if !self.editor.can_path_trace {
-            let text = "Path tracing is off: it needs a graphics card with ray queries and timers.";
-            self.editor.say(Level::Warning, text);
+            self.editor.say(Level::Warning, NEEDED);
         }
         self.target = Some(target);
         self.editor.window = Some(window.clone());
@@ -676,7 +687,9 @@ Options:
   --size WIDTHxHEIGHT  how large the pictures of --bench are, and the one of
                        --reference with --open (default: 2560x1440)
   --samples NUMBER     the paths of light for each pixel of a reference
-                       (default: 1024)";
+                       (default: 1024)
+  --device NAME        what --gpu-info describes and --reference draws with: gpu,
+                       or cpu for the processor (default: gpu)";
 
 /// What was asked for on the command line.
 struct Arguments {
@@ -689,6 +702,7 @@ struct Arguments {
     quick: bool,
     samples: u32,
     size: glam::UVec2,
+    device: Device,
 }
 
 impl Arguments {
@@ -703,6 +717,7 @@ impl Arguments {
             quick: false,
             samples: 1024,
             size: bench::SIZE,
+            device: Device::Gpu,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -734,6 +749,13 @@ impl Arguments {
                         .ok()
                         .filter(|samples| *samples > 0)
                         .ok_or(format!("not a number of samples: {text:?}"))?;
+                }
+                "--device" => {
+                    parsed.device = match value()?.as_str() {
+                        "gpu" => Device::Gpu,
+                        "cpu" => Device::Cpu,
+                        other => return Err(format!("not a device: {other:?} (known: gpu, cpu)")),
+                    }
                 }
                 _ => return Err(format!("unknown option: {arg}")),
             }
@@ -792,7 +814,10 @@ impl Arguments {
             // Also how an update checks that a new version runs: see install.rs.
             Some("--version") => println!("Maximus {}", update::VERSION),
             Some("--gpu-info") => {
-                let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+                let gpu = match self.device {
+                    Device::Gpu => pollster::block_on(Gpu::new(Gpu::instance(), None, false)),
+                    Device::Cpu => Gpu::of_processor()?,
+                };
                 print!("{}", gpu.report());
             }
             Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
@@ -810,15 +835,20 @@ impl Arguments {
                 size: self.size,
             })?,
             Some("--reference") => {
+                let gpu = match self.device {
+                    Device::Gpu => pollster::block_on(Gpu::new(Gpu::instance(), None, true)),
+                    Device::Cpu => Gpu::of_processor()?,
+                };
                 if let Some(file) = &self.file {
                     return bench::picture_of(
+                        &gpu,
                         file.as_ref(),
                         self.settings()?,
                         self.samples,
                         self.size,
                     );
                 }
-                bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
+                bench::make_references(&gpu, &self.scenes(), self.settings()?, self.samples)?;
             }
             _ => {
                 if update::recover() {

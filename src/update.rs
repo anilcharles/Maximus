@@ -778,6 +778,17 @@ impl Task {
         let own_name = self.program.place.file_name().unwrap_or_default();
         let place = folder.join(own_name);
         fs::rename(unpacked.join(top).join(name), &place).map_err(failed)?;
+        // A Mac app has its libraries inside. Others only get those that they don't have yet, since
+        // the system can't replace ones that are in use.
+        for library in ["oidn", "cpu-renderer"] {
+            let (new, own) = (
+                unpacked.join(top).join(library),
+                self.program.folder().join(library),
+            );
+            if new.is_dir() && !own.exists() {
+                fs::rename(new, own).map_err(failed)?;
+            }
+        }
         let _ = fs::remove_dir_all(&unpacked);
         if !install::says_version(&Program::executable(&place), &self.version) {
             return Err(Problem::DoesNotRun);

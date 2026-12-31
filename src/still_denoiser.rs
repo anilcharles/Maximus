@@ -23,6 +23,7 @@ use wgpu::{BufferUsages, TextureUsages};
 use crate::{
     gfx,
     gpu::Gpu,
+    install,
     path_settings::{CleanUp, Guides, Prefilter, Quality},
     renderer::{HDR_FORMAT, Renderer, Shown},
 };
@@ -41,20 +42,7 @@ const FILE: &str = if cfg!(target_os = "macos") {
 /// Where the library is, if it is installed. Only looks in places that come with the program.
 pub fn library() -> Option<&'static PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let find = || {
-        let program = std::env::current_exe().ok()?.canonicalize().ok()?;
-        // Next to a released program, in the target folder, and inside of a Mac app. Tests are
-        // some folders further down.
-        let near = program.parent()?.join("oidn");
-        let app = program.parent()?.parent()?.join("Resources/oidn");
-        let target = (program.ancestors().skip(2))
-            .find(|folder| folder.ends_with("target"))
-            .map(|folder| folder.join("oidn"));
-        ([near, app].into_iter().chain(target))
-            .map(|folder| folder.join("lib").join(FILE))
-            .find(|file| file.is_file())
-    };
-    FOUND.get_or_init(find).as_ref()
+    FOUND.get_or_init(|| install::beside("oidn", FILE)).as_ref()
 }
 
 /// A picture that is being denoised, or has been.

@@ -110,7 +110,7 @@ impl Material {
 }
 
 /// What a material is like at a time.
-pub type MaterialKeys = Box<dyn Fn(f32) -> Material + Send + Sync>;
+pub type MaterialKeys = Arc<dyn Fn(f32) -> Material + Send + Sync>;
 
 /// How something moves around the place it was put.
 #[derive(Clone)]
@@ -362,6 +362,7 @@ impl Sky {
     }
 }
 
+#[derive(Clone)]
 pub struct Scene {
     pub name: &'static str,
     /// Edited versions of a scene share those that didn't change, which is how to tell that they
@@ -384,7 +385,7 @@ pub struct Scene {
     pub lights: Vec<Light>,
     /// In order of their priority.
     pub volumes: Vec<Volume>,
-    pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
+    pub sky: Arc<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
     pub environment: Option<Arc<Environment>>,
     /// Where the camera is at each moment when measuring.
@@ -392,6 +393,26 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Everything that physics places, in the same order as `place_like`.
+    fn placed(&mut self) -> impl Iterator<Item = &mut Motion> {
+        let objects = self.objects.iter_mut().map(|object| &mut object.motion);
+        let lights = self.lights.iter_mut().map(|light| &mut light.motion);
+        (objects.chain(lights))
+            .filter_map(Option::as_mut)
+            .filter(|motion| matches!(motion, Motion::Placed(_)))
+    }
+
+    /// Where physics put everything, for a copy of this scene.
+    pub fn places(&mut self) -> Vec<Motion> {
+        self.placed().map(|motion| motion.clone()).collect()
+    }
+
+    pub fn place_like(&mut self, places: Vec<Motion>) {
+        for (motion, place) in self.placed().zip(places) {
+            *motion = place;
+        }
+    }
+
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
         // Physics only knows the last frames, so before them, only what rests is known.
@@ -459,7 +480,7 @@ impl Scene {
             emitters: Vec::new(),
             lights: Vec::new(),
             volumes: Vec::new(),
-            sky: Box::new(sky),
+            sky: Arc::new(sky),
             environment: None,
             path,
         }
