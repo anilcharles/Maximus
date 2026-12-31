@@ -738,7 +738,7 @@ impl Editor {
                     self.tab = Tab::Render;
                 }
                 // Next to the tools in a small window, there is only room for the chosen one, or
-                // for none. The menus at the top have them too.
+                // for none. The menus at the top and a right click in the scene have them too.
                 let room = ui.available_width();
                 if room >= 350.0 {
                     self.mode_buttons(ui);
@@ -2482,6 +2482,33 @@ mod tests {
         let texts = draw_in(&mut editor, &context, Vec::new(), size);
         let bottom = last(&texts).expect("the last entry is drawn");
         assert!(bottom < size.y - 10.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_long_menu_is_whole_in_a_tall_window() {
+        let size = vec2(1600.0, 1000.0);
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(at), event];
+            draw_in(&mut editor, &context, events, size);
+        }
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let has = |name: &str| texts.iter().any(|(text, _)| text == name);
+        // egui leaves out what is scrolled out of view.
+        assert!(has("Add Plane") && has("Move Object to Camera"));
     }
 
     #[test]

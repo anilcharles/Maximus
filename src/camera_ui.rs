@@ -155,9 +155,11 @@ impl Editor {
         Popup::menu(response)
             .open_memory(opens)
             .at_pointer_fixed()
-            .show(|ui| match self.selected_object() {
-                Some(_) => self.object_menu(ui, self.can_edit()),
-                None => self.camera_menu(ui),
+            .show(|ui| {
+                tall_menu(ui, |ui| match self.selected_object() {
+                    Some(_) => self.object_menu(ui, self.can_edit()),
+                    None => self.camera_menu(ui),
+                })
             });
     }
 
@@ -373,7 +375,6 @@ impl Editor {
         });
     }
 
-    /// The button above the viewport that opens its menu.
     fn view_button_text(&self) -> String {
         let name = match self.piloted() {
             Some(index) => &self.document.objects[index].name,
@@ -386,9 +387,10 @@ impl Editor {
         drop_button_width(ui, &self.view_button_text())
     }
 
+    /// The button above the viewport that opens its menu.
     pub fn view_button(&mut self, ui: &mut Ui) {
         let button = drop_button(ui, &self.view_button_text());
-        Popup::menu(&button).show(|ui| self.camera_menu(ui));
+        Popup::menu(&button).show(|ui| tall_menu(ui, |ui| self.camera_menu(ui)));
         button.on_hover_text("Views and cameras");
     }
 

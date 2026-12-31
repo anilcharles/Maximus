@@ -6,7 +6,9 @@ use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke,
     StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
-    collapsing_header::CollapsingState, containers::menu::SubMenu, pos2, vec2,
+    collapsing_header::CollapsingState,
+    containers::menu::{MenuState, SubMenu},
+    pos2, vec2,
 };
 use glam::Vec3;
 
@@ -460,7 +462,11 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
 pub fn tall_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     // Room for the bar that the menu hangs from, and its edges.
     let most = ui.ctx().content_rect().height() - 48.0;
-    ScrollArea::vertical().max_height(most).show(ui, content);
+    ScrollArea::vertical()
+        .max_height(most)
+        // A new menu is first measured in less room than it has.
+        .min_scrolled_height(most)
+        .show(ui, content);
 }
 
 /// An entry of a menu that opens another menu beside it.
@@ -471,7 +477,9 @@ pub fn sub_menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(245.0, 24.0), sense);
-    let lit = ui.is_enabled() && (response.hovered() || response.has_focus());
+    let menu = SubMenu::id_from_widget_id(response.id);
+    let is_open = MenuState::from_ui(ui, |state, _| state.open_item == Some(menu));
+    let lit = ui.is_enabled() && (is_open || response.hovered() || response.has_focus());
     let color = if lit { Color32::WHITE } else { TEXT };
     if lit {
         ui.painter().rect_filled(rect, 3.0, SELECTED);
@@ -480,7 +488,7 @@ pub fn sub_menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     text_in(ui, place, Align::Min, name, font(NORMAL), color);
     let arrow = Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), Vec2::splat(11.0));
     icons::FOLD.paint(ui.painter(), arrow, color);
-    SubMenu::new().show(ui, &response, content);
+    SubMenu::new().show(ui, &response, |ui| tall_menu(ui, content));
 }
 
 /// What the entries below it in a menu are about.
