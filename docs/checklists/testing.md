@@ -51,7 +51,10 @@ Do these by hand:
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off View > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
+5. Choose New project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+   created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
+   question once: the name should still be there. After a restart, the last folder is offered again.
+   Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
@@ -70,8 +73,11 @@ Do these by hand:
    with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
-   apply it. In a node, drag a number, type one and pick a color, and undo each. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
-   inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
+   apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
+   of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
+   Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the
+   shadow should have the bumps too, also in an imported model. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
+   inspector and drag the instance onto another object. Rename the parameter in the material and apply: the instance keeps its value. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
    material into them and out, delete the folders, undo, then save and open the scene again.
