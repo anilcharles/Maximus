@@ -406,7 +406,7 @@ impl WindowTarget {
                 path_tracer.draw(&self.gpu, &mut self.renderer, view, &still.frame, *paths);
                 self.renderer.swap(side);
                 let (samples, enough) = path_tracer.samples();
-                if samples < enough {
+                if samples < enough || path_tracer.is_cleaning() {
                     self.still = Some(Job::Tracing(job));
                     return None;
                 }

@@ -8,6 +8,8 @@ use egui::{
 };
 
 use crate::{
+    demo_ui::{demo_about, demo_command, demo_hint, demo_state},
+    demos::V8,
     editor::{Command, Editor, Mode, Page, Request},
     editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
     icons, mcp,
@@ -308,7 +310,7 @@ impl Editor {
         let height = (width * 10.0 / 16.0).round();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
-            for (id, about, _) in SCENES {
+            let mut card = |id, about: &str| {
                 let size = vec2(width, height + 42.0);
                 let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 let picture = rect.with_max_y(rect.top() + height);
@@ -327,7 +329,20 @@ impl Editor {
                 let name = scenes::title(id);
                 text_in(ui, line(5.0), Align::Min, &name, bold(13.0), BRIGHT);
                 text_in(ui, line(23.0), Align::Min, about, font(SMALL), SOFT);
-                if response.on_hover_text(about).clicked() {
+                if id == V8.id {
+                    demo_state(ui, &self.demos, picture);
+                }
+                response
+            };
+            let about = demo_about(&self.demos);
+            if card(V8.id, &about)
+                .on_hover_text(demo_hint(&self.demos))
+                .clicked()
+            {
+                self.commands.push(demo_command(&self.demos));
+            }
+            for (id, about, _) in SCENES {
+                if card(id, about).on_hover_text(about).clicked() {
                     self.commands.push(Command::OpenExample(id));
                 }
             }
@@ -512,7 +527,8 @@ impl Editor {
                         if option.group != group {
                             continue;
                         }
-                        self.option(ui, index, |editor, ui| {
+                        let used = (option.used)(self.path_settings);
+                        self.option_if(ui, used, index, |editor, ui| {
                             setting_name(ui, option.name);
                             ui.allocate_ui(vec2(330.0, 22.0), |ui| {
                                 path_value(ui, option, &mut editor.path_settings);

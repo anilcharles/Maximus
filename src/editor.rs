@@ -19,6 +19,7 @@ use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     cameras::Pilot,
+    demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
@@ -51,6 +52,9 @@ pub enum Command {
     Open,
     OpenFile(PathBuf),
     OpenExample(&'static str),
+    /// Shows the demo, after downloading it the first time.
+    OpenDemo,
+    StopDemo,
     /// Turns the example into a scene that can be edited.
     EditCopy,
     ShowStart,
@@ -496,6 +500,7 @@ pub struct Editor {
     pub ai_tools: AiTools,
     /// New versions of Maximus.
     pub updates: Updates,
+    pub demos: Demos,
 }
 
 impl Editor {
@@ -599,6 +604,7 @@ impl Editor {
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
             updates: Updates::new(&preferences, preferences_file.as_deref()),
+            demos: Demos::new(preferences_file.as_deref()),
             preferences,
             preferences_file,
         };
@@ -827,6 +833,7 @@ impl Editor {
                 | Command::Open
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
+                | Command::OpenDemo
                 | Command::ShowStart
                 | Command::Quit
                 | Command::InstallUpdate
@@ -834,7 +841,7 @@ impl Editor {
         );
         let works_anywhere = matches!(
             command,
-            Command::ShowSettings(_) | Command::ToggleFullscreen
+            Command::ShowSettings(_) | Command::ToggleFullscreen | Command::StopDemo
         );
         let imports = matches!(
             command,
@@ -846,6 +853,9 @@ impl Editor {
         if self.show_start && !leaves_document && !works_anywhere {
             return None;
         }
+        // The first time, it only starts the download.
+        let leaves_document =
+            leaves_document && (command != Command::OpenDemo || self.demos.scene().is_some());
         if leaves_document && self.is_unsaved() {
             self.waiting = Some(command);
             return None;
@@ -925,6 +935,8 @@ impl Editor {
                 self.reset_view();
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
             }
+            Command::OpenDemo => self.open_demo(),
+            Command::StopDemo => self.demos.cancel(),
             Command::EditCopy => self.edit_copy(),
             Command::Find => {
                 self.finder = match self.finder {
@@ -1545,6 +1557,40 @@ impl Editor {
         self.say(Level::Info, text);
     }
 
+    /// Shows the demo as a new scene, so that saving it can't change the download.
+    fn open_demo(&mut self) {
+        let Some(path) = self.demos.scene() else {
+            if !self.demos.is_busy()
+                && let Err(error) = self.demos.load()
+            {
+                self.fail(error.into());
+            }
+            return;
+        };
+        match self.show_file(&path, None) {
+            Ok(missing) if missing.is_empty() => {
+                let name = scenes::title(demos::V8.id);
+                self.say(Level::Info, format!("Opened the demo {name}"));
+            }
+            Ok(missing) => self.fail(missing.join("\n")),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Call once for each frame.
+    pub fn demo_goes_on(&mut self) {
+        match self.demos.go_on() {
+            // Somebody who went on to another scene is not taken away from it.
+            Some(Ok(())) if self.show_start => self.commands.push(Command::OpenDemo),
+            Some(Ok(())) => {
+                let text = "The demo V8 is downloaded. It is in Assets, under Examples.";
+                self.say(Level::Info, text);
+            }
+            Some(Err(error)) => self.fail(error),
+            None => {}
+        }
+    }
+
     /// Starts to look at a scene that was just opened.
     fn reset_view(&mut self) {
         let start = if self.example.is_some() { 0.9 } else { 0.0 };
@@ -1579,15 +1625,21 @@ impl Editor {
 
     /// Returns which of its models could not be read.
     pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let missing = self.show_file(path, Some(path.into()))?;
+        self.used(path);
+        self.say(Level::Info, format!("Opened {}", path.display()));
+        Ok(missing)
+    }
+
+    /// `saved_in` is where saving puts it.
+    fn show_file(&mut self, path: &Path, saved_in: Option<PathBuf>) -> Result<Vec<String>, String> {
         let mut document = Document::open(path)?;
         let view = document.view.take();
-        let missing = self.show_document(document, Some(path.into()));
+        let missing = self.show_document(document, saved_in);
         if let Some(view) = view {
             self.camera = view.camera();
             self.distance = view.from.distance(view.to);
         }
-        self.used(path);
-        self.say(Level::Info, format!("Opened {}", path.display()));
         Ok(missing)
     }
 

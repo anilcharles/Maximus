@@ -86,6 +86,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
+| `src/demos.rs`, `src/demo_ui.rs` | The V8 demo, which is downloaded the first time |
 | `src/sky.rs` | The sun and the sky, and reading HDRI pictures |
 | `src/sky_ui.rs` | How they look in the editor |
 | `src/scene_data.rs` | A scene's data on the graphics card |

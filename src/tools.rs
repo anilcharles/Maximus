@@ -16,6 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
+    demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     folders::{FolderAct, Kind as FolderKind},
@@ -633,6 +634,8 @@ struct Field {
 enum Kind {
     Text,
     Flag,
+    /// One of these names.
+    Choice(&'static [&'static str]),
     /// A file, or nothing.
     Path,
     Shape,
@@ -1137,6 +1140,42 @@ const PATHS: &[Field] = &[
          if that is installed. Pictures of take_picture never use it.",
     ),
     field(
+        "denoise_history",
+        Kind::Whole(1, 32),
+        "How many frames denoise mixes while something moves. More are calmer, but leave trails.",
+    ),
+    field(
+        "denoise_start",
+        Kind::Whole(1, 1024),
+        "After how many samples denoise_static starts.",
+    ),
+    field(
+        "denoise_quality",
+        Kind::Choice(&["high", "balanced", "fast"]),
+        "How carefully denoise_static works.",
+    ),
+    field(
+        "denoise_guides",
+        Kind::Choice(&["none", "albedo", "albedo_and_normal"]),
+        "What denoise_static knows besides the light. It keeps textures and edges sharp.",
+    ),
+    field(
+        "denoise_prefilter",
+        Kind::Choice(&["none", "fast", "accurate"]),
+        "How denoise_static treats noise in the guides: takes them as they are, cleans them with the \
+         light, or cleans them first.",
+    ),
+    field(
+        "denoise_strength",
+        Kind::Number(0.0, 1.0),
+        "How much of the picture of denoise_static is shown. 0 is the exact picture.",
+    ),
+    field(
+        "denoise_on_gpu",
+        Kind::Flag,
+        "Whether denoise_static uses the graphics card, if it can, instead of the processor.",
+    ),
+    field(
         "seed",
         Kind::Whole(0, 9999),
         "Chooses another pattern of noise.",
@@ -1183,6 +1222,7 @@ impl Kind {
         match self {
             Self::Text => json!({ "type": "string" }),
             Self::Flag => json!({ "type": "boolean" }),
+            Self::Choice(names) => json!({ "type": "string", "enum": names }),
             Self::Path => json!({ "type": ["string", "null"] }),
             Self::Shape => {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
@@ -1222,6 +1262,10 @@ impl Kind {
                 (filled, "some text".into())
             }
             Self::Flag => (value.is_boolean(), "true or false".into()),
+            Self::Choice(names) => {
+                let known = value.as_str().is_some_and(|name| names.contains(&name));
+                (known, format!("one of {}", names.join(", ")))
+            }
             Self::Path => (
                 value.is_string() || value.is_null(),
                 "a file or null".into(),
@@ -3064,7 +3108,11 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         .recent
         .iter()
         .filter(|path| path.exists());
-    let examples = SCENES.map(|(name, about, _)| json!({ "name": name, "about": about }));
+    let mut examples = SCENES
+        .map(|(name, about, _)| json!({ "name": name, "about": about }))
+        .to_vec();
+    let is_here = editor.demos.scene().is_some();
+    examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
         "files": named(&["json"]),
@@ -3099,11 +3147,23 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
                 editor.say(Level::Warning, problem.clone());
             }
         }
+        (None, Some(example)) if example == V8.id => {
+            if editor.demos.scene().is_none() {
+                return Err(
+                    "This example has to be downloaded first. The person can do that: a \
+                            click on V8 in Assets, under Examples."
+                        .into(),
+                );
+            }
+            may_close(editor, given.discard_changes)?;
+            // It always opens as a copy.
+            editor.run_for_tool(Command::OpenDemo);
+        }
         (None, Some(example)) => {
             let mut names = SCENES.iter().map(|(name, ..)| *name);
             let name = names.find(|name| *name == example).ok_or_else(|| {
                 let names = SCENES.map(|(name, ..)| name).join(", ");
-                format!("There is no example {example:?}, only {names}.")
+                format!("There is no example {example:?}, only {}, {names}.", V8.id)
             })?;
             may_close(editor, given.discard_changes)?;
             editor.run_for_tool(Command::OpenExample(name));
@@ -3189,6 +3249,9 @@ pub mod tests {
     commands! {
         Command::New => "new_scene",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
+        Command::OpenDemo => "open_scene",
+        // Only a person decides about a download.
+        Command::StopDemo => "",
         Command::EditCopy => "open_scene",
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",
@@ -3358,6 +3421,7 @@ pub mod tests {
                 let value = match field.kind {
                     Kind::Whole(low, high) => json!(if largest { high } else { low }),
                     Kind::Number(low, high) => json!(if largest { high } else { low }),
+                    Kind::Choice(names) => json!(names[if largest { names.len() - 1 } else { 0 }]),
                     _ => json!(largest),
                 };
                 (field.name.to_string(), value)
@@ -3386,6 +3450,10 @@ pub mod tests {
                             }
                     }
                     path_settings::Value::Switch(value) => *value == largest,
+                    path_settings::Value::Choice(value) => {
+                        let last = value.names().len() - 1;
+                        value.chosen() == if largest { last } else { 0 }
+                    }
                 };
                 assert!(at_end, "{}", option.name);
             }

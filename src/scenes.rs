@@ -70,6 +70,7 @@ pub fn title(name: &str) -> String {
 /// A small picture of a scene, to choose it by.
 pub fn picture(name: &str) -> Option<egui::ColorImage> {
     let bytes: &[u8] = match name {
+        "v8" => include_bytes!("../assets/examples/v8.png"),
         "demo" => include_bytes!("../assets/examples/demo.png"),
         "indoor" => include_bytes!("../assets/examples/indoor.png"),
         "outdoor" => include_bytes!("../assets/examples/outdoor.png"),

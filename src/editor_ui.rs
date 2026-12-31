@@ -11,6 +11,8 @@ use egui::{
 use crate::{
     animation::Property,
     camera_ui::note_at,
+    demo_ui::{demo_command, demo_hint, demo_state},
+    demos::V8,
     document::{Body, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
@@ -1707,7 +1709,10 @@ impl Editor {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                        let used = (option.used)(*paths);
+                        property_if(ui, used, option.name, changed, |ui| {
+                            path_value(ui, option, paths);
+                        })
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -1858,7 +1863,7 @@ impl Editor {
                 let file =
                     sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
                 let skies = usize::from(file.is_some() && self.example.is_none());
-                let (shapes, scenes) = (SHAPES.len(), SCENES.len());
+                let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
                 let all = shapes + materials + images + scenes + skies;
                 let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
@@ -1949,6 +1954,16 @@ impl Editor {
                     self.material_tiles(ui, &found);
                     if matches!(self.folder, 0 | 5) {
                         self.sky_tiles(ui, &found, editable);
+                    }
+                    let name = scenes::title(V8.id);
+                    if matches!(self.folder, 0 | 4) && found(&name) {
+                        let response = tile(ui, &name, None, true);
+                        let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
+                        example_picture(ui, V8.id, picture);
+                        demo_state(ui, &self.demos, picture);
+                        if response.on_hover_text(demo_hint(&self.demos)).clicked() {
+                            self.commands.push(demo_command(&self.demos));
+                        }
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
@@ -2248,6 +2263,19 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
         }
         Value::Number(value, limits) => {
             value_bar(ui, value, limits, true, "", None);
+        }
+        Value::Choice(value) => {
+            let names = value.names();
+            Popup::menu(&drop_button(ui, names[value.chosen()])).show(|ui| {
+                for (index, name) in names.iter().enumerate() {
+                    if ui
+                        .selectable_label(value.chosen() == index, *name)
+                        .clicked()
+                    {
+                        value.choose(index);
+                    }
+                }
+            });
         }
         Value::Switch(on) => {
             let is_missing = option.name == CLEAN_UP && still_denoiser::library().is_none();
