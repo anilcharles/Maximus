@@ -105,7 +105,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Hold the right mouse button",
                 "Fly with the mouse and W A S D",
             ),
-            ("Hold W A S D", "Move, without the mouse too"),
+            (
+                "Hold W A S D",
+                "Move without the mouse, except while editing a mesh",
+            ),
             ("Mouse wheel while flying", "Faster or slower from now on"),
             ("Q / E while flying", "Down / up"),
             ("Shift while flying", "Faster"),

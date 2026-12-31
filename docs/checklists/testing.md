@@ -26,7 +26,8 @@ Do these by hand:
 
 1. Run `cargo run --release` and try what you changed.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
-   wheel (the view glides, without steps), tap W for the Move tool, press F5 and Shift F5, resize the window,
+   wheel (the view glides, without steps), tap W for the Move tool (also while editing a mesh),
+   turn the wheel while flying (the speed changes, and stays after a restart), press F5 and Shift F5, resize the window,
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.

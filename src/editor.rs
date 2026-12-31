@@ -1030,13 +1030,8 @@ impl Editor {
     }
 
     fn run_checked(&mut self, command: Command) -> Option<Request> {
-        if matches!(
-            command,
-            Command::Look(_) | Command::Focus | Command::Pilot(_) | Command::Play
-        ) {
-            // The view is somewhere else then.
-            self.walk.halt();
-        }
+        // The view can be somewhere else then, or be put back.
+        self.walk.halt();
         if self.is_following() && !matches!(command, Command::Look(_) | Command::Focus) {
             // Undo takes back what is still going on. Everything else comes after it.
             let undo = command == Command::Undo;
@@ -1960,6 +1955,7 @@ impl Editor {
 
     /// Looks from one place at another.
     pub fn look_from(&mut self, position: Vec3, target: Vec3) {
+        self.walk.halt();
         self.camera = Camera::new(position, target);
         self.distance = position.distance(target).max(0.2);
         self.view = View::Perspective;
@@ -2280,6 +2276,7 @@ impl Editor {
                 key,
                 pressed: true,
                 repeat: false,
+                physical_key,
                 modifiers,
                 ..
             } = event
@@ -2312,7 +2309,13 @@ impl Editor {
             } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
                 match key {
                     Key::Q => self.tool = Tool::Select,
-                    // W is in `walk_keys`: held, it moves the view.
+                    // Otherwise, `walk_keys` sees if it is held to move the view.
+                    Key::W
+                        if self.editing.is_some()
+                            || physical_key.is_some_and(|at| at != Key::W) =>
+                    {
+                        self.tool = Tool::Move;
+                    }
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
                     Key::H => self.commands.push(Command::HideSelected),

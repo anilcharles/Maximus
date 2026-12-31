@@ -137,6 +137,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// How long a static picture waits at least before the interface looks at where the mouse is.
 const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
+/// The same as `walk::KEYS`.
+const WALK_KEYS: [KeyCode; 4] = [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD];
+
 struct App {
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
@@ -287,6 +290,10 @@ impl App {
     }
 
     fn stop_flying(&mut self) {
+        // Keys that are still held go on without the mouse.
+        if self.editor.flying && !self.editor.full_window {
+            self.editor.walk.held = WALK_KEYS.map(|key| self.keys.contains(&key));
+        }
         self.editor.stop_flying();
         self.keys.clear();
         self.set_mouse_captured(false);
@@ -455,16 +462,9 @@ impl App {
         input.handle_platform_output(&window, output.platform_output);
         if editor.flying && !was_flying {
             // These were pressed before the mouse button, and are still held.
-            let held = [
-                (egui::Key::W, KeyCode::KeyW),
-                (egui::Key::A, KeyCode::KeyA),
-                (egui::Key::S, KeyCode::KeyS),
-                (egui::Key::D, KeyCode::KeyD),
-            ];
-            let held = held
-                .iter()
-                .filter(|(key, _)| context.input(|input| input.key_down(*key)));
-            self.keys.extend(held.map(|(_, key)| *key));
+            let held = WALK_KEYS.into_iter().zip(editor.walk.held);
+            self.keys
+                .extend(held.filter(|(_, held)| *held).map(|(key, _)| key));
         }
         let busy = context.input(|input| input.pointer.any_down()) || context.text_edit_focused();
 
@@ -645,6 +645,7 @@ impl ApplicationHandler for App {
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => {
                 self.stop_flying();
+                self.editor.walk.held = [false; 4];
                 self.editor.let_go_of_mouse();
                 if let Some(game) = &mut self.editor.game {
                     game.input.held.clear();
@@ -665,6 +666,8 @@ impl ApplicationHandler for App {
             } if self.editor.flying && !self.editor.full_window => self.stop_flying(),
             WindowEvent::MouseWheel { delta, .. } if self.editor.flying => {
                 self.editor.walk.change_speed(match delta {
+                    // With Shift, a Mac turns the wheel sideways.
+                    MouseScrollDelta::LineDelta(aside, 0.0) => aside,
                     MouseScrollDelta::LineDelta(_, lines) => lines,
                     MouseScrollDelta::PixelDelta(moved) => moved.y as f32 / 40.0,
                 });

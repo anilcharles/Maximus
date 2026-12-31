@@ -3154,6 +3154,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
         return Err("This computer can't trace paths of light.".into());
     }
     let paths = changed(&editor.path_settings, PATHS, &given.path_tracing)?;
+    if (given.camera_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
+        return Err("`camera_speed` has to be more than 0.".into());
+    }
     editor.settings = settings.unwrap_or(editor.settings);
     editor.path_settings = paths;
     if let Some(mode) = mode {
@@ -3168,9 +3171,6 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
     editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     if let Some(speed) = given.camera_speed {
-        if !(speed.is_finite() && speed > 0.0) {
-            return Err("`camera_speed` has to be more than 0.".into());
-        }
         editor.walk.set_speed(speed);
     }
     editor.vsync = given.vsync.unwrap_or(editor.vsync);

@@ -17,14 +17,21 @@ const SOFTNESS: f32 = 0.07;
 /// Letting W go before this chooses the Move tool. After it, W moves the view.
 const TAP: f64 = 0.18;
 
+/// The keys that move the view.
+pub const KEYS: [Key; 4] = [Key::W, Key::A, Key::S, Key::D];
+
 /// What the view is still going to do.
 pub struct Walk {
     /// In meters per second.
     pub speed: f32,
     /// The keys that are held: right, up and forward, each from -1 to 1.
     pub way: Vec3,
+    /// Which of `KEYS` are held without a button of the mouse.
+    pub held: [bool; 4],
     pub fast: bool,
     velocity: Vec3,
+    /// How far it moved since it last stood still.
+    went: f32,
     /// How much closer it still gets, as the logarithm of the factor.
     zoom: f32,
     turn: Vec2,
@@ -37,6 +44,8 @@ impl Walk {
         let mut walk = Self {
             speed: USUAL_SPEED,
             way: Vec3::ZERO,
+            held: [false; 4],
+            went: 0.0,
             fast: false,
             velocity: Vec3::ZERO,
             zoom: 0.0,
@@ -66,9 +75,10 @@ impl Walk {
             || self.tapped.is_some()
     }
 
-    /// Stays where it is.
+    /// Ends what is left of a movement. Keys that are held start a new one.
     pub fn halt(&mut self) {
-        *self = Self::new(Some(self.speed));
+        (self.velocity, self.went) = (Vec3::ZERO, 0.0);
+        (self.zoom, self.turn) = (0.0, Vec2::ZERO);
     }
 
     pub fn zoom(&mut self, amount: f32) {
@@ -107,45 +117,53 @@ impl Editor {
 
     /// Follows the keys that are held. Without `input`, somebody else has them.
     pub fn walk_keys(&mut self, input: Option<&egui::InputState>) {
-        let input = input.filter(|_| self.can_walk());
-        let Some(input) = input.filter(|input| {
-            let modifiers = input.modifiers;
-            !modifiers.command && !modifiers.ctrl && !modifiers.alt
-        }) else {
+        let Some(input) = input.filter(|_| self.can_walk()) else {
+            self.walk.held = [false; 4];
             self.walk.way = Vec3::ZERO;
             self.walk.tapped = None;
             return;
         };
-        let axis = |positive, negative| {
-            f32::from(input.key_down(positive)) - f32::from(input.key_down(negative))
-        };
-        let (right, mut forward) = (axis(Key::D, Key::A), axis(Key::W, Key::S));
         for event in &input.events {
-            let egui::Event::Key {
-                key: Key::W,
-                pressed,
-                repeat: false,
-                modifiers,
-                ..
-            } = event
-            else {
+            let (key, letter, pressed, modifiers) = match event {
+                // By where they are on the keyboard, as while flying.
+                egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                } => (physical_key.unwrap_or(*key), *key, *pressed, *modifiers),
+                egui::Event::WindowFocused(false) => {
+                    self.walk.held = [false; 4];
+                    self.walk.tapped = None;
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(place) = KEYS.iter().position(|known| *known == key) else {
                 continue;
             };
+            let is_first = self.walk.held == [false; 4];
+            // With Cmd, it does something else, also after Cmd was let go.
+            let is_plain = !modifiers.command && !modifiers.ctrl && !modifiers.alt;
+            let was_held = std::mem::replace(&mut self.walk.held[place], pressed && is_plain);
+            if (key, letter) != (Key::W, Key::W) {
+                continue;
+            }
             if !pressed {
                 if self.walk.tapped.take().is_some() {
                     self.tool = Tool::Move;
                 }
-            } else if self.can_edit() && modifiers.is_none() && self.walk.way == Vec3::ZERO {
+            } else if self.can_edit() && modifiers.is_none() && is_first && !was_held {
                 self.walk.tapped = Some(input.time);
             }
         }
+        let [w, a, s, d] = self.walk.held.map(f32::from);
         // Another key says that W is for moving too.
-        let is_over = |since: f64| input.time - since >= TAP || right != 0.0;
+        let is_over = |since: f64| input.time - since >= TAP || d != 0.0 || a != 0.0;
         self.walk.tapped = self.walk.tapped.filter(|&since| !is_over(since));
-        if self.walk.tapped.is_some() {
-            forward = 0.0;
-        }
-        self.walk.way = Vec3::new(right, 0.0, forward);
+        let w = if self.walk.tapped.is_some() { 0.0 } else { w };
+        self.walk.way = Vec3::new(d - a, 0.0, w - s);
         self.walk.fast = input.modifiers.shift;
     }
 
@@ -157,13 +175,14 @@ impl Editor {
         let wanted = self.camera.way(walk.way) * speed;
         walk.velocity = walk.velocity.lerp(wanted, part);
         if wanted == Vec3::ZERO && walk.velocity.length() < walk.speed * 0.01 {
-            walk.velocity = Vec3::ZERO;
+            (walk.velocity, walk.went) = (Vec3::ZERO, 0.0);
         }
+        walk.went += walk.velocity.length() * seconds;
         self.camera.position += walk.velocity * seconds;
         if walk.velocity != Vec3::ZERO && walk.speed > USUAL_SPEED {
-            // In a large landscape, the wheel should not go on in the small steps of what was
-            // looked at before.
-            self.distance = self.distance.max(walk.speed);
+            // Far from what was looked at before, the wheel should not go on in the small steps
+            // that were right there.
+            self.distance = self.distance.max(walk.speed.min(walk.went));
         }
         // What is left at the end is too little to see.
         let zoom = if walk.zoom.abs() < 0.002 { 1.0 } else { part } * walk.zoom;
@@ -182,7 +201,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::Command;
+    use crate::{document::Object, editor::Command, mesh_edit::MeshCommand};
     use egui::{Event, Modifiers, RawInput};
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -294,11 +313,59 @@ mod tests {
         assert_eq!(test.editor.camera.position, start);
         // Losing the window ends it too.
         test.editor.show_about = false;
+        test.key(Key::D, false);
+        test.key(Key::D, true);
         test.wait(5);
         assert!(test.editor.walk.is_moving());
         test.frame(vec![Event::WindowFocused(false)]);
         test.wait(60);
         assert!(!test.editor.walk.is_moving());
+    }
+
+    #[test]
+    fn w_chooses_the_move_tool_while_a_mesh_is_edited() {
+        let mut test = Test::new();
+        let mut cube = test.editor.document.objects.iter();
+        let cube = cube.position(Object::can_be_modelled).unwrap();
+        test.editor.run_now(Command::Select(Some(cube)));
+        test.editor.run_now(Command::Mesh(MeshCommand::Toggle));
+        assert!(test.editor.editing.is_some());
+        test.editor.tool = Tool::Rotate;
+        test.key(Key::W, true);
+        assert!(test.editor.tool == Tool::Move);
+        assert!(!test.editor.walk.is_moving());
+    }
+
+    #[test]
+    fn a_key_of_a_shortcut_does_not_move_the_view() {
+        let mut test = Test::new();
+        let start = test.editor.camera.position;
+        test.frame(vec![Event::Key {
+            key: Key::D,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        test.wait(10);
+        assert_eq!(test.editor.camera.position, start);
+    }
+
+    #[test]
+    fn a_small_step_leaves_the_point_to_turn_around() {
+        let mut test = Test::new();
+        test.editor.walk.set_speed(15.0);
+        let before = test.editor.distance;
+        test.key(Key::D, true);
+        test.wait(4);
+        test.key(Key::D, false);
+        test.wait(40);
+        assert_eq!(test.editor.distance, before);
+        // Hundreds of meters away, it is another place.
+        test.editor.walk.set_speed(1000.0);
+        test.key(Key::D, true);
+        test.wait(60);
+        assert!(test.editor.distance > 100.0);
     }
 
     #[test]

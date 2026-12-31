@@ -80,6 +80,9 @@ impl Editor {
     pub fn camera_speeds(&mut self, ui: &mut Ui) {
         let now = self.walk.speed;
         sub_menu(ui, "Camera Speed", |ui| {
+            if !SPEEDS.contains(&now) {
+                menu_item(ui, &speed_text(now), "", true, true);
+            }
             for speed in SPEEDS {
                 if menu_item(ui, &speed_text(speed), "", now == speed, true) {
                     self.walk.set_speed(speed);
@@ -318,7 +321,7 @@ impl Editor {
 
     /// What the bottom of the viewport says about piloting.
     pub fn pilot_note(&self) -> Option<&'static str> {
-        let text = "Drag, or hold the right mouse button and fly. The camera follows.";
+        let text = "Drag, use W A S D, or hold the right mouse button and fly. The camera follows.";
         self.piloted().map(|_| text)
     }
 
