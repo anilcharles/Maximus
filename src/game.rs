@@ -1,0 +1,1223 @@
+//! Runs the scripts of a scene while it plays.
+//!
+//! scripts.rs makes the WebAssembly module, and script_api.rs is the other side of every function
+//! here: both must match. The scripts run in the steps of physics.rs, so they are the same on every
+//! computer. They change a copy of the document, which is gone when the game stops.
+
+use std::collections::HashSet;
+
+use glam::{Quat, Vec3, vec3};
+use wasmi::{
+    Caller, Config, Engine, Extern, Instance, Linker, Memory, Store, StoreLimits,
+    StoreLimitsBuilder, TypedFunc,
+};
+use winit::keyboard::KeyCode;
+
+use crate::{
+    camera::Camera,
+    document::{Document, Object, Shape},
+    editor::Level,
+    physics::{Physics, STEP},
+    scripts::{Built, Described},
+};
+
+/// How much one step may do. Far more than any game needs, and still over in a few seconds.
+const FUEL: u64 = if cfg!(test) { 20_000_000 } else { 400_000_000 };
+/// The first step may prepare a lot.
+const FUEL_AT_START: u64 = 5 * FUEL;
+const MOST_MEMORY: usize = 256 << 20;
+/// Copies are never used again, so a script that makes them without end has to stop at some point.
+const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
+/// Lines in the console for each step, and letters in each.
+const MOST_LINES: usize = 20;
+const MOST_LETTERS: usize = 2000;
+/// How close the camera is to a wall at least.
+const WALL: f32 = 0.2;
+/// `NOTHING` in script_api.rs.
+const NOTHING: u32 = u32::MAX;
+
+/// What each `Key` in script_api.rs is, in the same order.
+#[rustfmt::skip]
+pub const KEYS: [(&str, &[Button]); 50] = {
+    use Button::{Key, Mouse};
+    use KeyCode::*;
+    [
+        ("A", &[Key(KeyA)]), ("B", &[Key(KeyB)]), ("C", &[Key(KeyC)]), ("D", &[Key(KeyD)]),
+        ("E", &[Key(KeyE)]), ("F", &[Key(KeyF)]), ("G", &[Key(KeyG)]), ("H", &[Key(KeyH)]),
+        ("I", &[Key(KeyI)]), ("J", &[Key(KeyJ)]), ("K", &[Key(KeyK)]), ("L", &[Key(KeyL)]),
+        ("M", &[Key(KeyM)]), ("N", &[Key(KeyN)]), ("O", &[Key(KeyO)]), ("P", &[Key(KeyP)]),
+        ("Q", &[Key(KeyQ)]), ("R", &[Key(KeyR)]), ("S", &[Key(KeyS)]), ("T", &[Key(KeyT)]),
+        ("U", &[Key(KeyU)]), ("V", &[Key(KeyV)]), ("W", &[Key(KeyW)]), ("X", &[Key(KeyX)]),
+        ("Y", &[Key(KeyY)]), ("Z", &[Key(KeyZ)]),
+        ("Digit0", &[Key(Digit0), Key(Numpad0)]), ("Digit1", &[Key(Digit1), Key(Numpad1)]),
+        ("Digit2", &[Key(Digit2), Key(Numpad2)]), ("Digit3", &[Key(Digit3), Key(Numpad3)]),
+        ("Digit4", &[Key(Digit4), Key(Numpad4)]), ("Digit5", &[Key(Digit5), Key(Numpad5)]),
+        ("Digit6", &[Key(Digit6), Key(Numpad6)]), ("Digit7", &[Key(Digit7), Key(Numpad7)]),
+        ("Digit8", &[Key(Digit8), Key(Numpad8)]), ("Digit9", &[Key(Digit9), Key(Numpad9)]),
+        ("Up", &[Key(ArrowUp)]), ("Down", &[Key(ArrowDown)]),
+        ("Left", &[Key(ArrowLeft)]), ("Right", &[Key(ArrowRight)]),
+        ("Space", &[Key(Space)]), ("Enter", &[Key(Enter), Key(NumpadEnter)]),
+        ("Tab", &[Key(Tab)]), ("Backspace", &[Key(Backspace)]),
+        ("Shift", &[Key(ShiftLeft), Key(ShiftRight)]),
+        ("Control", &[Key(ControlLeft), Key(ControlRight)]),
+        ("Alt", &[Key(AltLeft), Key(AltRight)]),
+        ("MouseLeft", &[Mouse(0)]), ("MouseRight", &[Mouse(1)]), ("MouseMiddle", &[Mouse(2)]),
+    ]
+};
+
+/// A key of the keyboard, or a button of the mouse.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Button {
+    Key(KeyCode),
+    /// 0 is the left one, 1 the right one and 2 the middle one.
+    Mouse(u8),
+}
+
+/// What the person does with the keyboard and the mouse. A copy of it is in `Host` during a step.
+#[derive(Clone, Default, Debug)]
+pub struct Input {
+    pub held: HashSet<Button>,
+    /// Since the last step. A key can be pressed and let go between two of them.
+    pub pressed: HashSet<Button>,
+    pub mouse: [f32; 2],
+}
+
+impl Input {
+    pub fn set(&mut self, button: Button, is_down: bool) {
+        if !is_down {
+            self.held.remove(&button);
+        } else if self.held.insert(button) {
+            self.pressed.insert(button);
+        }
+    }
+}
+
+/// How the camera stays with an object.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Following {
+    object: usize,
+    distance: f32,
+    height: f32,
+}
+
+/// What the functions here work with.
+struct Host {
+    limits: StoreLimits,
+    memory: Option<Memory>,
+    /// Only here during a step. Otherwise the editor has it.
+    physics: Option<Physics>,
+    document: Document,
+    /// The objects that were taken out of the game.
+    removed: HashSet<usize>,
+    /// The scene has to be made again: something else is seen than before.
+    changed: bool,
+    input: Input,
+    /// The script reads how the mouse moves.
+    uses_mouse: bool,
+    camera: Camera,
+    placed_camera: bool,
+    following: Option<Following>,
+    said: Vec<(Level, String)>,
+    /// Lines of this step, and those that weren't kept.
+    lines: usize,
+    unsaid: usize,
+    shown: String,
+    time: f32,
+    seed: u64,
+    restarts: bool,
+    has_warned: bool,
+    /// The object whose script runs, for when it goes wrong.
+    runs: usize,
+}
+
+/// The compiled code of all files.
+pub struct Module {
+    engine: Engine,
+    module: wasmi::Module,
+}
+
+type Of<'a> = Caller<'a, Host>;
+
+impl Module {
+    pub fn new(code: &[u8]) -> Result<Self, String> {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let module = wasmi::Module::new(&engine, code).map_err(|error| error.to_string())?;
+        Ok(Self { engine, module })
+    }
+
+    fn start(&self, document: Document, camera: Camera) -> Result<Running, String> {
+        let limits = StoreLimitsBuilder::new().memory_size(MOST_MEMORY);
+        let host = Host {
+            limits: limits.trap_on_grow_failure(true).build(),
+            memory: None,
+            physics: None,
+            document,
+            removed: HashSet::new(),
+            changed: false,
+            input: Input::default(),
+            uses_mouse: false,
+            camera,
+            placed_camera: false,
+            following: None,
+            said: Vec::new(),
+            lines: 0,
+            unsaid: 0,
+            shown: String::new(),
+            time: 0.0,
+            seed: 0x9E37_79B9_7F4A_7C15,
+            restarts: false,
+            has_warned: false,
+            runs: 0,
+        };
+        let mut store = Store::new(&self.engine, host);
+        store.limiter(|host| &mut host.limits);
+        let failed = |error: wasmi::Error| error.to_string();
+        store.set_fuel(FUEL_AT_START).map_err(failed)?;
+        let linker = linker(&self.engine).map_err(failed)?;
+        let instance = linker.instantiate_and_start(&mut store, &self.module);
+        let instance = instance.map_err(failed)?;
+        store.data_mut().memory = instance.get_memory(&store, "memory");
+        let mut running = Running { store, instance };
+        running.call::<(), ()>("maximus_begin", ())?;
+        Ok(running)
+    }
+
+    /// Asks each file for its script.
+    pub fn describe(&self, files: usize) -> Result<Vec<Option<Described>>, String> {
+        let camera = Camera::new(Vec3::Z, Vec3::ZERO);
+        let mut running = self.start(Document::default(), camera)?;
+        let files = 0..files as u32;
+        let described = files.map(|file| {
+            let place = running.call::<u32, u64>("maximus_describe", file)?;
+            if place == 0 {
+                return Ok(None);
+            }
+            let (from, length) = ((place >> 32) as usize, place as usize & 0x7FFF_FFFF);
+            let memory = running.store.data().memory.ok_or("There is no memory.")?;
+            let text = memory.data(&running.store).get(from..from + length);
+            let text = text.ok_or("The script can't be read.")?;
+            Ok(Some(Described::read(&String::from_utf8_lossy(text))))
+        });
+        described.collect()
+    }
+}
+
+/// A module with its memory.
+struct Running {
+    store: Store<Host>,
+    instance: Instance,
+}
+
+impl Running {
+    fn call<Given, Back>(&mut self, name: &str, given: Given) -> Result<Back, String>
+    where
+        Given: wasmi::WasmParams,
+        Back: wasmi::WasmResults,
+    {
+        let call: TypedFunc<Given, Back> = (self.instance)
+            .get_typed_func(&self.store, name)
+            .map_err(|error| error.to_string())?;
+        call.call(&mut self.store, given).map_err(|error| {
+            let host = self.store.data_mut();
+            let whose = host.document.objects.get(host.runs);
+            let whose = whose.map_or(String::new(), |object| format!(" of {}", object.name));
+            // The script said itself what is wrong before it stopped.
+            let said = &mut host.said;
+            let own = said.iter().position(|(level, _)| *level == Level::Error);
+            match (own, error.as_trap_code()) {
+                (Some(own), _) => said.remove(own).1,
+                (None, Some(wasmi::TrapCode::OutOfFuel)) => {
+                    format!("A script{whose} takes too long, probably in a loop without an end.")
+                }
+                (None, Some(wasmi::TrapCode::StackOverflow)) => {
+                    format!("A script{whose} calls itself without an end.")
+                }
+                (None, _) => format!("A script{whose} stopped: {error}"),
+            }
+        })
+    }
+
+    /// Writes a text for the next call.
+    fn write(&mut self, text: &str) -> Result<(), String> {
+        let place = self.call::<u32, u32>("maximus_room", text.len() as u32)?;
+        let memory = self.store.data().memory.ok_or("There is no memory.")?;
+        let written = memory.write(&mut self.store, place as usize, text.as_bytes());
+        written.map_err(|error| error.to_string())
+    }
+}
+
+/// The scripts of a scene that plays.
+pub struct Game {
+    running: Running,
+    error: Option<String>,
+    pub input: Input,
+}
+
+impl Game {
+    /// Nothing starts yet, so that an error can still be shown before anything is seen.
+    pub fn new(document: &Document, built: &Built, camera: Camera) -> Result<Self, String> {
+        let mut running = built.module.start(document.clone(), camera)?;
+        for (index, object) in document.objects.iter().enumerate() {
+            for given in &object.scripts {
+                let place = built.place(given.script);
+                let about = place.and_then(|place| built.described[place].as_ref());
+                let (Some(place), Some(about)) = (place, about) else {
+                    let name = document.script(given.script).map_or("", |file| &file.name);
+                    let text = format!(
+                        "{} has the file {name}.rs, but there is no script in it.",
+                        object.name
+                    );
+                    running.store.data_mut().said.push((Level::Warning, text));
+                    continue;
+                };
+                let values = about.settings.iter().filter_map(|setting| {
+                    let value = given.values.get(&setting.name)?.like(&setting.usual)?;
+                    Some(format!("{}\u{2}{}", setting.name, value.write()))
+                });
+                running.write(&values.collect::<Vec<_>>().join("\u{1}"))?;
+                running.call::<(u32, u32), ()>("maximus_add", (index as u32, place as u32))?;
+            }
+        }
+        Ok(Self {
+            running,
+            error: None,
+            input: Input::default(),
+        })
+    }
+
+    fn host(&self) -> &Host {
+        self.running.store.data()
+    }
+
+    fn host_mut(&mut self) -> &mut Host {
+        self.running.store.data_mut()
+    }
+
+    /// The scene as the scripts changed it.
+    pub fn document(&self) -> &Document {
+        &self.host().document
+    }
+
+    /// Something went wrong, or a script wants to start again. Then no more steps follow.
+    pub fn has_ended(&self) -> bool {
+        self.error.is_some() || self.host().restarts
+    }
+
+    pub fn restarts(&self) -> bool {
+        self.host().restarts
+    }
+
+    /// What went wrong, once.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take_if(|error| !error.is_empty()).inspect(|_| {
+            // It has ended all the same.
+            self.error = Some(String::new());
+        })
+    }
+
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.host_mut().changed)
+    }
+
+    pub fn take_said(&mut self) -> Vec<(Level, String)> {
+        std::mem::take(&mut self.host_mut().said)
+    }
+
+    pub fn time(&self) -> f32 {
+        self.host().time
+    }
+
+    /// The text over the game.
+    pub fn shown(&self) -> &str {
+        &self.host().shown
+    }
+
+    /// If the mouse belongs to the game: it turns the camera, or a script reads it.
+    pub fn wants_mouse(&self) -> bool {
+        self.host().following.is_some() || self.host().uses_mouse
+    }
+
+    pub fn moves_camera(&self) -> bool {
+        self.host().following.is_some() || self.host().placed_camera
+    }
+
+    fn with(
+        &mut self,
+        physics: &mut Option<Physics>,
+        act: impl FnOnce(&mut Running) -> Result<(), String>,
+    ) {
+        // The functions need physics while a script runs, and the editor needs it otherwise.
+        self.host_mut().physics = physics.take();
+        let result = act(&mut self.running);
+        *physics = self.host_mut().physics.take();
+        if let Err(error) = result {
+            self.error = Some(error);
+        }
+    }
+
+    /// Call before each step of physics.
+    pub fn step(&mut self, physics: &mut Option<Physics>) {
+        let input = Input {
+            held: self.input.held.clone(),
+            pressed: std::mem::take(&mut self.input.pressed),
+            mouse: std::mem::take(&mut self.input.mouse),
+        };
+        let host = self.host_mut();
+        host.input = input;
+        host.lines = 0;
+        let unsaid = std::mem::take(&mut host.unsaid);
+        if unsaid > 0 {
+            let text = format!("{unsaid} more lines in the same moment");
+            host.said.push((Level::Warning, text));
+        }
+        let fuel = if host.time == 0.0 {
+            FUEL_AT_START
+        } else {
+            FUEL
+        };
+        self.with(physics, |running| {
+            running.store.set_fuel(fuel).map_err(|e| e.to_string())?;
+            running.call::<f32, ()>("maximus_step", STEP)
+        });
+        self.host_mut().time += STEP;
+    }
+
+    /// Call after each step of physics.
+    pub fn touch(&mut self, physics: &mut Option<Physics>) {
+        let touched = physics.as_ref().map(|physics| physics.touched().to_vec());
+        let touched = touched.unwrap_or_default();
+        if touched.is_empty() || self.has_ended() {
+            return;
+        }
+        self.with(physics, |running| {
+            running.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+            for (one, other) in touched {
+                running.call::<(u32, u32), ()>("maximus_touched", (one as u32, other as u32))?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Tells the scripts where the camera is, which the mouse may have turned. One that a script put
+    /// somewhere stays there.
+    pub fn see(&mut self, camera: Camera) {
+        let host = self.host_mut();
+        if !host.placed_camera || host.following.is_some() {
+            host.camera = camera;
+        }
+    }
+
+    /// Where the camera is at a moment, after the steps until then.
+    pub fn camera(&self, physics: &Physics, time: f32) -> Camera {
+        let host = self.host();
+        let mut camera = host.camera;
+        let Some(following) = host.following else {
+            return camera;
+        };
+        let Some(middle) = physics.shown_at(following.object, time) else {
+            return camera;
+        };
+        let target = middle + Vec3::Y * following.height;
+        let back = -camera.forward();
+        let far = following.distance.max(0.0);
+        let own = Some(following.object);
+        let wall = physics.ray(target, back, far + WALL, own);
+        let far = wall.map_or(far, |(.., wall)| (wall - WALL).clamp(0.0, far));
+        camera.position = target + back * far;
+        camera
+    }
+}
+
+impl Host {
+    /// An object that is still in the game.
+    fn object(&self, object: u32) -> Option<usize> {
+        let index = object as usize;
+        (index < self.document.objects.len() && !self.removed.contains(&index)).then_some(index)
+    }
+
+    /// The scene draws some shapes only as they are in the document.
+    fn is_in_scene(shape: Shape) -> bool {
+        shape.is_far() || matches!(shape, Shape::Generator | Shape::Volume)
+    }
+
+    /// An object that a script can change. What a generator places is made before the game starts.
+    fn changeable(&mut self, object: u32) -> Option<usize> {
+        let index = self.object(object)?;
+        let object = &self.document.objects[index];
+        if object.shape != Shape::Generator {
+            return Some(index);
+        }
+        if !self.has_warned {
+            self.has_warned = true;
+            let name = &object.name;
+            let text = format!("Scripts can't change {name}. Turn it into objects first.");
+            self.say(Level::Warning, &text);
+        }
+        None
+    }
+
+    fn put(&mut self, index: usize, place: (Vec3, Quat)) {
+        if !place.0.is_finite() || !place.1.is_finite() {
+            self.say(
+                Level::Warning,
+                "A script gave an object a place that is no number.",
+            );
+            return;
+        }
+        if let Some(physics) = &mut self.physics {
+            self.changed |= physics.put(index, place) == Some(true);
+        }
+        let object = &mut self.document.objects[index];
+        if Self::is_in_scene(object.shape) {
+            object.position = place.0;
+            self.changed = true;
+        }
+    }
+
+    fn get(&self, object: u32, what: u32) -> Vec3 {
+        let Some(index) = self.object(object) else {
+            return Vec3::ZERO;
+        };
+        let object = &self.document.objects[index];
+        let physics = self.physics.as_ref();
+        let place = physics.and_then(|physics| physics.place_now(index));
+        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        match what {
+            0 => position,
+            // As the script said it, because the same turn can be written in many ways.
+            1 if object.turn().dot(turn).abs() > 0.99999 => object.rotation,
+            1 => {
+                let mut turned = Object::new(Shape::Cube);
+                turned.set_turn(turn);
+                turned.rotation
+            }
+            2 => physics.map_or(object.scale, |physics| physics.scale(index)),
+            3 => physics.map_or(Vec3::ZERO, |physics| physics.velocity(index)),
+            4 => Vec3::from_array(object.color),
+            5 if object.shape == Shape::Lamp => vec3(object.power, 0.0, 0.0),
+            5 => vec3(object.glow, 0.0, 0.0),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    fn set(&mut self, object: u32, what: u32, value: Vec3) {
+        let Some(index) = self.changeable(object) else {
+            return;
+        };
+        if !value.is_finite() {
+            self.say(
+                Level::Warning,
+                "A script gave an object something that is no number.",
+            );
+            return;
+        }
+        let place = self
+            .physics
+            .as_ref()
+            .and_then(|physics| physics.place_now(index));
+        let object = &mut self.document.objects[index];
+        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        match what {
+            0 => self.put(index, (value, turn)),
+            1 => {
+                object.rotation = value;
+                let turn = object.turn();
+                self.put(index, (position, turn));
+            }
+            2 => {
+                object.scale = value;
+                self.changed |= Self::is_in_scene(object.shape);
+                if let Some(physics) = &mut self.physics {
+                    self.changed |= physics.set_scale(index, value) == Some(true);
+                }
+            }
+            4 => {
+                let color = value.clamp(Vec3::ZERO, Vec3::ONE).to_array();
+                self.changed |= object.color != color;
+                object.color = color;
+            }
+            5 => {
+                let glow = value.x.clamp(0.0, 1e6);
+                let own = match object.shape {
+                    Shape::Lamp => &mut object.power,
+                    _ => &mut object.glow,
+                };
+                self.changed |= *own != glow;
+                *own = glow;
+            }
+            3 | 6 => {
+                if let Some(physics) = &mut self.physics {
+                    match what {
+                        3 => physics.set_velocity(index, value),
+                        _ => physics.push(index, value),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn hide(&mut self, index: usize, hidden: bool) {
+        let object = &mut self.document.objects[index];
+        if std::mem::replace(&mut object.hidden, hidden) != hidden {
+            self.changed = true;
+            if let Some(physics) = &mut self.physics {
+                physics.set_hidden(index, hidden);
+            }
+        }
+    }
+
+    fn copy(&mut self, index: usize) -> Result<u32, wasmi::Error> {
+        let new = self.document.objects.len();
+        if new >= MOST_OBJECTS {
+            let text = format!("Scripts made too many objects: there are {new} now.");
+            self.say(Level::Error, &text);
+            return Err(wasmi::Error::new(text));
+        }
+        if let Some(physics) = &mut self.physics {
+            physics.copy(index);
+        }
+        let mut object = self.document.objects[index].clone();
+        object.hidden = false;
+        self.document.objects.push(object);
+        self.changed = true;
+        Ok(new as u32)
+    }
+
+    fn say(&mut self, level: Level, text: &str) {
+        if self.lines >= MOST_LINES && level != Level::Error {
+            self.unsaid += 1;
+            return;
+        }
+        let text: String = text.chars().take(MOST_LETTERS).collect();
+        self.lines += 1;
+        self.said.push((level, text));
+    }
+
+    fn is_down(&self, key: u32, pressed: bool) -> bool {
+        let Some((_, buttons)) = KEYS.get(key as usize) else {
+            return false;
+        };
+        let known = if pressed {
+            &self.input.pressed
+        } else {
+            &self.input.held
+        };
+        buttons.iter().any(|button| known.contains(button))
+    }
+
+    /// The same numbers in each game, so that a mistake can be seen again.
+    fn random(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 40) as f32 / (1 << 24) as f32
+    }
+}
+
+fn bad_place() -> wasmi::Error {
+    wasmi::Error::new("a place in memory that does not exist")
+}
+
+fn memory<'a>(caller: &'a mut Of) -> Result<(&'a mut [u8], &'a mut Host), wasmi::Error> {
+    let memory = match caller.data().memory {
+        Some(memory) => memory,
+        None => caller
+            .get_export("memory")
+            .and_then(Extern::into_memory)
+            .ok_or_else(bad_place)?,
+    };
+    Ok(memory.data_and_store_mut(caller))
+}
+
+fn write(caller: &mut Of, place: u32, numbers: &[f32]) -> Result<(), wasmi::Error> {
+    let (memory, _) = memory(caller)?;
+    let place = place as usize;
+    let room = memory.get_mut(place..place + 4 * numbers.len());
+    let room = room.ok_or_else(bad_place)?;
+    for (room, number) in room.as_chunks_mut::<4>().0.iter_mut().zip(numbers) {
+        room.copy_from_slice(&number.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn read_text(caller: &mut Of, place: u32, length: u32) -> Result<String, wasmi::Error> {
+    let (memory, _) = memory(caller)?;
+    let place = place as usize;
+    let text = memory.get(place..place + length as usize);
+    Ok(String::from_utf8_lossy(text.ok_or_else(bad_place)?).into_owned())
+}
+
+/// Everything that a script can call, as in `mod host` in script_api.rs.
+fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
+    let mut linker = Linker::<Host>::new(engine);
+    const M: &str = "maximus";
+    linker.func_wrap(M, "is", |caller: Of, object: u32, what: u32| {
+        let host = caller.data();
+        let found = host.object(object);
+        u32::from(found.is_some_and(|index| what == 0 || host.document.objects[index].hidden))
+    })?;
+    linker.func_wrap(
+        M,
+        "get",
+        |mut caller: Of, object: u32, what: u32, out: u32| {
+            let value = caller.data().get(object, what);
+            write(&mut caller, out, &value.to_array())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "set",
+        |mut caller: Of, object: u32, what: u32, x: f32, y: f32, z: f32| {
+            caller.data_mut().set(object, what, vec3(x, y, z));
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "walk",
+        |mut caller: Of, object: u32, x: f32, y: f32, z: f32| {
+            let host = caller.data_mut();
+            let velocity = vec3(x, y, z);
+            let index = host.changeable(object).filter(|_| velocity.is_finite());
+            let walked = (index.zip(host.physics.as_mut()))
+                .and_then(|(index, physics)| physics.walk(index, velocity));
+            let (on_floor, is_new) = walked.unwrap_or_default();
+            host.changed |= is_new;
+            u32::from(on_floor)
+        },
+    )?;
+    linker.func_wrap(M, "hide", |mut caller: Of, object: u32, hidden: u32| {
+        let host = caller.data_mut();
+        if let Some(index) = host.changeable(object) {
+            host.hide(index, hidden != 0);
+        }
+    })?;
+    linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
+        let host = caller.data_mut();
+        if let Some(index) = host.changeable(object) {
+            host.hide(index, true);
+            host.removed.insert(index);
+            if let Some(physics) = &mut host.physics {
+                physics.remove(index);
+            }
+        }
+    })?;
+    linker.func_wrap(M, "copy", |mut caller: Of, object: u32| {
+        let host = caller.data_mut();
+        match host.changeable(object) {
+            Some(index) => host.copy(index),
+            None => Ok(NOTHING),
+        }
+    })?;
+    linker.func_wrap(
+        M,
+        "find",
+        |mut caller: Of, place: u32, length: u32, from: u32| {
+            let name = read_text(&mut caller, place, length)?;
+            let host = caller.data();
+            let objects = host.document.objects.iter().enumerate();
+            let mut objects = objects.skip(from as usize);
+            let found = objects
+                .find(|(index, object)| object.name == name && !host.removed.contains(index));
+            Ok(found.map_or(NOTHING, |(index, _)| index as u32))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "name",
+        |mut caller: Of, object: u32, out: u32, most: u32| {
+            let (memory, host) = memory(&mut caller)?;
+            let name = (host.object(object)).map_or("", |index| &host.document.objects[index].name);
+            let length = name.len().min(most as usize);
+            let room = memory.get_mut(out as usize..out as usize + length);
+            let room = room.ok_or_else(bad_place)?;
+            room.copy_from_slice(&name.as_bytes()[..length]);
+            Ok(length as u32)
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "ray",
+        |mut caller: Of, given: u32, without: u32, out: u32| {
+            let (memory, host) = memory(&mut caller)?;
+            let given = memory.get(given as usize..given as usize + 28);
+            let given = given.ok_or_else(bad_place)?;
+            let mut numbers = given
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|part| f32::from_le_bytes(*part));
+            let mut next = || numbers.next().unwrap_or_default();
+            let (from, way) = (vec3(next(), next(), next()), vec3(next(), next(), next()));
+            let far = next();
+            if way == Vec3::ZERO || !from.is_finite() || !way.is_finite() || far.is_nan() {
+                return Ok(NOTHING);
+            }
+            let without = host.object(without);
+            let physics = host.physics.as_ref();
+            let Some((object, normal, distance)) =
+                physics.and_then(|physics| physics.ray(from, way, far, without))
+            else {
+                return Ok(NOTHING);
+            };
+            let at = from + way * distance;
+            let found = [at.x, at.y, at.z, normal.x, normal.y, normal.z, distance];
+            write(&mut caller, out, &found)?;
+            // One that a generator placed is no object, so it says nothing about it.
+            Ok(object.map_or(NOTHING - 1, |index| index as u32))
+        },
+    )?;
+    linker.func_wrap(M, "key", |caller: Of, key: u32, pressed: u32| {
+        u32::from(caller.data().is_down(key, pressed != 0))
+    })?;
+    linker.func_wrap(M, "mouse", |mut caller: Of, out: u32| {
+        let host = caller.data_mut();
+        host.uses_mouse = true;
+        let moved = host.input.mouse;
+        write(&mut caller, out, &moved)
+    })?;
+    linker.func_wrap(
+        M,
+        "follow",
+        |mut caller: Of, object: u32, distance: f32, height: f32| {
+            let host = caller.data_mut();
+            let Some(index) = host.object(object) else {
+                return;
+            };
+            if host.following.is_none_or(|known| known.object != index) {
+                // Behind it, and a little from above.
+                let turn = (host.physics.as_ref()).and_then(|physics| physics.place_now(index));
+                let ahead = turn.map_or(Vec3::NEG_Z, |(_, turn)| turn * Vec3::NEG_Z);
+                let ahead = ahead.with_y(0.0).normalize_or(Vec3::NEG_Z);
+                let down = if distance > 0.0 { 0.25 } else { 0.0 };
+                let from = host.camera.position;
+                host.camera = Camera::new(from, from + ahead - Vec3::Y * down);
+            }
+            host.following = Some(Following {
+                object: index,
+                distance: if distance.is_finite() { distance } else { 0.0 },
+                height: if height.is_finite() { height } else { 0.0 },
+            });
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "camera",
+        |mut caller: Of, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32| {
+            let host = caller.data_mut();
+            let (from, to) = (vec3(x, y, z), vec3(to_x, to_y, to_z));
+            if from.is_finite() && to.is_finite() && from.distance(to) > 1e-4 {
+                host.camera = Camera::new(from, to);
+                host.following = None;
+                host.placed_camera = true;
+            }
+        },
+    )?;
+    linker.func_wrap(M, "seen", |mut caller: Of, what: u32, out: u32| {
+        let camera = &caller.data().camera;
+        let value = match what {
+            0 => camera.position,
+            1 => camera.forward(),
+            _ => camera.sides()[0],
+        };
+        write(&mut caller, out, &value.to_array())
+    })?;
+    linker.func_wrap(
+        M,
+        "say",
+        |mut caller: Of, level: u32, place: u32, length: u32| {
+            let text = read_text(&mut caller, place, length)?;
+            let host = caller.data_mut();
+            match level {
+                0 => host.say(Level::Info, &text),
+                1 => host.say(Level::Error, &text),
+                _ => host.shown = text.chars().take(MOST_LETTERS).collect(),
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(M, "time", |caller: Of| caller.data().time)?;
+    linker.func_wrap(M, "random", |mut caller: Of| caller.data_mut().random())?;
+    linker.func_wrap(M, "runs", |mut caller: Of, object: u32| {
+        caller.data_mut().runs = object as usize;
+    })?;
+    linker.func_wrap(M, "restart", |mut caller: Of| {
+        caller.data_mut().restarts = true;
+    })?;
+    Ok(linker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::{Body, Library},
+        physics,
+        scripts::{API, Value, tests::built},
+    };
+
+    /// A floor, and other objects with a script each.
+    struct Test {
+        document: Document,
+        physics: Option<Physics>,
+        game: Option<Game>,
+    }
+
+    impl Test {
+        fn new(objects: Vec<Object>, code: &str) -> Self {
+            let mut document = Document::default();
+            document.objects.truncate(1);
+            document.objects.extend(objects);
+            let id = document.add_script("test", Some(code));
+            document.attach(&[1], id).unwrap();
+            Self::of(document)
+        }
+
+        fn of(document: Document) -> Self {
+            let built = built(&document.scripts);
+            let camera = Camera::new(vec3(0.0, 2.0, 8.0), Vec3::ZERO);
+            Self {
+                game: Some(Game::new(&document, &built, camera).unwrap()),
+                physics: Physics::new(&document, &Library::new()),
+                document,
+            }
+        }
+
+        fn game(&mut self) -> &mut Game {
+            self.game.as_mut().unwrap()
+        }
+
+        fn play(&mut self, until: f32) -> &mut Self {
+            physics::advance(&mut self.physics, &mut self.game, until);
+            self
+        }
+
+        fn at(&self, index: usize) -> Vec3 {
+            let physics = self.physics.as_ref().unwrap();
+            physics.place_now(index).unwrap().0
+        }
+
+        fn said(&mut self) -> Vec<String> {
+            let said = self.game().take_said().into_iter();
+            said.map(|(_, text)| text).collect()
+        }
+
+        fn press(&mut self, key: KeyCode, is_down: bool) {
+            self.game().input.set(Button::Key(key), is_down);
+        }
+    }
+
+    fn object(name: &str, body: Body, position: Vec3) -> Object {
+        Object {
+            name: name.into(),
+            body,
+            position,
+            ..Object::new(Shape::Cube)
+        }
+    }
+
+    /// A script without settings, from what its functions do.
+    fn script(start: &str, update: &str, touched: &str) -> String {
+        format!(
+            "use maximus::*;
+script! {{ pub struct Test {{ count: i32 = 0, }} }}
+#[allow(unused_variables)]
+impl Script for Test {{
+    fn start(&mut self, me: Object) {{ {start} }}
+    fn update(&mut self, me: Object, dt: f32) {{ {update} }}
+    fn touched(&mut self, me: Object, other: Object) {{ {touched} }}
+}}"
+        )
+    }
+
+    #[test]
+    fn keys_are_in_the_same_order_as_in_the_code() {
+        let list = API.split("pub enum Key {").nth(1).unwrap();
+        let list = list.split('}').next().unwrap();
+        let lines = list
+            .lines()
+            .map(|line| line.split("//").next().unwrap().trim());
+        let names = lines.flat_map(|line| line.split(',')).map(str::trim);
+        let names: Vec<_> = names.filter(|name| !name.is_empty()).collect();
+        assert_eq!(names, KEYS.map(|(name, _)| name));
+    }
+
+    #[test]
+    fn scripts_move_things_with_keys() {
+        let update = "self.count += 1;
+            if key(Key::W) { me.set_position(me.position() + vec3(0.0, 0.0, 3.0) * dt); }
+            if key_pressed(Key::Space) { log(format!(\"jump at {}\", self.count)); }
+            show(me.name());";
+        let one = object("One", Body::Fixed, vec3(0.0, 5.0, 0.0));
+        let mut test = Test::new(vec![one], &script("", update, ""));
+        assert_eq!(test.play(0.5).at(1).z, 0.0);
+        test.press(KeyCode::KeyW, true);
+        test.press(KeyCode::Space, true);
+        test.play(1.5);
+        let z = test.at(1).z;
+        assert!((z - 3.0).abs() < 0.11, "{z}");
+        // Once, although it is still held.
+        assert_eq!(test.said().len(), 1);
+        assert_eq!(test.game().shown(), "One");
+        test.press(KeyCode::KeyW, false);
+        test.play(2.0);
+        assert!((test.at(1).z - z).abs() < 0.06);
+        // The scene itself stays as it was.
+        assert_eq!(test.document.objects[1].position.z, 0.0);
+    }
+
+    #[test]
+    fn scripts_hear_what_touches_and_take_it_away() {
+        let coin = object("Coin", Body::None, vec3(0.0, 1.5, 0.0));
+        let ball = object("Ball", Body::Moving, vec3(0.0, 4.0, 0.0));
+        let touched = "log(format!(\"{} by {}\", me.name(), other.name())); me.remove();
+            log(me.exists());";
+        let mut test = Test::new(vec![coin, ball], &script("", "", touched));
+        test.play(2.0);
+        assert_eq!(test.said(), ["Coin by Ball", "false"]);
+        // It fell through, because the coin stops nothing.
+        assert!(test.at(2).y < 1.0, "{}", test.at(2));
+        assert!(test.game().document().objects[1].hidden);
+        assert!(test.game().take_changed());
+    }
+
+    #[test]
+    fn scripts_make_change_and_find_objects() {
+        let start = "let other = Object::find(\"Other\").unwrap();
+            other.set_color(vec3(1.0, 0.0, 2.0));
+            let copy = other.copy();
+            copy.set_position(vec3(4.0, 3.0, 0.0));
+            copy.hide();
+            log(Object::find_all(\"Other\").len());
+            log(Object::find(\"Nobody\").is_none());
+            let hit = ray(vec3(0.0, 9.0, 0.0), -Vec3::Y, 50.0, None).unwrap();
+            log(hit.object.name());
+            log(ray(vec3(0.0, 9.0, 0.0), -Vec3::Y, 50.0, Some(me)).unwrap().object.name());
+            me.set_rotation(vec3(0.0, 90.0, 0.0));
+            log(me.rotation());";
+        let one = object("One", Body::Fixed, vec3(0.0, 5.0, 0.0));
+        let other = object("Other", Body::Fixed, vec3(0.0, 1.0, 0.0));
+        let mut test = Test::new(vec![one, other], &script(start, "", ""));
+        test.play(0.1);
+        let said = test.said();
+        assert_eq!(said[..4], ["2", "true", "One", "Other"], "{said:?}");
+        assert!(said[4].contains("90"), "{said:?}");
+        let objects = test.game().document().objects.clone();
+        assert_eq!(objects.len(), 4);
+        assert_eq!(objects[2].color, [1.0, 0.0, 1.0]);
+        assert!(objects[3].hidden && !objects[2].hidden);
+        assert_eq!(test.at(3), vec3(4.0, 3.0, 0.0));
+    }
+
+    #[test]
+    fn every_moment_has_its_own_lines() {
+        let update =
+            "self.count += 1; for _ in 0..if self.count == 2 { 30 } else { 1 } { log(1); }";
+        let mut test = Test::new(
+            vec![object("A", Body::None, Vec3::Y)],
+            &script("", update, ""),
+        );
+        test.play(1.0);
+        let said = test.said();
+        assert!(said.len() > 70, "{}", said.len());
+        assert_eq!(
+            said[1 + MOST_LINES],
+            format!("{} more lines in the same moment", 30 - MOST_LINES)
+        );
+    }
+
+    #[test]
+    fn copies_go_on_moving_and_generators_stay() {
+        let start = "me.copy(); Object::find(\"Gen\").unwrap().remove();";
+        let one = Object {
+            circling: 90.0,
+            circle: [2.0, 0.0],
+            ..object("One", Body::Fixed, Vec3::Y * 3.0)
+        };
+        let gen_ = Object {
+            name: "Gen".into(),
+            ..Object::new(Shape::Generator)
+        };
+        let mut test = Test::new(
+            vec![one, gen_],
+            &script("if Object::find_all(\"One\").len() > 1 { return; }", "", "")
+                .replace("{ return; }", &format!("{{ return; }} {start}")),
+        );
+        test.play(1.0);
+        let (one, copy) = (test.at(1), test.at(3));
+        assert!(
+            one.distance(copy) < 0.05 && one.distance(Vec3::Y * 3.0) > 0.5,
+            "{one} {copy}"
+        );
+        assert!(!test.game().document().objects[2].hidden);
+        assert!(test.said()[0].contains("Turn it into objects"));
+    }
+
+    #[test]
+    fn the_game_can_start_again() {
+        let update = "if time() > 0.5 { restart(); }";
+        let mut test = Test::new(
+            vec![object("A", Body::None, Vec3::Y)],
+            &script("", update, ""),
+        );
+        test.play(3.0);
+        assert!(test.game().restarts() && test.game().time() < 0.6);
+    }
+
+    #[test]
+    fn broken_scripts_stop_the_game_and_not_the_editor() {
+        for (update, wanted) in [
+            ("loop { self.count += 1; }", "of A"),
+            (
+                "let list = vec![1]; log(list[self.count as usize + 3]);",
+                "test.rs:",
+            ),
+            (
+                "let mut all = Vec::new(); loop { all.push(vec![0_u8; 1 << 20]); }",
+                "",
+            ),
+            (
+                "let b = Object::find(\"B\").unwrap(); loop { b.copy(); }",
+                "too many",
+            ),
+        ] {
+            let code = script("", update, "");
+            let mut test = Test::new(
+                ["A", "B"]
+                    .map(|name| object(name, Body::None, Vec3::Y))
+                    .to_vec(),
+                &code,
+            );
+            test.play(1.0);
+            assert!(test.game().has_ended(), "{update}");
+            let error = test.game().take_error().unwrap();
+            assert!(error.contains(wanted), "{update}: {error}");
+            assert!(test.game().has_ended() && test.game().take_error().is_none());
+        }
+    }
+
+    fn with_player(objects: Vec<Object>) -> (Test, usize) {
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend(objects);
+        let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        (Test::of(document), player)
+    }
+
+    #[test]
+    fn the_player_walks_jumps_and_stops_at_walls() {
+        let wall = Object {
+            scale: vec3(8.0, 4.0, 0.5),
+            ..object("Wall", Body::Fixed, vec3(0.0, 2.0, -5.0))
+        };
+        let (mut test, player) = with_player(vec![wall]);
+        let floor = test.play(1.0).at(player).y;
+        assert!((floor - 0.9).abs() < 0.06, "{floor}");
+        // The camera looks along -z.
+        test.press(KeyCode::KeyW, true);
+        let z = test.play(1.5).at(player).z;
+        assert!((-2.0..-1.2).contains(&z), "{z}");
+        let place = test.play(4.0).at(player);
+        assert!((-4.5..-4.2).contains(&place.z), "{place}");
+        assert!((place.y - floor).abs() < 0.05, "{place}");
+        test.press(KeyCode::KeyW, false);
+        test.press(KeyCode::Space, true);
+        let mut highest = 0.0_f32;
+        for step in 0..60 {
+            highest = highest.max(test.play(4.0 + step as f32 / 60.0).at(player).y);
+        }
+        assert!((highest - floor - 1.3).abs() < 0.15, "{highest}");
+        assert!((test.at(player).y - floor).abs() < 0.05);
+        assert_eq!(test.said(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_player_goes_up_stairs_and_pushes_boxes() {
+        let step = |index: usize| Object {
+            scale: vec3(4.0, 0.25 * (index + 1) as f32, 0.5),
+            ..object(
+                "Step",
+                Body::Fixed,
+                vec3(0.0, 0.125 * (index + 1) as f32, -2.0 - index as f32 * 0.5),
+            )
+        };
+        let mut objects: Vec<_> = (0..4).map(step).collect();
+        objects.push(Object {
+            mass: 5.0,
+            ..object("Box", Body::Moving, vec3(3.0, 0.5, 0.0))
+        });
+        let (mut test, player) = with_player(objects);
+        test.play(0.5).press(KeyCode::KeyD, true);
+        test.play(1.6).press(KeyCode::KeyD, false);
+        assert!(test.at(5).x > 3.2, "{}", test.at(5));
+        let (mut test, _) = (Test::of(test.document), player);
+        test.play(0.5).press(KeyCode::KeyW, true);
+        let highest = (30..100).map(|step| test.play(step as f32 / 60.0).at(player).y);
+        let highest = highest.fold(0.0, f32::max);
+        assert!((1.75..2.1).contains(&highest), "{highest}");
+    }
+
+    #[test]
+    fn the_camera_follows_and_stays_in_front_of_walls() {
+        let wall = Object {
+            scale: vec3(8.0, 6.0, 0.5),
+            ..object("Wall", Body::Fixed, vec3(0.0, 3.0, 3.0))
+        };
+        let far = |objects| {
+            let (mut test, player) = with_player(objects);
+            test.play(1.0);
+            assert!(test.game().wants_mouse() && test.game().moves_camera());
+            let physics = test.physics.as_ref().unwrap();
+            let camera = test.game.as_ref().unwrap().camera(physics, 1.0);
+            let head = test.at(player) + Vec3::Y * 0.7;
+            (camera.position - head).length()
+        };
+        assert!((far(vec![]) - 5.0).abs() < 0.05);
+        let near = far(vec![wall]);
+        assert!((2.0..3.2).contains(&near), "{near}");
+    }
+
+    #[test]
+    fn files_use_each_other_and_survive_the_scene_file() {
+        let door = "use maximus::*;
+script! { pub struct Door { pub open: bool = false, pub to: Vec3 = Vec3::Y, pub text: String = String::from(\"a\"), } }
+impl Script for Door {
+    fn update(&mut self, me: Object, _dt: f32) {
+        if self.open { log(&self.text); self.open = false; me.set_position(self.to); }
+    }
+}";
+        let button = "use maximus::*;
+use crate::door::Door;
+script! { pub struct Button { } }
+impl Script for Button {
+    fn start(&mut self, _me: Object) {
+        let door = Object::find(\"Door\").unwrap();
+        assert!(door.with(|door: &mut Door| door.open = true).is_some());
+        assert!(door.with(|_: &mut Button| ()).is_none());
+    }
+}";
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.push(object("Door", Body::Fixed, Vec3::Y));
+        document
+            .objects
+            .push(object("Button", Body::Fixed, Vec3::X * 3.0));
+        let door = document.add_script("door", Some(door));
+        let button = document.add_script("button", Some(button));
+        document.attach(&[1], door).unwrap();
+        document.attach(&[2], button).unwrap();
+        let values = &mut document.objects[1].scripts[0].values;
+        values.insert("to".into(), Value::Vector(vec3(1.0, 2.5, 3.0)));
+        // Signs that also separate the parts of what is sent.
+        values.insert("text".into(), Value::Text("x\u{1}to\u{2}ü \"\\ 5".into()));
+        let text = serde_json::to_string(&document).unwrap();
+        let read = Document::parse(&text).unwrap();
+        assert!(read == document);
+        let mut test = Test::of(read);
+        test.play(0.1);
+        assert_eq!(test.at(1), vec3(1.0, 2.5, 3.0));
+        assert_eq!(test.said().len(), 1);
+    }
+}

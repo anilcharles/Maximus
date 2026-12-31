@@ -27,6 +27,7 @@ use crate::{
     procedural::{self, Generation},
     random::Random,
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scripts::{AttachedScript, ScriptAsset},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     terrain::{SharedTerrain, Terrain},
@@ -47,7 +48,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 
@@ -205,7 +206,7 @@ impl Shape {
 pub enum Body {
     /// Others go through it.
     None,
-    /// It stays where it is, or follows its own motion.
+    /// It stays where it is, or follows its own motion or a script.
     Fixed,
     /// It falls, and others push it.
     Moving,
@@ -287,6 +288,9 @@ pub struct Object {
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    /// The code files that say what it does while the scene plays.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<AttachedScript>,
     /// Which of `Document::object_folders` the hierarchy shows it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -340,6 +344,7 @@ impl Default for Object {
             f_stop: 2.8,
             focus: 0.0,
             tracks: Vec::new(),
+            scripts: Vec::new(),
             folder: None,
         }
     }
@@ -538,6 +543,7 @@ impl Object {
             )*};
         }
         take!(filmback, focal_length, f_stop, focus, hidden);
+        self.take_script_changes(&before.scripts, &after.scripts);
         if before.sky != after.sky {
             self.sky.clone_from(&after.sky);
         }
@@ -731,7 +737,10 @@ pub struct Document {
     pub materials: Vec<Arc<MaterialAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Arc<ImageAsset>>,
-    /// The folders that sort the hierarchy, and those of the materials and images.
+    /// The code files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<Arc<ScriptAsset>>,
+    /// The folders that sort the hierarchy, and those of the materials, images and code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -770,6 +779,7 @@ impl Default for Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            scripts: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
         }
@@ -861,6 +871,7 @@ impl Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            scripts: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
         }
@@ -914,7 +925,7 @@ impl Document {
         }
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let mut document: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if document.version > VERSION {
             return Err(NEWER.into());
@@ -967,6 +978,7 @@ impl Document {
             self.view = None;
         }
         self.check_clips()?;
+        self.check_scripts()?;
         self.check_materials()
     }
 
@@ -1130,11 +1142,12 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
-        // Folders only sort, so moving into one doesn't draw anything else.
+        // Folders only sort, and scripts wait for the game, so neither draws anything else.
         let object = |(a, b): (&Object, &Object)| {
             a == b || {
                 let mut a = a.clone();
                 a.folder.clone_from(&b.folder);
+                a.scripts.clone_from(&b.scripts);
                 a == *b
             }
         };
@@ -2490,6 +2503,7 @@ mod tests {
             // For change_folders.
             object_folders: _,
             asset_folders: _,
+            scripts: _,
         } = Document::default();
     }
 }

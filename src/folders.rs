@@ -1,7 +1,8 @@
-//! Folders that sort the objects in the hierarchy, and the materials and images in the assets.
+//! Folders that sort the objects in the hierarchy, and the materials, images and code files in
+//! the assets.
 //!
 //! They only sort: a folder has no place in the scene, and deleting one keeps what is in it. Each
-//! object, material and image says which folder it is in, by name.
+//! object, material, image and code file says which folder it is in, by name.
 
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ pub enum FolderAct {
     Delete(Kind, String),
     /// Objects by their place in the list. Without a folder, they leave theirs.
     MoveObjects(Vec<usize>, Option<String>),
-    /// A material or an image.
+    /// A material, an image or a code file.
     MoveAsset(Asset, Option<String>),
 }
 
@@ -98,8 +99,10 @@ impl Document {
                         let image = image.ok_or("There is no such image.")?;
                         Arc::make_mut(image).folder.clone_from(folder);
                     }
+                    Asset::Code(id) => self.script_mut(id)?.folder.clone_from(folder),
                     Asset::Shape(_) | Asset::Hdri => {
-                        return Err("Only materials and images go into folders.".into());
+                        let text = "Only materials, images and code files go into folders.";
+                        return Err(text.into());
                     }
                 }
             }
@@ -107,11 +110,12 @@ impl Document {
         Ok(None)
     }
 
-    /// The folder of a material or an image.
+    /// The folder of a material, an image or a code file.
     pub fn asset_folder(&self, asset: Asset) -> Option<&str> {
         match asset {
             Asset::Material(id) => self.material(id)?.folder.as_deref(),
             Asset::Image(id) => self.image(id)?.folder.as_deref(),
+            Asset::Code(id) => self.script(id)?.folder.as_deref(),
             Asset::Shape(_) | Asset::Hdri => None,
         }
     }
@@ -142,6 +146,11 @@ impl Document {
                 for image in &mut self.images {
                     if is_in(&image.folder) {
                         Arc::make_mut(image).folder = to.cloned();
+                    }
+                }
+                for script in &mut self.scripts {
+                    if is_in(&script.folder) {
+                        Arc::make_mut(script).folder = to.cloned();
                     }
                 }
             }

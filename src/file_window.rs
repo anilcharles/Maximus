@@ -11,6 +11,7 @@ use std::{
 use rfd::{AsyncFileDialog, FileHandle};
 
 use crate::{
+    code_editor::{CODE_FILES, CodeAct},
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
     material_editor::{Act, IMAGE_FILES},
@@ -40,6 +41,8 @@ pub enum Purpose {
     Image(Option<(u32, u32)>),
     /// A height map for the terrain at this place among the objects.
     Heights(usize),
+    /// A file with code.
+    Code,
 }
 
 pub struct FileWindow {
@@ -67,6 +70,7 @@ impl Editor {
             Purpose::Hdri => SKIES,
             Purpose::Copy(_) | Purpose::Heights(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
+            Purpose::Code => CODE_FILES,
             Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
         };
         let mut dialog = AsyncFileDialog::new();
@@ -82,7 +86,8 @@ impl Editor {
             | Purpose::Import
             | Purpose::Hdri
             | Purpose::Image(_)
-            | Purpose::Heights(_) => {
+            | Purpose::Heights(_)
+            | Purpose::Code => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -150,6 +155,7 @@ impl Editor {
                 }
                 None
             }
+            Purpose::Code => self.run_now(Command::Code(CodeAct::ImportFile(path))),
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
                 None

@@ -1053,10 +1053,11 @@ impl Editor {
     /// The keys while modelling. Returns true if the key was one of them.
     pub fn mesh_key(&mut self, key: Key, modifiers: Modifiers, pointer: Option<Pos2>) -> bool {
         let following = self.is_following();
+        let is_seen = !self.is_tab_open();
         let Some(editing) = &mut self.editing else {
             return false;
         };
-        if self.play != Play::Stopped || self.drag.is_some() || self.materials.shown.is_some() {
+        if self.play != Play::Stopped || self.drag.is_some() || !is_seen {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;

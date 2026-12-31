@@ -283,7 +283,7 @@ def main():
         ]),
     ]
     scene = {
-        "version": 9, "name": "Snowy Mountains", "view": {"from": VIEW[0], "to": VIEW[1]},
+        "version": 10, "name": "Snowy Mountains", "view": {"from": VIEW[0], "to": VIEW[1]},
         "images": images, "materials": [ground(images)],
         "world": {
             "fog": 0.000042, "fog_height": 1500, "exposure": 1.1, "wind": 2.5, "clouds": 0.0, "cloud_height": 4300,
