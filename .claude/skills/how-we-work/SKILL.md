@@ -43,7 +43,8 @@ Ask only about what can't be found out, costs money or puts data at risk.
    `issue-writer` writes it, the main session checks the text and `issue-filer` files it.
 2. **Mockup**, only for a new look. `visual-designer` makes it, and the owner gets it as a private
    Claude artifact. **Wait until the owner approves it.**
-3. **Build** on a branch from `main`. Follow `maximus-feature` for anything a person sees.
+3. **Build** on a branch from `main`, named as in `CONTRIBUTING.md` (`feature/...`, `bugfix/...`).
+   Follow `maximus-feature` for anything a person sees.
 4. **Test.** Run the checks in `CONTRIBUTING.md`, and try the change in the real window.
 5. **Review** as above. Give the reviewers the commit range, not what you expect them to find. Fix what
    belongs to this change. Everything else becomes an issue.
