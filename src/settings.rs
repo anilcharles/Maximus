@@ -59,6 +59,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "sharp shadows of the sun at any distance, only drawn where they are seen",
     ),
     ("volumetrics", "fog that light shines through, and clouds"),
+    ("wind", "trees and grass sway in the wind"),
     ("occlusion", "skips objects that are hidden behind others"),
 ];
 

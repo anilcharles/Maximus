@@ -29,9 +29,11 @@ fn vs_main(
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
     let object = &objects[visible[instance]];
-    let world = transform_point((*object).model, position);
+    let still = transform_point((*object).model, position);
+    let world = swayed(*object, (*object).model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
-    let previous_world = transform_point((*object).previous_model, position);
+    let previous_still = transform_point((*object).previous_model, position);
+    let previous_world = swayed(*object, (*object).previous_model, previous_still, frame.wind.z);
     let previous = frame.previous_view_projection * vec4f(previous_world, 1.0);
     var out: VertexOutput;
     out.clip_position = clip;

@@ -19,8 +19,12 @@ fn vs_main(
     return from_sun(position, instance);
 }
 
+fn place_now(object: Object, position: vec3f) -> vec3f {
+    return swayed(object, object.model, transform_point(object.model, position), frame.jitter.z);
+}
+
 fn from_sun(position: vec3f, instance: u32) -> vec4f {
-    let world = transform_point(objects[visible[instance]].model, position);
+    let world = place_now(objects[visible[instance]], position);
     return view.view_projection * vec4f(world, 1.0);
 }
 
@@ -44,7 +48,7 @@ fn vs_cutout(
     let object = &objects[visible[instance]];
     out.uv = image_place(*object, uvs[vertex], position, normal);
     out.material = (*object).material;
-    out.position = transform_point((*object).model, position);
+    out.position = place_now(*object, position);
     out.normal = transform_normal((*object).model, normal);
     return out;
 }

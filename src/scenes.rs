@@ -289,8 +289,8 @@ fn outdoor() -> Scene {
             continue;
         }
         let transform = turned(position, angle, Vec3::splat(size));
-        scene.add(trees[kind].0, bark, transform);
-        scene.add(trees[kind].1, leaf, transform);
+        scene.add(trees[kind].0, bark, transform).sway = 1.0;
+        scene.add(trees[kind].1, leaf, transform).sway = 1.0;
     }
     let rock = scene.mesh(mesh::bumpy_sphere(24, |d| {
         1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
@@ -312,7 +312,8 @@ fn outdoor() -> Scene {
         let (angle, size) = (random.between(0.0, TAU), random.between(0.7, 1.4));
         let tuft = tufts[random.below(tufts.len())];
         let blade = blades[random.below(blades.len())];
-        scene.add(tuft, blade, turned(position, angle, Vec3::splat(size)));
+        let tuft = scene.add(tuft, blade, turned(position, angle, Vec3::splat(size)));
+        tuft.sway = 1.0;
     }
     scene.finish()
 }

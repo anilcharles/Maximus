@@ -710,6 +710,11 @@ impl Renderer {
         }
     }
 
+    /// True if the wind moves something.
+    fn is_windy(&self, frame: &Frame) -> bool {
+        frame.settings.has("wind") && self.scene.objects.iter().any(|object| object.sway > 0.0)
+    }
+
     /// False if the graphics card can't draw virtual shadow maps.
     pub fn can_page_shadows(&self) -> bool {
         VirtualShadows::is_possible(&self.device)
@@ -801,6 +806,8 @@ impl Renderer {
         });
         let longest = if previous.edits != self.edits {
             3
+        } else if self.targets.many_lights.is_some() && self.is_windy(frame) {
+            12
         } else if self.targets.many_lights.is_some()
             && !self.scene.is_same_at(previous.time, frame.time)
         {
@@ -877,7 +884,7 @@ impl Renderer {
                 sky.weather.cloud_height,
                 0.0,
             ),
-            wind: sky.weather.wind().extend(0.0).extend(0.0),
+            wind: sky.weather.wind().extend(previous.time).extend(0.0),
         };
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
@@ -1029,9 +1036,14 @@ impl Renderer {
             && let Some(mut shadows) = self.shared.virtual_shadows.take()
         {
             let sun = uniform.sun_direction.truncate();
-            let (camera, time) = (frame.camera.position, frame.time);
+            let now = virtual_shadows::Now {
+                camera: frame.camera.position,
+                sun,
+                time: frame.time,
+                is_windy: frame.settings.has("wind"),
+            };
             let all = !self.builds_in_background;
-            shadows.draw_pages(&self.shadow_inputs(), camera, sun, time, all, &mut profiler);
+            shadows.draw_pages(&self.shadow_inputs(), now, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
@@ -3046,6 +3058,59 @@ mod tests {
                 if hides_much && (2..4).contains(&step) {
                     assert!(some[1] < all[1] * 3 / 4);
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn plants_sway_in_the_wind() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = long_shadows();
+        document.objects[1].turning = 0.0;
+        for index in 0..400 {
+            let mut grass = Object::new(Shape::Grass);
+            let (x, z) = ((index % 20) as f32 * 0.3, (index / 20) as f32 * 0.3);
+            grass.position = Vec3::new(1.0 + x, 0.0, 3.5 - z);
+            document.objects.push(grass);
+        }
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let from = Vec3::new(3.5, 1.5, 7.0);
+        let camera = Camera::new(from, from + Vec3::new(-0.3, -0.08, -1.0));
+        let draw = |renderer: &mut Renderer, settings: &str, time: f32| {
+            let settings = format!("none+sun+sky+culling+lod+shadows{settings}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let still = draw(&mut new(&document), "", 1.0);
+        document.world.weather.wind = 0.0;
+        assert!(draw(&mut new(&document), "+wind", 1.0) == still);
+        document.world.weather.wind = 12.0;
+        for extra in ["+wind", "+wind+virtualshadows", "+wind+virtualizedgeometry"] {
+            let mut renderer = new(&document);
+            let mut before = draw(&mut new(&document), "", 1.0);
+            for (step, time) in [1.0, 1.5, 2.0].into_iter().enumerate() {
+                let moved = draw(&mut renderer, extra, time);
+                save_for_a_look(&moved, &format!("wind{extra}-{step}"));
+                let change = moved.difference(&before);
+                let expected = draw(&mut new(&document), extra, time);
+                let difference = moved.difference(&expected);
+                println!("{extra} {time} in path tracer: {change} changed, {difference} off");
+                assert!(change > 3.0, "{extra} {time}: {change}");
+                // Coarse pages far away wait for a stronger reason to be drawn again.
+                assert!(difference < 1.0, "{extra} {time}: {difference}");
+                before = moved;
             }
         }
     }
