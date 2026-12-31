@@ -129,7 +129,7 @@ pub struct Air {
 impl Air {
     pub fn new(device: &wgpu::Device, size: UVec2) -> Self {
         let half = size.map(|side| side.div_ceil(2));
-        let usage = Usage::STORAGE_BINDING;
+        let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT | Usage::COPY_SRC;
         let cells = ["lit fog", "fog"];
         Self {
             size,

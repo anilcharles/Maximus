@@ -26,7 +26,8 @@ pub struct ObjectData {
     batch: u32,
     tiled: u32,
     sway: f32,
-    padding: [u32; 3],
+    clear: f32,
+    padding: [u32; 2],
 }
 
 /// Must match `Decal` in decal.wgsl.
@@ -125,6 +126,8 @@ pub struct SceneData {
     pub light_count: u32,
     pub decals: wgpu::Buffer,
     pub decal_count: u32,
+    pub waters: wgpu::Buffer,
+    pub water_count: u32,
     /// Which meshes are whole, if not all of them have to be.
     streaming: Option<Streaming>,
     /// Whether the next `edit` should have `streaming`.
@@ -151,7 +154,8 @@ impl ObjectData {
     pub fn new(place: Mat4, material: usize) -> Self {
         Self {
             sway: 0.0,
-            padding: [0; 3],
+            clear: 0.0,
+            padding: [0; 2],
             model: rows(place),
             previous_model: rows(place),
             material: material as u32,
@@ -178,8 +182,19 @@ fn object_data(
         batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         tiled: u32::from(scene.meshes[object.mesh].tiled),
         sway: object.sway,
-        padding: [0; 3],
+        clear: 0.0,
+        padding: [0; 2],
     }
+}
+
+fn water_data(scene: &Scene, time: f32, previous_time: f32) -> Vec<ObjectData> {
+    let waters = scene.waters.iter().map(|water| ObjectData {
+        previous_model: rows(water.transform_at(previous_time)),
+        sway: water.sway,
+        clear: water.clear,
+        ..ObjectData::new(water.transform_at(time), water.material)
+    });
+    waters.collect()
 }
 
 fn decal_data(scene: &Scene, time: f32) -> Vec<DecalData> {
@@ -286,6 +301,7 @@ struct Changing {
     parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
     decals: wgpu::Buffer,
+    waters: wgpu::Buffer,
     object_copy: Vec<ObjectData>,
 }
 
@@ -302,6 +318,7 @@ impl Changing {
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
             decals: gfx::buffer(device, "decals", &decal_data(scene, time), usage),
+            waters: gfx::buffer(device, "waters", &water_data(scene, time, time), usage),
             object_copy,
         }
     }
@@ -326,6 +343,7 @@ impl SceneData {
             parameters,
             lights,
             decals,
+            waters,
             object_copy,
         } = Changing::new(device, scene, &batches, 0.0);
         Self {
@@ -353,6 +371,8 @@ impl SceneData {
             lights,
             decals,
             decal_count: scene.decals.len() as u32,
+            waters,
+            water_count: scene.waters.len() as u32,
             meshes,
             batches,
             streaming,
@@ -480,6 +500,7 @@ impl SceneData {
             || self.parameter_count != scene.graphs.parameters.len()
             || self.light_count as usize != scene.lights.len()
             || self.decal_count as usize != scene.decals.len()
+            || self.water_count as usize != scene.waters.len()
             || self.material_count != scene.materials.len()
         {
             let new = Changing::new(device, scene, &batches, time);
@@ -490,6 +511,8 @@ impl SceneData {
             self.lights = new.lights;
             self.decals = new.decals;
             self.decal_count = scene.decals.len() as u32;
+            self.waters = new.waters;
+            self.water_count = scene.waters.len() as u32;
             self.object_copy = new.object_copy;
             self.batches = batches;
             self.object_count = scene.objects.len() as u32;
@@ -513,6 +536,8 @@ impl SceneData {
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
         let decals = decal_data(scene, time);
         queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
+        let waters = water_data(scene, time, time);
+        queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
         Edit::Kept
     }
 
@@ -567,6 +592,10 @@ impl SceneData {
         if scene.decals.iter().any(|decal| decal.motion.is_some()) {
             let decals = decal_data(scene, time);
             queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
+        }
+        if scene.waters.iter().any(|water| water.motion.is_some()) {
+            let waters = water_data(scene, time, previous_time);
+            queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
         }
         if self.lights_move {
             let lights = light_data(scene, time);

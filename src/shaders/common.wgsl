@@ -62,6 +62,7 @@ struct Frame {
     wind: vec4f,
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
+    // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
     lens: vec4f,
 }
 
@@ -156,7 +157,8 @@ struct Object {
     tiled: u32,
     // How much it gives way to the wind.
     sway: f32,
-    padding_0: u32,
+    // How many meters one can see into water.
+    clear: f32,
     padding_1: u32,
     padding_2: u32,
 }

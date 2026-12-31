@@ -68,6 +68,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
         Shape::Decal => icons::DECAL,
+        Shape::Water => icons::WATER,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1186,6 +1187,32 @@ impl Editor {
                     true,
                 );
             });
+        } else if object.shape == Shape::Water {
+            section(ui, "Water", |ui| {
+                self.mark(ui, Property::Color, &mut key);
+                color(ui, "Color", &mut object.color, usual.color);
+                self.mark(ui, Property::Rough, &mut key);
+                number(
+                    ui,
+                    "Rough",
+                    &mut object.roughness,
+                    usual.roughness,
+                    0.03..=1.0,
+                    false,
+                );
+                number(
+                    ui,
+                    "Clear to",
+                    &mut object.reach,
+                    usual.reach,
+                    0.1..=200.0,
+                    true,
+                );
+                number(ui, "Waves", &mut object.sway, usual.sway, 0.0..=5.0, false);
+                ui.label(soft(
+                    "The wind in the World tab makes the waves. Path tracing leaves water out.",
+                ));
+            });
         } else {
             section(ui, "Material", |ui| {
                 let has_material = self.object_material(ui, &shown);
@@ -1243,7 +1270,8 @@ impl Editor {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
-                                object.sway = Object::new(shape).sway;
+                                let new = Object::new(shape);
+                                (object.sway, object.reach) = (new.sway, new.reach);
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1266,6 +1294,10 @@ impl Editor {
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
+            if object.shape == Shape::Water {
+                ui.label(soft("Everything falls through water."));
                 return;
             }
             if object.shape == Shape::Grass {
@@ -1306,7 +1338,9 @@ impl Editor {
             section(ui, "Physics", physics);
         }
         let motion = |ui: &mut Ui| {
-            if object.body == Body::Moving && !matches!(object.shape, Shape::Grass | Shape::Decal) {
+            if object.body == Body::Moving
+                && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
+            {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
                     false => {
@@ -1327,7 +1361,7 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            if object.shape != Shape::Decal {
+            if !matches!(object.shape, Shape::Decal | Shape::Water) {
                 number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };

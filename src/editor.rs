@@ -1134,7 +1134,8 @@ impl Editor {
         let all = || {
             let objects = self.document.objects.iter().enumerate();
             objects.filter(|(_, object)| {
-                !matches!(object.shape, Shape::Plane | Shape::Camera) && !object.shape.is_far()
+                !matches!(object.shape, Shape::Plane | Shape::Water | Shape::Camera)
+                    && !object.shape.is_far()
             })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
@@ -1259,6 +1260,8 @@ impl Editor {
             Shape::Generator => 0.0,
             // Its middle is on the surface.
             Shape::Decal => 0.0,
+            // The floor would hide it.
+            Shape::Water => 0.3,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
@@ -1283,7 +1286,12 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
+                    Shape::Plane
+                    | Shape::Water
+                    | Shape::Camera
+                    | Shape::Sun
+                    | Shape::Sky
+                    | Shape::Generator => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
@@ -1298,7 +1306,7 @@ impl Editor {
             let mut others = others.iter();
             others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
-        while shape != Shape::Plane && taken(place) {
+        while !matches!(shape, Shape::Plane | Shape::Water) && taken(place) {
             place.x += 1.5;
         }
         place

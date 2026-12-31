@@ -78,6 +78,7 @@ mod virtual_shadows;
 mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
+mod water;
 mod widgets;
 mod window_target;
 
