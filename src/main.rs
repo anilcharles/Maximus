@@ -94,7 +94,7 @@ use winit::{
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use editor::{Command, Editor, Level, Mode, Play, Request};
+use editor::{Command, Editor, FrameRate, Level, Mode, Play, Request};
 use gpu::Gpu;
 use material_editor::{Act, is_image};
 use path_settings::PathSettings;
@@ -258,7 +258,8 @@ impl App {
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         // Cap the step so a long pause does not fling the camera away.
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        let passed = (now - self.last_frame).as_secs_f32();
+        let dt = passed.min(0.1);
         self.last_frame = now;
         self.editor.advance(dt);
         if self.editor.flying {
@@ -345,7 +346,10 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if !shown {
+        if shown {
+            self.editor.frame_rate.count(passed);
+        } else {
+            self.editor.frame_rate = FrameRate::default();
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
         }

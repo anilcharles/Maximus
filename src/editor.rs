@@ -275,6 +275,37 @@ pub struct Drag {
     pub held: Option<Held>,
 }
 
+/// How many frames are drawn each second, worked out twice a second so that it can be read.
+#[derive(Default)]
+pub struct FrameRate {
+    frames: u32,
+    seconds: f32,
+    /// How long a frame took, in seconds. 0 until it is known.
+    each: f32,
+}
+
+impl FrameRate {
+    /// Counts a frame that came `seconds` after the one before.
+    pub fn count(&mut self, seconds: f32) {
+        // The window was minimized or the computer asleep.
+        if seconds > 2.0 {
+            *self = Self::default();
+            return;
+        }
+        self.frames += 1;
+        self.seconds += seconds;
+        if self.seconds >= 0.5 {
+            self.each = self.seconds / self.frames as f32;
+            (self.frames, self.seconds) = (0, 0.0);
+        }
+    }
+
+    pub fn text(&self) -> Option<String> {
+        let each = self.each;
+        (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))
+    }
+}
+
 /// The steps of snapping: meters, degrees, and parts of the size.
 pub const STEPS: [f32; 3] = [0.25, 15.0, 0.1];
 /// The length of an arrow and the radius of a ring, in points of the window.
@@ -401,6 +432,8 @@ pub struct Editor {
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
     pub show_grid: bool,
+    pub show_frame_rate: bool,
+    pub frame_rate: FrameRate,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
     pub below: Below,
@@ -509,6 +542,8 @@ impl Editor {
             camera_before_play: None,
             time: 0.0,
             show_grid: true,
+            show_frame_rate: preferences.frame_rate,
+            frame_rate: FrameRate::default(),
             show_start: false,
             below: Below::Assets,
             timeline: Timeline::default(),
@@ -583,6 +618,7 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.frame_rate = self.show_frame_rate;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;

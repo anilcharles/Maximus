@@ -203,7 +203,7 @@ impl Editor {
         self.new_folder_item(ui, "New Folder with Selection", act, any);
         let folders = self.document.object_folders.clone();
         ui.add_enabled_ui(any && !folders.is_empty(), |ui| {
-            ui.menu_button("Move to Folder", |ui| {
+            sub_menu(ui, "Move to Folder", |ui| {
                 for folder in folders {
                     let act = FolderAct::MoveObjects(selected.clone(), Some(folder.clone()));
                     self.item(ui, &folder, "", true, Command::Folder(act));
@@ -219,7 +219,7 @@ impl Editor {
     pub fn asset_folder_menu(&mut self, ui: &mut Ui, asset: Asset, editable: bool) {
         let folders = self.document.asset_folders.clone();
         ui.add_enabled_ui(editable && !folders.is_empty(), |ui| {
-            ui.menu_button("Move to Folder", |ui| {
+            sub_menu(ui, "Move to Folder", |ui| {
                 for folder in folders {
                     let act = FolderAct::MoveAsset(asset, Some(folder.clone()));
                     self.item(ui, &folder, "", true, Command::Folder(act));
