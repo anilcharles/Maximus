@@ -111,6 +111,8 @@ struct Previous {
     /// As in `FrameUniform`.
     jitter: Vec2,
     time: f32,
+    /// `Renderer::edits` then.
+    edits: u32,
 }
 
 /// The textures as large as the picture, and what depends on them.
@@ -218,8 +220,8 @@ pub struct Renderer {
     number: u32,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
-    /// The scene was edited since the last frame.
-    edited: bool,
+    /// How many times the scene was edited.
+    edits: u32,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
     /// Whether this frame draws impostors.
@@ -346,7 +348,7 @@ impl Renderer {
             previous: None,
             number: 0,
             hides_sky: false,
-            edited: false,
+            edits: 0,
             clustered: false,
             flat: false,
             detail: 0.0,
@@ -390,7 +392,7 @@ impl Renderer {
         if let Some(pipelines) = &mut shared.many_lights {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
         }
-        self.edited = true;
+        self.edits = self.edits.wrapping_add(1);
         if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
                 data: &shared.data,
@@ -542,6 +544,7 @@ impl Renderer {
         let known = self.targets.settings;
         let [bounces, many_lights] =
             ["gi", "manylights"].map(|name| settings.has(name) && self.can_bounce_light());
+        let many_lights = many_lights && settings.has("lights");
         if (bounces || many_lights) && self.shared.world.is_none() {
             let world = World::new(&self.device, &self.queue, &self.scene, &self.shared.data);
             self.shared.world = Some(world);
@@ -666,15 +669,17 @@ impl Renderer {
             view_projection: clean,
             jitter: Vec2::ZERO,
             time: frame.time,
+            edits: self.edits,
         });
-        let longest = match (
-            std::mem::take(&mut self.edited),
-            self.scene.is_same_at(previous.time, frame.time),
-        ) {
-            (true, _) => 3,
+        let longest = if previous.edits != self.edits {
+            3
+        } else if self.targets.many_lights.is_some()
+            && !self.scene.is_same_at(previous.time, frame.time)
+        {
             // While something moves, old shadows have to go soon.
-            (false, false) => 12,
-            (false, true) => 64,
+            12
+        } else {
+            64
         };
         self.shared
             .data
@@ -746,6 +751,7 @@ impl Renderer {
             view_projection: clean,
             jitter,
             time: frame.time,
+            edits: self.edits,
         });
         self.number = self.number.wrapping_add(1);
         uniform

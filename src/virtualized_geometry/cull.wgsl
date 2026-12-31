@@ -37,8 +37,9 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     let object = objects[id.x];
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
-    let radius = mesh.bounds.w * largest_scale(object.model);
-    if !in_view(center, radius) || is_impostor(stand_ins[id.x], center, radius) {
+    let scale = largest_scale(object.model);
+    if !in_view(center, mesh.bounds.w * scale)
+        || is_impostor(stand_ins[id.x], center, mesh.radius * scale) {
         return;
     }
     let count = (mesh.cluster_count + CHUNK - 1u) / CHUNK;

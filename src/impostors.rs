@@ -106,6 +106,7 @@ impl Impostor {
 /// The pictures of all impostors, with a layer for each: colors, shapes and depths.
 struct Pictures {
     layers: u32,
+    textures: [wgpu::Texture; 3],
     all: [TextureView; 3],
     /// One size of one layer.
     parts: Vec<[TextureView; 3]>,
@@ -125,7 +126,10 @@ impl Pictures {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: PICTURE_FORMAT,
-                usage: Usage::TEXTURE_BINDING | Usage::STORAGE_BINDING,
+                usage: Usage::TEXTURE_BINDING
+                    | Usage::STORAGE_BINDING
+                    | Usage::COPY_SRC
+                    | Usage::COPY_DST,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })
@@ -151,7 +155,33 @@ impl Pictures {
                 })
             }),
             parts: (0..layers * LEVELS).map(part).collect(),
+            textures,
         }
+    }
+
+    /// The same pictures with room for more.
+    fn grown(&self, device: &wgpu::Device, queue: &wgpu::Queue, layers: u32) -> Self {
+        let new = Self::new(device, layers);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (from, to) in self.textures.iter().zip(&new.textures) {
+            for level in 0..LEVELS {
+                let at = |texture| wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                };
+                let side = (SIDES * TILE) >> level;
+                let size = wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: self.layers,
+                };
+                encoder.copy_texture_to_texture(at(from), at(to), size);
+            }
+        }
+        queue.submit([encoder.finish()]);
+        new
     }
 
     fn part(&self, layer: u32, level: u32) -> &[TextureView; 3] {
@@ -367,8 +397,8 @@ impl Impostors {
         let looks = looks(inputs.scene);
         let mut old = std::mem::take(&mut self.impostors);
         if looks.len() > self.pictures.layers as usize {
-            self.pictures = Pictures::new(inputs.device, looks.len() as u32);
-            old.clear();
+            let layers = looks.len() as u32;
+            self.pictures = self.pictures.grown(inputs.device, inputs.queue, layers);
         }
         let mut new = Vec::new();
         let mut taken = vec![false; self.pictures.layers as usize];

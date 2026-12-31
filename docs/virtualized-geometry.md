@@ -23,6 +23,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Techniques
    corner that several triangles share is only moved once. Three indirect draws put them into the
    G-buffer, so they are lit, shaded and upscaled like everything else.
 
+With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters.
+
 There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
 million with holes, which takes up to 576 MiB, less on a graphics card with small buffers. If a view
 needs more, everything gets coarser until it fits, also with **Simpler meshes far away** off, and

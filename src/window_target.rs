@@ -198,6 +198,11 @@ impl WindowTarget {
             let mut settings = plain(frame.settings, 200);
             // The probes follow one camera. Small previews are not worth moving them.
             settings.switch("gi", false);
+            // Its shadows need many frames, and a preview is only drawn once for each change.
+            if settings.has("manylights") {
+                settings.switch("manylights", false);
+                settings.switch("lampshadows", true);
+            }
             let frame = Frame { settings, ..*frame };
             let known = self.previews[index].take_if(|known| known.size == size);
             let mut known = known.unwrap_or_else(|| Preview {
@@ -220,7 +225,7 @@ impl WindowTarget {
             if known.shown != Some(frame) || known.redraws > 0 {
                 known.redraws = known.redraws.saturating_sub(1);
                 self.renderer.swap(&mut known.side);
-                self.renderer.draw_settled(&known.view, &frame);
+                self.renderer.draw(&known.view, &frame, None);
                 self.renderer.swap(&mut known.side);
                 known.shown = Some(frame);
             }

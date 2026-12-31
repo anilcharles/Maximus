@@ -205,7 +205,7 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     if impostor.thin == 1u {
         // Leaves cover a part of each pixel, and this is how many pixels show them. Upscaling
         // takes the average over several frames.
-        let turn = select(0.0, f32(frame.number % 64u) * 5.588238, uses(USE_UPSCALING));
+        let turn = select(0.0, f32(frame.number % 64u) * 5.588238, any(frame.jitter.xy != vec2f(0.0)));
         least = clamp(noise(in.clip_position.xy + turn), 0.05, 0.95);
     }
     if color.a < least {

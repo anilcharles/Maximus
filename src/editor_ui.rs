@@ -2023,7 +2023,8 @@ pub const EXPLAINED: [Technique; 17] = [
         title: "Impostors",
         about: "Draws small, distant objects as flat pictures of them.",
         more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
-               models. Glowing things and materials made of nodes keep their meshes.",
+               models. Simple shapes, glowing things, materials made of nodes and images that repeat \
+               every meter keep their meshes.",
         is_light: false,
     },
     Technique {

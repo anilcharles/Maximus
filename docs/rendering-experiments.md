@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections and shadows for every lamp can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | The graphics card picks what each view draws, and how detailed |
+| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -287,8 +287,9 @@ An object changes to them once it is less than 48 pixels wide, so that no pixel 
 screen. Its shadow still comes from the mesh.
 
 The pictures are taken in the background, one row in each frame, and only when a mesh or its images
-change. Each model takes about 4.5 MB, up to 48 models. Glowing objects, materials made of nodes, and
-images that repeat every meter keep their meshes.
+change. Each model takes about 4.5 MB, up to 48 models. Meshes that are down
+to fewer than 100 triangles at that size, glowing objects, materials made of nodes, and images that repeat
+every meter keep their meshes.
 
 At 480×270, with a camera 6 m higher than usual, on a software graphics card. The difference is from 0 to
 255, and comes mostly from outlines and leaves of a pixel:
@@ -319,7 +320,7 @@ which only the path tracer smooths there:
 | The two strongest lamps, with shadow maps | 8.1 |
 | Every lamp, with one ray for each pixel | 7.0 |
 
-It needs ray queries. Where something moves, shadows are up to about 12 frames behind and a little blurry.
+It needs ray queries. Previews of cameras use shadow maps instead. Where something moves, shadows are up to about 12 frames behind and a little blurry.
 **The speed on the M1 Max is not measured yet**, and that chip follows rays in software, so it is off in
 every preset. Switch it on in the Render tab, or with `--with high+manylights`.
 

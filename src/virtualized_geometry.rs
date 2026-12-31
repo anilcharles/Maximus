@@ -78,7 +78,9 @@ struct MeshData {
     bounds: [f32; 4],
     first_cluster: u32,
     cluster_count: u32,
-    padding: [u32; 2],
+    /// Of the mesh itself. Clusters can reach out of it.
+    radius: f32,
+    padding: u32,
 }
 
 /// Must match `Params` in shared.wgsl.
@@ -491,7 +493,8 @@ impl VirtualizedGeometry {
                 bounds: [x, y, z, reach.fold(mesh.radius, f32::max)],
                 first_cluster: clusters.len() as u32,
                 cluster_count: own.clusters.len() as u32,
-                padding: [0; 2],
+                radius: mesh.radius,
+                padding: 0,
             });
             let first = numbers.len() as u32;
             clusters.extend(own.clusters.iter().map(|cluster| ClusterData {

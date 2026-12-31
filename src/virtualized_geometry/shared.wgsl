@@ -24,7 +24,9 @@ struct ClusteredMesh {
     bounds: vec4f,
     first_cluster: u32,
     cluster_count: u32,
-    padding: vec2u,
+    // Of the mesh itself. Clusters can reach out of it.
+    radius: f32,
+    padding: u32,
 }
 
 // Must match `Params` in virtualized_geometry.rs.

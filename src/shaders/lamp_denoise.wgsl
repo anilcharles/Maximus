@@ -59,14 +59,17 @@ fn accumulate(@builtin(global_invocation_id) id: vec3u) {
         if frame.has_history == 0u || !is_inside(near) {
             continue;
         }
+        let share = select(1.0 - part, part, offset == vec2i(1));
+        let w = share.x * share.y;
+        if w <= 0.0 {
+            continue;
+        }
         let surface = textureLoad(known_surface, near, 0);
         // The camera moves closer or further, so this allows for some change.
         if surface.w <= 0.0 || abs(surface.z - before.w) > 0.05 * before.w + 0.05
             || dot(decode_direction(surface.xy), direction) < 0.8 {
             continue;
         }
-        let share = select(1.0 - part, part, offset == vec2i(1));
-        let w = share.x * share.y;
         sum += textureLoad(known_part, near, 0) * w;
         count += surface.w * w;
         weight += w;
