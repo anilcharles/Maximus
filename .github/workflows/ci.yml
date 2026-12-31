@@ -131,6 +131,6 @@ jobs:
           .github/mac_app.sh "$program" 0.0.0 "$RUNNER_TEMP"
       # Each system has its own rules about replacing a program. For the Mac's own processor,
       # because it can't start what is built for Apple silicon.
-      - name: An update replaces the program
+      - name: An update replaces the program, and the system tells how much memory is used
         run: |
-          cargo test --locked -- install:: update::
+          cargo test --locked -- install:: update:: memory::

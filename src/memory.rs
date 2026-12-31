@@ -40,7 +40,7 @@ impl MemoryUse {
     }
 }
 
-/// Counted as Activity Monitor and the Task Manager do it.
+/// In units of 1024, as Activity Monitor and the Task Manager have it.
 fn size(bytes: u64) -> String {
     let megabytes = bytes as f64 / f64::from(1 << 20);
     if megabytes < 1000.0 {
@@ -66,7 +66,8 @@ fn used() -> Option<u64> {
     (result == 0).then(|| unsafe { found.assume_init() }.ri_phys_footprint)
 }
 
-/// What is in memory now, without what the system moved to the disk.
+/// What is in memory now, without what the system moved to the disk. It can be a little more than in
+/// the Task Manager, which leaves out what programs share.
 #[cfg(windows)]
 fn used() -> Option<u64> {
     use std::ffi::c_void;
