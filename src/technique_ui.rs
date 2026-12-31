@@ -431,5 +431,8 @@ mod tests {
         editor.settings = preset_named("low");
         editor.notice_preset();
         assert_eq!(editor.base_preset, "low");
+        // Without knowing what it was, the one with the fewest differences.
+        editor.set_technique("lod", false);
+        assert_eq!(editor.settings.nearest_preset(), "low");
     }
 }

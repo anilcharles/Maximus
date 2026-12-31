@@ -739,7 +739,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
         let top = inner.top() + height * number as f32;
         Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), height))
     };
-    let title = "Keys to start with";
+    let title = "Keys in the editor";
     text_in(ui, row(0), Align::Min, title, bold(NORMAL), BRIGHT);
     for (number, (about, keys)) in keys.into_iter().enumerate() {
         let row = row(number + 1);

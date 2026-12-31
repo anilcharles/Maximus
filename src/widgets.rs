@@ -438,7 +438,6 @@ impl Row<'_> {
     }
 }
 
-/// An entry of a menu. Returns true if it was chosen.
 /// An entry of the menus at the top, for finding it by its name.
 #[derive(Clone, PartialEq, Debug)]
 pub struct MenuEntry {
@@ -454,21 +453,17 @@ pub struct MenuEntry {
 struct Listing {
     menu: String,
     found: Vec<MenuEntry>,
-    /// The menu and the name of the entry to use.
-    used: Option<(String, String)>,
+    /// Which entry to use, counted from the first one.
+    used: Option<usize>,
 }
 
 fn listing_id() -> egui::Id {
     egui::Id::unique("listing the menus")
 }
 
-/// Lists the entries of the menus that `menus` shows. Uses the one with this menu and name, just
-/// as a click on it would.
-pub fn list_menus(
-    ui: &mut Ui,
-    used: Option<(String, String)>,
-    menus: impl FnOnce(&mut Ui),
-) -> Vec<MenuEntry> {
+/// Lists the entries of the menus that `menus` shows. Uses one of them if its place in
+/// that list is given, just as a click on it would.
+pub fn list_menus(ui: &mut Ui, used: Option<usize>, menus: impl FnOnce(&mut Ui)) -> Vec<MenuEntry> {
     let listing = Listing {
         used,
         ..Listing::default()
@@ -493,6 +488,7 @@ pub fn list_menu(ui: &Ui, name: &str) {
     });
 }
 
+/// An entry of a menu. Returns true if it was chosen.
 pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: bool) -> bool {
     let listed = ui.data_mut(|data| {
         let mut listing = data.get_temp::<Listing>(listing_id())?;
@@ -503,12 +499,8 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
             chosen,
             enabled,
         };
+        let is_used = enabled && listing.used == Some(listing.found.len());
         listing.found.push(entry);
-        let is_used = enabled && listing.used == Some((listing.menu.clone(), name.into()));
-        if is_used {
-            // Only one of them, even if another has the same name.
-            listing.used = None;
-        }
         data.insert_temp(listing_id(), listing);
         Some(is_used)
     });
@@ -768,6 +760,8 @@ pub struct Section<'a> {
     pub always: bool,
     /// Nothing in it is set, so it starts folded.
     pub quiet: bool,
+    /// What it is about, if each has its own that is folded or not.
+    pub owner: usize,
     /// Something in it is to be seen now.
     pub open_now: bool,
 }
@@ -780,6 +774,7 @@ impl<'a> Section<'a> {
             summary: "",
             always: false,
             quiet: false,
+            owner: 0,
             open_now: false,
         }
     }
@@ -823,8 +818,8 @@ impl<'a> Section<'a> {
             ui.add_space(1.0);
             return;
         }
-        // One without anything set is folded by itself, and stays as it is when that changes.
-        let id = ui.scope_id().with(("folded", self.id, self.quiet));
+        // Only the first time. It must not close while its last value is dragged to zero.
+        let id = ui.scope_id().with(("folded", self.id, self.owner));
         let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, !self.quiet);
         if let Some(open) = known.fold.or(self.open_now.then_some(true)) {
             state.set_open(open);
@@ -1015,6 +1010,8 @@ pub fn number_field(ui: &mut Ui, axis: Option<usize>, width: f32, field: DragVal
             .text(letter, Align2::LEFT_CENTER, name, font(SMALL), SOFT);
         place.min.x += 14.0;
     }
+    // Esc puts back the number that was there, as it does in the bars.
+    let field = field.update_while_editing(false);
     inside(ui, place, |ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [

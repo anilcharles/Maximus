@@ -2393,7 +2393,6 @@ mod tests {
         }
     }
 
-    /// Where `MAXIMUS_TEST_PICTURES` says, if it does.
     /// The pictures of the shapes in the assets, in assets/shapes. Run it again after a change to
     /// how a shape looks, with `MAXIMUS_TEST_PICTURES` as the folder for them, and see
     /// docs/checklists/testing.md for how to make them smaller.
@@ -2454,6 +2453,7 @@ mod tests {
         }
     }
 
+    /// Where `MAXIMUS_TEST_PICTURES` says, if it does.
     fn save_for_a_look(picture: &Picture, name: &str) {
         if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
             let file = std::path::Path::new(&dir).join(format!("{name}.png"));

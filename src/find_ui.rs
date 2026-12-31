@@ -9,6 +9,7 @@ use crate::{
     editor::{Command, Editor, Tab},
     editor_ui::{COMMAND, EXPLAINED, shape_icon},
     icons::{self, Icon},
+    material_editor::Act,
     widgets::*,
 };
 
@@ -33,8 +34,8 @@ const USUAL: [&str; 5] = [
 #[derive(Clone, PartialEq, Debug)]
 enum Goal {
     Object(usize),
-    /// A menu, and the name of an entry in it.
-    Entry(String, String),
+    /// Where it is in the list of all menus.
+    Entry(usize),
     Technique(&'static str),
 }
 
@@ -129,16 +130,17 @@ impl Editor {
         // Without words, only the first ones are needed.
         let objects = objects.take(if words.is_empty() { MOST } else { usize::MAX });
         let objects = best("Objects", objects.collect());
-        let commands = entries.iter().filter(|entry| entry.enabled);
-        let commands = commands.filter(|entry| match words.is_empty() {
+        let commands = entries.iter().enumerate();
+        let commands = commands.filter(|(_, entry)| entry.enabled);
+        let commands = commands.filter(|(_, entry)| match words.is_empty() {
             true => USUAL.contains(&entry.name.as_str()),
             false => entry.name != "Find…",
         });
-        let commands = commands.filter_map(|entry| {
+        let commands = commands.filter_map(|(place, entry)| {
             let fit = fit(&entry.name, &entry.menu, words);
             (fit > 0).then(|| {
                 let hit = Hit {
-                    goal: Goal::Entry(entry.menu.clone(), entry.name.clone()),
+                    goal: Goal::Entry(place),
                     icon: entry.chosen.then_some(icons::TICK),
                     name: entry.name.clone(),
                     about: entry.menu.clone(),
@@ -173,14 +175,18 @@ impl Editor {
     }
 
     fn use_hit(&mut self, ui: &mut Ui, goal: Goal) {
+        // Neither is seen while the nodes of a material are in the way.
+        if !matches!(goal, Goal::Entry(_)) && self.is_material_open() {
+            self.run_now(Command::Material(Act::ShowScene));
+        }
         match goal {
             Goal::Object(index) => {
                 self.tab = Tab::Inspector;
                 self.commands.push(Command::Select(Some(index)));
             }
             Goal::Technique(name) => self.show_technique(name),
-            Goal::Entry(menu, name) => {
-                list_menus(ui, Some((menu, name)), |ui| self.all_menus(ui));
+            Goal::Entry(place) => {
+                list_menus(ui, Some(place), |ui| self.all_menus(ui));
             }
         }
     }

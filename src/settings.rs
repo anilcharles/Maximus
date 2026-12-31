@@ -234,6 +234,18 @@ impl Settings {
         names.find(|name| Self::parse(name) == Ok(self))
     }
 
+    /// The preset with the fewest differences.
+    pub fn nearest_preset(self) -> &'static str {
+        let differences = |name: &str| {
+            let preset = Self::parse(name).expect("presets name known techniques");
+            let techniques = (preset.techniques ^ self.techniques).count_ones();
+            (techniques, preset.scale.abs_diff(self.scale))
+        };
+        let names = PRESETS.iter().map(|(name, _)| *name);
+        let nearest = names.min_by_key(|name| differences(name));
+        nearest.expect("there are presets")
+    }
+
     /// Changes to the preset after the current one, or to the first, and returns its name.
     pub fn next_preset(&mut self) -> &'static str {
         let current = self.preset();

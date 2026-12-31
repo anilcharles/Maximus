@@ -16,6 +16,7 @@ use crate::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
     },
+    editor_windows::short,
     folder_ui::{Dragged, Line},
     folders::{FolderAct, Kind},
     icons::{self, Icon},
@@ -379,7 +380,12 @@ impl Editor {
         let recent: Vec<_> = recent.filter(|path| path.exists()).take(5).collect();
         for path in &recent {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            if menu_item(ui, &name, "", false, true) {
+            // Two can have the same name, and only the menu has little room.
+            let place = match is_listing(ui) {
+                true => path.parent().map(short).unwrap_or_default(),
+                false => String::new(),
+            };
+            if menu_item(ui, &name, &place, false, true) {
                 self.commands.push(Command::OpenFile(path.to_path_buf()));
             }
         }
@@ -1458,6 +1464,7 @@ impl Editor {
             let section = Section {
                 summary: &physics_summary,
                 quiet: is_still,
+                owner: index,
                 ..Section::new("Physics")
             };
             section.show(ui, physics);
@@ -1494,6 +1501,7 @@ impl Editor {
             let section = Section {
                 summary: &motion_summary,
                 quiet: motion_summary == NO_MOTION,
+                owner: index,
                 ..Section::new("Motion")
             };
             section.show(ui, motion);
@@ -1623,6 +1631,7 @@ impl Editor {
     pub fn can(&self, technique: &str) -> bool {
         match technique {
             PAGED => self.can_page_shadows,
+            "upscaling" => self.can_upscale,
             _ => !NEEDS_RAYS.contains(&technique) || self.can_bounce_light,
         }
     }
@@ -2269,6 +2278,7 @@ const PAGED: &str = "virtualshadows";
 pub fn why_not(technique: &str) -> &'static str {
     match technique {
         PAGED => "This needs a graphics card with clip distances.",
+        "upscaling" => "This needs MetalFX, which this computer doesn't have.",
         _ => NO_RAYS,
     }
 }
@@ -3043,5 +3053,40 @@ mod tests {
         click(&mut editor, &context, *tab, PointerButton::Primary);
         let texts = settle(&mut editor);
         assert!(!editor.is_below_folded && shows(&texts, "Clear"));
+    }
+
+    #[test]
+    fn a_section_stays_open_while_its_last_value_goes_to_zero() {
+        let context = egui::Context::default();
+        let mut editor = new_scene(&context);
+        editor.document.objects[2].turning = 90.0;
+        editor.run_now(Command::Select(Some(2)));
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        let at = value_of(&mut editor, &context, "Turning");
+        editor.document.objects[2].turning = 0.0;
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        assert_eq!(value_of(&mut editor, &context, "Turning"), at);
+    }
+
+    #[test]
+    fn found_things_are_seen_while_a_material_is_open() {
+        let context = egui::Context::default();
+        let mut editor = new_scene(&context);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        assert!(editor.is_material_open());
+        editor.run_now(Command::Find);
+        for events in [vec![], vec![], vec![Event::Text("ground".into())], vec![]] {
+            draw(&mut editor, &context, events);
+        }
+        draw(&mut editor, &context, vec![key(egui::Key::Enter)]);
+        editor.run_commands();
+        assert!(!editor.is_material_open());
+        assert_eq!(editor.selected_object().unwrap().name, "Ground");
     }
 }

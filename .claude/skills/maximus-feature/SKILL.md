@@ -41,16 +41,20 @@ description: What the owner of Maximus wants from its features and interface. Us
 ## The layout
 
 Decided on 29 December 2026 from the documentation of all three, and approved by the owner as a
-mockup. Keep to it.
+mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 
-- **Toolbar** across the top: save, undo and redo; Play, Pause, Step and Stop in the middle;
+- **Toolbar** across the top: save, undo and redo; a field that finds anything (Cmd K); Play, Pause, Step and Stop in the middle;
   Render Queue and quality on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, views, and a choice of Realtime, Path
   Traced or Static (one moment, path traced, with the game paused).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
-  one row, and an arrow that resets a changed value. World and Render are tabs beside it.
-- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene.
+  one row, and an arrow that resets a changed value. World and Render are tabs beside it. Each of the three
+  has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders
+  with a handle. Sections where nothing is set start folded. Render has the techniques in groups,
+  with what they cost.
+- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene. The panel
+  folds to its tabs (Cmd B).
 - **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
   the viewport. Screenshots and the Render Queue save PNG files.
 - **Playing** happens inside the editor. Stop puts everything back as it was.

@@ -34,7 +34,7 @@ use crate::{
     preferences::Preferences,
     scene::Scene,
     scenes,
-    settings::Settings,
+    settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     technique_ui::Pointed,
     texture_cache::TextureCache,
@@ -508,7 +508,15 @@ impl Editor {
         let document = Document::default();
         let library = Library::new();
         let camera = (library.scene(&document, Moves::Game).path)(0.0);
+        let settings_now = settings.or(known).unwrap_or_default();
+        let base = preferences
+            .base_preset
+            .as_deref()
+            .filter(|_| settings.is_none());
+        let base = PRESETS.iter().find(|(name, _)| Some(*name) == base);
+        let base_preset = base.map_or(settings_now.nearest_preset(), |(name, _)| *name);
         let mut editor = Self {
+            base_preset,
             saved: document.clone(),
             last: document.clone(),
             sent: document.clone(),
@@ -524,7 +532,7 @@ impl Editor {
             path_tracing: preferences.path_tracing && settings.is_none(),
             still: preferences.still && settings.is_none(),
             path_settings: preferences.path_settings.checked(),
-            settings: settings.or(known).unwrap_or_default(),
+            settings: settings_now,
             can_path_trace: false,
             can_upscale: false,
             can_bounce_light: false,
@@ -564,7 +572,6 @@ impl Editor {
             is_below_folded: preferences.folded_below,
             finder: None,
             pointed: None,
-            base_preset: "high",
             side_searches: Default::default(),
             timeline: Timeline::default(),
             materials: MaterialTabs::default(),
@@ -648,6 +655,7 @@ impl Editor {
         known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
+            known.base_preset = Some(self.base_preset.into());
             known.path_tracing = self.path_tracing;
             known.still = self.still;
             known.path_settings = self.path_settings;

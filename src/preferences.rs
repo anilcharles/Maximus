@@ -17,6 +17,8 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
+    /// The preset that they were before something was changed.
+    pub base_preset: Option<String>,
     pub path_tracing: bool,
     pub still: bool,
     pub path_settings: PathSettings,
