@@ -95,6 +95,7 @@ fn layers_schema(_: &mut SchemaGenerator) -> Schema {
                 "coverage": number(part, "How much of the ground has any. Less than 1 leaves patches."),
                 "patch": number(PATCH, "How large those patches are, in meters."),
                 "turn": flag("Turned at random around the upright axis."),
+                "downhill": flag("Its front (+z) looks downhill, more or less. For cliffs with an open back."),
                 "lean": number(part, "How much it leans with the ground."),
                 "sink": number(SINK, "How many meters deep it stands in the ground."),
                 "solid": flag("Other objects collide with it while the scene plays."),

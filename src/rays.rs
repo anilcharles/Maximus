@@ -28,6 +28,7 @@ pub struct World {
     /// From scenes before this one, the latest last. Preparing a large model takes a while.
     resting: Vec<Resting>,
     pub tlas: wgpu::Tlas,
+    keeper: Keeper,
     /// Where each mesh starts, and whether it is seen from both sides.
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
@@ -99,10 +100,12 @@ impl World {
         data: &SceneData,
         detail: Detail,
     ) -> Self {
+        let tlas = create_tlas(device, scene);
         Self {
+            keeper: Keeper::new(device, &tlas),
             blases: create_blases(device, queue, scene, data, (&[], &[]), detail),
             resting: Vec::new(),
-            tlas: create_tlas(device, scene),
+            tlas,
             meshes: create_meshes(device, scene, data, detail),
             placed: None,
             around: Vec3::ZERO,
@@ -137,6 +140,7 @@ impl World {
         }
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
+            self.keeper = Keeper::new(device, &self.tlas);
         }
     }
 
@@ -259,6 +263,54 @@ impl World {
             ));
         }
         encoder.build_acceleration_structures([], [&self.tlas]);
+        self.keeper.keep(encoder);
+    }
+}
+
+/// Keeps the meshes in the memory of the graphics card while the objects are placed. On Metal, wgpu
+/// only asks for that where rays are followed. Meshes that macOS had moved out were taken for empty,
+/// and rays hit nothing.
+struct Keeper {
+    pipeline: wgpu::ComputePipeline,
+    bindings: wgpu::BindGroup,
+}
+
+/// Finds nothing. That it could is enough to keep all meshes in memory.
+const KEEP: &str = "
+enable wgpu_ray_query;
+
+@group(0) @binding(0) var world: acceleration_structure;
+
+@compute @workgroup_size(1)
+fn main() {
+    var query: ray_query;
+    let nowhere = RayDesc(0u, 0u, 0.0, 0.0, vec3f(0.0), vec3f(0.0, 1.0, 0.0));
+    rayQueryInitialize(&query, world, nowhere);
+}
+";
+
+impl Keeper {
+    fn new(device: &wgpu::Device, tlas: &wgpu::Tlas) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("keep meshes"),
+            source: wgpu::ShaderSource::Wgsl(KEEP.into()),
+        });
+        let pipeline = gfx::compute_pipeline(device, "keep meshes", &shader, "main");
+        let layout = pipeline.get_bind_group_layout(0);
+        let bindings = gfx::bind(device, &layout, &[(0, tlas.as_binding())]);
+        Self { pipeline, bindings }
+    }
+
+    /// Has to be in the same submission as what places the objects.
+    fn keep(&self, encoder: &mut wgpu::CommandEncoder) {
+        gfx::compute(
+            encoder,
+            &mut None,
+            "keep meshes",
+            &self.pipeline,
+            &self.bindings,
+            (1, 1),
+        );
     }
 }
 
