@@ -7,8 +7,6 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-const SPEED: f32 = 4.0;
-const FAST_MULTIPLIER: f32 = 4.0;
 const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
 pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
@@ -130,13 +128,13 @@ impl Camera {
         self.position = center - self.forward() * distance;
     }
 
-    /// Moves the camera. `input` is (right, up, forward), each from -1 to 1.
-    pub fn fly(&mut self, input: Vec3, fast: bool, dt: f32) {
+    /// Which way keys move the camera, at most 1 long. `input` is (right, up, forward), each from
+    /// -1 to 1.
+    pub fn way(&self, input: Vec3) -> Vec3 {
         let forward = self.forward();
         let right = forward.cross(Vec3::Y).normalize();
         let direction = right * input.x + Vec3::Y * input.y + forward * input.z;
-        let speed = if fast { SPEED * FAST_MULTIPLIER } else { SPEED };
-        self.position += direction.normalize_or_zero() * speed * dt;
+        direction.normalize_or_zero()
     }
 
     /// From the world to the camera: x is right, y is up and z is towards the viewer.
@@ -195,9 +193,8 @@ mod tests {
 
     #[test]
     fn diagonal_flight_is_not_faster() {
-        let mut camera = camera();
-        camera.fly(Vec3::new(1.0, 0.0, 1.0), false, 1.0);
-        assert!((camera.position.length() - SPEED).abs() < 1e-4);
-        assert!(camera.position.x > 0.0 && camera.position.z < 0.0);
+        let way = camera().way(Vec3::new(1.0, 0.0, 1.0));
+        assert!((way.length() - 1.0).abs() < 1e-4);
+        assert!(way.x > 0.0 && way.z < 0.0);
     }
 }

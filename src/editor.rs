@@ -49,6 +49,7 @@ use crate::{
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
+    walk::{USUAL_SPEED, Walk},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -474,6 +475,8 @@ pub struct Editor {
     pub view: View,
     /// From the camera to the point it turns around.
     pub distance: f32,
+    /// How the view moves with the keys and the mouse wheel.
+    pub walk: Walk,
     pub pilot: Pilot,
     pub preview_cameras: bool,
     /// The cameras whose pictures stay in the corner of the viewport.
@@ -626,6 +629,7 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
+            walk: Walk::new(preferences.camera_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
             pinned: Vec::new(),
@@ -761,6 +765,7 @@ impl Editor {
         known.snapping = self.snapping;
         known.frame_rate = self.show_frame_rate;
         known.no_vsync = !self.vsync;
+        known.camera_speed = (self.walk.speed != USUAL_SPEED).then_some(self.walk.speed);
         known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
@@ -1025,6 +1030,13 @@ impl Editor {
     }
 
     fn run_checked(&mut self, command: Command) -> Option<Request> {
+        if matches!(
+            command,
+            Command::Look(_) | Command::Focus | Command::Pilot(_) | Command::Play
+        ) {
+            // The view is somewhere else then.
+            self.walk.halt();
+        }
         if self.is_following() && !matches!(command, Command::Look(_) | Command::Focus) {
             // Undo takes back what is still going on. Everything else comes after it.
             let undo = command == Command::Undo;
@@ -1468,6 +1480,7 @@ impl Editor {
 
     /// Ends playing, and puts everything back as it was.
     pub fn stop(&mut self) {
+        self.walk.halt();
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
@@ -1980,7 +1993,7 @@ impl Editor {
 
     pub fn zoom(&mut self, factor: f32) {
         let center = self.camera.position + self.camera.forward() * self.distance;
-        self.distance = (self.distance / factor).clamp(0.2, 500.0);
+        self.distance = (self.distance / factor).clamp(0.2, 200_000.0);
         self.camera.position = center - self.camera.forward() * self.distance;
     }
 
@@ -2299,7 +2312,7 @@ impl Editor {
             } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
                 match key {
                     Key::Q => self.tool = Tool::Select,
-                    Key::W => self.tool = Tool::Move,
+                    // W is in `walk_keys`: held, it moves the view.
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
                     Key::H => self.commands.push(Command::HideSelected),

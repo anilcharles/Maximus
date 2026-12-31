@@ -12,6 +12,7 @@ use crate::{
     editor::{Command, Editor, Play, View},
     editor_ui::{COMMAND, SHIFT, label_at},
     icons,
+    walk::{SPEEDS, speed_text},
     widgets::*,
     window_target::preview,
 };
@@ -68,10 +69,23 @@ impl Editor {
         if menu_item(ui, "VSync", "", self.vsync, true) {
             self.vsync = !self.vsync;
         }
+        self.camera_speeds(ui);
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);
         }
+    }
+
+    /// How fast W A S D move the view, in several menus.
+    pub fn camera_speeds(&mut self, ui: &mut Ui) {
+        let now = self.walk.speed;
+        sub_menu(ui, "Camera Speed", |ui| {
+            for speed in SPEEDS {
+                if menu_item(ui, &speed_text(speed), "", now == speed, true) {
+                    self.walk.set_speed(speed);
+                }
+            }
+        });
     }
 
     /// Going to a camera and back, in several menus.

@@ -88,6 +88,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
+| `src/walk.rs` | W A S D and the mouse wheel: moving the view smoothly |
 | `src/cameras.rs` | Cameras in a scene: lens, piloting, previews |
 | `src/camera_ui.rs` | The camera's menu, frame, previews and properties |
 | `src/pictures.rs` | Screenshots and the Render Queue |

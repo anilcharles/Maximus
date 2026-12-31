@@ -100,6 +100,7 @@ mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
 mod volumes;
+mod walk;
 mod water;
 mod widgets;
 mod window_target;
@@ -110,7 +111,7 @@ use glam::{UVec2, Vec3};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
-    event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
@@ -308,9 +309,10 @@ impl App {
             let fast = [KeyCode::ShiftLeft, KeyCode::ShiftRight]
                 .iter()
                 .any(|key| self.keys.contains(key));
-            self.editor.camera.fly(input, fast, dt);
+            (self.editor.walk.way, self.editor.walk.fast) = (input, fast);
             self.editor.flew |= input != Vec3::ZERO;
         }
+        self.editor.move_view(dt);
 
         let Some((picture, repaints_in)) = self.draw_interface(event_loop) else {
             return;
@@ -380,6 +382,7 @@ impl App {
         let is_busy = target.is_making_still()
             || target.is_catching_up()
             || self.editor.pictures.is_drawing()
+            || self.editor.walk.is_moving()
             || self.editor.flying && !self.keys.is_empty();
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
@@ -433,6 +436,7 @@ impl App {
         }
         // Esc ends typing before the frame starts, and should do nothing else then.
         let was_typing = context.text_edit_focused();
+        let was_flying = editor.flying;
         let output = context.run_ui(events, |ui| {
             // The same goes for a menu.
             let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
@@ -443,9 +447,25 @@ impl App {
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
+            if !editor.flying {
+                ui.input(|input| editor.walk_keys((!busy).then_some(input)));
+            }
             request = editor.show(ui);
         });
         input.handle_platform_output(&window, output.platform_output);
+        if editor.flying && !was_flying {
+            // These were pressed before the mouse button, and are still held.
+            let held = [
+                (egui::Key::W, KeyCode::KeyW),
+                (egui::Key::A, KeyCode::KeyA),
+                (egui::Key::S, KeyCode::KeyS),
+                (egui::Key::D, KeyCode::KeyD),
+            ];
+            let held = held
+                .iter()
+                .filter(|(key, _)| context.input(|input| input.key_down(*key)));
+            self.keys.extend(held.map(|(_, key)| *key));
+        }
         let busy = context.input(|input| input.pointer.any_down()) || context.text_edit_focused();
 
         for request in editor.run_commands().into_iter().chain(request) {
@@ -512,9 +532,15 @@ impl App {
 /// While a game has the keyboard, the editor only gets what stops it and what no game uses.
 fn is_for_editor(event: &egui::Event) -> bool {
     match event {
-        egui::Event::Key { key, modifiers, .. } => {
+        egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            ..
+        } => {
+            // Letting go always counts, or it would be held forever.
             let is_function = (egui::Key::F1..=egui::Key::F20).contains(key);
-            *key == egui::Key::Escape || is_function || modifiers.command
+            *key == egui::Key::Escape || is_function || modifiers.command || !pressed
         }
         egui::Event::Text(_) => false,
         _ => true,
@@ -589,7 +615,7 @@ impl ApplicationHandler for App {
                     state: ElementState::Released,
                     ..
                 }
-        );
+        ) || matches!(&event, WindowEvent::KeyboardInput { event, .. } if !event.state.is_pressed());
         if let (Some(input), Some(window)) = (&mut self.input, &self.window)
             && (always || !(self.editor.flying || self.editor.grabbed))
         {
@@ -637,6 +663,12 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } if self.editor.flying && !self.editor.full_window => self.stop_flying(),
+            WindowEvent::MouseWheel { delta, .. } if self.editor.flying => {
+                self.editor.walk.change_speed(match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => lines,
+                    MouseScrollDelta::PixelDelta(moved) => moved.y as f32 / 40.0,
+                });
+            }
             WindowEvent::KeyboardInput { event, .. } if self.editor.flying => {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
