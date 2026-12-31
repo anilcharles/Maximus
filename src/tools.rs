@@ -249,7 +249,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -469,7 +469,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ViewSettings,
         change_view_settings,
-        "Changes how the editor draws the scene, and its grid and snapping. The person's choices \
+        "Changes how the editor draws the scene, and its grid, snapping and frame rate. The person's choices \
          are remembered, so only change them when asked to."
     ),
     tool!(
@@ -636,7 +636,8 @@ const OBJECT: &[Field] = &[
         Kind::Shape,
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
-         changes. Without an image it is a round stain. Path tracing doesn't show it.",
+         changes. Without an image it is a round stain. Water is a level surface with waves. Path tracing \
+         shows neither.",
     ),
     field(
         "position",
@@ -658,7 +659,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, cameras and generators can't have one.",
+         do nothing while it has one. Lamps, water, cameras and generators can't have one.",
     ),
     field(
         "color",
@@ -690,7 +691,8 @@ const OBJECT: &[Field] = &[
         "sway",
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
-         with the technique wind.",
+         with the technique wind. For water, how high its waves are, which the wind of the world makes, \
+         also without that technique.",
     ),
     field(
         "circling",
@@ -733,7 +735,7 @@ const OBJECT: &[Field] = &[
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, in meters.",
+        "How far a lamp's light goes, or how far one can see into water, in meters.",
     ),
     field(
         "filmback",
@@ -828,12 +830,22 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 /// What does nothing for a decal.
 const NOT_FOR_DECALS: [&str; 6] = ["metallic", "glow", "sway", "body", "mass", "bounce"];
 
-/// Refuses what does nothing for a decal.
+/// What does nothing for water.
+const NOT_FOR_WATER: [&str; 6] = ["material", "metallic", "glow", "body", "mass", "bounce"];
+
+/// Refuses what does nothing for a decal or water.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
-    let mut names = NOT_FOR_DECALS.iter();
-    match names.find(|name| shape == Shape::Decal && set.contains_key(**name)) {
+    let useless: &[&str] = match shape {
+        Shape::Decal => &NOT_FOR_DECALS,
+        Shape::Water => &NOT_FOR_WATER,
+        _ => return Ok(()),
+    };
+    match useless.iter().find(|name| set.contains_key(**name)) {
         None => Ok(()),
-        Some(name) => Err(format!("{name} does nothing for a decal")),
+        Some(name) => Err(format!(
+            "{name} does nothing for a {}",
+            shape.name().to_lowercase()
+        )),
     }
 }
 
@@ -1617,6 +1629,8 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
+    /// Whether the frame rate is shown over the scene.
+    show_frame_rate: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1820,6 +1834,8 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "path_tracing": shown(&editor.path_settings),
             "grid": editor.show_grid,
             "snapping": editor.snapping,
+            "frame_rate": editor.frame_rate.text(),
+            "shows_frame_rate": editor.show_frame_rate,
         },
     });
     if let Err(note) = editable {
@@ -1984,6 +2000,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                 Shape::Model => &NOT_FOR_MODELS,
                 Shape::Camera => &NOT_FOR_CAMERAS,
                 Shape::Decal => &NOT_FOR_DECALS,
+                Shape::Water => &NOT_FOR_WATER,
                 Shape::Sun => &NOT_FOR_SUNS,
                 Shape::Sky => &NOT_FOR_SKIES,
                 _ => &[],
@@ -2258,7 +2275,10 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
                 continue;
             }
             object.position = editor.free_place(&object, None);
-            if !matches!(object.shape, Shape::Lamp | Shape::Decal | Shape::Generator) {
+            if !matches!(
+                object.shape,
+                Shape::Lamp | Shape::Decal | Shape::Water | Shape::Generator
+            ) {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
@@ -2291,7 +2311,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
-        return Err("lamps, cameras and generators have no material".into());
+        return Err("lamps, water, cameras and generators have no material".into());
     }
     Ok(())
 }
@@ -2814,6 +2834,7 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     }
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
+    editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,

@@ -408,6 +408,25 @@ exposure may need another one. It works with path tracing too. **The speed on th
 the same few places in a picture of any size. It is off in every preset. Switch it on in the Render tab,
 or with `--with high+autoexposure`.
 
+### Water
+
+Water is a level surface with waves. Add it from the Add menu and scale it to the size of the pond or the sea.
+What stands in it is seen through it, bent by the waves and in the color of the water the deeper it is, and it mirrors
+the sky and what is in the picture. **Clear to** in the Inspector is about how many meters one can see into it,
+and **Waves** how high its waves are. The wind of the World tab makes them, so they are gone without wind.
+
+It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares. Short waves that
+the grid can't show only turn the light, and ones smaller than a pixel make the mirror rough instead. Copies of
+the picture and of its depths take 12 bytes a pixel, so 25 MB at 1920×1080. Without water in the scene it costs
+nothing, so there is no technique for it to switch on.
+
+Not in it: rays, so path tracing leaves water out. What is outside the picture isn't mirrored; the sky is there
+instead. Only the sun and what is in the picture shine on it. Other lamps don't glitter on it. From below, it bends
+what is above it, but nothing is tinted while the camera is under water. Things don't float, make no waves,
+and fall through it. **The speed on the M1 Max is not known.** On a software graphics card, the tests check that it
+is seen, moves only with the wind, and looks alike with `occlusion`, `virtualizedgeometry`, `virtualshadows`
+and `reflections`.
+
 ### Decals
 
 A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
@@ -615,7 +634,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind` or decals, so FLIP says
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, decals or water, so FLIP says
   nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
@@ -660,6 +679,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 11. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 12. Measure the film look: `--bench --with high,high-film`, with a saved scene that has a look.
 13. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
+14. Measure decals and water. The built-in scenes have neither, so name a saved one that has some.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

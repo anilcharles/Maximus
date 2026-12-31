@@ -275,6 +275,37 @@ pub struct Drag {
     pub held: Option<Held>,
 }
 
+/// How many frames are drawn each second, worked out twice a second so that it can be read.
+#[derive(Default)]
+pub struct FrameRate {
+    frames: u32,
+    seconds: f32,
+    /// How long a frame took, in seconds. 0 until it is known.
+    each: f32,
+}
+
+impl FrameRate {
+    /// Counts a frame that came `seconds` after the one before.
+    pub fn count(&mut self, seconds: f32) {
+        // The window was minimized or the computer asleep.
+        if seconds > 2.0 {
+            *self = Self::default();
+            return;
+        }
+        self.frames += 1;
+        self.seconds += seconds;
+        if self.seconds >= 0.5 {
+            self.each = self.seconds / self.frames as f32;
+            (self.frames, self.seconds) = (0, 0.0);
+        }
+    }
+
+    pub fn text(&self) -> Option<String> {
+        let each = self.each;
+        (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))
+    }
+}
+
 /// The steps of snapping: meters, degrees, and parts of the size.
 pub const STEPS: [f32; 3] = [0.25, 15.0, 0.1];
 /// The length of an arrow and the radius of a ring, in points of the window.
@@ -401,6 +432,8 @@ pub struct Editor {
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
     pub show_grid: bool,
+    pub show_frame_rate: bool,
+    pub frame_rate: FrameRate,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
     pub below: Below,
@@ -509,6 +542,8 @@ impl Editor {
             camera_before_play: None,
             time: 0.0,
             show_grid: true,
+            show_frame_rate: preferences.frame_rate,
+            frame_rate: FrameRate::default(),
             show_start: false,
             below: Below::Assets,
             timeline: Timeline::default(),
@@ -583,6 +618,7 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.frame_rate = self.show_frame_rate;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;
@@ -1134,7 +1170,8 @@ impl Editor {
         let all = || {
             let objects = self.document.objects.iter().enumerate();
             objects.filter(|(_, object)| {
-                !matches!(object.shape, Shape::Plane | Shape::Camera) && !object.shape.is_far()
+                !matches!(object.shape, Shape::Plane | Shape::Water | Shape::Camera)
+                    && !object.shape.is_far()
             })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
@@ -1259,6 +1296,8 @@ impl Editor {
             Shape::Generator => 0.0,
             // Its middle is on the surface.
             Shape::Decal => 0.0,
+            // The floor would hide it.
+            Shape::Water => 0.3,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
@@ -1283,7 +1322,12 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
+                    Shape::Plane
+                    | Shape::Water
+                    | Shape::Camera
+                    | Shape::Sun
+                    | Shape::Sky
+                    | Shape::Generator => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
@@ -1298,7 +1342,7 @@ impl Editor {
             let mut others = others.iter();
             others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
-        while shape != Shape::Plane && taken(place) {
+        while !matches!(shape, Shape::Plane | Shape::Water) && taken(place) {
             place.x += 1.5;
         }
         place

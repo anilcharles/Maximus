@@ -58,6 +58,9 @@ pub enum Shape {
     Lamp,
     /// Puts its material on what is inside its box, such as dirt or a sign.
     Decal,
+    /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
+    /// waves are, and `reach` how far one can see into it.
+    Water,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
@@ -71,7 +74,7 @@ pub enum Shape {
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 14] = [
+pub const SHAPES: [(&str, Shape); 15] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -82,6 +85,7 @@ pub const SHAPES: [(&str, Shape); 14] = [
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
     ("Decal", Shape::Decal),
+    ("Water", Shape::Water),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
@@ -91,7 +95,10 @@ pub const SHAPES: [(&str, Shape); 14] = [
 impl Shape {
     /// Lamps have a color, and cameras and generators can't be seen.
     pub fn has_material(self) -> bool {
-        !matches!(self, Self::Lamp | Self::Camera | Self::Generator) && !self.is_far()
+        !matches!(
+            self,
+            Self::Lamp | Self::Camera | Self::Water | Self::Generator
+        ) && !self.is_far()
     }
 
     /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
@@ -115,6 +122,7 @@ impl Shape {
                 | Self::Grass
                 | Self::Lamp
                 | Self::Decal
+                | Self::Water
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
@@ -126,7 +134,8 @@ impl Shape {
     /// The meshes in `Library` that it is made of.
     fn meshes(self) -> &'static [usize] {
         match self {
-            Self::Plane => &[0],
+            // Water is drawn without its mesh, which is for picking it in the editor.
+            Self::Plane | Self::Water => &[0],
             // A decal is the box that it is looked for in, for picking it in the editor.
             Self::Cube | Self::Decal => &[1],
             Self::Sphere | Self::Lamp => &[2],
@@ -296,6 +305,13 @@ impl Object {
                 object.color = [0.09, 0.065, 0.045];
                 object.roughness = 0.9;
                 object.scale = vec3(1.0, 0.5, 1.0);
+            }
+            Shape::Water => {
+                object.color = [0.03, 0.12, 0.13];
+                object.roughness = 0.05;
+                object.scale = vec3(10.0, 1.0, 10.0);
+                object.sway = 1.0;
+                object.reach = 4.0;
             }
             Shape::Sun => {
                 object.position = vec3(-3.0, 3.0, 0.0);
@@ -1539,6 +1555,18 @@ impl Library {
                     transform: object.transform(),
                     motion,
                     sway: 0.0,
+                    clear: 0.0,
+                });
+                continue;
+            }
+            if object.shape == Shape::Water && object.mesh.is_none() {
+                scene.waters.push(crate::scene::Object {
+                    mesh: 0,
+                    material,
+                    transform: object.transform(),
+                    motion,
+                    sway: object.sway,
+                    clear: object.reach,
                 });
                 continue;
             }

@@ -69,6 +69,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
         Shape::Decal => icons::DECAL,
+        Shape::Water => icons::WATER,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -117,9 +118,16 @@ impl Editor {
         text += "     Esc to stop";
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
+        self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
         if let Some(progress) = self.path_progress() {
             let place = rect.left_bottom() + vec2(12.0, -10.0);
             label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
+        }
+    }
+
+    fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
+        if let Some(text) = self.frame_rate.text().filter(|_| self.show_frame_rate) {
+            label_at(ui, place, Align2::LEFT_TOP, &text);
         }
     }
 
@@ -228,7 +236,7 @@ impl Editor {
             };
             egui::MenuBar::new().style(style).ui(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.menu_button("File", |ui| {
+                menu(ui, "File", |ui| {
                     let saves = self.example.is_none();
                     self.item(ui, "New Scene", &key("N"), true, Command::New);
                     self.item(ui, "Open Scene…", &key("O"), true, Command::Open);
@@ -249,7 +257,7 @@ impl Editor {
                     self.item(ui, "Connect AI Tools…", "", true, command);
                     self.item(ui, "Quit", &key("Q"), true, Command::Quit);
                 });
-                ui.menu_button("Edit", |ui| {
+                menu(ui, "Edit", |ui| {
                     let undo = editable && self.can_undo();
                     let redo = editable && self.can_redo();
                     self.item(ui, "Undo", &key("Z"), undo, Command::Undo);
@@ -266,7 +274,7 @@ impl Editor {
                     let any = selected || !self.selected.is_empty();
                     self.item(ui, "Select Nothing", "Esc", any, Command::Select(None));
                 });
-                ui.menu_button("View", |ui| {
+                menu(ui, "View", |ui| {
                     self.views(ui);
                     menu_line(ui);
                     self.item(ui, "Look at Selected", "F", true, Command::Focus);
@@ -274,8 +282,11 @@ impl Editor {
                     if menu_item(ui, "Grid", "", self.show_grid, true) {
                         self.show_grid = !self.show_grid;
                     }
+                    if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
+                        self.show_frame_rate = !self.show_frame_rate;
+                    }
                 });
-                ui.menu_button("Object", |ui| {
+                menu(ui, "Object", |ui| {
                     self.shapes(ui, editable);
                     menu_line(ui);
                     let folder = FolderAct::New(Kind::Objects, Vec::new());
@@ -284,10 +295,10 @@ impl Editor {
                     menu_line(ui);
                     self.movement(ui);
                 });
-                ui.menu_button("Material", |ui| self.material_menu(ui));
-                ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
-                ui.menu_button("Animation", |ui| self.animation_menu(ui));
-                ui.menu_button("Render", |ui| {
+                menu(ui, "Material", |ui| self.material_menu(ui));
+                menu(ui, "Mesh", |ui| self.mesh_menu(ui));
+                menu(ui, "Animation", |ui| self.animation_menu(ui));
+                menu(ui, "Render", |ui| {
                     self.modes(ui);
                     menu_line(ui);
                     let queue = Command::ShowQueue(None);
@@ -303,7 +314,7 @@ impl Editor {
                     let command = Command::ShowSettings(Page::PathTracing);
                     self.item(ui, "Path Tracing Settings…", "", true, command);
                 });
-                ui.menu_button("Game", |ui| {
+                menu(ui, "Game", |ui| {
                     let pause = if self.play == Play::Paused {
                         "Continue"
                     } else {
@@ -322,7 +333,7 @@ impl Editor {
                     self.item(ui, "Step One Frame", "", playing, Command::Step);
                     self.item(ui, "Stop", "Esc", playing, Command::Stop);
                 });
-                ui.menu_button("Window", |ui| {
+                menu(ui, "Window", |ui| {
                     for (name, below) in BELOW {
                         if menu_item(ui, name, "", self.below == below, true) {
                             self.open_below(below);
@@ -343,7 +354,7 @@ impl Editor {
                     menu_line(ui);
                     self.item(ui, "Fullscreen", "F11", true, Command::ToggleFullscreen);
                 });
-                ui.menu_button("Help", |ui| {
+                menu(ui, "Help", |ui| {
                     let command = Command::ShowSettings(Page::Controls);
                     self.item(ui, "Keys and Mouse", "", true, command);
                     if menu_item(ui, "Check for Updates…", "", false, true) {
@@ -524,7 +535,7 @@ impl Editor {
         tabs(ui, &["Hierarchy"], 0);
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let add = icon_button(ui, icons::PLUS, "Add an object", Look::Plain, editable);
-            Popup::menu(&add).show(|ui| self.shapes(ui, true));
+            Popup::menu(&add).show(|ui| tall_menu(ui, |ui| self.shapes(ui, true)));
             let width = ui.available_width();
             search(ui, &mut self.searches[0], width);
         });
@@ -587,7 +598,7 @@ impl Editor {
             self.new_folder_item(ui, "New Folder", folder, editable);
             menu_line(ui);
             ui.add_enabled_ui(editable, |ui| {
-                ui.menu_button("Add", |ui| self.shapes(ui, true));
+                sub_menu(ui, "Add", |ui| self.shapes(ui, true));
             });
         });
         // Only the rows that are seen, because there can be thousands.
@@ -694,7 +705,7 @@ impl Editor {
             self.commands.push(Command::ToggleHidden(index));
         }
         response.context_menu(|ui| {
-            self.object_menu(ui, editable);
+            tall_menu(ui, |ui| self.object_menu(ui, editable));
         });
     }
 
@@ -739,14 +750,18 @@ impl Editor {
                 if icon_button(ui, icons::GEAR, hint, look, true).clicked() {
                     self.tab = Tab::Render;
                 }
-                // Next to the tools in a small window, there is only room for the chosen one.
-                if ui.available_width() < 350.0 {
-                    self.mode_menu(ui);
-                } else {
+                // Next to the tools in a small window, there is only room for the chosen one, or
+                // for none. The menus at the top and a right click in the scene have them too.
+                let room = ui.available_width();
+                if room >= 350.0 {
                     self.mode_buttons(ui);
+                } else if room >= 105.0 {
+                    self.mode_menu(ui);
                 }
                 ui.add_space(6.0);
-                self.view_button(ui);
+                if ui.available_width() >= self.view_button_width(ui) {
+                    self.view_button(ui);
+                }
             });
         });
         self.mesh_bar(ui);
@@ -780,6 +795,9 @@ impl Editor {
         }
         self.show_previews(ui);
         self.pilot_bar(ui);
+        // Below the bar of a piloted camera.
+        let top = if self.piloted().is_some() { 46.0 } else { 8.0 };
+        self.paint_frame_rate(ui, rect.min + vec2(8.0, top));
         if self.can_edit() {
             self.paint_mesh_warning(ui);
         }
@@ -1187,6 +1205,32 @@ impl Editor {
                     true,
                 );
             });
+        } else if object.shape == Shape::Water {
+            section(ui, "Water", |ui| {
+                self.mark(ui, Property::Color, &mut key);
+                color(ui, "Color", &mut object.color, usual.color);
+                self.mark(ui, Property::Rough, &mut key);
+                number(
+                    ui,
+                    "Rough",
+                    &mut object.roughness,
+                    usual.roughness,
+                    0.03..=1.0,
+                    false,
+                );
+                number(
+                    ui,
+                    "Clear to",
+                    &mut object.reach,
+                    usual.reach,
+                    0.1..=200.0,
+                    true,
+                );
+                number(ui, "Waves", &mut object.sway, usual.sway, 0.0..=5.0, false);
+                ui.label(soft(
+                    "The wind in the World tab makes the waves. Path tracing leaves water out.",
+                ));
+            });
         } else {
             section(ui, "Material", |ui| {
                 let has_material = self.object_material(ui, &shown);
@@ -1244,7 +1288,8 @@ impl Editor {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
-                                object.sway = Object::new(shape).sway;
+                                let new = Object::new(shape);
+                                (object.sway, object.reach) = (new.sway, new.reach);
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1267,6 +1312,10 @@ impl Editor {
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
+            if object.shape == Shape::Water {
+                ui.label(soft("Everything falls through water."));
                 return;
             }
             if object.shape == Shape::Grass {
@@ -1307,7 +1356,9 @@ impl Editor {
             section(ui, "Physics", physics);
         }
         let motion = |ui: &mut Ui| {
-            if object.body == Body::Moving && !matches!(object.shape, Shape::Grass | Shape::Decal) {
+            if object.body == Body::Moving
+                && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
+            {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
                     false => {
@@ -1328,7 +1379,7 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            if object.shape != Shape::Decal {
+            if !matches!(object.shape, Shape::Decal | Shape::Water) {
                 number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };
@@ -1359,39 +1410,53 @@ impl Editor {
     }
 
     fn world_tab(&mut self, ui: &mut Ui) {
+        // The longest name, Wind direction, has to fit.
+        const NAME: f32 = 94.0;
         let world = &mut self.document.world;
         let usual = World::default();
         section(ui, "Air", |ui| {
-            number(ui, "Fog", &mut world.fog, usual.fog, 0.0..=0.5, true);
+            wide_number(ui, "Fog", NAME, &mut world.fog, usual.fog, 0.0..=0.5, true);
             let (weather, usual) = (&mut world.weather, usual.weather);
-            number(
+            wide_number(
                 ui,
                 "Fog height",
+                NAME,
                 &mut weather.fog_height,
                 usual.fog_height,
                 0.0..=1000.0,
                 false,
             );
-            number(
+            wide_number(
                 ui,
                 "Clouds",
+                NAME,
                 &mut weather.clouds,
                 usual.clouds,
                 0.0..=1.0,
                 false,
             );
-            number(
+            wide_number(
                 ui,
                 "Cloud height",
+                NAME,
                 &mut weather.cloud_height,
                 usual.cloud_height,
                 200.0..=5000.0,
                 false,
             );
-            number(ui, "Wind", &mut weather.wind, usual.wind, 0.0..=40.0, false);
-            number(
+            wide_number(
+                ui,
+                "Wind",
+                NAME,
+                &mut weather.wind,
+                usual.wind,
+                0.0..=40.0,
+                false,
+            );
+            wide_number(
                 ui,
                 "Wind direction",
+                NAME,
                 &mut weather.wind_direction,
                 usual.wind_direction,
                 0.0..=360.0,
@@ -1407,9 +1472,10 @@ impl Editor {
             }
         });
         section(ui, "Camera", |ui| {
-            number(
+            wide_number(
                 ui,
                 "Exposure",
+                NAME,
                 &mut world.exposure,
                 usual.exposure,
                 0.05..=10.0,
@@ -1472,12 +1538,12 @@ impl Editor {
             self.path_sections(ui);
         }
         section(ui, "Techniques", |ui| {
-            for (index, (name, about)) in TECHNIQUES.iter().enumerate() {
+            for (index, (name, _)) in TECHNIQUES.iter().enumerate() {
                 let mut on = self.has(name);
-                let text = technique(name).title;
-                let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, text));
+                let Technique { title, about, .. } = *technique(name);
+                let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, title));
                 let response = shown.inner.on_disabled_hover_text(why_not(name));
-                if response.on_hover_text(*about).changed() {
+                if response.on_hover_text(about).changed() {
                     self.settings.toggle(index);
                 }
             }
@@ -1587,11 +1653,10 @@ impl Editor {
         let title = self.asset_folder_title();
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 11.0, |ui| {
-            ui.label("Assets");
-            ui.label(soft("  /  "));
-            ui.label(&title);
+            // In a small window, the search gets narrower first and then the title is cut off.
+            let room = ui.available_width() - 330.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                search(ui, &mut self.searches[1], 200.0);
+                search(ui, &mut self.searches[1], room.clamp(70.0, 200.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(editable, |ui| {
                     if ui.button("Import Image…").clicked() {
@@ -1600,6 +1665,9 @@ impl Editor {
                     if ui.button("New Material").clicked() {
                         self.act(Act::New(Vec::new()));
                     }
+                });
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(format!("Assets  /  {title}")).truncate());
                 });
             });
         });
@@ -2008,6 +2076,11 @@ fn presets(ui: &mut Ui, settings: &mut Settings) {
     }
 }
 
+/// A menu in the bar at the top.
+fn menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
+    ui.menu_button(name, |ui| tall_menu(ui, content));
+}
+
 /// How a technique is explained to people.
 pub struct Technique {
     pub name: &'static str,
@@ -2274,8 +2347,18 @@ mod tests {
 
     /// Draws one frame of the editor, and returns where each text is.
     fn draw(editor: &mut Editor, context: &egui::Context, events: Vec<egui::Event>) -> Texts {
+        draw_in(editor, context, events, vec2(1280.0, 800.0))
+    }
+
+    /// The same in a window of another size.
+    fn draw_in(
+        editor: &mut Editor,
+        context: &egui::Context,
+        events: Vec<egui::Event>,
+        size: Vec2,
+    ) -> Texts {
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -2478,6 +2561,128 @@ mod tests {
         editor.run_now(Command::Folder(delete));
         assert!(editor.document.object_folders.is_empty());
         assert_eq!(cube_folder(&editor), None);
+    }
+
+    #[test]
+    fn names_in_the_world_tab_are_not_cut_off() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.tab = Tab::World;
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui);
+            },
+        );
+        output.textures_delta.clear();
+        let mut names = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                names.push(text.galley.text().to_string());
+                if ["Cloud height", "Wind direction"].contains(&text.galley.text()) {
+                    assert!(!text.galley.elided, "{}", text.galley.text());
+                }
+            }
+        }
+        assert!(names.iter().any(|name| name == "Wind direction"));
+    }
+
+    #[test]
+    fn a_long_menu_can_be_scrolled_in_a_small_window() {
+        let size = vec2(1040.0, 420.0);
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(at), event];
+            draw_in(&mut editor, &context, events, size);
+        }
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let inside = at + vec2(20.0, 120.0);
+        let last = |texts: &Texts| {
+            let found = texts.iter().find(|(text, _)| text == "Exact Camera View");
+            found.map(|(_, at)| at.y)
+        };
+        for _ in 0..40 {
+            let wheel = egui::Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(inside), wheel];
+            draw_in(&mut editor, &context, events, size);
+        }
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let bottom = last(&texts).expect("the last entry is drawn");
+        assert!(bottom < size.y - 10.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_long_menu_is_whole_in_a_tall_window() {
+        let size = vec2(1600.0, 1000.0);
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let events = vec![egui::Event::PointerMoved(at), event];
+            draw_in(&mut editor, &context, events, size);
+        }
+        draw_in(&mut editor, &context, Vec::new(), size);
+        let texts = draw_in(&mut editor, &context, Vec::new(), size);
+        let has = |name: &str| texts.iter().any(|(text, _)| text == name);
+        // egui leaves out what is scrolled out of view.
+        assert!(has("Add Plane") && has("Move Object to Camera"));
+    }
+
+    #[test]
+    fn the_frame_rate_is_shown_when_it_is_switched_on() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..60 {
+            editor.frame_rate.count(1.0 / 50.0);
+        }
+        let seen = |editor: &mut Editor| {
+            let texts = draw(editor, &context, Vec::new());
+            texts.iter().any(|(text, _)| text == "50 fps  20.0 ms")
+        };
+        assert!(!seen(&mut editor));
+        editor.show_frame_rate = true;
+        assert!(seen(&mut editor));
+        editor.full_window = true;
+        assert!(seen(&mut editor));
+        // A pause says nothing about the speed.
+        editor.frame_rate.count(30.0);
+        assert_eq!(editor.frame_rate.text(), None);
     }
 
     #[test]
