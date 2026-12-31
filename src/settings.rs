@@ -79,6 +79,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "show dark places brighter and bright ones darker, like an eye that gets used to the light",
     ),
     ("film", "the look of the World tab: glow, tones and colors"),
+    (
+        "demandprobes",
+        "with gi, light the probes that the picture depends on most, with a quarter of the rays",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

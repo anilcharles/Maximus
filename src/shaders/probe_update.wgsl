@@ -1,4 +1,5 @@
-// Adds what the rays found to what the probes knew.
+// Adds what the rays found to what the probes knew. Which probes these are is in probe_turns.wgsl, or in
+// probe_choice.wgsl.
 
 // Must match probes.rs and probes.wgsl.
 const PROBE_COUNT = vec3i(16, 8, 16);
@@ -18,13 +19,9 @@ struct Ray {
 
 @group(0) @binding(1) var<storage, read> rays: array<Ray>;
 @group(0) @binding(2) var<storage, read_write> states: array<vec4i>;
+// xyz: what the probe knows. w: how much of it is noise, the variance of its brightness.
 @group(0) @binding(3) var<storage, read_write> known: array<vec4f>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba16float, write>;
-
-// Must match probe_trace.wgsl.
-fn probe_in_turn(turn: u32) -> u32 {
-    return (frame.probe_turn.x + turn) * 2477u % PROBES;
-}
 
 fn probe_cell(probe: u32) -> vec4i {
     let level = probe / PROBES_PER_LEVEL;
@@ -39,7 +36,7 @@ fn times_lit(probe: u32) -> i32 {
     if any(state.xyz != probe_cell(probe).xyz) {
         return 0;
     }
-    return min(abs(state.w), i32(frame.probe_turn.z));
+    return min(abs(state.w), most_times(probe));
 }
 
 // The direction of a texel. The edge of a tile repeats what is on the other side of the
@@ -60,7 +57,8 @@ fn save(probe: u32, texel: vec2u, tile: u32, value: vec3f) {
     let index = (probe * tile + texel.y) * tile + texel.x;
     let share = 1.0 / f32(times_lit(probe) + 1);
     let mixed = mix(known[index].xyz, value, share);
-    known[index] = vec4f(mixed, 0.0);
+    let off = dot(value - known[index].xyz, vec3f(0.2126, 0.7152, 0.0722));
+    known[index] = vec4f(mixed, mix(known[index].w, off * off, max(share, 0.1)));
     let corner = vec2u(probe % PROBE_COLUMNS, probe / PROBE_COLUMNS) * tile;
     textureStore(output, corner + texel, vec4f(mixed, 1.0));
 }
@@ -68,7 +66,8 @@ fn save(probe: u32, texel: vec2u, tile: u32, value: vec3f) {
 @compute @workgroup_size(8, 8)
 fn light(@builtin(global_invocation_id) id: vec3u) {
     let turn = id.y / LIGHT_TILE;
-    if turn >= frame.probe_turn.y {
+    let probe = probe_in_turn(turn);
+    if probe == NO_PROBE {
         return;
     }
     let texel = vec2u(id.x, id.y % LIGHT_TILE);
@@ -81,18 +80,18 @@ fn light(@builtin(global_invocation_id) id: vec3u) {
         sum += weight * (*ray).light;
         total += weight;
     }
-    save(probe_in_turn(turn), texel, LIGHT_TILE, sum / max(total, 1e-6) * PI);
+    save(probe, texel, LIGHT_TILE, sum / max(total, 1e-6) * PI);
 }
 
 @compute @workgroup_size(8, 8)
 fn distance_seen(@builtin(global_invocation_id) id: vec3u) {
     let turn = id.y / DISTANCE_TILE;
-    if turn >= frame.probe_turn.y {
+    let probe = probe_in_turn(turn);
+    if probe == NO_PROBE {
         return;
     }
     let texel = vec2u(id.x, id.y % DISTANCE_TILE);
     let direction = texel_direction(texel, DISTANCE_TILE);
-    let probe = probe_in_turn(turn);
     // Further than the next probes makes no difference.
     let most = 2.0 * frame.probe_levels[probe / PROBES_PER_LEVEL].w;
     var sum = vec2f(0.0);
@@ -110,10 +109,10 @@ fn distance_seen(@builtin(global_invocation_id) id: vec3u) {
 // Has to come after the others, which ask how often the probe was lit before.
 @compute @workgroup_size(64)
 fn settle(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= frame.probe_turn.y {
+    let probe = probe_in_turn(id.x);
+    if probe == NO_PROBE {
         return;
     }
-    let probe = probe_in_turn(id.x);
     var inside = 0u;
     for (var i = 0u; i < RAYS; i++) {
         inside += u32(rays[id.x * RAYS + i].distance < 0.0);

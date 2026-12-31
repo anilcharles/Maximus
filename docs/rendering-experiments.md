@@ -249,6 +249,24 @@ Each was switched off in High, to see what it adds:
 Bounced light stays within the 4 ms planned for GI and reflections. Without it, lamp shadows change
 little indoors, because the sky lights everything far too much.
 
+#### Demand-driven light probes
+
+`demandprobes` lights 128 probes a frame instead of 512, a quarter of the rays: those that the picture
+depends on most, instead of every probe in turn. After an edit it is 512 until the light has settled. How it
+works, and every measurement, is in
+[Demand-driven light probes](research/demand-driven-light-probes.pdf). A prototype was measured on a
+MacBook Pro with an M1 Max at 2560×1440:
+
+| Scene | Error of the bounced light | GPU ms off → on |
+|---|---|---|
+| indoor | 46% lower | 13.0 → 13.3 |
+| night | 8% lower | 15.4 → 15.3 |
+| stress | 2% lower | 11.7 → 11.3 |
+| outdoor | the same | 19.6 → 18.3 |
+
+It is off in every preset, because outside of rooms there is little to see of it. Switch it on in the
+**Render** tab, or with `--with high+demandprobes`.
+
 Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
 reference. They were not taken again since those were added.
 
@@ -703,6 +721,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
+- With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
+  quickly can show it for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.

@@ -47,6 +47,30 @@ struct ProbeLight {
     ready: bool,
 }
 
+// How much a probe counts for a surface. `facing`: the cosine of the angle to it. `known`: how far it
+// can see that way, and the square of that. `shares`: how near it is along x, y and z, from 0 to 1.
+fn probe_weight(facing: f32, distance: f32, known: vec2f, shares: vec3f) -> f32 {
+    // Probes behind the surface count less.
+    let front = facing * 0.5 + 0.5;
+    var weight = front * front + 0.05;
+    // How likely it is that nothing is in between, by Chebyshev's inequality.
+    if distance > known.x {
+        let variance = abs(known.y - known.x * known.x);
+        let beyond = distance - known.x;
+        let chance = variance / (variance + beyond * beyond);
+        weight *= chance * chance * chance;
+    }
+    // Next to nothing should be nothing: it can be very bright on the other side of a wall.
+    if weight < 0.2 {
+        weight *= weight * weight * 25.0;
+    }
+    // Never nothing, for when the nearest probes are all in a wall.
+    let near = max(shares, vec3f(0.01));
+    weight *= near.x * near.y * near.z;
+    // Again for probes that are far away too, but less.
+    return weight * weight / (weight + 0.02);
+}
+
 // The light at the 8 probes around a surface, without those that can't see it.
 fn probe_level_light(
     level: u32, position: vec3f, normal: vec3f, view: vec3f, mirrored: vec3f,
@@ -76,30 +100,12 @@ fn probe_level_light(
         }
         let probe_position = (vec3f(cell) + 0.5) * spacing;
 
-        // Probes behind the surface count less.
-        let facing = dot(normalize(probe_position - position), normal) * 0.5 + 0.5;
-        var weight = facing * facing + 0.05;
-
-        // How likely it is that nothing is in between, by Chebyshev's inequality.
         let to_surface = seen - probe_position;
-        let distance = length(to_surface);
         let known = textureSampleLevel(probe_distance, probe_sampler,
             probe_place(probe, DISTANCE_TILE, distance_size, to_surface), 0.0).xy;
-        if distance > known.x {
-            let variance = abs(known.y - known.x * known.x);
-            let beyond = distance - known.x;
-            let chance = variance / (variance + beyond * beyond);
-            weight *= chance * chance * chance;
-        }
-        // Next to nothing should be nothing: it can be very bright on the other side of a wall.
-        if weight < 0.2 {
-            weight *= weight * weight * 25.0;
-        }
-        // Never nothing, for when the nearest probes are all in a wall.
-        let shares = max(mix(1.0 - part, part, vec3f(offset)), vec3f(0.01));
-        weight *= shares.x * shares.y * shares.z;
-        // Again for probes that are far away too, but less.
-        weight *= weight / (weight + 0.02);
+        let facing = dot(normalize(probe_position - position), normal);
+        let shares = mix(1.0 - part, part, vec3f(offset));
+        let weight = probe_weight(facing, length(to_surface), known, shares);
         sum.diffuse += weight * textureSampleLevel(probe_light, probe_sampler,
             probe_place(probe, LIGHT_TILE, light_size, normal), 0.0).rgb;
         sum.mirrored += weight * textureSampleLevel(probe_light, probe_sampler,

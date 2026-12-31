@@ -40,6 +40,14 @@ const FIRST_ROUNDS: u32 = 5;
 const REMEMBERED: [u32; 3] = [1, 8, 60];
 /// How many times all probes are lit after an edit before they remember more again.
 const EDITED_ROUNDS: u32 = 3;
+/// With demand, how many probes are lit in a frame, and after an edit.
+const CHOSEN: [u32; 2] = [PER_FRAME / 4, PER_FRAME];
+/// With demand, how many earlier frames still count: while something moves, and otherwise.
+const REMEMBERED_FRAMES: [u32; 2] = [12, REMEMBERED[2] * TURNS];
+/// With demand, how many earlier times always count: after an edit, and otherwise.
+const LEAST_REMEMBERED: [u32; 2] = [1, 3];
+/// The directions that the picture asks a probe for: a tile of light without its edge.
+const ASKED: u32 = (LIGHT_TILE - 2) * (LIGHT_TILE - 2);
 /// If more seconds than this pass between two frames, the light counts as edited.
 const LONGEST_STEP: f32 = 0.5;
 
@@ -48,6 +56,8 @@ pub struct Textures {
     pub light: wgpu::TextureView,
     pub distance: wgpu::TextureView,
     pub states: wgpu::Buffer,
+    /// How much the picture depends on each probe. See `Demand`.
+    pub demand: wgpu::Buffer,
 }
 
 impl Textures {
@@ -70,6 +80,7 @@ impl Textures {
             light: texture("probe light", light),
             distance: texture("probe distance", distance),
             states: storage(device, "probe states", probes, 16),
+            demand: storage(device, "probe demand", probes * ASKED, 4),
         }
     }
 }
@@ -97,6 +108,8 @@ struct Buffers {
     /// Exact copies of the textures, which can't be read and written at once.
     known_light: wgpu::Buffer,
     known_distance: wgpu::Buffer,
+    /// Which probes to light, and how that was decided. See probe_plan.wgsl.
+    plan: wgpu::Buffer,
 }
 
 pub struct Probes {
@@ -107,6 +120,10 @@ pub struct Probes {
     /// The code of the materials that the first of them knows.
     graphs: String,
     steps: [Step; 4],
+    /// Only once it was asked for.
+    demand: Option<Demand>,
+    /// The next turn follows the demand.
+    by_demand: bool,
     /// The next probes to light.
     turn: u32,
     /// The moment that the probes were last lit for. `None` if the scene was edited.
@@ -139,24 +156,19 @@ impl Probes {
             rays: storage(device, "probe rays", PER_FRAME * RAYS, 32),
             known_light: known(LIGHT_TILE),
             known_distance: known(DISTANCE_TILE),
+            plan: storage(device, "probe plan", PROBES * (ASKED + 2) + PER_FRAME, 4),
         };
         let graphs = scene.graphs.shader_code();
-        let update = gfx::shader(device, "probes", include_str!("shaders/probe_update.wgsl"));
-        let pipelines = [
-            ("probe light", &update, "light"),
-            ("probe distance", &update, "distance_seen"),
-            ("probe states", &update, "settle"),
-        ]
-        .map(|(name, module, entry)| gfx::compute_pipeline(device, name, module, entry));
-        let [light, distance, settle] = pipelines;
-        let pipelines = [trace_pipeline(device, &graphs), light, distance, settle];
-        let steps = create_steps(device, &pipelines, &textures, &buffers, inputs);
+        let pipelines = create_pipelines(device, &graphs, false);
+        let steps = create_steps(device, &pipelines, &textures, &buffers, inputs, false);
         Self {
             textures,
             buffers,
             pipelines,
             graphs,
             steps,
+            demand: None,
+            by_demand: false,
             turn: 0,
             lit: None,
             lights: None,
@@ -177,14 +189,29 @@ impl Probes {
         // Other graphs never leave everything kept.
         let graphs = scene.graphs.shader_code();
         if self.graphs != graphs {
-            self.pipelines[0] = trace_pipeline(device, &graphs);
+            self.pipelines[0] = trace_pipeline(device, &graphs, false);
+            if let Some(demand) = &mut self.demand {
+                demand.pipelines[0] = trace_pipeline(device, &graphs, true);
+            }
             self.graphs = graphs;
         }
         if edit != Edit::Kept {
             let (textures, buffers) = (&self.textures, &self.buffers);
-            self.steps = create_steps(device, &self.pipelines, textures, buffers, inputs);
+            self.steps = create_steps(device, &self.pipelines, textures, buffers, inputs, false);
+            if let Some(demand) = &mut self.demand {
+                let pipelines = &demand.pipelines;
+                demand.steps = create_steps(device, pipelines, textures, buffers, inputs, true);
+            }
         }
         self.outdate();
+    }
+
+    /// Prepares for turns that follow the demand.
+    pub fn prepare_demand(&mut self, device: &wgpu::Device, inputs: Inputs) {
+        let (textures, buffers) = (&self.textures, &self.buffers);
+        let graphs = &self.graphs;
+        self.demand
+            .get_or_insert_with(|| Demand::new(device, graphs, textures, buffers, inputs));
     }
 
     /// What is known is old.
@@ -229,8 +256,19 @@ impl Probes {
         }
     }
 
+    /// What the shaders need to know about the next probes to light, if the picture decides which.
+    /// Call this only after the first turns, and after `prepare_demand`.
+    pub fn next_choice(&mut self, still: bool) -> [u32; 4] {
+        self.by_demand = true;
+        let edited = usize::from(self.edited > 0);
+        self.edited = self.edited.saturating_sub(1);
+        let remembered = REMEMBERED_FRAMES[usize::from(still && edited == 0)];
+        [0, CHOSEN[edited], remembered, LEAST_REMEMBERED[1 - edited]]
+    }
+
     /// What the shaders need to know about the next probes to light.
     pub fn next_turn(&mut self, still: bool) -> [u32; 4] {
+        self.by_demand = false;
         let remembered = match (self.edited, still) {
             (0, true) => REMEMBERED[2],
             (0, false) => REMEMBERED[1],
@@ -244,18 +282,153 @@ impl Probes {
     }
 
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
-        for step in &self.steps {
+        let demand = self.demand.as_ref().filter(|_| self.by_demand);
+        let (choosing, steps) = match demand {
+            Some(demand) => (&demand.choosing[..], &demand.steps),
+            None => (&[][..], &self.steps),
+        };
+        for step in choosing.iter().chain(steps) {
             let (pipeline, bindings) = (&step.pipeline, &step.bindings);
             gfx::compute(encoder, profiler, step.name, pipeline, bindings, step.size);
         }
     }
 }
 
+/// Lights the probes that the picture depends on most, instead of all in turn, with fewer rays. How
+/// and why: docs/research/demand-driven-light-probes.pdf.
+struct Demand {
+    /// What decides which probes are lit.
+    choosing: [Step; 2],
+    /// Like those of `Probes`.
+    pipelines: [wgpu::ComputePipeline; 4],
+    steps: [Step; 4],
+}
+
+impl Demand {
+    fn new(
+        device: &wgpu::Device,
+        graphs: &str,
+        textures: &Textures,
+        buffers: &Buffers,
+        inputs: Inputs,
+    ) -> Self {
+        let module = gfx::shader(
+            device,
+            "probe plan",
+            include_str!("shaders/probe_plan.wgsl"),
+        );
+        let plan = (29, buffers.plan.as_entire_binding());
+        let step = |name, entry, size, resources: &[(u32, wgpu::BindingResource)]| {
+            let pipeline = gfx::compute_pipeline(device, name, &module, entry);
+            create_step(
+                device,
+                name,
+                &pipeline,
+                size,
+                inputs.frame_buffer,
+                resources,
+            )
+        };
+        let choosing = [
+            // The shader has groups of 64 in a row, instead of 8 x 8.
+            step(
+                "gather demand",
+                "gather",
+                (PROBES / 8, 1),
+                &[
+                    (3, textures.states.as_entire_binding()),
+                    (4, buffers.known_light.as_entire_binding()),
+                    (28, textures.demand.as_entire_binding()),
+                    plan.clone(),
+                ],
+            ),
+            step("choose probes", "choose", (1, 1), &[plan]),
+        ];
+        let pipelines = create_pipelines(device, graphs, true);
+        let steps = create_steps(device, &pipelines, textures, buffers, inputs, true);
+        Self {
+            choosing,
+            pipelines,
+            steps,
+        }
+    }
+}
+
+/// Asks the probes for what a picture needs.
+pub fn demand_pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+    let module = gfx::shader(device, "probe demand", DEMAND);
+    gfx::compute_pipeline(device, "probe demand", &module, "main")
+}
+
+const DEMAND: &str = concat!(
+    include_str!("shaders/probe_demand.wgsl"),
+    include_str!("shaders/probe_asking.wgsl")
+);
+const TRACE: [&str; 2] = [
+    concat!(
+        include_str!("shaders/probe_trace.wgsl"),
+        include_str!("shaders/probe_turns.wgsl"),
+        "fn pass_demand_on(probe: u32, direction: vec3f, surface: Surface) {}\n"
+    ),
+    concat!(
+        include_str!("shaders/probe_trace.wgsl"),
+        include_str!("shaders/probe_choice.wgsl"),
+        include_str!("shaders/probe_asking.wgsl"),
+        include_str!("shaders/probe_bounces.wgsl")
+    ),
+];
+const UPDATE: [&str; 2] = [
+    concat!(
+        include_str!("shaders/probe_update.wgsl"),
+        include_str!("shaders/probe_turns.wgsl")
+    ),
+    concat!(
+        include_str!("shaders/probe_update.wgsl"),
+        include_str!("shaders/probe_choice.wgsl")
+    ),
+];
+
+/// What follows the rays, and then what takes in what they found.
+fn create_pipelines(
+    device: &wgpu::Device,
+    graphs: &str,
+    by_demand: bool,
+) -> [wgpu::ComputePipeline; 4] {
+    let update = gfx::shader(device, "probes", UPDATE[usize::from(by_demand)]);
+    let [light, distance, settle] = [
+        ("probe light", "light"),
+        ("probe distance", "distance_seen"),
+        ("probe states", "settle"),
+    ]
+    .map(|(name, entry)| gfx::compute_pipeline(device, name, &update, entry));
+    let trace = trace_pipeline(device, graphs, by_demand);
+    [trace, light, distance, settle]
+}
+
 /// Follows the rays. `graphs` is the code of the materials with nodes.
-fn trace_pipeline(device: &wgpu::Device, graphs: &str) -> wgpu::ComputePipeline {
-    let source = include_str!("shaders/probe_trace.wgsl");
+fn trace_pipeline(device: &wgpu::Device, graphs: &str, by_demand: bool) -> wgpu::ComputePipeline {
+    let source = TRACE[usize::from(by_demand)];
     let module = gfx::shader_with(device, "probe rays", graphs, source);
     gfx::compute_pipeline(device, "probe rays", &module, "main")
+}
+
+fn create_step(
+    device: &wgpu::Device,
+    name: &'static str,
+    pipeline: &wgpu::ComputePipeline,
+    size: (u32, u32),
+    frame_buffer: &wgpu::Buffer,
+    resources: &[(u32, wgpu::BindingResource)],
+) -> Step {
+    let layout = pipeline.get_bind_group_layout(0);
+    let mut all = vec![(0, frame_buffer.as_entire_binding())];
+    all.extend_from_slice(resources);
+    Step {
+        name,
+        bindings: gfx::bind(device, &layout, &all),
+        pipeline: pipeline.clone(),
+        size,
+    }
 }
 
 fn create_steps(
@@ -270,50 +443,42 @@ fn create_steps(
         sampler,
         panorama,
     }: Inputs,
+    by_demand: bool,
 ) -> [Step; 4] {
-    let step = |name,
-                pipeline: &wgpu::ComputePipeline,
-                size,
-                resources: &[(u32, wgpu::BindingResource)]| {
-        let layout = pipeline.get_bind_group_layout(0);
-        let mut all = vec![(0, frame_buffer.as_entire_binding())];
-        all.extend_from_slice(resources);
-        Step {
-            name,
-            bindings: gfx::bind(device, &layout, &all),
-            pipeline: pipeline.clone(),
-            size,
-        }
+    let plan = by_demand.then(|| (29, buffers.plan.as_entire_binding()));
+    let asked = by_demand.then(|| (28, textures.demand.as_entire_binding()));
+    let step = |name, pipeline, size, resources: &[(u32, wgpu::BindingResource)]| {
+        let all: Vec<_> = resources.iter().cloned().chain(plan.clone()).collect();
+        create_step(device, name, pipeline, size, frame_buffer, &all)
     };
     let found = (1, buffers.rays.as_entire_binding());
     let states = (2, textures.states.as_entire_binding());
+    let followed: Vec<_> = [
+        (1, world.tlas.as_binding()),
+        (2, data.objects.as_entire_binding()),
+        (3, data.materials.as_entire_binding()),
+        (4, world.meshes.as_entire_binding()),
+        (5, data.vertices.as_entire_binding()),
+        (6, data.indices.as_entire_binding()),
+        (7, data.lights.as_entire_binding()),
+        (8, buffers.rays.as_entire_binding()),
+        (13, view(&textures.light)),
+        (14, view(&textures.distance)),
+        (15, textures.states.as_entire_binding()),
+        (16, wgpu::BindingResource::Sampler(sampler)),
+        (23, data.uvs.as_entire_binding()),
+        (24, view(&data.colors)),
+        (25, view(&data.values)),
+        (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
+        (27, data.parameters.as_entire_binding()),
+        (20, view(&panorama.view)),
+        (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
+    ]
+    .into_iter()
+    .chain(asked)
+    .collect();
     [
-        step(
-            "probe rays",
-            trace,
-            (RAYS, PER_FRAME),
-            &[
-                (1, world.tlas.as_binding()),
-                (2, data.objects.as_entire_binding()),
-                (3, data.materials.as_entire_binding()),
-                (4, world.meshes.as_entire_binding()),
-                (5, data.vertices.as_entire_binding()),
-                (6, data.indices.as_entire_binding()),
-                (7, data.lights.as_entire_binding()),
-                (8, buffers.rays.as_entire_binding()),
-                (13, view(&textures.light)),
-                (14, view(&textures.distance)),
-                (15, textures.states.as_entire_binding()),
-                (16, wgpu::BindingResource::Sampler(sampler)),
-                (23, data.uvs.as_entire_binding()),
-                (24, view(&data.colors)),
-                (25, view(&data.values)),
-                (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                (27, data.parameters.as_entire_binding()),
-                (20, view(&panorama.view)),
-                (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
-            ],
-        ),
+        step("probe rays", trace, (RAYS, PER_FRAME), &followed),
         step(
             "probe light",
             light,
@@ -362,6 +527,22 @@ mod tests {
         }
         assert!(seen.iter().all(|seen| *seen));
         assert_eq!(TURNS * PER_FRAME, PROBES);
+    }
+
+    #[test]
+    fn every_way_to_light_the_probes_can_be_read() {
+        let graphs = crate::materials::Graphs::default().shader_code();
+        for source in [DEMAND].iter().chain(&TRACE).chain(&UPDATE) {
+            let extra = if source.contains("//#use rays") {
+                &graphs
+            } else {
+                ""
+            };
+            let source = gfx::full_source(extra, source);
+            if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
+                panic!("{}", error.emit_to_string(&source));
+            }
+        }
     }
 
     #[test]
