@@ -599,7 +599,7 @@ fn do_step(
 /// Places for nodes that have none: each to the left of what it leads to, where nothing is yet.
 fn arranged(graph: &Graph, free: &[u32]) -> Vec<(u32, [f32; 2])> {
     const COLUMN: f32 = 208.0;
-    const ROW: f32 = 144.0;
+    const ROW: f32 = 160.0;
     // How many wires it is away from the end, by the longest way.
     let mut steps: HashMap<u32, usize> = HashMap::from([(graph.main().id, 0)]);
     for _ in 0..graph.nodes.len() {
@@ -612,7 +612,7 @@ fn arranged(graph: &Graph, free: &[u32]) -> Vec<(u32, [f32; 2])> {
     }
     let [right, top] = graph.main().place;
     let near =
-        |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 170.0 && (a[1] - b[1]).abs() < 136.0;
+        |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 170.0 && (a[1] - b[1]).abs() < 152.0;
     let others = graph.nodes.iter().filter(|node| !free.contains(&node.id));
     let mut taken: Vec<_> = others.map(|node| node.place).collect();
     let mut places = Vec::new();

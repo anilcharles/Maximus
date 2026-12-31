@@ -120,6 +120,8 @@ pub const fn preview(index: usize) -> egui::TextureId {
 pub const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most pixels that are drawn with four times as many, for smooth edges.
 const MOST_SMOOTH: u64 = 9_000_000;
+/// How many finished frames wait for the screen, as `wgpu` has it by default.
+const USUAL_LATENCY: u32 = 2;
 /// How often a preview is drawn with virtual texturing before it stays as it is.
 const PREVIEW_REDRAWS: u32 = 30;
 
@@ -181,6 +183,16 @@ impl WindowTarget {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    /// Lets fewer finished frames wait for the screen, so that what is dragged stays at the mouse.
+    /// Only for frames that are drawn quickly: with one that takes long, the next could not start.
+    fn follow_mouse_closely(&mut self, closely: bool) {
+        let waiting = if closely { 1 } else { USUAL_LATENCY };
+        if self.config.desired_maximum_frame_latency != waiting {
+            self.config.desired_maximum_frame_latency = waiting;
+            self.surface.configure(&self.gpu.device, &self.config);
+        }
     }
 
     /// The largest width and height a texture can have.
@@ -527,6 +539,7 @@ impl WindowTarget {
     ) -> bool {
         self.is_resting = false;
         self.scene_is_hidden = size.is_none();
+        self.follow_mouse_closely(self.scene_is_hidden);
         let size = size.map_or_else(
             || self.viewport_size(),
             |size| size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture())),

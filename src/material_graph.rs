@@ -1022,6 +1022,18 @@ impl Graph {
         nodes.map(|node| node.id).collect()
     }
 
+    /// True if at most the places of the nodes differ. Unlike `looks_like`, it is quick enough to
+    /// ask in every frame.
+    pub fn differs_only_in_places(&self, other: &Self) -> bool {
+        let same =
+            |(a, b): (&Node, &Node)| a.id == b.id && a.kind == b.kind && a.settings == b.settings;
+        self.nodes.len() == other.nodes.len()
+            && self.nodes.iter().zip(&other.nodes).all(same)
+            && self.wires == other.wires
+            && (self.masked, self.clip) == (other.masked, other.clip)
+            && (self.translucent, self.subsurface) == (other.translucent, other.subsurface)
+    }
+
     /// True if nobody can tell the two apart in the scene, or in what instances can change.
     pub fn looks_like(&self, other: &Self) -> bool {
         let look = |graph: &Self| {

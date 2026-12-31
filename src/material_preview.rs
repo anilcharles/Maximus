@@ -60,6 +60,14 @@ pub struct Order {
     gone: Vec<u32>,
 }
 
+#[cfg(test)]
+impl Order {
+    /// True if everything stays as it was.
+    pub fn draws_nothing_new(&self) -> bool {
+        self.scene.is_none() && self.balls.is_none() && self.gone.is_empty()
+    }
+}
+
 /// What the last pictures were made of.
 #[derive(Default)]
 pub struct Shown {
@@ -70,7 +78,6 @@ pub struct Shown {
     pub size: UVec2,
 }
 
-#[derive(PartialEq)]
 struct Draft {
     material: u32,
     graph: Graph,
@@ -78,6 +85,17 @@ struct Draft {
     shape: usize,
     turned: [f32; 2],
     images: Vec<Arc<ImageAsset>>,
+}
+
+impl Draft {
+    /// True if the picture of both is the same. The places of the nodes are not in it.
+    fn looks_like(&self, other: &Self) -> bool {
+        self.material == other.material
+            && self.graph.differs_only_in_places(&other.graph)
+            && (self.previewed, self.shape, self.turned)
+                == (other.previewed, other.shape, other.turned)
+            && self.images == other.images
+    }
 }
 
 impl Shown {
@@ -108,7 +126,8 @@ impl Editor {
             turned: tabs.turned,
             images: self.document.images.clone(),
         };
-        if self.materials.previews.draft.as_ref() == Some(&draft) {
+        let known = self.materials.previews.draft.as_ref();
+        if known.is_some_and(|known| known.looks_like(&draft)) {
             return order;
         }
         let known = self.materials.previews.draft.as_ref();
