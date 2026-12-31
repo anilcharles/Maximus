@@ -98,7 +98,7 @@ const WIDTHS: [Color32; 4] = [
     Color32::from_rgb(127, 182, 238),
     Color32::from_rgb(169, 196, 138),
     Color32::from_rgb(240, 242, 244),
-    Color32::from_rgb(196, 172, 236),
+    Color32::from_rgb(240, 242, 244),
 ];
 /// The colors that a comment can have.
 pub const TINTS: [Color32; 5] = [
