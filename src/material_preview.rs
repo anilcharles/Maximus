@@ -61,7 +61,7 @@ pub struct Order {
 }
 
 impl Order {
-    /// True if no picture has to be drawn or thrown away.
+    /// True if no picture is drawn or thrown away. The one next to the nodes is, while it is seen.
     pub fn is_empty(&self) -> bool {
         self.scene.is_none()
             && self.size.is_none()

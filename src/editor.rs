@@ -287,7 +287,8 @@ pub struct Drag {
     pub held: Option<Held>,
 }
 
-/// How many frames are drawn each second, worked out twice a second so that it can be read.
+/// How often the scene is drawn each second, worked out twice a second so that it can be read. While it
+/// rests, that is about once.
 #[derive(Default)]
 pub struct FrameRate {
     frames: u32,

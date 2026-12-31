@@ -49,6 +49,8 @@ pub struct WindowTarget {
     rest: Rest,
     /// The last frame didn't draw the scene, because it would look the same.
     pub is_resting: bool,
+    /// The last frame didn't even draw the window, so nothing waited for the screen.
+    pub was_skipped: bool,
     /// The interface in the window, and since when. Nothing if the window has to be drawn again.
     presented: Option<(Picture, Instant)>,
 }
@@ -168,6 +170,7 @@ impl WindowTarget {
             scene_is_hidden: false,
             rest: Rest::default(),
             is_resting: false,
+            was_skipped: false,
             presented: None,
             path_tracer: None,
             painter,
@@ -585,7 +588,8 @@ impl WindowTarget {
             && self.presented.as_ref().is_some_and(|(last, since)| {
                 since.elapsed() < LONGEST_SHOWN && interface.looks_like(last)
             });
-        if is_finished && is_same {
+        self.was_skipped = is_finished && is_same;
+        if self.was_skipped {
             self.is_resting = true;
             return true;
         }

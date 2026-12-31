@@ -119,7 +119,7 @@ use window_target::WindowTarget;
 /// How long the window stays as it is while nothing happens in a static picture, so about one frame
 /// per second is left. What goes on in the background, such as a download, is noticed after this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(1);
-/// How often the interface looks at where the mouse is meanwhile.
+/// How long it waits at least before it looks at where the mouse is meanwhile.
 const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
 struct App {
@@ -367,6 +367,11 @@ impl App {
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
         }
+        if target.was_skipped {
+            // The screen didn't slow it down, so it would go around as fast as it can.
+            let soon = now + FOLLOWS_MOUSE;
+            self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
+        }
         self.editor.path_samples = target.path_samples();
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
@@ -511,8 +516,10 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         // The mouse alone changes nothing in a picture that is finished.
-        let is_hovering = matches!(event, WindowEvent::CursorMoved { .. })
-            && !self.interface.input(|input| input.pointer.any_down());
+        let is_hovering = matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::AxisMotion { .. }
+        ) && !self.interface.input(|input| input.pointer.any_down());
         let soon = self.last_frame + FOLLOWS_MOUSE;
         self.sleeps_until = (self.sleeps_until)
             .filter(|_| is_hovering)
