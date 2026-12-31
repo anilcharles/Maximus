@@ -33,8 +33,10 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off, or Clean Up on or off. After `./get-denoiser.sh`, the
+   path tracing setting starts it again, except those in Denoising. Of those, only turning Denoise on, and choosing Guides for the first time, may do it. After `./get-denoiser.sh`, the
    picture should get clean at 4 samples while nothing plays, and turning both off should show the exact one at once.
+   With Start at 200, it should stay noisy until then. Changing Quality, Guides, Prefilter, Strength or
+   Use GPU should change the picture soon, without starting it again.
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.

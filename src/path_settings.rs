@@ -6,6 +6,80 @@ use std::ops::RangeInclusive;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
+use crate::still_denoiser;
+
+/// One of a few things that a person can choose from.
+pub trait Choice {
+    fn names(&self) -> &'static [&'static str];
+    fn chosen(&self) -> usize;
+    fn choose(&mut self, index: usize);
+}
+
+macro_rules! choice {
+    ($(#[$about:meta])* $name:ident { $($(#[$more:meta])* $item:ident = $shown:literal,)* }) => {
+        $(#[$about])*
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($(#[$more])* $item,)*
+        }
+
+        impl Choice for $name {
+            fn names(&self) -> &'static [&'static str] {
+                &[$($shown),*]
+            }
+
+            fn chosen(&self) -> usize {
+                *self as usize
+            }
+
+            fn choose(&mut self, index: usize) {
+                *self = [$(Self::$item),*][index];
+            }
+        }
+    };
+}
+
+choice! {
+    /// How carefully Open Image Denoise works.
+    Quality {
+        High = "High",
+        Balanced = "Balanced",
+        Fast = "Fast",
+    }
+}
+
+choice! {
+    /// What Open Image Denoise knows besides the light, to keep details.
+    Guides {
+        None = "None",
+        Albedo = "Albedo",
+        AlbedoAndNormal = "Albedo and Normal",
+    }
+}
+
+choice! {
+    /// What happens to the noise in the guides themselves.
+    Prefilter {
+        /// They are taken as they are.
+        None = "None",
+        /// They are cleaned together with the light.
+        Fast = "Fast",
+        /// They are cleaned first.
+        Accurate = "Accurate",
+    }
+}
+
+/// How Open Image Denoise cleans up a picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CleanUp {
+    pub quality: Quality,
+    pub guides: Guides,
+    pub prefilter: Prefilter,
+    pub strength: f32,
+    pub on_gpu: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PathSettings {
@@ -18,6 +92,16 @@ pub struct PathSettings {
     /// Removes noise with Open Image Denoise while nothing plays or moves, also when the picture is
     /// done.
     pub denoise_static: bool,
+    /// How many frames `denoise` mixes while something moves.
+    pub denoise_history: u32,
+    /// How many samples there have to be before Open Image Denoise starts.
+    pub denoise_start: u32,
+    pub denoise_quality: Quality,
+    pub denoise_guides: Guides,
+    pub denoise_prefilter: Prefilter,
+    /// How much of the clean picture is shown, from 0 to 1. The rest is the exact one.
+    pub denoise_strength: f32,
+    pub denoise_on_gpu: bool,
     /// Chooses another pattern of noise.
     pub seed: u32,
     /// How often light may bounce, in all and off each kind of surface.
@@ -41,6 +125,13 @@ impl Default for PathSettings {
             noise_threshold: 0.0,
             denoise: true,
             denoise_static: true,
+            denoise_history: 8,
+            denoise_start: 4,
+            denoise_quality: Quality::High,
+            denoise_guides: Guides::AlbedoAndNormal,
+            denoise_prefilter: Prefilter::Fast,
+            denoise_strength: 1.0,
+            denoise_on_gpu: true,
             seed: 0,
             bounces: 8,
             diffuse: 8,
@@ -58,6 +149,7 @@ pub enum Value<'a> {
     Whole(&'a mut u32, RangeInclusive<u32>),
     Number(&'a mut f32, RangeInclusive<f32>),
     Switch(&'a mut bool),
+    Choice(&'a mut dyn Choice),
 }
 
 /// How an option is explained to people.
@@ -68,20 +160,27 @@ pub struct PathOption {
     pub about: &'static str,
     pub more: &'static str,
     pub value: fn(&mut PathSettings) -> Value<'_>,
+    /// False if it does nothing because of the others.
+    pub used: fn(PathSettings) -> bool,
 }
 
-pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
+pub const GROUPS: [&str; 4] = ["Sampling", "Denoising", "Light Paths", "Clamping"];
 
 pub const CLEAN_UP: &str = "Clean Up";
 
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 12] = [
+fn cleans_up(paths: PathSettings) -> bool {
+    paths.denoise_static && still_denoiser::library().is_some()
+}
+
+pub const OPTIONS: [PathOption; 19] = [
     PathOption {
         group: GROUPS[0],
         name: "Samples",
         about: "Paths of light for each pixel. More give less noise.",
         more: "The picture is done after this many. Twice as many take twice as long.",
         value: |paths| Value::Whole(&mut paths.samples, 1..=16384),
+        used: |_| true,
     },
     PathOption {
         group: GROUPS[0],
@@ -90,22 +189,7 @@ pub const OPTIONS: [PathOption; 12] = [
         more: "The time goes to the noisy ones. Lower is cleaner and slower, and 0.01 is a good \
                start. Samples stays the most that a pixel gets.",
         value: |paths| Value::Number(&mut paths.noise_threshold, 0.0..=1.0),
-    },
-    PathOption {
-        group: GROUPS[0],
-        name: "Denoise",
-        about: "Hides noise in Path Traced, also while things move.",
-        more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
-               come in.",
-        value: |paths| Value::Switch(&mut paths.denoise),
-    },
-    PathOption {
-        group: GROUPS[0],
-        name: CLEAN_UP,
-        about: "Removes the last noise while nothing moves, with Open Image Denoise.",
-        more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
-               it off for the exact picture.",
-        value: |paths| Value::Switch(&mut paths.denoise_static),
+        used: |_| true,
     },
     PathOption {
         group: GROUPS[0],
@@ -113,56 +197,138 @@ pub const OPTIONS: [PathOption; 12] = [
         about: "Chooses another pattern of noise.",
         more: "The same number always gives the same picture.",
         value: |paths| Value::Whole(&mut paths.seed, 0..=9999),
+        used: |_| true,
     },
     PathOption {
         group: GROUPS[1],
+        name: "Denoise",
+        about: "Hides noise in Path Traced, also while things move.",
+        more: "Fast movement gets a little soft or leaves a short trail. It fades out as samples \
+               come in.",
+        value: |paths| Value::Switch(&mut paths.denoise),
+        used: |_| true,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "History",
+        about: "How many frames Denoise mixes while something moves.",
+        more: "More are calmer, but leave longer trails. While only the camera moves, it is six times as many.",
+        value: |paths| Value::Whole(&mut paths.denoise_history, 1..=32),
+        used: |paths| paths.denoise,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: CLEAN_UP,
+        about: "Removes the last noise while nothing moves, with Open Image Denoise.",
+        more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
+               it off for the exact picture.",
+        value: |paths| Value::Switch(&mut paths.denoise_static),
+        used: |_| true,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Start",
+        about: "Clean Up starts after this many samples.",
+        more: "Then it runs again whenever they have doubled, and at the end. Later keeps the computer free for longer, and shows a better picture at first.",
+        value: |paths| Value::Whole(&mut paths.denoise_start, 1..=1024),
+        used: cleans_up,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Quality",
+        about: "How carefully Clean Up works.",
+        more: "High is for the final picture. Balanced and Fast take less time.",
+        value: |paths| Value::Choice(&mut paths.denoise_quality),
+        used: cleans_up,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Guides",
+        about: "What Clean Up knows besides the light.",
+        more: "The colors and directions of surfaces keep textures and edges sharp. They take three times the graphics memory for samples.",
+        value: |paths| Value::Choice(&mut paths.denoise_guides),
+        used: cleans_up,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Prefilter",
+        about: "How Clean Up treats noise in the guides.",
+        more: "Fast cleans everything at once. Accurate cleans them first, which takes longer and can blur leaves and grass. None takes them as they are, which can leave their noise in the picture.",
+        value: |paths| Value::Choice(&mut paths.denoise_prefilter),
+        used: |paths| cleans_up(paths) && paths.denoise_guides != Guides::None,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Strength",
+        about: "How much of the cleaned picture is shown.",
+        more: "1 is all of it, and 0 is the exact picture. In between, a little noise stays, and more of the fine details.",
+        value: |paths| Value::Number(&mut paths.denoise_strength, 0.0..=1.0),
+        used: cleans_up,
+    },
+    PathOption {
+        group: GROUPS[1],
+        name: "Use GPU",
+        about: "Cleans up on the graphics card, if it can.",
+        more: "Off uses the processor. That is slower, but leaves the graphics card to the samples.",
+        value: |paths| Value::Switch(&mut paths.denoise_on_gpu),
+        used: cleans_up,
+    },
+    PathOption {
+        group: GROUPS[2],
         name: "Bounces",
         about: "How often light may bounce, in all.",
         more: "0 is only direct light. Fewer are faster, but rooms get darker.",
         value: |paths| Value::Whole(&mut paths.bounces, 0..=32),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[1],
+        group: GROUPS[2],
         name: "Diffuse",
         about: "How often light may bounce off matte surfaces.",
         more: "Never more than Bounces allows.",
         value: |paths| Value::Whole(&mut paths.diffuse, 0..=32),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[1],
+        group: GROUPS[2],
         name: "Glossy",
         about: "How often light may be reflected by shiny surfaces.",
         more: "Never more than Bounces allows. With 0, mirrors only show lights, what glows and the sky.",
         value: |paths| Value::Whole(&mut paths.glossy, 0..=32),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[1],
+        group: GROUPS[2],
         name: "Caustics",
         about: "Bright patterns where shiny things reflect light onto matte ones.",
         more: "They cause a lot of noise. Without them the picture is a little too dark.",
         value: |paths| Value::Switch(&mut paths.caustics),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[1],
+        group: GROUPS[2],
         name: "Filter",
         about: "Blurs reflections that are only seen by way of a matte surface.",
         more: "Less noise from caustics, but less exact. 0 is off, and 1 is a good start. Cycles \
                calls it Filter Glossy.",
         value: |paths| Value::Number(&mut paths.filter, 0.0..=10.0),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[2],
+        group: GROUPS[3],
         name: "Direct",
         about: "The most direct light that one sample may add. 0 is no limit.",
         more: "Removes bright dots. A low limit makes the picture darker.",
         value: |paths| Value::Number(&mut paths.direct_limit, 0.0..=100.0),
+        used: |_| true,
     },
     PathOption {
-        group: GROUPS[2],
+        group: GROUPS[3],
         name: "Indirect",
         about: "The most light that one sample may add after a bounce. 0 is no limit.",
         more: "Removes bright dots. 10 is a good start, and lower makes the picture darker.",
         value: |paths| Value::Number(&mut paths.indirect_limit, 0.0..=100.0),
+        used: |_| true,
     },
 ];
 
@@ -180,6 +346,7 @@ impl PathOption {
             (Value::Whole(value, _), Value::Whole(usual, _)) => *value = *usual,
             (Value::Number(value, _), Value::Number(usual, _)) => *value = *usual,
             (Value::Switch(value), Value::Switch(usual)) => *value = *usual,
+            (Value::Choice(value), Value::Choice(usual)) => value.choose(usual.chosen()),
             _ => unreachable!("an option always has the same kind of value"),
         }
     }
@@ -205,12 +372,28 @@ pub struct PathUniform {
 impl PathSettings {
     /// The same picture, whatever the number of samples, and with or without a denoiser.
     pub fn looks_like(self, other: Self) -> bool {
-        let (samples, denoise, denoise_static) = (self.samples, self.denoise, self.denoise_static);
         self == Self {
-            samples,
-            denoise,
-            denoise_static,
+            samples: self.samples,
+            denoise: self.denoise,
+            denoise_static: self.denoise_static,
+            denoise_history: self.denoise_history,
+            denoise_start: self.denoise_start,
+            denoise_quality: self.denoise_quality,
+            denoise_guides: self.denoise_guides,
+            denoise_prefilter: self.denoise_prefilter,
+            denoise_strength: self.denoise_strength,
+            denoise_on_gpu: self.denoise_on_gpu,
             ..other
+        }
+    }
+
+    pub fn clean_up(self) -> CleanUp {
+        CleanUp {
+            quality: self.denoise_quality,
+            guides: self.denoise_guides,
+            prefilter: self.denoise_prefilter,
+            strength: self.denoise_strength,
+            on_gpu: self.denoise_on_gpu,
         }
     }
 
@@ -224,7 +407,7 @@ impl PathSettings {
                 Value::Number(value, limits) => {
                     *value = value.clamp(*limits.start(), *limits.end());
                 }
-                Value::Switch(_) => {}
+                Value::Switch(_) | Value::Choice(_) => {}
             }
         }
         self

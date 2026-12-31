@@ -607,6 +607,8 @@ struct Field {
 enum Kind {
     Text,
     Flag,
+    /// One of these names.
+    Choice(&'static [&'static str]),
     /// A file, or nothing.
     Path,
     Shape,
@@ -1092,6 +1094,42 @@ const PATHS: &[Field] = &[
          if that is installed. Pictures of take_picture never use it.",
     ),
     field(
+        "denoise_history",
+        Kind::Whole(1, 32),
+        "How many frames denoise mixes while something moves. More are calmer, but leave trails.",
+    ),
+    field(
+        "denoise_start",
+        Kind::Whole(1, 1024),
+        "After how many samples denoise_static starts.",
+    ),
+    field(
+        "denoise_quality",
+        Kind::Choice(&["high", "balanced", "fast"]),
+        "How carefully denoise_static works.",
+    ),
+    field(
+        "denoise_guides",
+        Kind::Choice(&["none", "albedo", "albedo_and_normal"]),
+        "What denoise_static knows besides the light. It keeps textures and edges sharp.",
+    ),
+    field(
+        "denoise_prefilter",
+        Kind::Choice(&["none", "fast", "accurate"]),
+        "How denoise_static treats noise in the guides: takes them as they are, cleans them with the \
+         light, or cleans them first.",
+    ),
+    field(
+        "denoise_strength",
+        Kind::Number(0.0, 1.0),
+        "How much of the picture of denoise_static is shown. 0 is the exact picture.",
+    ),
+    field(
+        "denoise_on_gpu",
+        Kind::Flag,
+        "Whether denoise_static uses the graphics card, if it can, instead of the processor.",
+    ),
+    field(
         "seed",
         Kind::Whole(0, 9999),
         "Chooses another pattern of noise.",
@@ -1138,6 +1176,7 @@ impl Kind {
         match self {
             Self::Text => json!({ "type": "string" }),
             Self::Flag => json!({ "type": "boolean" }),
+            Self::Choice(names) => json!({ "type": "string", "enum": names }),
             Self::Path => json!({ "type": ["string", "null"] }),
             Self::Shape => {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
@@ -1177,6 +1216,10 @@ impl Kind {
                 (filled, "some text".into())
             }
             Self::Flag => (value.is_boolean(), "true or false".into()),
+            Self::Choice(names) => {
+                let known = value.as_str().is_some_and(|name| names.contains(&name));
+                (known, format!("one of {}", names.join(", ")))
+            }
             Self::Path => (
                 value.is_string() || value.is_null(),
                 "a file or null".into(),
@@ -3286,6 +3329,7 @@ pub mod tests {
                 let value = match field.kind {
                     Kind::Whole(low, high) => json!(if largest { high } else { low }),
                     Kind::Number(low, high) => json!(if largest { high } else { low }),
+                    Kind::Choice(names) => json!(names[if largest { names.len() - 1 } else { 0 }]),
                     _ => json!(largest),
                 };
                 (field.name.to_string(), value)
@@ -3314,6 +3358,10 @@ pub mod tests {
                             }
                     }
                     path_settings::Value::Switch(value) => *value == largest,
+                    path_settings::Value::Choice(value) => {
+                        let last = value.names().len() - 1;
+                        value.chosen() == if largest { last } else { 0 }
+                    }
                 };
                 assert!(at_end, "{}", option.name);
             }
