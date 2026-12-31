@@ -322,6 +322,10 @@ fn mesh_places(scene: &Scene, data: &SceneData, detail: Detail) -> Vec<[u32; 4]>
         .collect()
 }
 
+/// About how many triangles are prepared at once. macOS stops work that keeps the graphics card for
+/// seconds. A large landscape then had nothing that rays could hit.
+const AT_ONCE: usize = 1 << 20;
+
 /// Prepares every mesh for tracing rays, except for those that are `known` or `resting` already.
 fn create_blases(
     device: &wgpu::Device,
@@ -335,7 +339,13 @@ fn create_blases(
     let resting = resting.iter().map(|resting| (resting.key(), &resting.blas));
     let known: HashMap<_, _> = known.chain(resting).collect();
     let mut encoder = device.create_command_encoder(&Default::default());
-    let mut has_built = false;
+    let mut triangles = 0;
+    // Without this wait, the first picture of a large scene came out empty on Metal. A lost device is
+    // noticed when the next frame is drawn.
+    let build = |encoder: wgpu::CommandEncoder| {
+        queue.submit([encoder.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    };
     let blases = (scene.meshes.iter().enumerate())
         .map(|(number, source)| {
             // The simplest version of a mesh has triangles of its own.
@@ -344,18 +354,22 @@ fn create_blases(
             Prepared {
                 source: source.clone(),
                 blas: blas.map(|&blas| blas.clone()).unwrap_or_else(|| {
-                    has_built = true;
+                    if triangles >= AT_ONCE {
+                        let next = device.create_command_encoder(&Default::default());
+                        build(std::mem::replace(&mut encoder, next));
+                        triangles = 0;
+                    }
+                    let mesh = &data.meshes[number];
+                    // At least one, to know that there is something to build.
+                    triangles += (mesh.lods[detail.lod(mesh)].0.len() / 3).max(1);
                     create_blas(device, &mut encoder, data, number, detail)
                 }),
                 is_whole,
             }
         })
         .collect();
-    if has_built {
-        queue.submit([encoder.finish()]);
-        // Without this wait, the first picture of a large scene came out empty on Metal. A lost
-        // device is noticed when the next frame is drawn.
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    if triangles > 0 {
+        build(encoder);
     }
     blases
 }
