@@ -2034,7 +2034,7 @@ mod tests {
         assert_eq!(piece.transform_at(0.5).w_axis.x, 0.5);
         assert!(moved.changing_materials.is_empty());
 
-        // Exported again, it is read again. In a scene without it, it is forgotten.
+        // Exported again, it is read again. A scene without it leaves it out.
         let text = std::fs::read_to_string(&model).unwrap();
         std::fs::write(&model, text.replace("[0, 3, 0]", "[0, 7, 0]")).unwrap();
         let later = SystemTime::now() + std::time::Duration::from_secs(9);

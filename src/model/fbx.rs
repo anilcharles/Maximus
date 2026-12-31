@@ -472,7 +472,9 @@ impl Known<'_> {
             let found = places.iter().position(|place| place.is_file());
             // One that appears before it would be taken instead.
             let looked = found.map_or(places.len(), |found| found + 1);
-            self.files.extend(places[..looked].iter().map(Stamp::of));
+            // Without a name, a place is only the folder.
+            let looked = places[..looked].iter().filter(|place| !place.is_dir());
+            self.files.extend(looked.map(Stamp::of));
             let found = found.map(|found| &places[found]);
             found.and_then(|place| {
                 let reader = image::ImageReader::open(place).ok()?;

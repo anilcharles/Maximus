@@ -602,8 +602,14 @@ fn files_beside(path: &Path, document: &gltf::Document) -> Vec<Stamp> {
     let uris = buffers
         .chain(images)
         .filter(|uri| !uri.starts_with("data:"));
-    uris.map(|uri| Stamp::of(folder.join(without_percents(uri))))
-        .collect()
+    // Joining a whole path to a folder gives that path.
+    uris.map(|uri| {
+        uri.strip_prefix("file://")
+            .or(uri.strip_prefix("file:"))
+            .unwrap_or(uri)
+    })
+    .map(|uri| Stamp::of(folder.join(without_percents(uri))))
+    .collect()
 }
 
 /// Puts back what a URI has as numbers, such as `%20` for a space.

@@ -28,6 +28,8 @@ const USUAL_MOST: u64 = 1 << 30;
 const PART_OF_MEMORY: u64 = 8;
 /// The most files that are read at the same time. Each needs room for all its pixels.
 const MOST_AT_ONCE: usize = 8;
+/// The same for models, which can have many images each.
+const MOST_MODELS_AT_ONCE: usize = 3;
 
 /// Does the work for all items at the same time, as far as the processor can. The results are in the
 /// order of the items.
@@ -180,7 +182,10 @@ impl ReadModel {
     }
 
     fn bytes(&self) -> u64 {
-        let meshes = self.meshes.iter().flat_map(|mesh| mesh.bytes());
+        let meshes = self.meshes.iter().flat_map(|mesh| {
+            let [vertices, indices] = mesh.bytes();
+            [vertices, indices, size_of_val(&mesh.uvs[..]) as u64]
+        });
         let images = self.images.iter().map(|image| image.bytes());
         meshes.chain(images).sum()
     }
@@ -296,11 +301,16 @@ impl ReadFiles {
         }
         // First, so that there is room for the others.
         self.tidy();
-        let read = in_parallel(unknown, MOST_AT_ONCE, |(kind, path)| {
+        let read = |(kind, path): (Kind, PathBuf)| {
             let content = Content::read(kind, &path, cache);
             ((kind, path), content)
-        });
-        for (key, content) in read {
+        };
+        let (models, others) = unknown
+            .into_iter()
+            .partition(|(kind, _)| *kind == Kind::Model);
+        let models = in_parallel(models, MOST_MODELS_AT_ONCE, read);
+        let others = in_parallel(others, MOST_AT_ONCE, read);
+        for (key, content) in models.into_iter().chain(others) {
             if let Ok(content) = content {
                 let used = self.scene;
                 self.kept.insert(key, Kept { content, used });
