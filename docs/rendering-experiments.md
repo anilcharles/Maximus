@@ -105,12 +105,12 @@ Foundations first, then techniques that others depend on, then the most complex.
    are measured on the M1 Max.
 10. **Shader precompilation, ECS, world streaming.** Streaming of meshes is built, see step 4. The
     others need larger content than the engine can load today.
-    [Virtual texturing](virtual-texturing.md) is built, and off by default until it is
-    timed on a graphics card.
+    [Virtual texturing](virtual-texturing.md) is built, and off by default: it saves
+    memory, but a frame takes longer.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
     Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, without 64-bit atomics, and off by
-    default. It was not faster than whole meshes on the M1 Max.
+    default. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -469,10 +469,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
   0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
   needs extra passes of its own.
-- **Virtualized geometry:** built, off in every preset. Not faster: see
+- **Virtualized geometry:** built, off in every preset. Not clearly faster, and distant trees get thinner: see
   [virtualized geometry](virtualized-geometry.md#speed).
-- **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
-  yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
+- **Virtual texturing:** built, off in every preset. It takes less memory, and a frame takes 8 to 12%
+  longer on the M1 Max: see [virtual texturing](virtual-texturing.md#memory-and-speed).
 - **ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
