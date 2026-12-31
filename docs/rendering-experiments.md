@@ -611,7 +611,7 @@ graphics card:
 | night | 16 | 8.3 | 5.4 | 3.2 |
 | night | 64 | 5.1 | 5.2 | 2.7 |
 
-These were made from finished pictures, before the library was built in. The picture with 256 samples
+These were made from finished pictures, before the library was built in, and without guides. The picture with 256 samples
 still has noise of its own, which is part of every number.
 
 - It also gets the color and the normal of every surface, averaged over the same samples as the light.

@@ -168,11 +168,11 @@ pub const GROUPS: [&str; 4] = ["Sampling", "Denoising", "Light Paths", "Clamping
 
 pub const CLEAN_UP: &str = "Clean Up";
 
-/// Every option, in the order it is shown.
 fn cleans_up(paths: PathSettings) -> bool {
     paths.denoise_static && still_denoiser::library().is_some()
 }
 
+/// Every option, in the order it is shown.
 pub const OPTIONS: [PathOption; 19] = [
     PathOption {
         group: GROUPS[0],
@@ -245,7 +245,7 @@ pub const OPTIONS: [PathOption; 19] = [
         group: GROUPS[1],
         name: "Guides",
         about: "What Clean Up knows besides the light.",
-        more: "The colors and directions of surfaces keep textures and edges sharp. They take three times the graphics memory for samples.",
+        more: "The colors and directions of surfaces help to keep textures and edges sharp. They take three times the graphics memory for samples.",
         value: |paths| Value::Choice(&mut paths.denoise_guides),
         used: cleans_up,
     },
@@ -472,6 +472,20 @@ mod tests {
         };
         let other = PathSettings { seed: 1, ..usual };
         assert!(more.looks_like(usual) && !other.looks_like(usual));
+        for option in OPTIONS.iter().filter(|option| option.group == GROUPS[1]) {
+            let mut changed = usual;
+            match (option.value)(&mut changed) {
+                Value::Whole(value, _) => *value += 1,
+                Value::Number(value, _) => *value /= 2.0,
+                Value::Switch(value) => *value = !*value,
+                Value::Choice(value) => value.choose((value.chosen() + 1) % value.names().len()),
+            }
+            assert!(
+                changed != usual && changed.looks_like(usual),
+                "{}",
+                option.name
+            );
+        }
     }
 
     #[test]

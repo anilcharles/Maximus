@@ -423,7 +423,8 @@ impl Live {
         // Objects that start or stop to glow change what the denoiser reads.
         let mut resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();
         // Once they are there they stay, so that the picture only starts again the first time.
-        if paths.denoise_guides != Guides::None
+        if paths.denoise_static
+            && paths.denoise_guides != Guides::None
             && !self.has_guides
             && still_denoiser::library().is_some()
         {
@@ -657,7 +658,7 @@ impl Live {
         }
         let Some(still) = &mut self.still else { return };
         still.follow(paths.clean_up());
-        // Until there are enough samples, the exact picture shows how far it is.
+        // Until there are enough samples, the picture shows what it is without.
         if self.samples < paths.denoise_start.min(paths.samples)
             && still.shown().is_some()
             && self.shown.is_some()

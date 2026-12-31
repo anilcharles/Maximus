@@ -61,7 +61,7 @@ pub fn library() -> Option<&'static PathBuf> {
 pub struct StillDenoiser {
     collect: wgpu::ComputePipeline,
     jobs: Sender<Job>,
-    results: Receiver<Result<Clean, String>>,
+    results: Receiver<Result<Clean, Failure>>,
     /// Changes whenever the picture starts again, so that late results can be told apart.
     picture: u32,
     /// The samples in the picture that was last sent to be denoised.
@@ -80,6 +80,9 @@ struct Job {
     /// Mapped, so that it can be read.
     input: wgpu::Buffer,
 }
+
+/// The picture that failed, and why.
+type Failure = (u32, String);
 
 struct Clean {
     picture: u32,
@@ -107,6 +110,7 @@ impl StillDenoiser {
                     Ok(filter) => clean(&device, &queue, filter, &job),
                     Err(error) => Err(error.clone()),
                 };
+                let result = result.map_err(|error| (job.picture, error));
                 if sender.send(result).is_err() {
                     return;
                 }
@@ -159,11 +163,17 @@ impl StillDenoiser {
             return Ok(false);
         };
         self.is_busy = false;
-        let clean = result.inspect_err(|_| {
-            self.has_failed = true;
-            // It would never get better.
-            self.shown = None;
-        })?;
+        let clean = match result {
+            Ok(clean) => clean,
+            // It may work with the settings of now.
+            Err((picture, _)) if picture != self.picture => return Ok(false),
+            Err((_, error)) => {
+                self.has_failed = true;
+                // It would never get better.
+                self.shown = None;
+                return Err(error);
+            }
+        };
         if clean.picture != self.picture {
             return Ok(false);
         }
@@ -467,11 +477,10 @@ impl Oidn {
 
 /// Mixes the exact picture into the clean one. `strength` is how much of the clean one stays.
 fn blend(exact: &[u8], clean: &mut [u8], strength: f32) {
-    for (exact, clean) in exact.chunks_exact(2).zip(clean.chunks_exact_mut(2)) {
-        let [from, to] = [[exact[0], exact[1]], [clean[0], clean[1]]]
-            .map(|bytes| f16::from_le_bytes(bytes).to_f32());
+    for (exact, clean) in exact.as_chunks().0.iter().zip(clean.as_chunks_mut().0) {
+        let [from, to] = [*exact, *clean].map(|bytes| f16::from_le_bytes(bytes).to_f32());
         let mixed = f16::from_f32(from + (to - from) * strength);
-        clean.copy_from_slice(&mixed.to_le_bytes());
+        *clean = mixed.to_le_bytes();
     }
 }
 
