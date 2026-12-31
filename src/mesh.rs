@@ -121,7 +121,8 @@ impl Mesh {
     /// files. Without this, all of it would have the color of one corner of the image.
     ///
     /// With `has_images`, all corners of a triangle get the same side of a box, so that no image is
-    /// torn. That takes more vertices and makes simpler versions worse, so others go without.
+    /// torn. That takes more vertices and makes simpler versions worse, so others go without:
+    /// an image that they get later can be torn where their sides meet.
     pub fn tile_without_uvs(&mut self, has_images: bool) {
         if !self.uvs.is_empty() {
             return;
