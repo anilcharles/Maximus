@@ -208,7 +208,6 @@ fn transform_point(rows: array<vec4f, 3>, point: vec3f) -> vec3f {
     return vec3f(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p));
 }
 
-// Correct for any scaling. Not normalized.
 // How far something this high above the ground bends in a wind of 10 meters a second.
 fn bend(height: f32) -> f32 {
     let square = height * height;
@@ -243,15 +242,18 @@ fn swayed(object: Object, place: array<vec4f, 3>, point: vec3f, time: f32) -> ve
     return point + by + tremble - vec3f(0.0, lower, 0.0);
 }
 
-// The most that the wind can move anything in a ball around an object.
-fn sway_reach(object: Object, radius: f32) -> f32 {
+// The most that the wind can move anything of an object that is in a ball. Must match `sway_reach`
+// in virtual_shadows.rs.
+fn sway_reach(object: Object, center: vec3f, radius: f32) -> f32 {
     if !uses(USE_WIND) || object.sway <= 0.0 {
         return 0.0;
     }
     let strength = object.sway * length(frame.wind.xy) * 0.1;
-    return (bend(2.0 * radius) * 1.5 + 0.05) * strength;
+    let height = max(center.y + radius - object.model[1].w, 0.0);
+    return (bend(height) * 1.5 + 0.05) * strength;
 }
 
+// Correct for any scaling. Not normalized.
 fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
     let x = rows[0].xyz;
     let y = rows[1].xyz;

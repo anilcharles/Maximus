@@ -74,7 +74,12 @@ impl Physics {
                 && !object.hidden
                 && !matches!(
                     object.shape,
-                    Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator
+                    Shape::Grass
+                        | Shape::Decal
+                        | Shape::Camera
+                        | Shape::Sun
+                        | Shape::Sky
+                        | Shape::Generator
                 )
         };
         if !document.objects.iter().any(falls) {
@@ -289,7 +294,12 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
             let points = || vec![ring(0.0, 0.2).chain(ring(4.6, 0.07)).collect()];
             ColliderBuilder::new(hulls.get(object, points)?.pop()?)
         }
-        Shape::Grass | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => return None,
+        Shape::Grass
+        | Shape::Decal
+        | Shape::Camera
+        | Shape::Sun
+        | Shape::Sky
+        | Shape::Generator => return None,
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);

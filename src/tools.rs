@@ -144,7 +144,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog), the camera, what is selected, \
+        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),
@@ -249,7 +249,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -631,7 +631,13 @@ const BODIES: [&str; 3] = ["none", "fixed", "moving"];
 /// Every property of an object, with the limits that the inspector has.
 const OBJECT: &[Field] = &[
     field("name", Kind::Text, "What it is called."),
-    field("shape", Kind::Shape, "What it is."),
+    field(
+        "shape",
+        Kind::Shape,
+        "What it is. A decal puts its material on every surface inside its box that faces its own \
+         y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
+         changes. Without an image it is a round stain. Path tracing doesn't show it.",
+    ),
     field(
         "position",
         Kind::Numbers(3, -1e5, 1e5),
@@ -756,13 +762,13 @@ const NOT_FOR_MODELS: [&str; 7] = [
 /// through all of it.
 const LONGEST_FALL: f32 = 60.0;
 
-/// What does nothing for a camera.
 /// What the sun and the sky have, besides their shape. The sky's look is changed with
 /// `change_world`.
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 7] = [
+const NOT_FOR_SUNS: [&str; 8] = [
+    "sway",
     "scale",
     "material",
     "roughness",
@@ -772,7 +778,8 @@ const NOT_FOR_SUNS: [&str; 7] = [
     "body",
 ];
 const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
-const NOT_FOR_SKIES: [&str; 10] = [
+const NOT_FOR_SKIES: [&str; 11] = [
+    "sway",
     "position",
     "rotation",
     "scale",
@@ -806,7 +813,20 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
     }
 }
 
-const NOT_FOR_CAMERAS: [&str; 17] = [
+/// What does nothing for a decal.
+const NOT_FOR_DECALS: [&str; 6] = ["metallic", "glow", "sway", "body", "mass", "bounce"];
+
+/// Refuses what does nothing for a decal.
+fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
+    let mut names = NOT_FOR_DECALS.iter();
+    match names.find(|name| shape == Shape::Decal && set.contains_key(**name)) {
+        None => Ok(()),
+        Some(name) => Err(format!("{name} does nothing for a decal")),
+    }
+}
+
+/// What does nothing for a camera.
+const NOT_FOR_CAMERAS: [&str; 18] = [
     "shape",
     "material",
     "scale",
@@ -816,6 +836,7 @@ const NOT_FOR_CAMERAS: [&str; 17] = [
     "glow",
     "turning",
     "tumbling",
+    "sway",
     "circling",
     "circle",
     "circle_start",
@@ -1908,6 +1929,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             let useless: &[&str] = match object.shape {
                 Shape::Model => &NOT_FOR_MODELS,
                 Shape::Camera => &NOT_FOR_CAMERAS,
+                Shape::Decal => &NOT_FOR_DECALS,
                 Shape::Sun => &NOT_FOR_SUNS,
                 Shape::Sky => &NOT_FOR_SKIES,
                 _ => &[],
@@ -2181,7 +2203,7 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
                 continue;
             }
             object.position = editor.free_place(&object, None);
-            if !matches!(object.shape, Shape::Lamp | Shape::Generator) {
+            if !matches!(object.shape, Shape::Lamp | Shape::Decal | Shape::Generator) {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
@@ -2206,6 +2228,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
         return Err(format!("{name} does nothing for a camera"));
     }
     only_for_far(shape, properties)?;
+    only_for_decals(shape, properties)?;
     let object = changed(&Object::new(shape), OBJECT, properties)?;
     can_have_its_material(&object)?;
     Ok(object)
@@ -2284,6 +2307,7 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             ));
         }
         only_for_far(old.shape, &change.set)
+            .and_then(|()| only_for_decals(old.shape, &change.set))
             .map_err(|error| format!("{}: {error}", change.object))?;
         if change
             .set

@@ -67,6 +67,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Decal => icons::DECAL,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1202,11 +1203,23 @@ impl Editor {
                     0.03..=1.0,
                     false,
                 );
+                // The surface below keeps its own light, and paint is no metal.
+                if object.shape == Shape::Decal {
+                    return;
+                }
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
                     check(ui, &mut object.metallic, "");
                 });
+            });
+        }
+        if object.shape == Shape::Decal {
+            section(ui, "Decal", |ui| {
+                ui.label(soft(
+                    "Puts its material on every surface in its box that faces its upper side. A \
+                     transparent image keeps its shape. Path tracing leaves decals out.",
+                ));
             });
         }
         section(ui, "Object", |ui| {
@@ -1230,6 +1243,7 @@ impl Editor {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.sway = Object::new(shape).sway;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1250,6 +1264,10 @@ impl Editor {
         // Both are only seen while the scene plays.
         let moves = object.shape.has_material() || object.shape == Shape::Lamp;
         let physics = |ui: &mut Ui| {
+            if object.shape == Shape::Decal {
+                ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
             if object.shape == Shape::Grass {
                 ui.label(soft("Everything goes through grass."));
                 return;
@@ -1288,7 +1306,7 @@ impl Editor {
             section(ui, "Physics", physics);
         }
         let motion = |ui: &mut Ui| {
-            if object.body == Body::Moving && object.shape != Shape::Grass {
+            if object.body == Body::Moving && !matches!(object.shape, Shape::Grass | Shape::Decal) {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
                     false => {
@@ -1309,7 +1327,9 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            number(ui, "Sway", &mut object.sway, 0.0, 0.0..=5.0, false);
+            if object.shape != Shape::Decal {
+                number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
+            }
         };
         if moves {
             section(ui, "Motion", motion);
@@ -1380,6 +1400,9 @@ impl Editor {
                 ui.label(soft(
                     "Fog height and clouds are seen with Fog and clouds on in the Render tab.",
                 ));
+            }
+            if !self.settings.has("wind") {
+                ui.label(soft("Plants sway with Wind on in the Render tab."));
             }
         });
         section(ui, "Camera", |ui| {
@@ -2083,7 +2106,8 @@ pub const EXPLAINED: [Technique; 22] = [
         title: "Virtual shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
-               something moves. Replaces the usual shadow map of Shadows, which has to be on. \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
+               in fog that light shines through. \
                Needs a graphics card with clip distances.",
         is_light: true,
     },

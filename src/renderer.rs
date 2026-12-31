@@ -11,6 +11,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 use crate::{
     air::{self, Air, CloudNoise},
     camera::{Camera, NEAR},
+    decals::{self, Decals},
     environment::Panorama,
     gfx::{self, view},
     gpu::Gpu,
@@ -152,6 +153,8 @@ struct Targets {
     many_lights: Option<ManyLights>,
     /// Only with fog that light shines through.
     air: Option<Air>,
+    /// Only if there are some in the scene.
+    decals: Option<Decals>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -232,7 +235,7 @@ struct Shared {
     virtual_shadows: Option<VirtualShadows>,
     occlusion: Option<occlusion::Pipelines>,
     air: Option<air::Pipelines>,
-    /// Hardly anything until there are clouds.
+    /// Hardly anything until fog and clouds are switched on.
     cloud_noise: CloudNoise,
 }
 
@@ -247,6 +250,8 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
+    /// Made when there are some decals.
+    decal_pipeline: Option<wgpu::RenderPipeline>,
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
@@ -378,6 +383,7 @@ impl Renderer {
             scene,
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
+            decal_pipeline: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
             output_size: size,
@@ -417,6 +423,7 @@ impl Renderer {
         let new_graphs = old.shader_code() != graphs.shader_code();
         if old.glow != graphs.glow || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
+            self.decal_pipeline = None;
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
@@ -443,6 +450,7 @@ impl Renderer {
             probes.scene_changed(device, &self.scene, inputs, edit);
         }
         if edit != Edit::Kept {
+            self.targets.decals = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -628,6 +636,7 @@ impl Renderer {
         if self.targets.images != images {
             // It may have been away as a `Side` while the images were replaced.
             self.targets.images = images;
+            self.targets.decals = None;
             self.targets.bind_many_lights(&self.device, &self.shared);
         }
         let known = self.targets.settings;
@@ -707,6 +716,26 @@ impl Renderer {
         match &self.shared.data.virtual_textures {
             Some(tiles) => tiles.fit(&self.device, &mut targets.wanted, targets.size.into()),
             None => targets.wanted = None,
+        }
+        if self.targets.decals.is_none() && !self.scene.decals.is_empty() {
+            let pipeline = self.decal_pipeline.get_or_insert_with(|| {
+                let [color, normal, _] = GBUFFER_FORMATS;
+                decals::create_pipeline(&self.device, &self.scene.graphs, [color, normal])
+            });
+            let pipeline = pipeline.clone();
+            let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
+            self.targets.decals = Some(decals);
+        }
+    }
+
+    fn decal_inputs(&self) -> decals::Inputs<'_> {
+        let [color, normal, _] = &self.targets.gbuffer;
+        decals::Inputs {
+            data: &self.shared.data,
+            frame_buffer: &self.shared.frame_buffer,
+            color,
+            normal,
+            depth: &self.targets.depth,
         }
     }
 
@@ -1101,6 +1130,9 @@ impl Renderer {
         }
         if uses_tiles {
             gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
+        }
+        if let Some(decals) = &self.targets.decals {
+            decals.draw(encoder, &self.decal_inputs(), &mut profiler);
         }
         if let Some((shadows, target)) =
             (self.shared.virtual_shadows.as_mut()).zip(self.targets.sun.as_ref())
@@ -1515,7 +1547,8 @@ impl Targets {
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
-            GBUFFER_FORMATS.map(|format| texture("gbuffer", format, Usage::RENDER_ATTACHMENT));
+            // Copied to put decals on.
+            GBUFFER_FORMATS.map(|format| texture("gbuffer", format, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC));
         let depth = texture("depth", DEPTH_FORMAT, Usage::RENDER_ATTACHMENT);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
         let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
@@ -1617,6 +1650,7 @@ impl Targets {
             many_lights,
             pyramid,
             air,
+            decals: None,
             sun,
             has_history: false,
             nothing_known,
@@ -3112,7 +3146,161 @@ mod tests {
                 assert!(difference < 1.0, "{extra} {time}: {difference}");
                 before = moved;
             }
+            // Another wind bends them otherwise, also while the time stands still.
+            for wind in [25.0, 0.0] {
+                document.world.weather.wind = wind;
+                let scene = library.scene(&document, Moves::Game);
+                assert!(renderer.edit(scene, 2.0).is_ok());
+                let changed = draw(&mut renderer, extra, 2.0);
+                let expected = draw(&mut new(&document), extra, 2.0);
+                let difference = changed.difference(&expected);
+                assert!(changed.difference(&before) > 3.0, "{extra} {wind}");
+                assert!(difference < 0.5, "{extra} {wind}: {difference}");
+            }
+            document.world.weather.wind = 12.0;
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn decals_are_put_on_surfaces() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        // A sign with a hole, and transparent corners.
+        let file = std::env::temp_dir().join(format!("maximus-sign-{}.png", std::process::id()));
+        let sign = image::RgbaImage::from_fn(128, 128, |x, y| {
+            let far = (x as f32 - 63.5).hypot(y as f32 - 63.5);
+            let arrow = x.abs_diff(64) < 8 && y > 40 || y < 48 && x.abs_diff(64) < y.max(20) - 20;
+            let color = if arrow {
+                [240, 240, 240]
+            } else {
+                [190, 20, 15]
+            };
+            let [r, g, b] = color;
+            image::Rgba([r, g, b, if far < 62.0 { 255 } else { 0 }])
+        });
+        sign.save(&file).unwrap();
+        library.load_image(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        let mut document = Document::default();
+        document.objects[1].turning = 0.0;
+        document.objects[1].rotation = Vec3::ZERO;
+        document.objects[1].metallic = true;
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(8.0, 3.0, 0.3);
+        wall.position = Vec3::new(0.0, 1.5, -2.0);
+        let mut ball = Object::new(Shape::Sphere);
+        ball.position = Vec3::new(1.6, 0.5, 0.3);
+        document.objects.extend([wall, ball]);
+        let without = document.clone();
+        document.images.push(Arc::new(ImageAsset {
+            id: 1,
+            name: "sign".into(),
+            file: file.clone(),
+            folder: None,
+        }));
+        let mut graph = Graph::default();
+        let node = graph.add(Kind::TextureSample, [0.0; 2]).unwrap();
+        graph.set(node, "image", Value::Number(1.0)).unwrap();
+        graph.connect(node, "rgb", 1, "base_color").unwrap();
+        graph.connect(node, "a", 1, "opacity_mask").unwrap();
+        graph.masked = true;
+        document.materials.push(Arc::new(MaterialAsset {
+            id: 1,
+            name: String::new(),
+            source: Source::Nodes { graph, draft: None },
+            folder: None,
+        }));
+        let mut decal = |place: Vec3, normal: Vec3, size: f32, material: Option<u32>| {
+            let mut decal = Object::new(Shape::Decal);
+            decal.position = place;
+            decal.scale = Vec3::new(size, 0.6, size);
+            decal.lie_on(normal);
+            decal.material = material;
+            document.objects.push(decal);
+        };
+        decal(Vec3::new(-1.6, 1.4, -1.85), Vec3::Z, 1.2, Some(1));
+        decal(Vec3::new(1.6, 0.6, 1.25), Vec3::Z, 0.7, Some(1));
+        decal(Vec3::new(-1.6, 0.0, 0.8), Vec3::Y, 1.4, None);
+        decal(Vec3::new(0.0, 0.5, 0.5), Vec3::Z, 0.8, None);
+        // Behind the wall, so nobody sees it.
+        decal(Vec3::new(1.0, 1.4, -2.15), -Vec3::Z, 1.2, Some(1));
+
+        let camera = Camera::new(Vec3::new(0.5, 1.9, 4.5), Vec3::new(0.0, 0.8, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str| {
+            let settings = format!("none+sun+sky+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut new(&without), "");
+        let picture = draw(&mut new(&document), "");
+        save_for_a_look(&picture, "decals");
+        save_for_a_look(&clean, "decals-without");
+        let change = picture.difference(&clean);
+        println!("decals in path tracer: {change}");
+        assert!(change > 5.0, "{change}");
+        for extra in ["+occlusion", "+virtualizedgeometry"] {
+            let other = draw(&mut new(&document), extra);
+            assert!(other.difference(&picture) < 1.0, "{extra}");
+        }
+        // Adding, moving and removing them.
+        let mut edited = new(&without);
+        draw(&mut edited, "");
+        let mut moved = document.clone();
+        let first = (document.objects.iter())
+            .position(|object| object.shape == Shape::Decal)
+            .unwrap();
+        moved.objects[first].position.x += 1.0;
+        for (index, document) in [&document, &moved, &without].into_iter().enumerate() {
+            let scene = library.scene(document, Moves::Game);
+            assert!(edited.edit(scene, 0.0).is_ok());
+            let difference = draw(&mut edited, "").difference(&draw(&mut new(document), ""));
+            assert!(difference < 0.1, "{index}: {difference}");
+        }
+        assert!(new(&moved).scene.decals.len() == 5);
+        let settings = Settings::parse("none+sun+sky+culling+lod+shadows+gtao").unwrap();
+        let small = Canvas::new(&gpu, size / 2);
+        let draw_small = |renderer: &mut Renderer| {
+            let frame = Frame {
+                camera,
+                settings,
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&small.view, &frame);
+        };
+        // In a larger picture, and in another one in between, as for a camera.
+        let mut resized = new(&document);
+        resized.resize(size / 2);
+        draw_small(&mut resized);
+        resized.resize(size);
+        let mut side = resized.side(size / 2, settings);
+        resized.swap(&mut side);
+        draw_small(&mut resized);
+        resized.swap(&mut side);
+        assert!(draw(&mut resized, "").difference(&picture) < 0.1);
+        // One that turns while the scene plays.
+        document.objects[first].turning = 90.0;
+        let mut turning = new(&document);
+        let still = draw(&mut turning, "");
+        let later = Frame {
+            camera,
+            settings,
+            ..frame(&turning, 1.0)
+        };
+        turning.draw_settled(&canvas.view, &later);
+        assert!(canvas.read(&gpu).unwrap().difference(&still) > 1.0);
     }
 
     #[test]

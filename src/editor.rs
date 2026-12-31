@@ -1011,6 +1011,11 @@ impl Editor {
             Command::Add(Shape::Camera, point) => self.add_camera(point),
             Command::Add(shape, point) => {
                 let mut object = Object::new(shape);
+                if shape == Shape::Decal
+                    && let Some(normal) = point.and_then(|point| self.surface_at(point))
+                {
+                    object.lie_on(normal);
+                }
                 object.position = self.free_place(&object, point);
                 self.add(vec![object]);
             }
@@ -1252,17 +1257,21 @@ impl Editor {
             Shape::Lamp => 2.0,
             // Around the floor, which can go up and down.
             Shape::Generator => 0.0,
+            // Its middle is on the surface.
+            Shape::Decal => 0.0,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
             let from = self.camera.position;
             let along = self.viewport.ray(point);
             let floor = Some(-from.y / along.y).filter(|&far| far > 0.0 && far < 200.0);
-            let hit = self.hit(point).map(|(_, far)| far);
+            let hit = self.hit_along(along, |other| other.shape != Shape::Decal);
+            let hit = hit.map(|(_, far)| far);
             let far = hit.into_iter().chain(floor).fold(f32::INFINITY, f32::min);
             let far = if far.is_finite() { far } else { self.distance };
             let mut place = from + along * far;
-            if self.snapping {
+            // A step could take a decal off its surface.
+            if self.snapping && shape != Shape::Decal {
                 place = snapped(place, STEPS[0]);
             }
             return place + Vec3::Y * above;
@@ -1277,8 +1286,8 @@ impl Editor {
                     Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
                         return None;
                     }
-                    // Things can stand in grass, which can be everywhere.
-                    Shape::Grass => 0.1,
+                    // Things can stand in grass, which can be everywhere, and on decals.
+                    Shape::Grass | Shape::Decal => 0.1,
                     _ => 0.9,
                 };
                 let place = self.shown(other).transform_at(self.time).w_axis.truncate();
@@ -1586,6 +1595,26 @@ impl Editor {
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
         self.hit_along(self.viewport.ray(point), |_| true)
+    }
+
+    /// Which way what is seen at a point in the window faces, without decals.
+    fn surface_at(&self, point: Pos2) -> Option<Vec3> {
+        let place = |x: f32, y: f32| {
+            let along = self.viewport.ray(point + egui::vec2(x, y));
+            let (index, far) = self.hit_along(along, |other| other.shape != Shape::Decal)?;
+            Some((index, self.camera.position + along * far))
+        };
+        let (index, middle) = place(0.0, 0.0)?;
+        // On either side, because it can be next to an edge.
+        for side in [1.0, -1.0] {
+            if let (Some((a, right)), Some((b, down))) = (place(side, 0.0), place(0.0, side))
+                && (a, b) == (index, index)
+            {
+                let normal = (down - middle).cross(right - middle).normalize_or_zero();
+                return (normal != Vec3::ZERO).then_some(normal);
+            }
+        }
+        None
     }
 
     /// The first object from the camera along a line, and how many times its length away.
@@ -2285,6 +2314,29 @@ mod tests {
         run(&mut editor, Command::Stop);
         assert!(editor.physics.is_none());
         assert_eq!(height(editor.take_changed_scene().unwrap()), 5.0);
+    }
+
+    #[test]
+    fn a_decal_lies_where_it_was_dropped() {
+        let mut editor = editor();
+        // On the front of the cube, or on the floor.
+        editor.document.objects[1].rotation = Vec3::ZERO;
+        editor.document.objects[1].turning = 0.0;
+        let cube = editor.document.objects[1].position;
+        for (place, normal) in [
+            (cube + Vec3::new(0.1, 0.1, 0.5), Vec3::Z),
+            (Vec3::new(-2.0, 0.0, 1.0), Vec3::Y),
+        ] {
+            let point = editor.viewport.project(place).unwrap();
+            for _ in 0..2 {
+                run(&mut editor, Command::Add(Shape::Decal, Some(point)));
+                let decal = editor.document.objects.last().unwrap();
+                assert!(decal.position.distance(place) < 1e-3);
+                assert!((decal.turn() * Vec3::Y).distance(normal) < 1e-2);
+            }
+            // It can be chosen with a click.
+            assert_eq!(editor.pick(point), Some(editor.document.objects.len() - 2));
+        }
     }
 
     #[test]

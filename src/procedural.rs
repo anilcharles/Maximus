@@ -168,9 +168,10 @@ impl Default for Generation {
 }
 
 impl Thing {
-    /// Whether an object can be placed many times. Lamps would light everything many times over.
+    /// Whether an object can be placed many times. Lamps would light everything many times over, and
+    /// decals lie inside what they are on.
     pub fn can_be(object: &Object) -> bool {
-        object.shape.has_material() && object.shape != Shape::Generator
+        object.shape.has_material() && object.shape != Shape::Decal
     }
 
     /// Nothing for what can't be placed.
@@ -290,7 +291,7 @@ pub fn can_hold(object: &Object) -> bool {
         tracks.any(|track| track.property == property)
     };
     object.shape.has_material()
-        && !matches!(object.shape, Shape::Tree | Shape::Grass)
+        && !matches!(object.shape, Shape::Tree | Shape::Grass | Shape::Decal)
         && object.body != Body::Moving
         && !object.hidden
         && object.motion().is_none()

@@ -192,6 +192,8 @@ pub struct VirtualShadows {
     time: f32,
     /// Whether every page that was needed is drawn.
     is_complete: bool,
+    /// How the wind blew when pages were drawn last.
+    wind: Vec2,
     windows: [IVec2; LEVELS],
 }
 
@@ -335,6 +337,14 @@ fn pipeline(
     })
 }
 
+/// The most that the wind can move anything this high above the foot of an object. `wind` is its
+/// speed, times how much the object sways. Must match `sway_reach` and `bend` in common.wgsl.
+fn sway_reach(height: f32, wind: f32) -> f32 {
+    let square = height * height;
+    let bend = 0.01 * square / (1.0 + 0.12 * height) + 0.3 * square / (1.0 + 3.0 * square);
+    (bend * 1.5 + 0.05) * wind * 0.1
+}
+
 impl VirtualShadows {
     pub fn is_possible(device: &wgpu::Device) -> bool {
         device.features().contains(wgpu::Features::CLIP_DISTANCES)
@@ -411,6 +421,7 @@ impl VirtualShadows {
             frame: 0,
             time: 0.0,
             is_complete: false,
+            wind: Vec2::ZERO,
             windows: [IVec2::ZERO; LEVELS],
         }
     }
@@ -437,7 +448,10 @@ impl VirtualShadows {
         for (old, new) in old.objects.iter().zip(&new.objects) {
             let places = [old, new].map(|object| object.transform_at(time));
             if places[0] != places[1] || old.material != new.material || old.sway != new.sway {
-                self.outdate_around(&inputs.data.meshes[new.mesh], places, LEVELS);
+                let speed = self.wind.length();
+                let reach = [old, new].map(|object| object.sway * speed);
+                let mesh = &inputs.data.meshes[new.mesh];
+                self.outdate_around(mesh, places, reach[0].max(reach[1]), LEVELS);
             }
         }
     }
@@ -459,15 +473,19 @@ impl VirtualShadows {
         self.bindings = bind(&self.pipelines, shared, inputs);
     }
 
-    /// Draws again what shows a mesh at one of these places.
-    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2], levels: usize) {
+    /// Draws again what shows a mesh at one of these places. `wind` is its speed, times how much the
+    /// object sways.
+    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2], wind: f32, levels: usize) {
         let Some(to_map) = self.sun.map(Sun::to_map) else {
             return;
         };
         for place in places {
             let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length());
             let radius = mesh.radius * axes.into_iter().fold(0.0, f32::max);
-            let center = to_map.transform_point3(place.transform_point3(mesh.center));
+            let center = place.transform_point3(mesh.center);
+            let top = center.y + radius - place.w_axis.y;
+            let radius = radius + sway_reach(top.max(0.0), wind);
+            let center = to_map.transform_point3(center);
             for (level, first) in self.windows.iter().enumerate().take(levels) {
                 let size = page_size(level);
                 let around = Vec2::splat(radius + size * 0.05);
@@ -538,25 +556,34 @@ impl VirtualShadows {
     /// Draws again what moves.
     fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, now: f32, is_windy: bool) {
         let before = std::mem::replace(&mut self.time, now);
-        if before == now {
+        let wind = match is_windy {
+            true => (scene.sky)(now).weather.wind(),
+            false => Vec2::ZERO,
+        };
+        let old_wind = std::mem::replace(&mut self.wind, wind);
+        let wind_changed = old_wind != wind;
+        if before == now && !wind_changed {
             return;
         }
         if scene.graphs.change {
             self.outdate_all();
             return;
         }
-        let is_windy = is_windy && (scene.sky)(now).weather.wind > 0.0;
+        let speed = wind.length().max(old_wind.length());
+        // Far away, it can't be seen that plants sway, but all of them have to stand still or bend.
+        let levels = if wind_changed { LEVELS } else { SWAYING };
         for object in &scene.objects {
-            if is_windy && object.sway > 0.0 {
+            let speed = speed * object.sway;
+            if speed > 0.0 {
                 let places = [object.transform_at(now); 2];
-                self.outdate_around(&data.meshes[object.mesh], places, SWAYING);
+                self.outdate_around(&data.meshes[object.mesh], places, speed, levels);
             }
             if object.motion.is_none() {
                 continue;
             }
             let places = [before, now].map(|time| object.transform_at(time));
             if places[0] != places[1] {
-                self.outdate_around(&data.meshes[object.mesh], places, LEVELS);
+                self.outdate_around(&data.meshes[object.mesh], places, speed, LEVELS);
             }
         }
     }
