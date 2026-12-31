@@ -1294,6 +1294,22 @@ impl Editor {
                 if object.shape == Shape::Decal {
                     return;
                 }
+                number(
+                    ui,
+                    "Light Through",
+                    &mut object.translucent,
+                    usual.translucent,
+                    0.0..=1.0,
+                    false,
+                );
+                number(
+                    ui,
+                    "Subsurface",
+                    &mut object.subsurface,
+                    usual.subsurface,
+                    0.0..=crate::subsurface::FURTHEST,
+                    false,
+                );
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
@@ -1331,6 +1347,7 @@ impl Editor {
                                 let new = Object::new(shape);
                                 (object.sway, object.reach, object.power) =
                                     (new.sway, new.reach, new.power);
+                                object.translucent = new.translucent;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -2305,6 +2322,15 @@ pub const EXPLAINED: [Technique; 27] = [
         more: "Looks for small things next to each point that are too fine for the other shadows. \
                For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
                the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "subsurface",
+        title: "Subsurface scattering",
+        about: "Light gets into skin and wax, which makes them soft.",
+        more: "For objects and materials whose Subsurface is above 0. Light comes out next to \
+               where it went in, red light the furthest. Only sees what is in the picture. Path \
+               tracing leaves it out.",
         is_light: true,
     },
     Technique {

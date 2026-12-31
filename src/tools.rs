@@ -32,6 +32,7 @@ use crate::{
     scenes::SCENES,
     settings::Settings,
     sky::Lighting,
+    subsurface::FURTHEST,
     timeline::{Action, set_key, take_key},
 };
 
@@ -673,6 +674,17 @@ const OBJECT: &[Field] = &[
     ),
     field("metallic", Kind::Flag, "Is made of metal."),
     field(
+        "translucent",
+        Kind::Number(0.0, 1.0),
+        "How much light shines through to the other side. 0.4 is usual for leaves.",
+    ),
+    field(
+        "subsurface",
+        Kind::Number(0.0, FURTHEST),
+        "How far light gets inside, in millimeters, as in skin, which has about 4. Then nothing shines \
+         through. Only seen with the technique subsurface.",
+    ),
+    field(
         "glow",
         Kind::Number(0.0, 50.0),
         "How brightly it glows. Only a lamp lights other things.",
@@ -763,7 +775,9 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 7] = [
+const NOT_FOR_MODELS: [&str; 9] = [
+    "translucent",
+    "subsurface",
     "shape",
     "color",
     "roughness",
@@ -782,7 +796,9 @@ const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 8] = [
+const NOT_FOR_SUNS: [&str; 10] = [
+    "translucent",
+    "subsurface",
     "sway",
     "scale",
     "material",
@@ -793,7 +809,9 @@ const NOT_FOR_SUNS: [&str; 8] = [
     "body",
 ];
 const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
-const NOT_FOR_SKIES: [&str; 11] = [
+const NOT_FOR_SKIES: [&str; 13] = [
+    "translucent",
+    "subsurface",
     "sway",
     "position",
     "rotation",
@@ -829,13 +847,33 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 6] = ["metallic", "glow", "sway", "body", "mass", "bounce"];
+const NOT_FOR_DECALS: [&str; 8] = [
+    "translucent",
+    "subsurface",
+    "metallic",
+    "glow",
+    "sway",
+    "body",
+    "mass",
+    "bounce",
+];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 6] = ["material", "metallic", "glow", "body", "mass", "bounce"];
+const NOT_FOR_WATER: [&str; 8] = [
+    "translucent",
+    "subsurface",
+    "material",
+    "metallic",
+    "glow",
+    "body",
+    "mass",
+    "bounce",
+];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 7] = [
+const NOT_FOR_PARTICLES: [&str; 9] = [
+    "translucent",
+    "subsurface",
     "material",
     "roughness",
     "metallic",
@@ -863,7 +901,9 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 18] = [
+const NOT_FOR_CAMERAS: [&str; 20] = [
+    "translucent",
+    "subsurface",
     "shape",
     "material",
     "scale",
@@ -2418,6 +2458,9 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
         if object.shape != old.shape {
             // What is usual for the new shape, such as waves for water.
             let usual = Object::new(object.shape);
+            if !change.set.contains_key("translucent") {
+                object.translucent = usual.translucent;
+            }
             if !change.set.contains_key("sway") {
                 object.sway = usual.sway;
             }
@@ -3184,6 +3227,8 @@ pub mod tests {
             turning: _,
             tumbling: _,
             sway: _,
+            translucent: _,
+            subsurface: _,
             circling: _,
             circle: _,
             circle_start: _,

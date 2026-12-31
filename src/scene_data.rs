@@ -52,7 +52,7 @@ struct MaterialData {
     dull: f32,
     graph: u32,
     parameters: u32,
-    padding: u32,
+    scatter: f32,
 }
 
 /// Must match `Light` in common.wgsl.
@@ -266,7 +266,7 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             dull: (material.dull * 15.0).round() / 15.0,
             graph: material.graph,
             parameters: material.parameters,
-            padding: 0,
+            scatter: material.scatter,
         })
         .collect()
 }

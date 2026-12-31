@@ -66,6 +66,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "fine shadows where things touch, from what the picture shows",
     ),
     (
+        "subsurface",
+        "light gets into skin and wax, and comes out next to where it went in",
+    ),
+    (
         "depthoffield",
         "blur what is out of focus, as the lens of each camera does",
     ),

@@ -88,6 +88,8 @@ pub enum Edit {
     MakeParameter(u32),
     /// Whether there are holes, and from which value of the mask on.
     Blend(bool, f32),
+    /// How much light shines through, and how far it gets inside.
+    Inside(f32, f32),
     /// Removes the nodes that change nothing.
     Clean,
 }
@@ -717,6 +719,13 @@ impl Editor {
                     return Err("That number is too large.".into());
                 }
                 (next.masked, next.clip) = (masked, clip);
+            }
+            Edit::Inside(translucent, subsurface) => {
+                if !translucent.is_finite() || !subsurface.is_finite() {
+                    return Err("That number is too large.".into());
+                }
+                next.translucent = translucent.clamp(0.0, 1.0);
+                next.subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
             }
             Edit::Clean => {
                 let unused = next.unused();

@@ -215,6 +215,11 @@ pub struct Object {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: bool,
+    /// How much of the light shines through to the other side, as in a leaf. From 0 to 1.
+    pub translucent: f32,
+    /// How far light gets inside of it, in millimeters, as in skin or wax. Then nothing shines
+    /// through. Skin has about 4.
+    pub subsurface: f32,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
@@ -285,6 +290,8 @@ impl Default for Object {
             color: [0.6; 3],
             roughness: 0.6,
             metallic: false,
+            translucent: 0.0,
+            subsurface: 0.0,
             glow: 0.0,
             turning: 0.0,
             tumbling: 0.0,
@@ -316,13 +323,16 @@ impl Object {
             shape,
             ..Self::default()
         };
+        if matches!(shape, Shape::Tree | Shape::Grass) {
+            (object.sway, object.translucent) = (1.0, 0.4);
+        }
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
             Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
-            Shape::Tree => (object.color, object.sway) = ([0.15, 0.26, 0.05], 1.0),
-            Shape::Grass => (object.color, object.sway) = ([0.16, 0.27, 0.06], 1.0),
+            Shape::Tree => object.color = [0.15, 0.26, 0.05],
+            Shape::Grass => object.color = [0.16, 0.27, 0.06],
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
@@ -1688,6 +1698,8 @@ fn material(object: &Object) -> Material {
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
+        translucent: object.translucent,
+        scatter: object.subsurface / 1000.0,
         ..Material::plain([0.0; 3], 0.0)
     }
 }
