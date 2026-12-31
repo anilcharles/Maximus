@@ -144,7 +144,13 @@ impl Editor {
     }
 
     fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
-        if let Some(text) = self.frame_rate.text().filter(|_| self.show_frame_rate) {
+        if !self.show_frame_rate {
+            return;
+        }
+        // One below the other: in one line, they would reach what is in the middle.
+        let texts = [self.frame_rate.text(), self.memory.text()];
+        for (line, text) in texts.into_iter().flatten().enumerate() {
+            let place = place + vec2(0.0, 28.0 * line as f32);
             label_at(ui, place, Align2::LEFT_TOP, &text);
         }
     }

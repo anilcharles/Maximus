@@ -31,6 +31,7 @@ use crate::{
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
     mcp::AiTools,
+    memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
@@ -512,6 +513,8 @@ pub struct Editor {
     /// Every frame waits for the screen.
     pub vsync: bool,
     pub frame_rate: FrameRate,
+    /// Only known while the frame rate is shown.
+    pub memory: MemoryUse,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
     pub below: Below,
@@ -652,6 +655,7 @@ impl Editor {
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
             frame_rate: FrameRate::default(),
+            memory: MemoryUse::default(),
             show_start: false,
             below: Below::Assets,
             is_below_folded: preferences.folded_below,

@@ -1863,7 +1863,8 @@ struct ViewSettings {
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
-    /// for a picture. Only that time tells what a setting costs while `vsync` is on.
+    /// for a picture, and the memory that is used. Only that time tells what a setting costs while
+    /// `vsync` is on.
     show_frame_rate: Option<bool>,
     /// Whether every picture waits for the screen, which limits the frame rate. On by default.
     vsync: Option<bool>,
@@ -2093,6 +2094,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "grid": editor.show_grid,
             "snapping": editor.snapping,
             "frame_rate": editor.frame_rate.text(),
+            "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
         },
