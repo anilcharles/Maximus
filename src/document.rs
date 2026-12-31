@@ -49,6 +49,8 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 pub const VERSION: u32 = 10;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
+/// The first one with bars for red, green and blue in the nodes of colors, which made them larger.
+const WITH_COLOR_BARS: u32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -958,6 +960,7 @@ impl Document {
             }
         }
         self.objects.iter().try_for_each(Object::check)?;
+        let had_small_nodes = self.version < WITH_COLOR_BARS;
         self.version = VERSION;
         self.engine = None;
         if let Some(View { from, to }) = self.view
@@ -967,7 +970,16 @@ impl Document {
         }
         self.check_clips()?;
         self.check_scripts()?;
-        self.check_materials()
+        self.check_materials()?;
+        if had_small_nodes {
+            for material in &mut self.materials {
+                if let Source::Nodes { graph, draft } = &mut Arc::make_mut(material).source {
+                    let graphs = std::iter::once(graph).chain(draft);
+                    graphs.for_each(crate::graph_ui::uncover);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_clips(&mut self) -> Result<(), String> {

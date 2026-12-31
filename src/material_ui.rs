@@ -1451,7 +1451,7 @@ fn displacement_values(ui: &mut Ui, known: Displacement) -> Option<Edit> {
         );
         bar.on_hover_text(
             "About how many thousands of triangles each object gets. More show smaller bumps, and \
-             take more memory",
+             take more memory and longer to make",
         );
     });
     if reset {

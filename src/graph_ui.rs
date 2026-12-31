@@ -261,16 +261,7 @@ fn rect_of(node: &Node) -> Rect {
 /// Makes room in a graph from before nodes had their values in them, when they were smaller.
 pub fn give_room(graph: &mut Graph) {
     let [right, top] = graph.main().place;
-    let mut inside: Vec<(usize, Vec<usize>)> = Vec::new();
-    for (index, comment) in graph.nodes.iter().enumerate() {
-        if comment.kind == Kind::Comment {
-            let around = rect_of(comment);
-            let nodes = graph.nodes.iter().enumerate();
-            let nodes =
-                nodes.filter(|(other, node)| *other != index && around.contains(node.place.into()));
-            inside.push((index, nodes.map(|(other, _)| other).collect()));
-        }
-    }
+    let inside = inside_comments(graph);
     for node in &mut graph.nodes {
         let [x, y] = node.place;
         // Further away, adding a little changes nothing.
@@ -283,7 +274,37 @@ pub fn give_room(graph: &mut Graph) {
             }
         }
     }
-    // From the top down, each goes below those that it would cover.
+    move_apart(graph, inside);
+}
+
+/// Moves nodes that cover each other, for a graph from before some of them got larger.
+pub fn uncover(graph: &mut Graph) {
+    let nodes = graph.nodes.iter().filter(|node| node.kind != Kind::Comment);
+    let rects: Vec<_> = nodes.map(rect_of).collect();
+    let mut rest = rects.iter().enumerate();
+    if rest.any(|(index, rect)| rects[index + 1..].iter().any(|own| own.intersects(*rect))) {
+        let inside = inside_comments(graph);
+        move_apart(graph, inside);
+    }
+}
+
+/// Every comment, and the nodes in it.
+fn inside_comments(graph: &Graph) -> Vec<(usize, Vec<usize>)> {
+    let mut inside = Vec::new();
+    for (index, comment) in graph.nodes.iter().enumerate() {
+        if comment.kind == Kind::Comment {
+            let around = rect_of(comment);
+            let nodes = graph.nodes.iter().enumerate();
+            let nodes =
+                nodes.filter(|(other, node)| *other != index && around.contains(node.place.into()));
+            inside.push((index, nodes.map(|(other, _)| other).collect()));
+        }
+    }
+    inside
+}
+
+/// From the top down, each goes below those that it would cover. The comments grow with them.
+fn move_apart(graph: &mut Graph, inside: Vec<(usize, Vec<usize>)>) {
     let nodes = &graph.nodes;
     let mut order: Vec<_> = (0..nodes.len())
         .filter(|index| nodes[*index].kind != Kind::Comment)
@@ -2409,6 +2430,16 @@ mod tests {
         for id in before {
             assert!(around(&graph).contains_rect(rect_of(graph.node(id).unwrap())));
         }
+        // Nothing covers anything any more, so nothing moves.
+        let known = graph.clone();
+        uncover(&mut graph);
+        assert_eq!(graph, known);
+        let add = |graph: &mut Graph, kind, y| graph.add(kind, [-900.0, y]).unwrap();
+        let color = add(&mut graph, Kind::VectorParameter, 0.0);
+        let below = add(&mut graph, Kind::Noise, 60.0);
+        uncover(&mut graph);
+        let [color, below] = [color, below].map(|id| rect_of(graph.node(id).unwrap()));
+        assert!(!color.intersects(below));
         // Also very far away.
         let mut far = Graph::default();
         for _ in 0..3 {
