@@ -89,7 +89,7 @@ pub fn home() -> Option<PathBuf> {
 }
 
 /// A name that a file can have on every system.
-fn clean(name: &str) -> String {
+pub fn clean(name: &str) -> String {
     let allowed = |letter: char| !letter.is_control() && !"/\\:*?\"<>|".contains(letter);
     let name: String = name
         .chars()
@@ -287,9 +287,9 @@ impl Editor {
         let output = &self.pictures.output;
         let name = if output.dated {
             let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
-            format!("{} {now}", self.name())
+            format!("{} {now}", self.shown_scene())
         } else {
-            format!("{} Screenshot", self.name())
+            format!("{} Screenshot", self.shown_scene())
         };
         let still = Still {
             frame: self.still_frame(camera),
@@ -387,7 +387,7 @@ impl Editor {
                 size: UVec2::new(width, camera.picture_height(width)),
                 source,
                 folder: output.folder(),
-                name: output.name_for(&self.name(), &camera),
+                name: output.name_for(&self.shown_scene(), &camera),
             };
             (camera.name, still)
         });

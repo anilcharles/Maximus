@@ -18,7 +18,7 @@ const EVERY: Duration = Duration::from_secs(20);
 
 /// Work that was not saved when an earlier Maximus stopped.
 pub struct Leftover {
-    /// A scene like any other.
+    /// A project like any other.
     pub scene: PathBuf,
     /// The file that it was opened from or saved in before.
     pub path: Option<PathBuf>,
@@ -30,7 +30,7 @@ pub struct Leftover {
 impl Leftover {
     pub fn name(&self) -> String {
         let name = self.path.as_deref().and_then(Path::file_stem);
-        name.map_or("Untitled".into(), |name| name.to_string_lossy().into())
+        name.map_or("Scene".into(), |name| name.to_string_lossy().into())
     }
 
     /// The scene's own file, unless it is gone or was saved again since.

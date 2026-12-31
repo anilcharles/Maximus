@@ -43,7 +43,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 
@@ -704,6 +704,15 @@ pub struct Document {
     /// Only in files: the oldest version of Maximus that is known to open it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     engine: Option<String>,
+    /// What its tab says. Files from before there were several scenes have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Only in files: the other scenes of the project, and where this one is among them. While
+    /// editing, they are in `SceneTabs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Document>,
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub place: usize,
     /// Only in files. While editing, looking around is not a change to the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<View>,
@@ -741,6 +750,9 @@ impl Default for Document {
         Self {
             version: VERSION,
             engine: None,
+            name: "Scene".into(),
+            others: Vec::new(),
+            place: 0,
             view: None,
             world: World::default(),
             // Last, so that the others keep their places.
@@ -836,6 +848,9 @@ impl Document {
         Self {
             version: VERSION,
             engine: None,
+            name: String::new(),
+            others: Vec::new(),
+            place: 0,
             view: None,
             world: lighting.world(),
             objects,
@@ -864,19 +879,25 @@ impl Document {
             .map_err(|error| format!("Could not open {name}: {error}"))?;
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
-        for model in document.objects.iter_mut().flat_map(Object::models_mut) {
-            *model = folder_of(path).join(&model);
-        }
-        for image in &mut document.images {
-            let image = Arc::make_mut(image);
-            image.file = folder_of(path).join(&image.file);
-        }
-        let skies = document.objects.iter_mut();
-        let skies = skies.filter_map(|object| object.sky.as_mut()?.file.as_mut());
-        for file in skies {
-            *file = folder_of(path).join(&file);
-        }
+        let folder = folder_of(path);
+        document.change_files(&|file| *file = folder.join(&file));
         Ok(document)
+    }
+
+    /// Goes through every file that the scene and the others with it name.
+    fn change_files(&mut self, change: &impl Fn(&mut PathBuf)) {
+        for object in &mut self.objects {
+            object.models_mut().into_iter().for_each(change);
+            if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
+                change(file);
+            }
+        }
+        for image in &mut self.images {
+            change(&mut Arc::make_mut(image).file);
+        }
+        for other in &mut self.others {
+            other.change_files(change);
+        }
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -894,12 +915,23 @@ impl Document {
             let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
             document.add(old.world.objects().into());
         }
+        document.check()?;
+        for other in &mut document.others {
+            other.others.clear();
+            let checked = other.check();
+            checked.map_err(|error| format!("the scene {:?}: {error}", other.name))?;
+        }
+        Ok(document)
+    }
+
+    /// Fills in what the file left out, and looks for what is wrong.
+    fn check(&mut self) -> Result<(), String> {
         let sways = |object: &mut Object| {
             if object.sway.is_nan() {
                 object.sway = Object::new(object.shape).sway;
             }
         };
-        for object in &mut document.objects {
+        for object in &mut self.objects {
             let things = object.generation.iter_mut();
             things.flat_map(Generation::objects_mut).for_each(sways);
             sways(object);
@@ -912,17 +944,16 @@ impl Document {
                 object.volume.get_or_insert_default();
             }
         }
-        document.objects.iter().try_for_each(Object::check)?;
-        document.version = VERSION;
-        document.engine = None;
-        if let Some(View { from, to }) = document.view
+        self.objects.iter().try_for_each(Object::check)?;
+        self.version = VERSION;
+        self.engine = None;
+        if let Some(View { from, to }) = self.view
             && !(from.is_finite() && to.is_finite() && from.distance(to) > 0.01)
         {
-            document.view = None;
+            self.view = None;
         }
-        document.check_clips()?;
-        document.check_materials()?;
-        Ok(document)
+        self.check_clips()?;
+        self.check_materials()
     }
 
     fn check_clips(&mut self) -> Result<(), String> {
@@ -1066,21 +1097,18 @@ impl Document {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.engine = Some(env!("CARGO_PKG_VERSION").into());
-        let make_near = |file: &mut PathBuf| {
+        document.change_files(&|file| {
             if let Ok(near) = file.strip_prefix(&folder) {
                 *file = near.to_string_lossy().replace('\\', "/").into();
             }
-        };
-        for object in &mut document.objects {
-            object.models_mut().into_iter().for_each(make_near);
-            if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
-                make_near(file);
-            }
-        }
-        for image in &mut document.images {
-            make_near(&mut Arc::make_mut(image).file);
-        }
+        });
         document
+    }
+
+    /// The files of its HDRIs.
+    fn skies(&self) -> impl Iterator<Item = &PathBuf> {
+        let objects = self.objects.iter();
+        objects.filter_map(|object| object.sky.as_ref()?.file.as_ref())
     }
 
     /// True if the scene looks the same. Changes to materials only count once they are applied.
@@ -1450,11 +1478,31 @@ impl Library {
         for image in &document.images {
             errors.extend(self.load_image(&image.file).err());
         }
-        let skies = document.objects.iter();
-        for file in skies.filter_map(|object| object.sky.as_ref()?.file.as_ref()) {
+        let skies: Vec<_> = document.skies().collect();
+        self.environments.retain(|(path, ..)| skies.contains(&path));
+        for file in skies {
             errors.extend(self.load_environment(file).err());
         }
         errors
+    }
+
+    /// Reads what steps to undo or redo have on top of that. What is missing was said before.
+    pub fn load_more<'a>(&mut self, steps: impl Iterator<Item = &'a Document>) {
+        let [mut models, mut images, mut skies] = [(); 3].map(|()| HashSet::new());
+        for step in steps {
+            models.extend(step.objects.iter().flat_map(Object::models));
+            images.extend(step.images.iter().map(|image| &image.file));
+            skies.extend(step.skies());
+        }
+        for path in models {
+            let _ = self.load(path);
+        }
+        for path in images {
+            let _ = self.load_image(path);
+        }
+        for path in skies {
+            let _ = self.load_environment(path);
+        }
     }
 
     /// Reads a model. Returns an object for each of its pieces, placed as in the file, and what
@@ -2263,6 +2311,10 @@ mod tests {
         let Document {
             version: _,
             engine: _,
+            // For change_scenes.
+            name: _,
+            others: _,
+            place: _,
             // The place of the editor's camera, for move_camera.
             view: _,
             world: _,

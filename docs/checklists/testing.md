@@ -48,6 +48,9 @@ Do these by hand:
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
+   Double click the scene's tab and type another name, undo it, then add two scenes with + beside the tabs, change each,
+   and go from one to the other: each is as you left it, also its camera and what can be undone. Open a material in one.
+   Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
