@@ -589,6 +589,7 @@ const TOOLS: &[Tool] = &[
         NewScene,
         new_scene,
         "Closes the open project and starts a new one. It has one scene with a floor, a cube and a lamp. \
+         It is in no file until save_scene gives it a name. \
          change_scenes adds a scene to the project that is open."
     ),
     tool!(
@@ -3477,7 +3478,8 @@ pub mod tests {
 
     // An empty name is for what only makes sense for a person at the window.
     commands! {
-        Command::New => "new_scene",
+        Command::New | Command::NewProject => "new_scene",
+        Command::CreateProject(_) => "save_scene",
         Command::Scene(SceneAct::AskName(_) | SceneAct::AskDelete(_)) => "",
         Command::Scene(_) => "change_scenes",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
