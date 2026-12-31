@@ -1755,6 +1755,7 @@ dependencies = [
  "image",
  "intel_tex_2",
  "jiff",
+ "libc",
  "libloading",
  "log",
  "meshopt",

@@ -15,6 +15,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 use crate::{
     gpu::Gpu,
     material_preview::{Order, Previews},
+    memory::MemoryUse,
     path_settings::{Device, Devices, PathSettings},
     picture::{self, Canvas},
     pictures::{Saved, Source, Still},
@@ -245,6 +246,10 @@ impl WindowTarget {
         } else if self.timer.is_none() {
             self.timer = FrameTimer::new(&self.gpu);
         }
+    }
+
+    pub fn follow_memory(&self, memory: &mut MemoryUse) {
+        memory.follow(&self.gpu);
     }
 
     /// How long the graphics card worked on a frame, in seconds, once that is known. Each time is

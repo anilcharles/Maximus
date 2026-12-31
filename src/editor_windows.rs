@@ -108,6 +108,11 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Hold the right mouse button",
                 "Fly with the mouse and W A S D",
             ),
+            (
+                "Hold W A S D",
+                "Move without the mouse, except while editing a mesh",
+            ),
+            ("Mouse wheel while flying", "Faster or slower from now on"),
             ("Q / E while flying", "Down / up"),
             ("Shift while flying", "Faster"),
             ("Drag, or two fingers", "Turn around the scene"),
@@ -849,7 +854,7 @@ impl Editor {
 fn first_keys(ui: &mut Ui, size: Vec2) {
     let find = format!("{COMMAND}K");
     let keys = [
-        ("Fly", "Right mouse, W A S D"),
+        ("Move around", "W A S D, right mouse"),
         ("Move, rotate, scale", "W  E  R"),
         ("Look at selected", "F"),
         ("Find anything", &find),

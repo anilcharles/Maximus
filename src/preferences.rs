@@ -27,6 +27,8 @@ pub struct Preferences {
     pub frame_rate: bool,
     /// Draw more frames than the screen can show.
     pub no_vsync: bool,
+    /// How fast W A S D move the view, in meters per second.
+    pub camera_speed: Option<f32>,
     /// Only the tabs of the bottom panel are shown.
     pub folded_below: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
