@@ -119,6 +119,8 @@ pub struct MaterialTabs {
     pub shown: Option<u32>,
     /// The material or image that was chosen in the assets.
     pub asset: Option<Asset>,
+    /// To be scrolled to when it is next drawn.
+    pub reveal: Option<Asset>,
     pub views: HashMap<u32, View>,
     /// The selected nodes.
     pub nodes: Vec<u32>,
@@ -424,7 +426,10 @@ impl Editor {
                 let id = self.document.add_material("Material", source);
                 self.document.material_mut(id)?.folder = folder.clone();
                 self.give(&objects, id)?;
-                self.open_material(id);
+                // Its tab opens when it is double clicked, as with any file.
+                if objects.is_empty() {
+                    self.choose(Asset::Material(id));
+                }
                 return Ok(Some(id));
             }
             Act::FromImage(image, objects) => {
@@ -844,11 +849,12 @@ impl Editor {
         }
         self.run_now(Command::Select(None));
         self.materials.asset = Some(asset);
+        self.materials.reveal = Some(asset);
         match asset {
             // Its own folder shows it.
             _ if self.seen_asset_folder().as_deref() == self.document.asset_folder(asset)
                 && self.seen_asset_folder().is_some() => {}
-            Asset::Material(_) if self.folder > 2 => self.folder = 2,
+            Asset::Material(_) if self.folder != 0 => self.folder = 2,
             Asset::Image(_) if self.folder != 0 => self.folder = 3,
             _ => {}
         }
@@ -934,11 +940,31 @@ mod tests {
         run(&mut editor, Command::New);
         act(&mut editor, Act::New(vec![1]));
         let id = editor.document.objects[1].material.unwrap();
+        act(&mut editor, Act::Open(id));
         (editor, id)
     }
 
     #[test]
-    fn a_new_material_opens_and_can_be_undone() {
+    fn a_new_material_is_chosen_but_not_opened() {
+        let (mut editor, _) = editor();
+        act(&mut editor, Act::ShowScene);
+        let open = editor.materials.open.clone();
+        // Among the shapes, it would not be seen.
+        editor.folder = 1;
+        act(&mut editor, Act::New(Vec::new()));
+        let id = editor.document.materials.last().unwrap().id;
+        assert_eq!(editor.materials.asset, Some(Asset::Material(id)));
+        assert!(editor.is_scene_seen() && editor.materials.open == open);
+        assert_eq!(editor.folder, 2);
+        // One for an object leaves that selected.
+        run(&mut editor, Command::Select(Some(0)));
+        act(&mut editor, Act::New(vec![0]));
+        assert!(editor.is_scene_seen() && editor.materials.open == open);
+        assert_eq!(editor.selected, [0]);
+    }
+
+    #[test]
+    fn an_opened_material_can_be_undone() {
         let (mut editor, id) = editor();
         assert_eq!(editor.materials.shown, Some(id));
         assert!(!editor.is_scene_seen());

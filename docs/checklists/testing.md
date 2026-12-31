@@ -55,7 +55,8 @@ Do these by hand:
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Choose Color: the colors from before should be back. Choose HDRI
    with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
-8. Choose Material > New Material on a cube. Drop an image file on the window, connect it to Base Color and
+8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
+   New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.

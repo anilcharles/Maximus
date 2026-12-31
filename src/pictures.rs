@@ -543,6 +543,8 @@ mod tests {
         };
         assert!(matches!(taken(&mut editor), Source::Viewport(_)));
         run(&mut editor, Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        run(&mut editor, Command::Material(Act::Open(id)));
         assert!(editor.is_material_open());
         assert!(matches!(taken(&mut editor), Source::PathTraced(_)));
     }

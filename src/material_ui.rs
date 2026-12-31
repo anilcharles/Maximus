@@ -1232,6 +1232,10 @@ impl Editor {
             _ => None,
         };
         let response = tile(ui, name, icon, true);
+        if self.materials.reveal == Some(asset) {
+            self.materials.reveal = None;
+            response.scroll_to_me(None);
+        }
         let rect = response.rect;
         let area = rect.with_max_y(rect.bottom() - 22.0);
         if let Some(picture) = picture {
