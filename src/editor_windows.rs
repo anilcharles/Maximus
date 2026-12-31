@@ -626,7 +626,7 @@ impl Editor {
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
                  objects, make materials, play it, import models and images, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
-                 changes, and can undo its changes to the scene. Only programs on this computer that \
+                 changes, and can undo its changes to the objects and materials of a scene. Only programs on this computer that \
                  have the key can connect.",
             ));
             ui.add_space(14.0);

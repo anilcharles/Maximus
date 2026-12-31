@@ -14,6 +14,7 @@ use crate::{
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
     material_editor::{Act, IMAGE_FILES},
+    pictures::clean,
 };
 
 /// Names and endings of files.
@@ -80,7 +81,7 @@ impl Editor {
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
             Purpose::Save(_) => {
-                let name = self.name().replace(['/', '\\', ':'], "-");
+                let name = clean(&self.name());
                 let answer = dialog.set_file_name(format!("{name}.json")).save_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }

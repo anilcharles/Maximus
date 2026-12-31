@@ -655,8 +655,9 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit, or to make a picture of with
-                       --reference
+  --open FILE          a saved project to edit, or to make a picture of with
+                       --reference. Pictures and measurements show the scene
+                       that was open when it was saved
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
                        forest.json

@@ -411,7 +411,7 @@ impl Editor {
             }
             if let Some(camera) = &chosen {
                 let output = &self.pictures.output;
-                let name = output.name_for(&self.name(), camera);
+                let name = output.name_for(&self.shown_scene(), camera);
                 let is_free = |path: &Path| (!path.exists()).then_some(());
                 let (path, ()) = free_file(&output.folder(), &name, is_free);
                 let name = path.file_name().unwrap_or_default().to_string_lossy();

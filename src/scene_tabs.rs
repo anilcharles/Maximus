@@ -31,6 +31,8 @@ pub enum SceneAct {
 struct Parked {
     document: Document,
     saved: Document,
+    /// Kept, because comparing both in every frame takes long for large scenes.
+    is_unsaved: bool,
     undo: Vec<Document>,
     redo: Vec<Document>,
     selected: Vec<usize>,
@@ -48,6 +50,7 @@ impl Parked {
         });
         Self {
             saved: document.clone(),
+            is_unsaved: false,
             document,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -55,10 +58,6 @@ impl Parked {
             materials: Vec::new(),
             seen,
         }
-    }
-
-    fn is_unsaved(&self) -> bool {
-        self.document != self.saved
     }
 
     fn for_file(&self) -> Document {
@@ -79,8 +78,8 @@ pub struct SceneTabs {
     others: Vec<Parked>,
     /// Where the open one is among them.
     place: usize,
-    /// A scene that was in the file was deleted.
-    has_deleted: bool,
+    /// A scene that was in the file was deleted, or the project as a whole is in no file yet.
+    is_changed: bool,
     /// The scene whose name is typed, and whether its field still has to get the keyboard.
     renaming: Option<(usize, bool)>,
     pub deleting: Option<usize>,
@@ -112,14 +111,20 @@ impl SceneTabs {
     }
 
     pub fn is_unsaved(&self) -> bool {
-        self.has_deleted || self.others.iter().any(Parked::is_unsaved)
+        self.is_changed || self.others.iter().any(|other| other.is_unsaved)
+    }
+
+    /// The project isn't in a file as it is, whatever happens to its scenes.
+    pub fn was_never_saved(&mut self) {
+        self.is_changed = true;
     }
 
     /// Everything is in the file now.
     pub fn was_saved(&mut self) {
-        self.has_deleted = false;
+        self.is_changed = false;
         for other in &mut self.others {
             other.saved = other.document.clone();
+            other.is_unsaved = false;
         }
     }
 
@@ -138,6 +143,14 @@ impl Editor {
         Some(&self.scenes.others[self.scenes.other(place)?].document.name)
     }
 
+    /// The name of what is looked at, also if it is an example.
+    pub fn shown_scene(&self) -> String {
+        match self.example {
+            Some(_) => self.name(),
+            None => self.document.name.clone(),
+        }
+    }
+
     /// What the tab of a scene says.
     pub fn scene_tab(&self, place: usize) -> String {
         if self.example.is_some() {
@@ -148,7 +161,7 @@ impl Editor {
             return format!("{name}{}", self.play_note());
         }
         let is_unsaved = match self.scenes.other(place) {
-            Some(other) => self.scenes.others[other].is_unsaved(),
+            Some(other) => self.scenes.others[other].is_unsaved,
             None => self.document != self.saved,
         };
         format!("{name}{}", if is_unsaved { " *" } else { "" })
@@ -248,6 +261,7 @@ impl Editor {
             other.undo.push(other.document.clone());
             other.redo.clear();
             other.document.name = name;
+            other.is_unsaved = other.document != other.saved;
         }
     }
 
@@ -255,6 +269,7 @@ impl Editor {
     fn insert_scene(&mut self, mut scene: Parked) {
         // It is in no file yet.
         scene.saved.name.clear();
+        scene.is_unsaved = true;
         let name = scene.document.name.clone();
         let place = self.scenes.place + 1;
         self.scenes.others.insert(self.scenes.place, scene);
@@ -281,6 +296,7 @@ impl Editor {
         let next = self.scenes.others.remove(index);
         let left = Parked {
             document: self.document.clone(),
+            is_unsaved: self.document != self.saved,
             saved: std::mem::take(&mut self.saved),
             undo: std::mem::take(&mut self.undo),
             redo: std::mem::take(&mut self.redo),
@@ -333,7 +349,8 @@ impl Editor {
             self.scenes.place -= 1;
         }
         self.scenes.renaming = None;
-        self.scenes.has_deleted = true;
+        // One that was added since is in no file.
+        self.scenes.is_changed |= !gone.saved.name.is_empty();
         let text = format!("Deleted the scene {}", gone.document.name);
         self.say(Level::Info, text);
     }
@@ -532,6 +549,9 @@ mod tests {
     #[test]
     fn new_scenes_come_behind_the_open_one_and_can_be_deleted() {
         let mut editor = editor();
+        act(&mut editor, SceneAct::Add);
+        act(&mut editor, SceneAct::Delete(1));
+        assert!(!editor.is_unsaved());
         for name in ["A", "B", "C"] {
             act(&mut editor, SceneAct::Add);
             let place = editor.scenes.place();

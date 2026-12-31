@@ -1597,7 +1597,7 @@ impl Editor {
         self.pictures.forget_scene();
     }
 
-    /// Shows a copy of the example as a new scene, seen from the same place.
+    /// Shows a copy of the example as a new project, seen from the same place.
     fn edit_copy(&mut self) {
         let Some((name, scene)) = self
             .example
@@ -1613,6 +1613,7 @@ impl Editor {
         (self.camera, self.distance, self.view) = view;
         // It is in no file yet, so closing it has to ask.
         self.saved.name.clear();
+        self.scenes.was_never_saved();
         let title = scenes::title(name);
         let mut text = format!(
             "Opened a copy of the example {title}. Save it to keep it. It is made of the shapes in \
@@ -1624,7 +1625,7 @@ impl Editor {
         self.say(Level::Info, text);
     }
 
-    /// Shows the demo as a new scene, so that saving it can't change the download.
+    /// Shows the demo as a new project, so that saving it can't change the download.
     fn open_demo(&mut self) {
         let Some(path) = self.demos.scene() else {
             if !self.demos.is_busy()
@@ -1634,7 +1635,7 @@ impl Editor {
             }
             return;
         };
-        match self.show_file(&path, None) {
+        match self.show_file(&path, None, &scenes::title(demos::V8.id)) {
             Ok(missing) if missing.is_empty() => {
                 let name = scenes::title(demos::V8.id);
                 self.say(Level::Info, format!("Opened the demo {name}"));
@@ -1692,18 +1693,23 @@ impl Editor {
 
     /// Returns which of its models could not be read.
     pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let missing = self.show_file(path, Some(path.into()))?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let missing = self.show_file(path, Some(path.into()), &name)?;
         self.used(path);
         self.say(Level::Info, format!("Opened {}", path.display()));
         Ok(missing)
     }
 
-    /// `saved_in` is where saving puts it.
-    fn show_file(&mut self, path: &Path, saved_in: Option<PathBuf>) -> Result<Vec<String>, String> {
+    /// `saved_in` is where saving puts it. `name` is for a scene from before they had names.
+    fn show_file(
+        &mut self,
+        path: &Path,
+        saved_in: Option<PathBuf>,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
         let mut document = Document::open(path)?;
         let view = document.view.take();
         if document.name.is_empty() {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
             document.name = name.into();
         }
         let missing = self.show_document(document, saved_in);
@@ -1714,7 +1720,7 @@ impl Editor {
         Ok(missing)
     }
 
-    /// The file that the scene is saved in, if it has one.
+    /// The file that the project is saved in, if it has one.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -1789,15 +1795,16 @@ impl Editor {
         };
         let (name, home) = (found.name(), found.home());
         let is_elsewhere = found.path.is_some() && home.is_none();
-        let missing = self.show_file(scene, home)?;
+        let missing = self.show_file(scene, home, &name)?;
         self.saved.name.clear();
+        self.scenes.was_never_saved();
         self.say(
             Level::Info,
             format!("Recovered {name}. Save it to keep it."),
         );
         if is_elsewhere {
             let text = format!(
-                "The file of {name} is gone or was saved again since, so this is a new scene. \
+                "The file of {name} is gone or was saved again since, so this is a new project. \
                  Saving it asks for a name."
             );
             self.say(Level::Warning, text);

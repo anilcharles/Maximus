@@ -43,7 +43,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
-| `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/preferences.rs` | What the editor remembers: recent projects and settings |
 | `src/recovery.rs` | Copies of unsaved work, for after a crash |
 | `src/update.rs` | Finding, downloading and checking a new version |
 | `src/install.rs` | Putting it in place, and the one before back if it doesn't start |

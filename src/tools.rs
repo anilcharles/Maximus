@@ -153,7 +153,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
+        "Gives the open scene: its name, the project with its file and scenes, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),
@@ -537,11 +537,12 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "open_scene",
-        "Open a scene",
+        "Open a project",
         Replaces,
         OpenScene,
         open_scene,
-        "Closes the open scene and opens another: a file, or an example. list_scenes has their names."
+        "Closes the open project and opens another: a file, or an example. list_scenes has their names. \
+         For another scene of the open project, use change_scenes."
     ),
     tool!(
         "change_scenes",
@@ -556,7 +557,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "save_scene",
-        "Save the scene",
+        "Save the project",
         Replaces,
         SaveScene,
         save_scene,
@@ -1808,7 +1809,7 @@ struct Steps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewScene {
-    /// Loses unsaved changes to the open scene for good. Ask the person first.
+    /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
 }
@@ -1824,7 +1825,7 @@ struct OpenScene {
     /// Opens a copy of the example, which can be changed.
     #[serde(default)]
     edit_copy: bool,
-    /// Loses unsaved changes to the open scene for good. Ask the person first.
+    /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
 }
@@ -1852,7 +1853,7 @@ struct ChangeScenes {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveScene {
-    /// The name of a file in the folder of scenes. Without it, the scene's own file.
+    /// The name of a file in the folder of scenes. Without it, the project's own file.
     file: Option<String>,
     /// Replaces another scene that has this name already. Ask the person first.
     #[serde(default)]
@@ -1911,7 +1912,7 @@ fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
     needs_no_rendering(editor)?;
     if editor.is_unsaved() && !discard {
         return Err(
-            "The open scene has unsaved changes. Save it, or ask the person if they can be \
+            "The open project has unsaved changes in one or more of its scenes. Save it, or ask the person if they can be \
                     lost and use discard_changes."
                 .into(),
         );
@@ -3174,7 +3175,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
 fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
     may_close(editor, given.discard_changes)?;
     editor.run_for_tool(Command::New);
-    Ok(Outcome::Done("Made a new scene".into(), Value::Null))
+    Ok(Outcome::Done("Made a new project".into(), Value::Null))
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
@@ -3259,6 +3260,12 @@ fn change_scenes(editor: &mut Editor, given: ChangeScenes) -> Result<Outcome, St
         None => editor.scenes.place(),
         Some(name) => {
             let names = scene_names(editor);
+            // Undo can bring back a name that another one has got since.
+            if names.iter().filter(|known| *known == name).count() > 1 {
+                return Err(format!(
+                    "Several scenes are called {name:?}. The person has to rename one of them."
+                ));
+            }
             let place = names.iter().position(|known| known == name);
             place.ok_or_else(|| {
                 let names = names.join(", ");
@@ -3314,11 +3321,11 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
         }
         None => {
             let own = editor.path().map(Path::to_owned);
-            own.ok_or("The scene has no file yet. Give it a name with file.")?
+            own.ok_or("The project has no file yet. Give it a name with file.")?
         }
     };
     let kept = editor.save_file(path.clone())?;
-    let what = format!("Saved the scene {}", editor.name());
+    let what = format!("Saved the project {}", editor.name());
     let mut answer = json!({ "saved": path });
     if let Some(kept) = kept {
         answer["kept_original"] = json!(kept);

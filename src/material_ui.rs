@@ -169,7 +169,6 @@ impl Editor {
         Some(id)
     }
 
-    /// The tabs above the viewport: the scene, and the materials that are open.
     /// The tabs of the materials that are open.
     pub fn material_tabs(&mut self, ui: &mut Ui) {
         let shown = self.materials.shown;
