@@ -1,6 +1,6 @@
 {
  "tag": "assets-1",
- "viewer": "09a83aa42e28a2df0f661263f5e10308d9e87c04647890b1756005509e04a8f8",
+ "viewer": "5857cecbf4501b20dd19af641ebc2de0b0857e0131730035cffbeaa4d95ce602",
  "models": [
   {
    "id": "v8-engine",
@@ -17,81 +17,81 @@
       },
       "fbx": {
        "file": "v8-engine-lod0.fbx",
-       "size": 129548076
+       "size": 129567468
       },
       "obj": {
        "file": "v8-engine-lod0-obj.zip",
-       "size": 112983429
+       "size": 112987019
       },
       "usdz": {
        "file": "v8-engine-lod0.usdz",
-       "size": 161326986
+       "size": 161326925
       }
      }
     },
     {
-     "triangles": 761282,
+     "triangles": 761278,
      "texture": 1024,
      "files": {
       "glb": {
        "file": "v8-engine-lod1.glb",
-       "size": 41658264
+       "size": 41658164
       },
       "fbx": {
        "file": "v8-engine-lod1.fbx",
-       "size": 48728252
+       "size": 48744556
       },
       "obj": {
        "file": "v8-engine-lod1-obj.zip",
-       "size": 39278251
+       "size": 39278626
       },
       "usdz": {
        "file": "v8-engine-lod1.usdz",
-       "size": 57551017
+       "size": 57546979
       }
      }
     },
     {
-     "triangles": 113020,
+     "triangles": 113056,
      "texture": 1024,
      "files": {
       "glb": {
        "file": "v8-engine-lod2.glb",
-       "size": 18833268
+       "size": 18833312
       },
       "fbx": {
        "file": "v8-engine-lod2.fbx",
-       "size": 21580332
+       "size": 21595068
       },
       "obj": {
        "file": "v8-engine-lod2-obj.zip",
-       "size": 18879975
+       "size": 18880863
       },
       "usdz": {
        "file": "v8-engine-lod2.usdz",
-       "size": 21434228
+       "size": 21434935
       }
      }
     },
     {
-     "triangles": 11769,
+     "triangles": 11747,
      "texture": 512,
      "files": {
       "glb": {
        "file": "v8-engine-lod3.glb",
-       "size": 3652224
+       "size": 3648256
       },
       "fbx": {
        "file": "v8-engine-lod3.fbx",
-       "size": 4771084
+       "size": 4775484
       },
       "obj": {
        "file": "v8-engine-lod3-obj.zip",
-       "size": 3763990
+       "size": 3762779
       },
       "usdz": {
        "file": "v8-engine-lod3.usdz",
-       "size": 4050025
+       "size": 4047777
       }
      }
     }
