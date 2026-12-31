@@ -56,11 +56,13 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ D", "Duplicate"),
             ("Delete", "Delete"),
             ("F2, or double click in the hierarchy", "Rename"),
+            ("Double click the tab of a scene", "Rename it"),
+            ("⇧ ⌘ N", "Add a scene to the project"),
             ("Drag onto a folder", "Move into it"),
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model or an image, or open a scene",
+                "Import a 3D model or an image, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -162,6 +164,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ + drag from an input", "Move the end of a wire"),
             ("Alt + click a pin or a wire", "Disconnect"),
             ("Drag a node, or a box", "Move / select nodes"),
+            ("Drag / click a value in a node", "Change it / type it"),
             ("Shift or ⌘ + click", "Select more nodes"),
             ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
             ("C", "Put a comment around the selected nodes"),
@@ -206,7 +209,7 @@ impl Editor {
             let place = name.with_min_x(name.left() + 40.0);
             text_in(ui, place, Align::Min, "Maximus", name_font(20.0), BRIGHT);
             ui.add_space(10.0);
-            if wide_button(ui, icons::PLUS, "New scene", true, width).clicked() {
+            if wide_button(ui, icons::PLUS, "New project", true, width).clicked() {
                 self.commands.push(Command::New);
             }
             if wide_button(ui, icons::FOLDER, "Open…", false, width).clicked() {
@@ -297,7 +300,7 @@ impl Editor {
     }
 
     fn recent_scenes(&mut self, ui: &mut Ui) {
-        heading(ui, "Recent scenes");
+        heading(ui, "Recent projects");
         ui.spacing_mut().item_spacing.y = 0.0;
         let columns = |rect: Rect| {
             let rect = rect.shrink2(vec2(10.0, 0.0));
@@ -347,7 +350,7 @@ impl Editor {
         }
         if !any {
             ui.add_space(10.0);
-            ui.label(soft("Scenes that you save or open are listed here."));
+            ui.label(soft("Projects that you save or open are listed here."));
         }
     }
 
@@ -620,7 +623,7 @@ impl Editor {
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
                  objects, make materials, play it, import models and images, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
-                 changes, and can undo its changes to the scene. Only programs on this computer that \
+                 changes, and can undo its changes to the objects and materials of a scene. Only programs on this computer that \
                  have the key can connect.",
             ));
             ui.add_space(14.0);
@@ -758,6 +761,7 @@ impl Editor {
             return self.check_file_window();
         }
         self.closing_dialog(ctx);
+        self.delete_scene_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -800,6 +804,7 @@ impl Editor {
             || self.settings_page.is_some()
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
+            || self.scenes.deleting.is_some()
             || self.pictures.screen.is_some()
             || self.finder.is_some()
     }

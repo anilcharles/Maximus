@@ -62,7 +62,7 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   the right mouse button and use W A S D to fly; drag to turn around.
 - **Look:** a professional tool. Neutral dark grays, blue for what is selected in lists, orange
   only for the logo and the outline in the viewport. No gold, no ornaments, no game-menu effects.
-- Render choices and recent scenes are remembered.
+- Render choices and recent projects are remembered.
 
 ## Done means
 

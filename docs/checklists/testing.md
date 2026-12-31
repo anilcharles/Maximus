@@ -52,6 +52,9 @@ Do these by hand:
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
+   Double click the scene's tab and type another name, undo it, then add two scenes with + beside the tabs, change each,
+   and go from one to the other: each is as you left it, also its camera and what can be undone. Open a material in one.
+   Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
@@ -62,7 +65,7 @@ Do these by hand:
    with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
-   apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
+   apply it. In a node, drag a number, type one and pick a color, and undo each. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a

@@ -10,7 +10,7 @@ use glam::UVec2;
 
 use crate::{
     document::Object,
-    editor::{Command, Editor, Play},
+    editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
     graph_ui::{TINTS, group_color, is_found, kind_row, paint_color},
@@ -30,7 +30,7 @@ const WHOLE: Rect = Rect {
 const NAMES: f32 = 88.0;
 
 /// A text that only counts once the keyboard goes somewhere else.
-fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
+pub fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
     let mut text = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_else(|| known.into());
@@ -169,32 +169,26 @@ impl Editor {
         Some(id)
     }
 
-    /// The tabs above the viewport: the scene, and the materials that are open.
-    pub fn document_tabs(&mut self, ui: &mut Ui, scene: &str) {
-        bar(ui, 26.0, STRIP, 0.0, |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let shown = self.materials.shown;
-            if document_tab(ui, scene, shown.is_none(), None).clicked() {
-                self.act(Act::ShowScene);
+    /// The tabs of the materials that are open.
+    pub fn material_tabs(&mut self, ui: &mut Ui) {
+        let shown = self.materials.shown;
+        for id in self.materials.open.clone() {
+            let Some(material) = self.document.material(id).cloned() else {
+                continue;
+            };
+            let mark = if material.is_waiting() { " *" } else { "" };
+            let name = format!("{}{mark}", material.name);
+            let mut close = false;
+            let tab = document_tab(ui, &name, shown == Some(id), Some(&mut close));
+            if close || tab.middle_clicked() {
+                self.act(Act::Close(id));
+            } else if tab.clicked() {
+                self.act(Act::Open(id));
             }
-            for id in self.materials.open.clone() {
-                let Some(material) = self.document.material(id).cloned() else {
-                    continue;
-                };
-                let mark = if material.is_waiting() { " *" } else { "" };
-                let name = format!("{}{mark}", material.name);
-                let mut close = false;
-                let tab = document_tab(ui, &name, shown == Some(id), Some(&mut close));
-                if close || tab.middle_clicked() {
-                    self.act(Act::Close(id));
-                } else if tab.clicked() {
-                    self.act(Act::Open(id));
-                }
-                if material.is_waiting() {
-                    tab.on_hover_text("Not applied to the scene yet");
-                }
+            if material.is_waiting() {
+                tab.on_hover_text("Not applied to the scene yet");
             }
-        });
+        }
     }
 
     /// Everything between the toolbar and the status bar while a material is open.
@@ -219,7 +213,7 @@ impl Editor {
             .show(ui, |ui| self.palette(ui));
         CentralPanel::no_frame().frame(panel(none)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            self.document_tabs(ui, &self.scene_tab());
+            self.document_tabs(ui);
             self.graph_toolbar(ui);
             let room = ui.available_height() - self.messages_height();
             let size = vec2(ui.available_width(), room.max(40.0));
@@ -1334,17 +1328,6 @@ impl Editor {
             _ => format!("{} selected", count(self.materials.nodes.len(), "node")),
         })
     }
-
-    /// The name of the scene, and what it does right now.
-    pub fn scene_tab(&self) -> String {
-        let state = match self.play {
-            Play::Stopped if self.is_unsaved() => " *",
-            Play::Stopped => "",
-            Play::Playing => ", playing",
-            Play::Paused => ", paused",
-        };
-        format!("{}{state}", self.name())
-    }
 }
 
 /// A value of a node that is a number, a color or a switch.
@@ -1370,12 +1353,8 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
             value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
         }
         Value::Number(number) => {
-            let limits = match id {
-                "levels" => 1.0..=8.0,
-                "scale" | "exponent" => 0.0..=1e4,
-                _ => -1e4..=1e4,
-            };
-            number_value(ui, number, limits);
+            let [least, most] = crate::graph_ui::bounds_of(node, id);
+            number_value(ui, number, least..=most);
         }
         Value::Text(_) => {}
     });
@@ -1386,7 +1365,7 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
 }
 
 /// One of the tabs above the viewport. `close` is for those that have a button for it.
-fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bool>) -> Response {
+pub fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bool>) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(name.into(), font(13.0), Color32::PLACEHOLDER);

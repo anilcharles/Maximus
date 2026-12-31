@@ -68,6 +68,7 @@ mod reflections;
 mod renderer;
 mod scene;
 mod scene_data;
+mod scene_tabs;
 mod scenery_tools;
 mod scenery_ui;
 mod scenes;
@@ -413,7 +414,10 @@ impl App {
         let output = context.run_ui(events, |ui| {
             // The same goes for a menu.
             let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
-            let busy = leaves || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            let busy = leaves
+                || ui.ctx().text_edit_focused()
+                || egui::Popup::is_any_open(ui.ctx())
+                || editor.shown_graph().is_some() && editor.materials.menu.is_some();
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
@@ -658,8 +662,9 @@ Commands:
   --help               show this text
 
 Options:
-  --open FILE          a saved scene to edit, or to make a picture of with
-                       --reference
+  --open FILE          a saved project to edit, or to make a picture of with
+                       --reference. Pictures and measurements show the scene
+                       that was open when it was saved
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
                        forest.json

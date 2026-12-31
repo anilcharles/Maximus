@@ -442,6 +442,7 @@ impl Terrain {
             let connected = graph.connect(from, output, to, input);
             connected.expect("the nodes fit");
         }
+        crate::graph_ui::give_room(&mut graph);
         graph
     }
 }

@@ -36,6 +36,7 @@ use crate::{
     preferences::Preferences,
     recovery::Recovery,
     scene::Scene,
+    scene_tabs::{SceneAct, SceneTabs},
     scenes,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
@@ -49,7 +50,10 @@ use crate::{
 /// Everything that a menu, a button or a key can do.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
+    /// A new project, with one scene.
     New,
+    /// Adds, opens, renames or deletes one of the scenes of the project.
+    Scene(SceneAct),
     Open,
     OpenFile(PathBuf),
     OpenExample(&'static str),
@@ -403,7 +407,7 @@ impl Viewport {
 pub struct Editor {
     pub document: Document,
     /// The document as it is in its file.
-    saved: Document,
+    pub saved: Document,
     path: Option<PathBuf>,
     /// The name of an example. These are written in code, so only a copy can be edited.
     pub example: Option<&'static str>,
@@ -412,8 +416,8 @@ pub struct Editor {
     /// The document that the last scene was made from.
     sent: Document,
     sent_moves: Moves,
-    undo: Vec<Document>,
-    redo: Vec<Document>,
+    pub undo: Vec<Document>,
+    pub redo: Vec<Document>,
     /// The last one is the main one, which the inspector shows.
     pub selected: Vec<usize>,
     pub library: Library,
@@ -526,6 +530,8 @@ pub struct Editor {
     pub demos: Demos,
     /// Copies of unsaved work.
     pub recovery: Recovery,
+    /// The other scenes of the project.
+    pub scenes: SceneTabs,
 }
 
 impl Editor {
@@ -636,6 +642,7 @@ impl Editor {
                     .as_ref()
                     .map(|file| file.with_file_name("recovery")),
             ),
+            scenes: SceneTabs::default(),
             preferences,
             preferences_file,
         };
@@ -732,14 +739,15 @@ impl Editor {
         self.example.is_some() || self.path.is_some()
     }
 
-    /// The name of the scene, without its folder and ending.
+    /// The name of the project: its file, without its folder and ending. Before it has one, it is
+    /// called like its first scene.
     pub fn name(&self) -> String {
         match (self.example, &self.path) {
             (Some(name), _) => scenes::title(name),
             (None, Some(path)) => path
                 .file_stem()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-            (None, None) => "Untitled".into(),
+            (None, None) => self.scene_name(0).unwrap_or_default().into(),
         }
     }
 
@@ -757,7 +765,7 @@ impl Editor {
     }
 
     pub fn is_unsaved(&self) -> bool {
-        self.example.is_none() && self.document != self.saved
+        self.example.is_none() && (self.document != self.saved || self.scenes.is_unsaved())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -961,6 +969,7 @@ impl Editor {
                 self.show_document(Document::default(), None);
                 self.selected = vec![1];
             }
+            Command::Scene(act) => self.scene_act(act),
             Command::Open => {
                 self.ask_for_file(Purpose::Open);
             }
@@ -975,6 +984,7 @@ impl Editor {
                 self.recovery.forget();
                 self.stop();
                 self.materials = MaterialTabs::default();
+                self.scenes = SceneTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
                 self.selected.clear();
@@ -1547,8 +1557,18 @@ impl Editor {
         self.changed = true;
     }
 
-    /// Returns which models could not be read.
-    fn show_document(&mut self, document: Document, path: Option<PathBuf>) -> Vec<String> {
+    /// Shows another project, with the scenes that its file has. Returns which models could not be
+    /// read.
+    fn show_document(&mut self, mut document: Document, path: Option<PathBuf>) -> Vec<String> {
+        let others = std::mem::take(&mut document.others);
+        self.scenes = SceneTabs::new(others, std::mem::take(&mut document.place));
+        self.recovery.forget();
+        self.path = path;
+        self.show_scene(document)
+    }
+
+    /// Shows a scene, without the steps from before. Returns which models could not be read.
+    pub fn show_scene(&mut self, document: Document) -> Vec<String> {
         self.editing = None;
         self.closed_folders.clear();
         self.renaming = None;
@@ -1561,8 +1581,6 @@ impl Editor {
         self.show_start = false;
         self.example = None;
         self.saved = document.clone();
-        self.recovery.forget();
-        self.path = path;
         self.undo.clear();
         self.redo.clear();
         self.timeline = Timeline::default();
@@ -1581,7 +1599,7 @@ impl Editor {
         self.pictures.forget_scene();
     }
 
-    /// Shows a copy of the example as a new scene, seen from the same place.
+    /// Shows a copy of the example as a new project, seen from the same place.
     fn edit_copy(&mut self) {
         let Some((name, scene)) = self
             .example
@@ -1591,11 +1609,13 @@ impl Editor {
         };
         self.stop();
         let view = (self.camera, self.distance, self.view);
-        let document = Document::from_example(&scene, scenes::shapes(name));
+        let mut document = Document::from_example(&scene, scenes::shapes(name));
+        document.name = scenes::title(name);
         self.show_document(document, None);
         (self.camera, self.distance, self.view) = view;
         // It is in no file yet, so closing it has to ask.
-        self.saved = Document::default();
+        self.saved.name.clear();
+        self.scenes.was_never_saved();
         let title = scenes::title(name);
         let mut text = format!(
             "Opened a copy of the example {title}. Save it to keep it. It is made of the shapes in \
@@ -1607,7 +1627,7 @@ impl Editor {
         self.say(Level::Info, text);
     }
 
-    /// Shows the demo as a new scene, so that saving it can't change the download.
+    /// Shows the demo as a new project, so that saving it can't change the download.
     fn open_demo(&mut self) {
         let Some(path) = self.demos.scene() else {
             if !self.demos.is_busy()
@@ -1617,7 +1637,7 @@ impl Editor {
             }
             return;
         };
-        match self.show_file(&path, None) {
+        match self.show_file(&path, None, &scenes::title(demos::V8.id)) {
             Ok(missing) if missing.is_empty() => {
                 let name = scenes::title(demos::V8.id);
                 self.say(Level::Info, format!("Opened the demo {name}"));
@@ -1675,16 +1695,25 @@ impl Editor {
 
     /// Returns which of its models could not be read.
     pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let missing = self.show_file(path, Some(path.into()))?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let missing = self.show_file(path, Some(path.into()), &name)?;
         self.used(path);
         self.say(Level::Info, format!("Opened {}", path.display()));
         Ok(missing)
     }
 
-    /// `saved_in` is where saving puts it.
-    fn show_file(&mut self, path: &Path, saved_in: Option<PathBuf>) -> Result<Vec<String>, String> {
+    /// `saved_in` is where saving puts it. `name` is for a scene from before they had names.
+    fn show_file(
+        &mut self,
+        path: &Path,
+        saved_in: Option<PathBuf>,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
         let mut document = Document::open(path)?;
         let view = document.view.take();
+        if document.name.is_empty() {
+            document.name = name.into();
+        }
         let missing = self.show_document(document, saved_in);
         if let Some(view) = view {
             self.camera = view.camera();
@@ -1693,7 +1722,7 @@ impl Editor {
         Ok(missing)
     }
 
-    /// The file that the scene is saved in, if it has one.
+    /// The file that the project is saved in, if it has one.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -1720,13 +1749,14 @@ impl Editor {
             .is_ok()
     }
 
-    /// The scene as it is saved, which also says from where it is seen.
+    /// The project as it is saved, which also says from where its scenes are seen.
     fn with_view(&self) -> Document {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
             to: self.looks_at(),
         });
+        self.scenes.write(&mut file);
         file
     }
 
@@ -1767,15 +1797,16 @@ impl Editor {
         };
         let (name, home) = (found.name(), found.home());
         let is_elsewhere = found.path.is_some() && home.is_none();
-        let missing = self.show_file(scene, home)?;
-        self.saved = Document::default();
+        let missing = self.show_file(scene, home, &name)?;
+        self.saved.name.clear();
+        self.scenes.was_never_saved();
         self.say(
             Level::Info,
             format!("Recovered {name}. Save it to keep it."),
         );
         if is_elsewhere {
             let text = format!(
-                "The file of {name} is gone or was saved again since, so this is a new scene. \
+                "The file of {name} is gone or was saved again since, so this is a new project. \
                  Saving it asks for a name."
             );
             self.say(Level::Warning, text);
@@ -1791,6 +1822,7 @@ impl Editor {
     pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
         let kept = self.with_view().save(&path)?;
         self.saved = self.document.clone();
+        self.scenes.was_saved();
         self.recovery.forget();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
@@ -2217,6 +2249,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
     }
     Some(match (command, modifiers.shift, key) {
         (true, false, Key::N) => Command::New,
+        (true, true, Key::N) => Command::Scene(SceneAct::Add),
         (true, false, Key::O) => Command::Open,
         (true, false, Key::S) => Command::Save,
         (true, true, Key::S) => Command::SaveAs,
@@ -2675,7 +2708,7 @@ mod tests {
         let camera = editor.camera;
         run(&mut editor, Command::EditCopy);
         assert!(editor.can_edit() && editor.is_unsaved() && !editor.can_undo());
-        assert!(editor.camera == camera && editor.name() == "Untitled");
+        assert!(editor.camera == camera && editor.name() == "Demo");
         let copy = editor.document.clone();
         editor.selected = vec![0];
         run(&mut editor, Command::Delete);

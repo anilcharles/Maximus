@@ -47,12 +47,13 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/icons.rs` | The editor's icons |
-| `src/preferences.rs` | What the editor remembers: recent scenes and settings |
+| `src/preferences.rs` | What the editor remembers: recent projects and settings |
 | `src/recovery.rs` | Copies of unsaved work, for after a crash |
 | `src/update.rs` | Finding, downloading and checking a new version |
 | `src/install.rs` | Putting it in place, and the one before back if it doesn't start |
 | `src/update_ui.rs` | How updates look |
 | `src/document.rs` | A scene as it is edited and saved |
+| `src/scene_tabs.rs` | The scenes of a project and their tabs |
 | `src/materials.rs` | Materials and images that objects share |
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |

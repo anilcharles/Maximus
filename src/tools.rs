@@ -30,6 +30,7 @@ use crate::{
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
     renderer::Frame,
     scene::Scene,
+    scene_tabs::SceneAct,
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
     settings::Settings,
@@ -152,7 +153,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
+        "Gives the open scene: its name, the project with its file and scenes, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),
@@ -527,27 +528,40 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "new_scene",
-        "Make a new scene",
+        "Start a new project",
         Replaces,
         NewScene,
         new_scene,
-        "Closes the open scene and starts a new one, with a floor, a cube and a lamp."
+        "Closes the open project and starts a new one. It has one scene with a floor, a cube and a lamp. \
+         change_scenes adds a scene to the project that is open."
     ),
     tool!(
         "open_scene",
-        "Open a scene",
+        "Open a project",
         Replaces,
         OpenScene,
         open_scene,
-        "Closes the open scene and opens another: a file, or an example. list_scenes has their names."
+        "Closes the open project and opens another: a file, or an example. list_scenes has their names. \
+         For another scene of the open project, use change_scenes."
+    ),
+    tool!(
+        "change_scenes",
+        "Add, open, rename or delete scenes",
+        Replaces,
+        ChangeScenes,
+        change_scenes,
+        "A project has one or more scenes, each with its own objects and materials, and a tab for each. \
+         This opens another one, or adds, duplicates, renames or deletes one. A new or duplicated scene is \
+         opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
+         person first. get_scene lists the scenes."
     ),
     tool!(
         "save_scene",
-        "Save the scene",
+        "Save the project",
         Replaces,
         SaveScene,
         save_scene,
-        "Saves the scene in its file, or in another one in the folder that list_scenes gives. If the \
+        "Saves all scenes of the project in its file, or in another one in the folder that list_scenes gives. If the \
          format of the file gets newer, the original is kept next to it, as kept_original."
     ),
 ];
@@ -1803,7 +1817,7 @@ struct Steps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewScene {
-    /// Loses unsaved changes to the open scene for good. Ask the person first.
+    /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
 }
@@ -1819,15 +1833,35 @@ struct OpenScene {
     /// Opens a copy of the example, which can be changed.
     #[serde(default)]
     edit_copy: bool,
-    /// Loses unsaved changes to the open scene for good. Ask the person first.
+    /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum SceneChange {
+    Add,
+    Open,
+    Duplicate,
+    Rename,
+    Delete,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChangeScenes {
+    action: SceneChange,
+    /// The scene, for everything except add. Without it, the open one.
+    scene: Option<String>,
+    /// For rename, and if you like for add and duplicate. A name that is taken gets a number.
+    new_name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveScene {
-    /// The name of a file in the folder of scenes. Without it, the scene's own file.
+    /// The name of a file in the folder of scenes. Without it, the project's own file.
     file: Option<String>,
     /// Replaces another scene that has this name already. Ask the person first.
     #[serde(default)]
@@ -1886,7 +1920,7 @@ fn may_close(editor: &Editor, discard: bool) -> Result<(), String> {
     needs_no_rendering(editor)?;
     if editor.is_unsaved() && !discard {
         return Err(
-            "The open scene has unsaved changes. Save it, or ask the person if they can be \
+            "The open project has unsaved changes in one or more of its scenes. Save it, or ask the person if they can be \
                     lost and use discard_changes."
                 .into(),
         );
@@ -2017,6 +2051,8 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
     }
     // An example is written in code, and has no such lists.
     if editor.example.is_none() {
+        answer["scene"] = json!(editor.document.name);
+        answer["scenes"] = json!(scene_names(editor));
         let search = given.search.unwrap_or_default().to_lowercase();
         let objects = editor.document.objects.iter();
         let found: Vec<_> = objects
@@ -3148,7 +3184,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
 fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
     may_close(editor, given.discard_changes)?;
     editor.run_for_tool(Command::New);
-    Ok(Outcome::Done("Made a new scene".into(), Value::Null))
+    Ok(Outcome::Done("Made a new project".into(), Value::Null))
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
@@ -3213,6 +3249,63 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     ))
 }
 
+fn scene_names(editor: &Editor) -> Vec<&str> {
+    let places = 0..editor.scenes.count();
+    places
+        .filter_map(|place| editor.scene_name(place))
+        .collect()
+}
+
+fn change_scenes(editor: &mut Editor, given: ChangeScenes) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let new = given.new_name.as_deref().map(str::trim);
+    if new == Some("") {
+        return Err("A scene needs a name.".into());
+    }
+    let place = match &given.scene {
+        Some(_) if matches!(given.action, SceneChange::Add) => {
+            return Err("A new scene gets its name from new_name.".into());
+        }
+        None => editor.scenes.place(),
+        Some(name) => {
+            let names = scene_names(editor);
+            // Undo can bring back a name that another one has got since.
+            if names.iter().filter(|known| *known == name).count() > 1 {
+                return Err(format!(
+                    "Several scenes are called {name:?}. The person has to rename one of them."
+                ));
+            }
+            let place = names.iter().position(|known| known == name);
+            place.ok_or_else(|| {
+                let names = names.join(", ");
+                format!("No scene is called {name:?}. There is: {names}.")
+            })?
+        }
+    };
+    let act = match given.action {
+        SceneChange::Add => SceneAct::Add,
+        SceneChange::Open => SceneAct::Open(place),
+        SceneChange::Duplicate => SceneAct::Duplicate(place),
+        SceneChange::Rename => SceneAct::Rename(place, new.ok_or("This needs a new_name.")?.into()),
+        SceneChange::Delete if editor.scenes.count() == 1 => {
+            return Err("This is the only scene, and a project needs one.".into());
+        }
+        SceneChange::Delete => SceneAct::Delete(place),
+    };
+    editor.run_for_tool(Command::Scene(act));
+    if let Some(name) = new
+        && matches!(given.action, SceneChange::Add | SceneChange::Duplicate)
+    {
+        let act = SceneAct::Rename(editor.scenes.place(), name.into());
+        editor.run_for_tool(Command::Scene(act));
+    }
+    let answer = json!({ "scenes": scene_names(editor), "open": editor.document.name });
+    Ok(Outcome::Done(
+        "Changed the scenes of the project".into(),
+        answer,
+    ))
+}
+
 fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> {
     needs_scene(editor)?;
     if editor.example.is_some() {
@@ -3237,11 +3330,11 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
         }
         None => {
             let own = editor.path().map(Path::to_owned);
-            own.ok_or("The scene has no file yet. Give it a name with file.")?
+            own.ok_or("The project has no file yet. Give it a name with file.")?
         }
     };
     let kept = editor.save_file(path.clone())?;
-    let what = format!("Saved the scene {}", editor.name());
+    let what = format!("Saved the project {}", editor.name());
     let mut answer = json!({ "saved": path });
     if let Some(kept) = kept {
         answer["kept_original"] = json!(kept);
@@ -3282,6 +3375,8 @@ pub mod tests {
     // An empty name is for what only makes sense for a person at the window.
     commands! {
         Command::New => "new_scene",
+        Command::Scene(SceneAct::AskName(_) | SceneAct::AskDelete(_)) => "",
+        Command::Scene(_) => "change_scenes",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
         Command::OpenDemo | Command::Recover(_) => "open_scene",
         // Only a person gives up unsaved work.
@@ -3345,6 +3440,27 @@ pub mod tests {
         // Going from key to key, and recording what a person drags.
         Command::Animate(Action::NextKey | Action::PreviousKey) => "",
         Command::Animate(Action::Forward | Action::Back | Action::Record) => "",
+    }
+
+    #[test]
+    fn a_tool_works_with_the_scenes_of_a_project() {
+        let mut editor = editor();
+        editor.run_for_tool(Command::New);
+        let add = json!({ "action": "add", "new_name": "Cellar" });
+        let answer = call(&mut editor, "change_scenes", add).unwrap();
+        assert_eq!(answer["scenes"], json!(["Scene", "Cellar"]));
+        assert_eq!(answer["open"], "Cellar");
+        let back = json!({ "action": "open", "scene": "Scene" });
+        call(&mut editor, "change_scenes", back).unwrap();
+        let rename = json!({ "action": "rename", "scene": "Cellar", "new_name": "Attic" });
+        call(&mut editor, "change_scenes", rename).unwrap();
+        let scene = call(&mut editor, "get_scene", json!({})).unwrap();
+        assert_eq!(scene["scenes"], json!(["Scene", "Attic"]));
+        assert_eq!(scene["scene"], "Scene");
+        let delete = json!({ "action": "delete", "scene": "Attic" });
+        call(&mut editor, "change_scenes", delete.clone()).unwrap();
+        assert!(call(&mut editor, "change_scenes", delete).is_err());
+        assert!(call(&mut editor, "change_scenes", json!({ "action": "delete" })).is_err());
     }
 
     #[test]

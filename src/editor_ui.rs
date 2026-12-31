@@ -29,6 +29,7 @@ use crate::{
         CLEAN_UP, Choice, DEVICE, Device, Devices, GROUPS, METHOD, Method, OPTIONS, PathOption,
         PathSettings, Value,
     },
+    scene_tabs::SceneAct,
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
@@ -243,10 +244,14 @@ impl Editor {
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
         menu(ui, "File", |ui| {
             let saves = self.example.is_none();
-            self.item(ui, "New Scene", &key("N"), true, Command::New);
-            self.item(ui, "Open Scene…", &key("O"), true, Command::Open);
+            self.item(ui, "New Project", &key("N"), true, Command::New);
+            self.item(ui, "Open Project…", &key("O"), true, Command::Open);
             self.item(ui, "Start Screen", "", true, Command::ShowStart);
             self.item(ui, "Edit a Copy", "", !saves, Command::EditCopy);
+            menu_line(ui);
+            let command = Command::Scene(SceneAct::Add);
+            self.item(ui, "New Scene", &shift_key("N"), editable, command);
+            self.scene_menu(ui, self.scenes.place());
             menu_line(ui);
             self.item(ui, "Import 3D Model…", "", editable, Command::Import);
             let command = Command::Material(Act::Import(None));
@@ -352,8 +357,12 @@ impl Editor {
             self.item(ui, name, &key("B"), true, Command::FoldBelow);
             menu_line(ui);
             let shown = self.materials.shown;
-            if menu_item(ui, &self.scene_tab(), "", shown.is_none(), true) {
-                self.act(Act::ShowScene);
+            for place in 0..self.scenes.count() {
+                let is_shown = shown.is_none() && place == self.scenes.place();
+                if menu_item(ui, &self.scene_tab(place), "", is_shown, true) {
+                    self.act(Act::ShowScene);
+                    self.commands.push(Command::Scene(SceneAct::Open(place)));
+                }
             }
             for id in self.materials.open.clone() {
                 let name = self.document.material(id).map(|known| known.name.clone());
@@ -734,7 +743,7 @@ impl Editor {
 
     fn middle(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        self.document_tabs(ui, &self.scene_tab());
+        self.document_tabs(ui);
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let editable = self.can_edit();
             // A camera has no size.
@@ -2782,6 +2791,45 @@ mod tests {
             editor.run_commands();
             assert_eq!(editor.document.materials.len(), before + 1, "{target:?}");
         }
+    }
+
+    #[test]
+    fn scenes_are_added_and_renamed_in_their_tabs() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        // The tabs are above the viewport, and the menu bar has the name of the project.
+        let tab = |texts: &[(String, Pos2)], name: &str| {
+            let tabs = |(text, at): &&(String, Pos2)| text == name && (55.0..90.0).contains(&at.y);
+            texts.iter().find(tabs).expect("there is such a tab").1
+        };
+        let at = tab(&draw(&mut editor, &context, Vec::new()), "Scene");
+        for _ in 0..2 {
+            click(&mut editor, &context, at, PointerButton::Primary);
+        }
+        editor.run_commands();
+        draw(&mut editor, &context, Vec::new());
+        let typed = vec![egui::Event::Text("Forest".into())];
+        draw(&mut editor, &context, typed);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        draw(&mut editor, &context, vec![enter]);
+        editor.run_commands();
+        assert_eq!(editor.document.name, "Forest");
+        editor.run_now(Command::Scene(SceneAct::Add));
+        let texts = draw(&mut editor, &context, Vec::new());
+        tab(&texts, "Scene *");
+        let forest = tab(&texts, "Forest *");
+        click(&mut editor, &context, forest, PointerButton::Primary);
+        editor.run_commands();
+        assert_eq!((editor.scenes.place(), editor.scenes.count()), (0, 2));
     }
 
     #[test]
