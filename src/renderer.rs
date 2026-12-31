@@ -19,6 +19,7 @@ use crate::{
     probes::{self, Probes},
     profiler::Profiler,
     rays::World,
+    reflections::{self, Reflections},
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
     settings::Settings,
@@ -72,7 +73,9 @@ pub struct FrameUniform {
     number: u32,
     pub sample: u32,
     shadowed_lamps: [u32; lamp_shadows::LAMPS],
-    padding: [u32; 2],
+    has_history: u32,
+    padding: u32,
+    previous_jitter: Vec4,
 }
 
 /// What to draw.
@@ -89,6 +92,8 @@ pub struct Frame {
 #[derive(Clone, Copy)]
 struct Previous {
     view_projection: Mat4,
+    /// As in `FrameUniform`.
+    jitter: Vec2,
     time: f32,
 }
 
@@ -115,6 +120,12 @@ struct Targets {
     gtao: wgpu::BindGroup,
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
+    /// Only while they are on.
+    reflections: Option<Reflections>,
+    /// Whether `reflections` knows the previous picture.
+    has_history: bool,
+    /// Stands in for `reflections`.
+    nothing_mirrored: wgpu::TextureView,
     tonemap: wgpu::BindGroup,
     grid: wgpu::BindGroup,
 }
@@ -127,6 +138,14 @@ pub struct Side {
     previous: Option<Previous>,
     /// Each picture needs its own, because the places of its samples depend on it.
     number: u32,
+}
+
+impl Side {
+    /// Call when the scene changed, because this picture isn't drawn again and again. Otherwise
+    /// mirrors in it would go on showing what was there before.
+    pub fn forget_history(&mut self) {
+        self.targets.has_history = false;
+    }
 }
 
 /// What stays the same when the size of the picture changes.
@@ -151,6 +170,8 @@ struct Shared {
     /// Made when they are first needed.
     probes: Option<Probes>,
     no_probes: probes::Textures,
+    /// The same.
+    reflections: Option<reflections::Pipelines>,
     /// Made when it is first switched on.
     virtualized: Option<VirtualizedGeometry>,
 }
@@ -269,6 +290,7 @@ impl Renderer {
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
+            reflections: None,
             virtualized: None,
             no_probes: probes::Textures::empty(device),
             data,
@@ -467,7 +489,12 @@ impl Renderer {
             shared.lamp_shadows =
                 LampShadows::new(&self.device, caster, frame_buffer, data, visibility, true);
         }
-        if self.targets.has_probes != self.shared.probes.is_some()
+        let reflects = settings.has("reflections");
+        if reflects && self.shared.reflections.is_none() {
+            self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
+        }
+        if self.targets.reflections.is_some() != reflects
+            || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
             || known.has("upscaling") != settings.has("upscaling")
@@ -547,12 +574,15 @@ impl Renderer {
 
     /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
     pub fn prepare(&mut self, frame: &Frame) -> FrameUniform {
+        // Only `draw` makes a lit picture that the next frame can use.
+        let has_history = std::mem::take(&mut self.targets.has_history) && self.previous.is_some();
         let size = self.targets.size.as_vec2();
         let clean = frame.camera.view_projection(size.x / size.y);
         let jitter = self.jitter() * vec2(2.0, -2.0) / size;
         let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
             view_projection: clean,
+            jitter: Vec2::ZERO,
             time: frame.time,
         });
         self.shared
@@ -596,7 +626,9 @@ impl Renderer {
             number: self.number,
             sample: 0,
             shadowed_lamps,
-            padding: [0; 2],
+            has_history: u32::from(has_history),
+            padding: 0,
+            previous_jitter: previous.jitter.extend(0.0).extend(0.0),
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -621,6 +653,7 @@ impl Renderer {
         self.detail = half_pixel;
         self.previous = Some(Previous {
             view_projection: clean,
+            jitter,
             time: frame.time,
         });
         self.number = self.number.wrapping_add(1);
@@ -673,9 +706,22 @@ impl Renderer {
         &mut self,
         output: &wgpu::TextureView,
         frame: &Frame,
-        mut profiler: Option<&mut Profiler>,
+        profiler: Option<&mut Profiler>,
     ) {
         self.fit(frame.settings);
+        if self.targets.reflections.is_some() && !self.targets.has_history {
+            // Mirrors show the frame before, so the first picture needs one too.
+            self.draw_once(output, frame, None);
+        }
+        self.draw_once(output, frame, profiler);
+    }
+
+    fn draw_once(
+        &mut self,
+        output: &wgpu::TextureView,
+        frame: &Frame,
+        mut profiler: Option<&mut Profiler>,
+    ) {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
@@ -750,6 +796,14 @@ impl Renderer {
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
         }
+        let mirrors = self
+            .targets
+            .reflections
+            .as_ref()
+            .zip(shared.reflections.as_ref());
+        if let Some((reflections, pipelines)) = mirrors {
+            reflections.follow_rays(encoder, pipelines, &mut profiler);
+        }
         gfx::compute(
             encoder,
             &mut profiler,
@@ -758,6 +812,9 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some((reflections, pipelines)) = mirrors {
+            reflections.remember(encoder, pipelines, &mut profiler);
+        }
         if let Some((upscaler, output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
             let next = self.device.create_command_encoder(&Default::default());
@@ -783,6 +840,7 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
+        self.targets.has_history = self.targets.reflections.is_some();
         if let Some(tiles) = &self.shared.data.virtual_textures {
             tiles.submitted();
         }
@@ -1067,7 +1125,28 @@ impl Targets {
             ],
         );
         let glow = create_glow(device, size, has_glow);
-        let lighting = bind_lighting(device, shared, &gbuffer, &glow, &depth, &occlusion, &hdr);
+        let on = settings.has("reflections");
+        let reflections = shared.reflections.as_ref().filter(|_| on).map(|pipelines| {
+            let inputs = reflections::Inputs {
+                frame_buffer,
+                depth: &depth,
+                normal: &gbuffer[1],
+                motion: &gbuffer[2],
+                lit: &hdr,
+            };
+            Reflections::new(device, pipelines, size, inputs)
+        });
+        let nothing_mirrored = gfx::texture(
+            device,
+            "nothing mirrored",
+            (1, 1),
+            HDR_FORMAT,
+            Usage::empty(),
+        );
+        let mirrored = (reflections.as_ref()).map_or(&nothing_mirrored, |known| &known.mirrored);
+        let lighting = bind_lighting(
+            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, &hdr,
+        );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let tonemap = bind_tonemap(device, shared, shown);
         let grid = gfx::bind(
@@ -1090,6 +1169,9 @@ impl Targets {
             gtao,
             blur,
             lighting,
+            reflections,
+            has_history: false,
+            nothing_mirrored,
             tonemap,
             grid,
         }
@@ -1104,6 +1186,7 @@ impl Targets {
             &self.glow,
             &self.depth,
             &self.occlusion,
+            (self.reflections.as_ref()).map_or(&self.nothing_mirrored, |known| &known.mirrored),
             &self.hdr,
         )
     }
@@ -1129,6 +1212,10 @@ fn clear_through_wgpu(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu
     queue.submit([encoder.finish()]);
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one texture that it reads"
+)]
 fn bind_lighting(
     device: &wgpu::Device,
     shared: &Shared,
@@ -1136,6 +1223,7 @@ fn bind_lighting(
     glow: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     occlusion: &wgpu::TextureView,
+    mirrored: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let probes = match &shared.probes {
@@ -1168,6 +1256,7 @@ fn bind_lighting(
             (16, sampler(&shared.linear_sampler)),
             (17, view(&shared.lamp_shadows.map)),
             (18, view(glow)),
+            (19, view(mirrored)),
         ],
     )
 }
@@ -1481,6 +1570,100 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_mirror_shows_what_the_path_tracer_shows() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 2;
+        // A red ball on a floor like a mirror.
+        let mut document = Document::default();
+        document.objects[0].roughness = 0.03;
+        document.objects[0].metallic = true;
+        document.objects[0].color = [0.9; 3];
+        document.objects[1].shape = Shape::Sphere;
+        document.objects[1].color = [0.9, 0.05, 0.05];
+        for (index, shape) in [Shape::Cube, Shape::Torus, Shape::Tree]
+            .into_iter()
+            .enumerate()
+        {
+            let mut object = Object::new(shape);
+            object.position = Vec3::new(index as f32 * 2.0 - 2.0, 0.5, -1.5);
+            object.color = [0.1, 0.3 + index as f32 * 0.1, 0.8];
+            document.objects.push(object);
+        }
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(&gpu, size);
+        let lit = |renderer: &mut Renderer, settings: &str| {
+            // The camera comes closer, so what was drawn before is somewhere else.
+            for step in [3.0, 2.0, 1.0, 0.0] {
+                let mut camera = (renderer.scene.path)(0.0);
+                camera.position += Vec3::new(0.1, 0.05, 0.2) * step;
+                let frame = Frame {
+                    camera,
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let without = lit(&mut renderer, "none+sun+lights+sky");
+        // A single picture has them too, and follows an edit at once.
+        let single = |document: &Document, edited: Option<&Document>| {
+            let library = Library::new();
+            let scene = library.scene(document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let frame = Frame {
+                settings: Settings::parse("none+sun+lights+sky+reflections").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            let mut side = renderer.side(size, frame.settings);
+            renderer.swap(&mut side);
+            renderer.draw(&canvas.view, &frame, None);
+            if let Some(edited) = edited {
+                let edit = renderer.edit(library.scene(edited, Moves::Game), 0.0);
+                assert!(edit.is_ok_and(|edit| edit == Edit::Kept));
+                renderer.swap(&mut side);
+                side.forget_history();
+                renderer.swap(&mut side);
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        assert!(single(&document, None).difference(&without) > 1.0);
+        let mut green = document.clone();
+        green.objects[1].color = [0.05, 0.9, 0.05];
+        let expected = single(&green, None);
+        assert!(single(&document, Some(&green)).difference(&expected) < 0.1);
+        let with = lit(&mut renderer, "none+sun+lights+sky+reflections");
+        assert!(with != without);
+        if Live::is_possible(&gpu) {
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                samples: 64,
+                denoise: false,
+                ..PathSettings::default()
+            };
+            let expected = trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);
+            let far = [&without, &with].map(|picture| picture.difference(&expected));
+            if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
+                for (name, picture) in [
+                    ("without", &without),
+                    ("with", &with),
+                    ("traced", &expected),
+                ] {
+                    let file = format!("{dir}/mirror-{name}.png");
+                    picture.save(std::path::Path::new(&file)).unwrap();
+                }
+            }
+            println!("from the path tracer: without {}, with {}", far[0], far[1]);
+            assert!(far[1] < far[0]);
+        }
+        // Without them, everything is as before.
+        assert!(lit(&mut renderer, "none+sun+lights+sky") == without);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn bounced_light_follows_edits() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !World::is_possible(&gpu.device) {
@@ -1544,7 +1727,7 @@ mod tests {
         paths: PathSettings,
     ) -> Picture {
         renderer.number = 0;
-        let canvas = Canvas::new(gpu, SIZE);
+        let canvas = Canvas::new(gpu, renderer.output_size);
         let frame = frame(renderer, time);
         for _ in 0..10_000 {
             live.draw(gpu, renderer, &canvas.view, &frame, paths);

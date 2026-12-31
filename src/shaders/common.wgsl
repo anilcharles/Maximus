@@ -47,6 +47,11 @@ struct Frame {
     sample: u32,
     // The lamps that cast shadows. The largest number there is stands for none.
     shadowed_lamps: vec2u,
+    // 1 if the lit picture of the previous frame is known.
+    has_history: u32,
+    padding: u32,
+    // xy: `jitter` in the previous frame
+    previous_jitter: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

@@ -35,6 +35,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "with virtualized geometry, give each cluster a color of its own",
     ),
     (
+        "reflections",
+        "let smooth surfaces mirror what else is in the picture",
+    ),
+    (
         "virtualtexturing",
         "only keep the parts of images that can be seen in graphics memory",
     ),

@@ -1898,7 +1898,7 @@ pub struct Technique {
 pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 14] = [
+pub const EXPLAINED: [Technique; 15] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1947,6 +1947,14 @@ pub const EXPLAINED: [Technique; 14] = [
         title: "Contact shading",
         about: "Darkens the light from all around where things block it.",
         more: "Corners and the foot of objects look darker, as they do in real light.",
+        is_light: true,
+    },
+    Technique {
+        name: "reflections",
+        title: "Reflections",
+        about: "Smooth surfaces mirror what else is in the picture.",
+        more: "Only what the camera sees can be mirrored. Everything else comes from the sky and \
+               the bounced light, as without it.",
         is_light: true,
     },
     Technique {

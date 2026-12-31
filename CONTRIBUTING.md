@@ -90,6 +90,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/shadows.rs` | The sun's shadow |
+| `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |

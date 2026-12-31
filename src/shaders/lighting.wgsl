@@ -17,6 +17,8 @@
 @group(0) @binding(17) var lamp_shadow_map: texture_depth_2d_array;
 // Light that materials give off, or a single black pixel if none does.
 @group(0) @binding(18) var glow_texture: texture_2d<f32>;
+// What each pixel mirrors of the picture, and how much of that is known. Or a single empty pixel.
+@group(0) @binding(19) var mirrored_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -218,7 +220,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.dull = leaf.y;
         light = direct_light(surface, uv, depth);
         let probes = uses(USE_GI) && frame.probe_levels[0].w > 0.0;
-        if uses(USE_SKY) || probes {
+        var seen = vec4f(0.0);
+        if uses(USE_REFLECTIONS) && all(pixel < textureDimensions(mirrored_texture)) {
+            seen = textureLoad(mirrored_texture, pixel, 0);
+        }
+        if uses(USE_SKY) || probes || seen.a > 0.0 {
             let blur = surface.roughness * surface.roughness;
             let mirrored = reflect(-view, surface.normal);
             var diffuse = vec3f(0.0);
@@ -257,6 +263,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 reflected *= reflection_visibility(
                     visible, saturate(dot(surface.normal, view)), surface.roughness);
             }
+            // What is in the picture is better known than what the sky and the probes say.
+            reflected = mix(reflected, seen.rgb, seen.a);
             light += ambient_light(surface, diffuse, reflected);
         }
         if all(pixel < textureDimensions(glow_texture)) {

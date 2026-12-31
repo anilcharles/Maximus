@@ -170,6 +170,7 @@ impl WindowTarget {
                 }
                 for preview in self.previews.iter_mut().flatten() {
                     preview.shown = None;
+                    preview.side.forget_history();
                 }
                 if let Some(path_tracer) = &mut self.path_tracer {
                     path_tracer.scene_changed(&self.gpu, &self.renderer, edit);
