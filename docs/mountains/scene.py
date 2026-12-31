@@ -18,6 +18,7 @@ import struct
 import sys
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -93,6 +94,67 @@ def smaller(source, target):
         file.write(struct.pack("<4sIIII", b"glTF", 2, 28 + len(text) + place, len(text), 0x4E4F534A))
         file.write(text + struct.pack("<II", place, 0x004E4942))
         file.writelines(parts)
+
+
+def snowy(name, leaves):
+    """Makes a copy of a conifer with snow on it. The twigs that face up get an image of their own, in which
+    snow lies on most of the needles. So those below stay green. Returns the file."""
+    folder = forest.OUT / name
+    gltf = json.loads((folder / f"{name}.gltf").read_text())
+    data = bytearray((folder / gltf["buffers"][0]["uri"]).read_bytes())
+    kinds = {5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+
+    def read(number):
+        accessor = gltf["accessors"][number]
+        view = gltf["bufferViews"][accessor["bufferView"]]
+        start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+        assert "byteStride" not in view or view["byteStride"] == width * kinds[accessor["componentType"]]().nbytes
+        return np.frombuffer(bytes(data), kinds[accessor["componentType"]], accessor["count"] * width, start).reshape(-1, width)
+
+    image = Image.open(folder / "cutout.png").convert("RGBA")
+    pixels = np.asarray(image).astype(np.float32) / 255
+    # Clumps of two sizes, so that some needles look out of the snow.
+    dice = np.random.default_rng(4)
+    clumps = sum(np.asarray(Image.fromarray(dice.random((side, side), np.float32)).resize(image.size, Image.BICUBIC))
+                 * share for side, share in [(48, 0.6), (160, 0.4)])
+    lies = np.clip((clumps - 0.30) / 0.22, 0, 1)[..., None] * 0.93
+    bright = pixels[..., :3].mean(axis=2, keepdims=True)
+    snow = np.array([0.86, 0.89, 0.94]) * (0.86 + 0.5 * np.clip(bright, 0, 0.28))
+    color = pixels[..., :3] * (1 - lies) + snow * lies
+    Image.fromarray((np.dstack([color, pixels[..., 3]]).clip(0, 1) * 255).astype(np.uint8)).save(folder / "snow.png")
+
+    green = next(number for number, material in enumerate(gltf["materials"]) if material["name"] == leaves)
+    white = json.loads(json.dumps(gltf["materials"][green]))
+    white["name"] += "_snow"
+    white["pbrMetallicRoughness"]["baseColorTexture"]["index"] = len(gltf["textures"])
+    old = gltf["textures"][gltf["materials"][green]["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
+    gltf["textures"].append({**old, "source": len(gltf["images"])})
+    gltf["images"].append({"uri": "snow.png", "mimeType": "image/png", "name": "snow"})
+    gltf["materials"].append(white)
+
+    def add(corners):
+        data.extend(bytes(-len(data) % 4))
+        gltf["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": corners.size * 4, "target": 34963})
+        gltf["accessors"].append({"bufferView": len(gltf["bufferViews"]) - 1, "componentType": 5125,
+                                  "count": corners.size, "type": "SCALAR"})
+        data.extend(corners.astype(np.uint32).tobytes())
+        return len(gltf["accessors"]) - 1
+
+    for mesh in gltf["meshes"]:
+        for part in [part for part in mesh["primitives"] if part["material"] == green]:
+            places = read(part["attributes"]["POSITION"])
+            corners = read(part["indices"]).reshape(-1, 3).copy()
+            a, b, c = (places[corners[:, side]] for side in range(3))
+            across = np.cross(b - a, c - a)
+            up = np.abs(across[:, 1]) / np.maximum(np.linalg.norm(across, axis=1), 1e-12)
+            lying = up > 0.42
+            part["indices"] = add(corners[~lying])
+            mesh["primitives"].append({**part, "indices": add(corners[lying]), "material": len(gltf["materials"]) - 1})
+    (folder / "snow.bin").write_bytes(data)
+    gltf["buffers"] = [{"uri": "snow.bin", "byteLength": len(data)}]
+    (folder / "snow.gltf").write_text(json.dumps(gltf))
+    return f"{name}/snow.gltf"
 
 
 def ground(images):
@@ -175,6 +237,9 @@ def main():
         for name, start in SCANS.items():
             smaller(next(options.scans.glob(f"{start}*_raw.glb")), out / "scans" / f"{name}.glb")
             pieces[name], files[name] = [name], f"scans/{name}.glb"
+    # Those with snow have the same pieces.
+    for name in ["fir_tree_01", "fir_sapling_medium", "fir_sapling"]:
+        pieces[name + "_snow"], files[name + "_snow"] = pieces[name], snowy(name, MODELS[name][0])
     images = valley.grounds()
 
     def things(name, choose=lambda piece: True, share=1.0, size=1.0, **more):
@@ -203,8 +268,15 @@ def main():
         cliffs = things("boulder_01", size=6)
     grass = (things("grass_medium_01", lambda name: "tiny" not in name and "small" not in name, 2.0, **plant)
              + things("grass_medium_02", share=1.5, **plant))
-    firs = things("fir_tree_01", share=1.2, **plant) + things("fir_sapling_medium", share=2, size=1.8, **plant)
-    young = things("fir_sapling_medium", **plant) + things("fir_sapling", share=0.6, size=1.4, **plant)
+
+    def trees(snow, kinds):
+        """`snow` is how many of them have snow, from 0 to 1."""
+        return [thing for name, share, size in kinds for end, part in [("", 1 - snow), ("_snow", snow)]
+                for thing in things(name + end, share=share * part, size=size, **plant)]
+
+    tall = [("fir_tree_01", 1.2, 1.0), ("fir_sapling_medium", 2, 1.8)]
+    small = [("fir_sapling_medium", 1, 1.0), ("fir_sapling", 0.6, 1.4)]
+    low, firs, young = trees(0.25, tall), trees(0.7, tall), trees(0.8, small)
     x, water, z = LAKE
     eye = VIEW[0]
     shore = water + 0.2
@@ -231,7 +303,7 @@ def main():
             middle = [x + column * side, 1700, z + row * side]
             objects.append(generator(f"Woods {row + 2}.{column + 3}", 10 + row * 7 + column, middle, [side, 1800, side], [
                 # Not on the ground of the lake, which lies between these two.
-                layer("Low firs", firs, density=0.9, spacing=4, size=[0.7, 1.35], slope=[0, 43],
+                layer("Low firs", low, density=0.9, spacing=4, size=[0.7, 1.35], slope=[0, 43],
                       height=[600, water - 11], coverage=0.72, patch=130, sink=0.25),
                 layer("Firs", firs, density=1.2, spacing=3.6, size=[0.7, 1.35], slope=[0, 43],
                       height=[water + 3.4, 1935], coverage=0.7, patch=110, sink=0.25),
