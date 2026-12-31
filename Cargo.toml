@@ -46,10 +46,15 @@ ureq = { version = "3.6", default-features = false, features = ["platform-verifi
 wgpu = "31"
 winit = "0.30"
 
+[target.'cfg(unix)'.dependencies]
+ash = { version = "0.38", default-features = false }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-metal = "0.3"
 objc2-metal-fx = "0.3"
+# Lets the processor follow light: see src/processor.rs.
+wgpu = { version = "31", features = ["vulkan-portability"] }
 
 [lints.rust]
 # The rules of the game are proven with Kani, which sets this.

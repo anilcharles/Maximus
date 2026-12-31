@@ -25,7 +25,10 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{CLEAN_UP, GROUPS, METHOD, Method, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{
+        CLEAN_UP, Choice, DEVICE, Device, Devices, GROUPS, METHOD, Method, OPTIONS, PathOption,
+        PathSettings, Value,
+    },
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
@@ -1712,7 +1715,7 @@ impl Editor {
                     let row = ui.scope(|ui| {
                         let used = (option.used)(*paths);
                         property_if(ui, used, option.name, changed, |ui| {
-                            path_value(ui, option, paths);
+                            path_value(ui, option, paths, &self.devices);
                         })
                     });
                     if row.inner {
@@ -1720,11 +1723,20 @@ impl Editor {
                     }
                     let about = format!("{} {}", option.about, option.more);
                     row.response.on_hover_text(about);
-                    if option.name == METHOD && !is_searching(ui) {
-                        method_help(ui, self.path_settings.method);
+                    if !is_searching(ui) {
+                        self.path_help(ui, option);
                     }
                 }
             });
+        }
+    }
+
+    /// Explains what was chosen, below the options that need it.
+    pub fn path_help(&self, ui: &mut Ui, option: &PathOption) {
+        match option.name {
+            METHOD => method_help(ui, self.path_settings.method),
+            DEVICE => device_help(ui, &self.devices, self.path_settings.device),
+            _ => {}
         }
     }
 
@@ -2249,7 +2261,27 @@ pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
 }
 
 /// What a method of path tracing does, what to expect from it, and where to read more.
-pub fn method_help(ui: &mut Ui, method: Method) {
+/// Says which device it is, and why there is no choice.
+fn device_help(ui: &mut Ui, devices: &Devices, chosen: Device) {
+    let used = devices.used(chosen);
+    Frame::new()
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if let Some(name) = devices.name(used) {
+                ui.label(name);
+            }
+            if used != chosen {
+                ui.label(soft(chosen.missing()));
+            } else if used == Device::Cpu {
+                ui.label(soft(
+                    "The window can feel slower while it works, and other programs too.",
+                ));
+            }
+        });
+}
+
+fn method_help(ui: &mut Ui, method: Method) {
     let help = method.help();
     Frame::new()
         .inner_margin(Margin::symmetric(8, 6))
@@ -2265,8 +2297,35 @@ pub fn method_help(ui: &mut Ui, method: Method) {
         });
 }
 
+/// Lists the graphics card and the processor by their names, as Cycles does.
+fn device_value(ui: &mut Ui, chosen: &mut Device, devices: &Devices) {
+    let used = devices.used(*chosen);
+    let kinds = used.names();
+    Popup::menu(&drop_button(ui, kinds[used.chosen()])).show(|ui| {
+        for (index, kind) in kinds.iter().enumerate() {
+            let mut device = used;
+            device.choose(index);
+            let name = devices.name(device);
+            let text = match name {
+                Some(name) => format!("{name} ({kind})"),
+                None => (*kind).into(),
+            };
+            ui.add_enabled_ui(name.is_some(), |ui| {
+                let item = ui.selectable_label(device == used, text);
+                if item.on_disabled_hover_text(device.missing()).clicked() {
+                    *chosen = device;
+                }
+            });
+        }
+    });
+}
+
 /// The control for a value of the path tracer.
-pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
+pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings, devices: &Devices) {
+    if option.name == DEVICE {
+        device_value(ui, &mut paths.device, devices);
+        return;
+    }
     match (option.value)(paths) {
         Value::Whole(value, limits) => {
             let mut shown = *value as f32;
@@ -3021,7 +3080,9 @@ mod tests {
                 events: key.map(event).into_iter().collect(),
                 ..Default::default()
             };
-            let mut output = context.run_ui(input, |ui| path_value(ui, option, &mut paths));
+            let mut output = context.run_ui(input, |ui| {
+                path_value(ui, option, &mut paths, &Devices::default())
+            });
             output.textures_delta.clear();
             paths.bounces
         };

@@ -1116,6 +1116,13 @@ const WORLD: &[Field] = &[
 /// Has to match `OPTIONS` in path_settings.rs.
 const PATHS: &[Field] = &[
     field(
+        "device",
+        Kind::Choice(&["gpu", "cpu"]),
+        "What follows the light: gpu is the graphics card, and cpu the processor, which is slower but \
+         draws the same. devices in get_scene has their names. One that is missing there can't be used, \
+         and the other does the work.",
+    ),
+    field(
         "method",
         Kind::Choice(&["brute_force", "restir", "light_cache"]),
         "How light is followed. brute_force follows every path on its own, like Cycles, and is exact. restir lets pixels share \
@@ -1985,6 +1992,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
             "frame_rate": editor.frame_rate.text(),

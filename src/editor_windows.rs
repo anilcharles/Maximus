@@ -11,11 +11,9 @@ use crate::{
     demo_ui::{demo_about, demo_command, demo_hint, demo_state},
     demos::V8,
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{
-        COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, method_help, path_value, why_not,
-    },
+    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
     icons, mcp,
-    path_settings::{GROUPS, METHOD, OPTIONS, PathSettings},
+    path_settings::{GROUPS, NEEDED, OPTIONS, PathSettings},
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
@@ -583,7 +581,7 @@ impl Editor {
                         self.option_if(ui, used, index, |editor, ui| {
                             setting_name(ui, option.name);
                             ui.allocate_ui(vec2(330.0, 22.0), |ui| {
-                                path_value(ui, option, &mut editor.path_settings);
+                                path_value(ui, option, &mut editor.path_settings, &editor.devices);
                             });
                             if option.is_changed(editor.path_settings)
                                 && icon_button(
@@ -598,15 +596,13 @@ impl Editor {
                                 option.put_back(&mut editor.path_settings);
                             }
                         });
-                        if option.name == METHOD {
-                            method_help(ui, self.path_settings.method);
-                        }
+                        self.path_help(ui, option);
                     }
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
                     true => "These change the picture while Rendering is set to Path Traced.",
-                    false => "Path tracing needs a graphics card with ray queries and timers.",
+                    false => NEEDED,
                 }));
             });
         });

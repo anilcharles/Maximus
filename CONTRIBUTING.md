@@ -19,6 +19,10 @@ large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Wi
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.
 
+The processor can follow light in Path Traced instead of the graphics card. `./get-cpu-renderer.sh` puts what that needs into
+`target/cpu-renderer`: [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html) for a Mac, and Microsoft's shader compiler for Windows.
+On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference --device cpu` draws with it too.
+
 Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
 surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
 certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
@@ -126,7 +130,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
-| `get-denoiser.sh` | Downloading Open Image Denoise |
+| `get-denoiser.sh`, `get-cpu-renderer.sh` | Downloading Open Image Denoise, and what the processor needs to follow light |
+| `src/processor.rs` | Opening the processor as if it were a graphics card |
+| `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |

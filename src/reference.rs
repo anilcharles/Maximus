@@ -301,6 +301,8 @@ const BUDGET: f32 = 20.0;
 const MOVING_BUDGET: f32 = 12.0;
 /// The same while a picture is made to be saved, which should not take longer than needed.
 const STILL_BUDGET: f32 = 45.0;
+/// How many times as long everything may take on the processor. More frames would be too coarse.
+const PATIENCE: f32 = 4.0;
 /// How long a path is expected to take before any have been timed. Rather too long.
 const FIRST_COST: f32 = 0.0005;
 /// The parts of the picture, from top to bottom, whose speed is known separately.
@@ -366,6 +368,9 @@ pub struct Live {
     samples: u32,
     /// How long one frame may take the graphics card, in milliseconds.
     budget: f32,
+    /// How many times as long as usual a frame may take. More on the processor, where nothing else
+    /// waits for it.
+    patience: f32,
 }
 
 impl Live {
@@ -398,6 +403,7 @@ impl Live {
             part: Part::everything(PathSettings::default()),
             samples: 0,
             budget: BUDGET,
+            patience: if gpu.is_software() { PATIENCE } else { 1.0 },
         })
     }
 
@@ -805,7 +811,7 @@ impl Live {
             let next = (end + group).min(size.y);
             time += self.expected_time(size, end..next);
             // At least one group, or there would be no end to it.
-            if end > self.part.first_row && time > self.budget || end == size.y {
+            if end > self.part.first_row && time > self.budget * self.patience || end == size.y {
                 return end - self.part.first_row;
             }
             end = next;
@@ -819,7 +825,7 @@ impl Live {
             Some(_) => MOVING_BUDGET,
             None => self.budget,
         };
-        let paths = (budget / average).max(1.0);
+        let paths = (budget * self.patience / average).max(1.0);
         let block = (size.as_vec2().element_product() / paths).sqrt().ceil();
         (block as u32).clamp(1, LARGEST_BLOCK)
     }
@@ -1375,7 +1381,7 @@ mod tests {
         });
         scene.environment = environment.map(Into::into);
         let sky = scene.sky;
-        scene.sky = Box::new(move |time| Sky {
+        scene.sky = std::sync::Arc::new(move |time| Sky {
             zenith,
             horizon,
             map,

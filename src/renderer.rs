@@ -3533,10 +3533,14 @@ mod tests {
     /// 1.2 km of streets between houses, with detailed things in them.
     fn city() -> Scene {
         let stress = crate::scenes::by_name("stress").unwrap();
-        let mut scene = Scene::new("city", stress.sky, |time| {
-            let position = Vec3::new(3.0 * time, 1.7, 0.0);
-            Camera::new(position, position + Vec3::new(1.0, 0.02, 0.1))
-        });
+        let mut scene = Scene::new(
+            "city",
+            move |time| (stress.sky)(time),
+            |time| {
+                let position = Vec3::new(3.0 * time, 1.7, 0.0);
+                Camera::new(position, position + Vec3::new(1.0, 0.02, 0.1))
+            },
+        );
         let ball = scene.mesh(crate::mesh::sphere(40));
         let cube = scene.mesh(crate::mesh::cube());
         let plane = scene.mesh(crate::mesh::plane());

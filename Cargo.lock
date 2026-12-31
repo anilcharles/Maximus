@@ -1720,6 +1720,7 @@ dependencies = [
 name = "maximus"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "aws-lc-rs",
  "base64 0.23.1",
  "bcdec_rs",

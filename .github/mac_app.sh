@@ -19,11 +19,14 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Maximus.icns"
 
-# For path-traced pictures. Maximus also works without it: see get-denoiser.sh.
-if [ -d "$assets/../target/oidn" ]; then
-    rm -rf "$app/Contents/Resources/oidn"
-    cp -R "$assets/../target/oidn" "$app/Contents/Resources/"
-fi
+# For path-traced pictures. Maximus also works without them: see get-denoiser.sh and
+# get-cpu-renderer.sh.
+for name in oidn cpu-renderer; do
+    if [ -d "$assets/../target/$name" ]; then
+        rm -rf "$app/Contents/Resources/$name"
+        cp -R "$assets/../target/$name" "$app/Contents/Resources/"
+    fi
+done
 
 # Without a certificate from Apple. Apple silicon Macs refuse to start a program without this.
 codesign --force --sign - "$app"

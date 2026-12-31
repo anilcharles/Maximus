@@ -72,6 +72,9 @@ jobs:
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
+      - name: What the processor needs to follow light, which Linux has as a package
+        if: runner.os != 'Linux'
+        run: ./get-cpu-renderer.sh "$TARGET"
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
@@ -79,7 +82,7 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
-          codesign --verify --verbose "$program" target/oidn/lib/*.dylib
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib
           mkdir "$NAME"
           .github/mac_app.sh "$program" "$TAG" "$NAME"
       - name: Pack and attach to the release
@@ -89,7 +92,7 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               cp "target/$TARGET/release/maximus.exe" "$NAME/"
-              cp -R target/oidn "$NAME/"
+              cp -R target/oidn target/cpu-renderer "$NAME/"
               7z a "$NAME.zip" "$NAME"
               gh release upload "$TAG" "$NAME.zip" --clobber
               ;;

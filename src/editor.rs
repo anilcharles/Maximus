@@ -30,7 +30,7 @@ use crate::{
     materials::Source,
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
-    path_settings::PathSettings,
+    path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
     pictures::Pictures,
     preferences::Preferences,
@@ -424,6 +424,8 @@ pub struct Editor {
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
+    /// What it can do that with.
+    pub devices: Devices,
     pub can_upscale: bool,
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
@@ -564,6 +566,7 @@ impl Editor {
             path_settings: preferences.path_settings.checked(),
             settings: settings_now,
             can_path_trace: false,
+            devices: Devices::default(),
             can_upscale: false,
             can_bounce_light: false,
             can_page_shadows: false,
@@ -1331,8 +1334,7 @@ impl Editor {
 
     pub fn set_mode(&mut self, mode: Mode) {
         if mode == Mode::PathTraced && !self.can_path_trace {
-            let text = "Path tracing needs a graphics card with ray queries and timers.";
-            self.alert = Some(text.into());
+            self.alert = Some(NEEDED.into());
             return;
         }
         self.still = mode == Mode::Static;
