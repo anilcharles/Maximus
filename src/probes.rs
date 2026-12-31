@@ -43,43 +43,11 @@ const EDITED_ROUNDS: u32 = 3;
 /// If more seconds than this pass between two frames, the light counts as edited.
 const LONGEST_STEP: f32 = 0.5;
 
-/// How the probes are lit, for experiments.
-#[derive(Clone, Copy, Debug)]
-pub struct Plan {
-    /// How many probes are lit in a frame, up to `PER_FRAME`.
-    pub budget: u32,
-    /// 1: where the picture asks for it. 2: towards where it asks for it. 4: more where it is
-    /// noisy. 8: also for light that bounces more than once.
-    pub demand: u32,
-    /// How many earlier times count while something moves, or frames if `demand` has 1.
-    pub memory: u32,
-    /// Instead of all that, lights everything this many times for every picture.
-    pub exact: u32,
-}
-
-pub static PLAN: std::sync::Mutex<Plan> = std::sync::Mutex::new(Plan {
-    budget: PER_FRAME,
-    demand: 0,
-    memory: REMEMBERED[1],
-    exact: 0,
-});
-
-fn plan() -> Plan {
-    *PLAN.lock().unwrap()
-}
-
-/// Whether the picture decides where the rays go.
-pub fn asks() -> bool {
-    plan().demand > 0
-}
-
 /// What shaders need to read the probes.
 pub struct Textures {
     pub light: wgpu::TextureView,
     pub distance: wgpu::TextureView,
     pub states: wgpu::Buffer,
-    /// What the picture asks of the probes.
-    pub demand: wgpu::Buffer,
 }
 
 impl Textures {
@@ -102,7 +70,6 @@ impl Textures {
             light: texture("probe light", light),
             distance: texture("probe distance", distance),
             states: storage(device, "probe states", probes, 16),
-            demand: storage(device, "probe demand", probes * 36, 4),
         }
     }
 }
@@ -130,7 +97,6 @@ struct Buffers {
     /// Exact copies of the textures, which can't be read and written at once.
     known_light: wgpu::Buffer,
     known_distance: wgpu::Buffer,
-    plan: wgpu::Buffer,
 }
 
 pub struct Probes {
@@ -138,10 +104,10 @@ pub struct Probes {
     buffers: Buffers,
     world: World,
     /// What follows the rays, and then what takes in what they found.
-    pipelines: [wgpu::ComputePipeline; 7],
+    pipelines: [wgpu::ComputePipeline; 4],
     /// The code of the materials that the first of them knows.
     graphs: String,
-    steps: [Step; 7],
+    steps: [Step; 4],
     /// The next probes to light.
     turn: u32,
     /// The moment that the objects were last placed for. `None` if the scene was edited.
@@ -173,12 +139,6 @@ impl Probes {
             rays: storage(device, "probe rays", PER_FRAME * RAYS, 32),
             known_light: known(LIGHT_TILE),
             known_distance: known(DISTANCE_TILE),
-            plan: storage(
-                device,
-                "probe plan",
-                PROBES * 38 + PER_FRAME * (1 + 3 * RAYS),
-                4,
-            ),
         };
         let graphs = scene.graphs.shader_code();
         let update = gfx::shader(device, "probes", include_str!("shaders/probe_update.wgsl"));
@@ -189,11 +149,7 @@ impl Probes {
         ]
         .map(|(name, module, entry)| gfx::compute_pipeline(device, name, module, entry));
         let [light, distance, settle] = pipelines;
-        let planning = gfx::shader(device, "plan", include_str!("shaders/probe_plan.wgsl"));
-        let [gather, choose, aim] = ["gather", "choose", "aim"]
-            .map(|entry| gfx::compute_pipeline(device, entry, &planning, entry));
-        let trace = trace_pipeline(device, &graphs);
-        let pipelines = [trace, light, distance, settle, gather, choose, aim];
+        let pipelines = [trace_pipeline(device, &graphs), light, distance, settle];
         let steps = create_steps(device, &pipelines, &textures, &buffers, &world, inputs);
         Self {
             textures,
@@ -274,7 +230,6 @@ impl Probes {
     /// How many frames to light the probes for before the first picture.
     pub fn first_turns(&self) -> u32 {
         match self.turn {
-            _ if plan().exact > 0 => plan().exact * TURNS,
             0 => FIRST_ROUNDS * TURNS,
             _ => 0,
         }
@@ -282,17 +237,7 @@ impl Probes {
 
     /// What the shaders need to know about the next probes to light.
     pub fn next_turn(&mut self, still: bool) -> [u32; 4] {
-        let plan = plan();
-        // The first light comes to all probes in the same way.
-        let first_rounds = self.turn < FIRST_ROUNDS * TURNS;
-        if !first_rounds && plan.exact == 0 {
-            self.edited = self.edited.saturating_sub(1);
-            let first = self.turn * plan.budget % PROBES;
-            self.turn += 1;
-            return [first, plan.budget, plan.memory, plan.demand];
-        }
         let remembered = match (self.edited, still) {
-            (0, _) if plan.exact > 0 => 100_000,
             (0, true) => REMEMBERED[2],
             (0, false) => REMEMBERED[1],
             _ => REMEMBERED[0],
@@ -318,9 +263,7 @@ impl Probes {
     }
 
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
-        let demand = plan().demand > 0 && self.turn > FIRST_ROUNDS * TURNS;
-        let planning = if demand { &self.steps[4..] } else { &[] };
-        for step in planning.iter().chain(&self.steps[..4]) {
+        for step in &self.steps {
             let (pipeline, bindings) = (&step.pipeline, &step.bindings);
             gfx::compute(encoder, profiler, step.name, pipeline, bindings, step.size);
         }
@@ -336,7 +279,7 @@ fn trace_pipeline(device: &wgpu::Device, graphs: &str) -> wgpu::ComputePipeline 
 
 fn create_steps(
     device: &wgpu::Device,
-    [trace, light, distance, settle, gather, choose, aim]: &[wgpu::ComputePipeline; 7],
+    [trace, light, distance, settle]: &[wgpu::ComputePipeline; 4],
     textures: &Textures,
     buffers: &Buffers,
     world: &World,
@@ -346,7 +289,7 @@ fn create_steps(
         sampler,
         panorama,
     }: Inputs,
-) -> [Step; 7] {
+) -> [Step; 4] {
     let step = |name,
                 pipeline: &wgpu::ComputePipeline,
                 size,
@@ -363,8 +306,6 @@ fn create_steps(
     };
     let found = (1, buffers.rays.as_entire_binding());
     let states = (2, textures.states.as_entire_binding());
-    let ready = (5, buffers.plan.as_entire_binding());
-    let planned = (2, buffers.plan.as_entire_binding());
     [
         step(
             "probe rays",
@@ -379,8 +320,6 @@ fn create_steps(
                 (6, data.indices.as_entire_binding()),
                 (7, data.lights.as_entire_binding()),
                 (8, buffers.rays.as_entire_binding()),
-                (28, textures.demand.as_entire_binding()),
-                (29, buffers.plan.as_entire_binding()),
                 (13, view(&textures.light)),
                 (14, view(&textures.distance)),
                 (15, textures.states.as_entire_binding()),
@@ -403,7 +342,6 @@ fn create_steps(
                 states.clone(),
                 (3, buffers.known_light.as_entire_binding()),
                 (4, view(&textures.light)),
-                ready.clone(),
             ],
         ),
         step(
@@ -415,39 +353,10 @@ fn create_steps(
                 states.clone(),
                 (3, buffers.known_distance.as_entire_binding()),
                 (4, view(&textures.distance)),
-                ready.clone(),
             ],
         ),
         // The shader has groups of 64 in a row, instead of 8 x 8.
-        step(
-            "probe states",
-            settle,
-            (PER_FRAME / 8, 1),
-            &[found, states, ready],
-        ),
-        step(
-            "gather demand",
-            gather,
-            (PROBES / 8, 1),
-            &[
-                (1, textures.demand.as_entire_binding()),
-                planned.clone(),
-                (3, textures.states.as_entire_binding()),
-                (4, buffers.known_light.as_entire_binding()),
-            ],
-        ),
-        step(
-            "choose probes",
-            choose,
-            (1, 1),
-            std::slice::from_ref(&planned),
-        ),
-        step(
-            "aim rays",
-            aim,
-            (PER_FRAME, 1),
-            std::slice::from_ref(&planned),
-        ),
+        step("probe states", settle, (PER_FRAME / 8, 1), &[found, states]),
     ]
 }
 
