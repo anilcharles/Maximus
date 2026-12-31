@@ -3756,10 +3756,10 @@ mod tests {
         // It takes a while, but not if there is only one picture.
         let mut renderer = new(0.02);
         let settled = draw(&mut renderer, "+autoexposure");
+        renderer.takes_time = true;
         assert!(draw(&mut renderer, "+autoexposure") == settled);
         let bright = new(1.0).scene;
         assert!(renderer.edit(bright, 0.0).is_ok());
-        renderer.takes_time = true;
         let first = average(&draw(&mut renderer, "+autoexposure"));
         std::thread::sleep(std::time::Duration::from_millis(300));
         let later = average(&draw(&mut renderer, "+autoexposure"));
