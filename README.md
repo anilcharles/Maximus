@@ -34,4 +34,4 @@
 
 [Download](https://github.com/anilcharles/Maximus/releases) for macOS, Windows or Linux, or [build it yourself](https://anilcharles.github.io/Maximus/docs/#build).
 
-[Contributing](CONTRIBUTING.md) · The forest uses free models from [Poly Haven](https://polyhaven.com) (CC0).
+[Contributing](CONTRIBUTING.md) · [Research: demand-driven light probes](docs/research/demand-driven-light-probes.pdf) · The forest uses free models from [Poly Haven](https://polyhaven.com) (CC0).
