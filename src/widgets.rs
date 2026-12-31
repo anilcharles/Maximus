@@ -752,6 +752,16 @@ pub fn wide_number(
     }
 }
 
+/// A named check box, with an arrow that puts it back.
+pub fn flag(ui: &mut Ui, name: &str, on: &mut bool, usual: bool) {
+    let reset = property(ui, name, *on != usual, |ui| {
+        check(ui, on, "");
+    });
+    if reset {
+        *on = usual;
+    }
+}
+
 pub fn color(ui: &mut Ui, name: &str, value: &mut [f32; 3], usual: [f32; 3]) {
     let reset = property(ui, name, *value != usual, |ui| {
         ui.spacing_mut().interact_size = vec2(ui.available_width(), 20.0);

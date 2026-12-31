@@ -60,6 +60,11 @@ struct Frame {
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
     // previous frame
     wind: vec4f,
+    // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
+    // glow, y: contrast, z: saturation, w: how much darker the corners are.
+    // Then rgb: how much stronger each color gets, a: grain.
+    // Then x: 1 for the tones of film.
+    look: array<vec4f, 3>,
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps

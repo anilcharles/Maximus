@@ -14,6 +14,7 @@ use crate::{
     decals::{self, Decals},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
+    film,
     gfx::{self, view},
     gpu::Gpu,
     impostors::{self, Impostors},
@@ -32,6 +33,7 @@ use crate::{
     scene_data::{Edit, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
+    sky::Look,
     streaming,
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
@@ -86,6 +88,7 @@ pub struct FrameUniform {
     previous_jitter: Vec4,
     air: Vec4,
     wind: Vec4,
+    look: [Vec4; 3],
     lens: Vec4,
 }
 
@@ -101,6 +104,20 @@ impl FrameUniform {
             ..Self::zeroed()
         }
     }
+}
+
+/// The distant parts of the sun's shadow map, which take turns: each is drawn in every second frame,
+/// and stays as it was in between.
+#[derive(Clone, Copy)]
+struct FarShadows {
+    /// The view from the sun of every part, and the size of its texels, as it was last drawn.
+    views: [(Mat4, f32); shadows::CASCADES],
+    /// Which parts this frame draws.
+    drawn: [bool; shadows::CASCADES],
+    camera: Camera,
+    time: f32,
+    /// `Renderer::edits` then.
+    edits: u32,
 }
 
 /// What to draw.
@@ -209,7 +226,7 @@ impl Side {
 
 /// A picture that can be put on the screen.
 pub struct Shown {
-    bindings: wgpu::BindGroup,
+    lit: film::Shown,
     meter: Meter,
 }
 
@@ -228,7 +245,7 @@ struct Shared {
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
     lighting_pipeline: wgpu::ComputePipeline,
-    tonemap_pipeline: wgpu::RenderPipeline,
+    film: film::Pipelines,
     exposure: exposure::Pipelines,
     /// Made when it is first needed.
     lens: Option<lens::Pipelines>,
@@ -285,6 +302,12 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// Whether the picture glows, which takes smaller versions of it.
+    glows: bool,
+    /// How this frame draws the sun's shadow.
+    planned_shadows: Option<FarShadows>,
+    /// What the shadow map holds. `None` if any part of it has to be drawn again.
+    known_shadows: Option<FarShadows>,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
     /// Whether this frame draws impostors.
@@ -368,11 +391,14 @@ impl Renderer {
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
             lens: None,
-            tonemap_pipeline: create_picture_pipeline(
+            film: film::Pipelines::new(
                 device,
-                "tonemap",
-                include_str!("shaders/tonemap.wgsl"),
-                format.into(),
+                create_picture_pipeline(
+                    device,
+                    "tonemap",
+                    include_str!("shaders/tonemap.wgsl"),
+                    format.into(),
+                ),
             ),
             grid_pipeline: create_picture_pipeline(
                 device,
@@ -424,6 +450,9 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            glows: false,
+            planned_shadows: None,
+            known_shadows: None,
             clustered: false,
             flat: false,
             detail: 0.0,
@@ -644,6 +673,8 @@ impl Renderer {
         std::mem::swap(&mut self.output_size, &mut side.output_size);
         std::mem::swap(&mut self.previous, &mut side.previous);
         std::mem::swap(&mut self.number, &mut side.number);
+        // Both draw to the same shadow map.
+        self.known_shadows = None;
     }
 
     pub fn resize(&mut self, size: UVec2) {
@@ -659,6 +690,7 @@ impl Renderer {
             glow,
         );
         self.previous = None;
+        self.known_shadows = None;
     }
 
     /// Makes new textures if the picture should be drawn at a different size, and probes if they
@@ -996,6 +1028,7 @@ impl Renderer {
                 0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            look: self.look(&sky, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1007,10 +1040,12 @@ impl Renderer {
                 Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
         };
+        self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
-        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
+        let shadows = self.plan_shadows(frame, cascades);
+        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
             *view = (from_sun, [0.0, texel]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
@@ -1034,12 +1069,52 @@ impl Renderer {
         uniform
     }
 
+    /// Chooses the parts of the sun's shadow map that this frame draws. `new` is where each would be.
+    fn plan_shadows(&mut self, frame: &Frame, new: [(Mat4, f32); shadows::CASCADES]) -> FarShadows {
+        let mut plan = FarShadows {
+            views: new,
+            drawn: [true; shadows::CASCADES],
+            camera: frame.camera,
+            time: frame.time,
+            edits: self.edits,
+        };
+        // Whatever draws the map says so afterwards.
+        if let Some(known) = self.known_shadows.take() {
+            let step = frame.time - known.time;
+            let goes_on = known.edits == self.edits && (0.0..0.1).contains(&step);
+            // Once everything stands still, all parts have to show the same moment.
+            let stands_still = step == 0.0 && known.camera == frame.camera;
+            if goes_on && !stands_still && shadows::is_near(&known.camera, &frame.camera) {
+                // The one that the last frame drew.
+                let kept = shadows::NEAR_PARTS + usize::from(!known.drawn[shadows::NEAR_PARTS]);
+                plan.views[kept] = known.views[kept];
+                plan.drawn[kept] = false;
+            }
+        }
+        self.planned_shadows = Some(plan);
+        plan
+    }
+
     /// How far to the side the next frame is drawn, in pixels to the right and down.
     fn jitter(&self) -> Vec2 {
         match self.targets.upscaler {
             Some(_) => upscaler::jitter(self.number, self.targets.size, self.output_size),
             None => Vec2::ZERO,
         }
+    }
+
+    /// See `Frame::look` in common.wgsl.
+    fn look(&self, sky: &Sky, frame: &Frame) -> [Vec4; 3] {
+        let look = if frame.settings.has("film") {
+            sky.look
+        } else {
+            Look::default()
+        };
+        [
+            Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
+            look.balance().extend(look.grain),
+            Vec4::new(f32::from(look.film_tone), 0.0, 0.0, 0.0),
+        ]
     }
 
     pub fn write_frame(&self, uniform: &FrameUniform) {
@@ -1116,6 +1191,8 @@ impl Renderer {
             }
             self.draw(output, frame, None);
         }
+        // Every part of the shadow should show this moment.
+        self.known_shadows = None;
         self.draw(output, frame, None);
         self.builds_in_background = later;
     }
@@ -1189,9 +1266,10 @@ impl Renderer {
             virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
         }
         if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
-            shared
-                .shadows
-                .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+            let drawn = (self.planned_shadows).map_or([true; _], |plan| plan.drawn);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            (shared.shadows).draw(encoder, data, visibility, drawn, &mut profiler);
+            self.known_shadows = self.planned_shadows;
         }
         let shadow_maps = frame.settings.has("lampshadows") && !many_lights;
         if shadow_maps && frame.settings.has("lights") {
@@ -1249,11 +1327,17 @@ impl Renderer {
         }
         if frame.settings.has("gtao") {
             let targets = &self.targets;
-            for (name, pipeline, bindings) in [
-                ("gtao", &shared.gtao_pipeline, &targets.gtao),
-                ("gtao blur", &shared.blur_pipeline, &targets.blur),
+            let half = targets.size.map(|side| side.div_ceil(2));
+            for (name, pipeline, bindings, size) in [
+                ("gtao", &shared.gtao_pipeline, &targets.gtao, half),
+                (
+                    "gtao blur",
+                    &shared.blur_pipeline,
+                    &targets.blur,
+                    targets.size,
+                ),
             ] {
-                let size = targets.size.into();
+                let size = size.into();
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
         }
@@ -1612,6 +1696,8 @@ impl Renderer {
                 .meter
                 .measure(encoder, &self.shared.exposure, profiler);
         }
+        let film = &self.shared.film;
+        let bindings = (picture.lit).prepare(&self.device, film, self.glows, encoder, profiler);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1626,8 +1712,8 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("tonemap")),
             ..Default::default()
         });
-        pass.set_pipeline(&self.shared.tonemap_pipeline);
-        pass.set_bind_group(0, &picture.bindings, &[]);
+        pass.set_pipeline(&film.tonemap);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -1684,8 +1770,10 @@ impl Targets {
         let drawn = Usage::RENDER_ATTACHMENT | Usage::COPY_SRC;
         let depth = texture("depth", DEPTH_FORMAT, drawn);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
-        let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
-            .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
+        let usage = Usage::STORAGE_BINDING;
+        let half = size.map(|side| side.div_ceil(2)).into();
+        let raw_occlusion = gfx::texture(device, "raw occlusion", half, Format::R32Float, usage);
+        let occlusion = texture("occlusion", Format::R32Float, usage);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -2151,17 +2239,16 @@ fn bind_tonemap(
 ) -> Shown {
     let sampler = &shared.linear_sampler;
     let meter = Meter::new(device, &shared.exposure, exposure, hdr, sampler);
-    let bindings = gfx::bind(
-        device,
-        &shared.tonemap_pipeline.get_bind_group_layout(0),
-        &[
-            (0, shared.frame_buffer.as_entire_binding()),
-            (1, view(hdr)),
-            (2, wgpu::BindingResource::Sampler(sampler)),
-            (3, exposure.state.as_entire_binding()),
-        ],
-    );
-    Shown { bindings, meter }
+    let lit = film::Lit {
+        frame_buffer: shared.frame_buffer.clone(),
+        sampler: sampler.clone(),
+        hdr: hdr.clone(),
+        stops: exposure.state.clone(),
+    };
+    Shown {
+        lit: film::Shown::new(device, &shared.film, lit),
+        meter,
+    }
 }
 
 /// Calculates once how glossy surfaces reflect their surroundings.
@@ -3250,6 +3337,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Draws an example with a look.
+    fn film_picture(gpu: &Gpu, name: &str, look: Look, settings: &str) -> Picture {
+        let size = SIZE * 4;
+        let mut document = {
+            let scene = crate::scenes::by_name(name).unwrap();
+            Document::from_example(&scene, crate::scenes::shapes(name))
+        };
+        document.world.look = look;
+        let view = crate::scenes::by_name(name).unwrap().path;
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(gpu, size);
+        let frame = Frame {
+            camera: view(4.5),
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        renderer.draw_settled(&canvas.view, &frame);
+        canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_look_changes_the_picture_only_when_it_is_on() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        for name in ["outdoor", "night"] {
+            let plain = film_picture(&gpu, name, Look::default(), "high");
+            let off = film_picture(&gpu, name, crate::sky::LOOKS[1].1, "high-film");
+            assert!(plain == off, "{name}");
+            for (look, settings) in crate::sky::LOOKS {
+                let picture = film_picture(&gpu, name, settings, "high");
+                save_for_a_look(&picture, &format!("look-{name}-{look}"));
+                assert_eq!(picture == plain, look == "Plain", "{name} {look}");
+            }
+        }
+        // Each part by itself does what it says.
+        let with = |change: &dyn Fn(&mut Look)| {
+            let mut look = Look::default();
+            change(&mut look);
+            film_picture(&gpu, "night", look, "high").brightness()
+        };
+        let plain = with(&|_| {});
+        assert!(with(&|look| look.film_tone = true) != plain);
+        assert!(with(&|look| look.vignette = 1.0) < plain);
+        assert!((with(&|look| look.temperature = 0.3) - plain).abs() < 5.0);
+        assert!((with(&|look| look.grain = 1.0) - plain).abs() < 3.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn distant_shadows_that_take_turns_look_the_same() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let scene = crate::scenes::by_name("outdoor").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let settings = Settings::parse("none+sun+sky+culling+shadows+lod").unwrap();
+        let mut worst = 0.0_f32;
+        let mut kept = 0;
+        for number in 0..12 {
+            let time = 2.0 + number as f32 / 60.0;
+            let frame = Frame {
+                camera: (renderer.scene.path)(time),
+                time,
+                settings,
+                grid: false,
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            let known = renderer.known_shadows.take().unwrap();
+            kept += known.drawn.iter().filter(|drawn| !**drawn).count();
+            // The same again with every part drawn.
+            renderer.draw(&canvas.view, &frame, None);
+            let expected = canvas.read(&gpu).unwrap();
+            renderer.known_shadows = Some(known);
+            worst = worst.max(picture.difference(&expected));
+        }
+        println!("most difference from drawing all: {worst}");
+        assert_eq!(kept, 11);
+        assert!(worst < 0.5, "{worst}");
+        // Once everything stands still, there is no difference at all.
+        let frame = Frame {
+            settings,
+            ..frame(&renderer, 3.0)
+        };
+        for _ in 0..3 {
+            renderer.draw(&canvas.view, &frame, None);
+        }
+        let still = canvas.read(&gpu).unwrap();
+        renderer.known_shadows = None;
+        renderer.draw(&canvas.view, &frame, None);
+        assert!(still == canvas.read(&gpu).unwrap());
     }
 
     #[test]

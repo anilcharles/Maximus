@@ -802,7 +802,7 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
             "Rendering",
             "Realtime is for working and playing.",
             "Path Traced follows light, and gets better while nothing moves. Static does that for \
-             one moment and pauses the game. Below, only Sun, Lamps and Sky change them.",
+             one moment and pauses the game. Below, only Sun, Lamps, Sky, Automatic exposure and Film look change them.",
         ),
         2 => (
             "Drawn at",

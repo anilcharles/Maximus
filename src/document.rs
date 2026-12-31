@@ -23,7 +23,7 @@ use crate::{
     procedural::{self, Generation},
     random::Random,
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
-    sky::{Lighting, SkySettings, SkySource, Weather, scene_sky},
+    sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     texture_cache::TextureCache,
 };
@@ -597,6 +597,8 @@ pub struct World {
     pub exposure: f32,
     #[serde(flatten)]
     pub weather: Weather,
+    #[serde(flatten)]
+    pub look: sky::Look,
 }
 
 impl Default for World {
@@ -605,6 +607,7 @@ impl Default for World {
             fog: 0.005,
             exposure: 1.0,
             weather: Weather::default(),
+            look: sky::Look::default(),
         }
     }
 }
