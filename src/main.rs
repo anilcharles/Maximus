@@ -120,6 +120,8 @@ use window_target::WindowTarget;
 /// How long the window stays as it is while nothing happens in a static picture, so about one frame
 /// per second is left. What goes on in the background, such as a download, is noticed after this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(1);
+/// The same for a window that isn't drawn.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -588,7 +590,8 @@ impl ApplicationHandler for App {
             event_loop.set_control_flow(ControlFlow::WaitUntil(until));
             return;
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        // A minimized window may get no events, but unsaved work is kept all the same.
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LONGEST_WAIT));
         if let Some(window) = &self.window {
             window.request_redraw();
         }

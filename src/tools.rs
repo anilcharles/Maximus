@@ -523,7 +523,7 @@ const TOOLS: &[Tool] = &[
         Nothing,
         list_scenes,
         "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
-         that were used, and the examples."
+         that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
         "new_scene",
@@ -3153,6 +3153,9 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
             if editor.recovery.leftover(&recovered).is_some() {
                 may_close(editor, given.discard_changes)?;
                 missing = editor.recover(&recovered)?;
+                for problem in &missing {
+                    editor.say(Level::Warning, problem.clone());
+                }
                 return Ok(Outcome::Done(
                     format!("Recovered {}", editor.name()),
                     json!({ "opened": editor.name(), "problems": missing }),

@@ -41,9 +41,7 @@ impl Leftover {
     }
 
     fn remove(self) {
-        remove(&self.scene);
-        drop(self.lock);
-        remove(&self.scene.with_extension("lock"));
+        remove_all(&self.scene, self.lock);
     }
 }
 
@@ -79,7 +77,8 @@ impl Recovery {
     /// Whether it is time to look for changes again.
     pub fn is_due(&mut self) -> bool {
         let is_free = self.writing.as_ref().is_none_or(JoinHandle::is_finished);
-        let is_due = self.folder.is_some() && is_free && Instant::now() >= self.next;
+        let is_due =
+            !self.is_over && self.folder.is_some() && is_free && Instant::now() >= self.next;
         if is_due {
             self.next = Instant::now() + EVERY;
         }
@@ -117,7 +116,11 @@ impl Recovery {
             let now = now.map_or(0, |passed| passed.as_nanos());
             let file = folder.join(format!("{}-{now}.json", std::process::id()));
             let lock = open_lock(&file.with_extension("lock"), true).map_err(failed)?;
-            lock.try_lock().map_err(|error| error.to_string())?;
+            if let Err(error) = lock.try_lock() {
+                drop(lock);
+                remove(&file.with_extension("lock"));
+                return Err(error.to_string());
+            }
             self.own = Some((file, lock));
         }
         if let Some((file, lock)) = &mut self.own {
@@ -157,9 +160,7 @@ impl Recovery {
         let _ = self.finish();
         self.written = None;
         if let Some((file, lock)) = self.own.take() {
-            remove(&file);
-            drop(lock);
-            remove(&file.with_extension("lock"));
+            remove_all(&file, lock);
         }
     }
 
@@ -174,7 +175,8 @@ impl Recovery {
     }
 
     pub fn has_copy(&self) -> bool {
-        self.written.is_some()
+        // Also an older one, if the last could not be written.
+        self.own.is_some()
     }
 
     pub fn leftover(&self, scene: &Path) -> Option<&Leftover> {
@@ -197,8 +199,18 @@ fn open_lock(path: &Path, create: bool) -> std::io::Result<File> {
         .open(path)
 }
 
+/// A copy with its lock, and what is left of one that was never finished.
+fn remove_all(scene: &Path, lock: File) {
+    remove(scene);
+    remove(&scene.with_extension("json.part"));
+    drop(lock);
+    remove(&scene.with_extension("lock"));
+}
+
 fn remove(path: &Path) {
-    if let Err(error) = fs::remove_file(path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
         log::warn!("could not delete {}: {error}", path.display());
     }
 }
@@ -213,8 +225,15 @@ fn leftovers(folder: &Path) -> Vec<Leftover> {
             let mut lock = open_lock(&path, false).ok()?;
             lock.try_lock().ok()?;
             let scene = path.with_extension("json");
-            // It stopped before the first copy was finished, or is just about to start one.
-            let changed = scene.metadata().and_then(|file| file.modified()).ok()?;
+            let Ok(changed) = scene.metadata().and_then(|file| file.modified()) else {
+                // It stopped before the first copy was finished. A new lock can be of one that is
+                // just starting.
+                let made = lock.metadata().and_then(|file| file.modified()).ok()?;
+                if made.elapsed().is_ok_and(|passed| passed > EVERY) {
+                    remove_all(&scene, lock);
+                }
+                return None;
+            };
             let mut text = String::new();
             let read = lock.read_to_string(&mut text);
             let path = read.ok().and_then(|_| serde_json::from_str(&text).ok());
@@ -320,7 +339,9 @@ mod tests {
         editor.commands.push(Command::Quit);
         editor.run_commands();
         editor.answer(false);
-        // The window closes after that.
+        // The window closes after that, and nothing is written on the way.
+        editor.recovery.next = Instant::now();
+        editor.keep_unsaved();
         editor.keep_before_exit();
         drop(editor);
         assert!(start(&folder).recovery.found.is_empty());
