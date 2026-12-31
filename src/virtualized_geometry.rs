@@ -135,7 +135,7 @@ impl Clusters {
         let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
         let vertices = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0)
             .expect("vertices start with their position");
-        // The direction, and the place on the images. Those of a mesh without images are zero.
+        // The direction, and the place on the images. Zero if it has none.
         let attributes: Vec<[f32; 5]> = (mesh.vertices.iter().enumerate())
             .map(|(index, vertex)| {
                 let [x, y, z] = vertex.normal;

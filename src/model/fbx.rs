@@ -287,6 +287,7 @@ impl Known<'_> {
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
             mesh.two_sided = surface.two_sided;
             mesh.cutout = surface.material.images.cutoff > 0.0;
+            mesh.tile_without_uvs(surface.material.images.any());
             parts.push((mesh, surface.material));
         }
         Ok(())

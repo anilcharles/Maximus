@@ -325,7 +325,8 @@ fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f 
     let z = vec3f(object.model[0].z, object.model[1].z, object.model[2].z);
     // One image for each meter, upright on every side.
     let p = (place + 0.5) * vec3f(length(x), length(y), length(z));
-    // Modelled meshes say which side of a box each face is most like, from 1 to 6.
+    // Modelled meshes, and imported ones that have images but don't say where they go, say which
+    // side of a box each face is most like, from 1 to 6.
     var facing = normal;
     if uv.x > 0.5 {
         let number = u32(uv.x + 0.5) - 1u;

@@ -536,6 +536,7 @@ impl Model {
                     if !mesh.indices.is_empty() {
                         let material = known.material(&material)?;
                         mesh.cutout = material.images.cutoff > 0.0;
+                        mesh.tile_without_uvs(material.images.any());
                         parts.push((mesh, material));
                     }
                 }
@@ -762,6 +763,21 @@ pub mod tests {
         let leaf = model.pieces[0].parts[0].1;
         assert_eq!((leaf.translucent, leaf.dull), (0.4, 0.75));
         assert_eq!(model.notes.len(), 1);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn images_repeat_on_a_mesh_that_doesnt_say_where_they_go() {
+        let path = write_square("tiled", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        assert!(!model.pieces[0].parts[0].0.tiled);
+        fs::write(&path, text.replace(r#", "TEXCOORD_0": 1"#, "")).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let mesh = &model.pieces[0].parts[0].0;
+        assert!(mesh.tiled);
+        // It faces z, the fifth side of a box.
+        assert_eq!(mesh.uvs, vec![[5.0, 0.0]; mesh.vertices.len()]);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
