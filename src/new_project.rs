@@ -64,7 +64,7 @@ impl NewProject {
     fn free_file(&self) -> Result<PathBuf, &'static str> {
         let file = self.file()?;
         match file.exists() {
-            true => Err("There is a project with this name already. Choose another name."),
+            true => Err("There is a project with this name already."),
             false => Ok(file),
         }
     }
@@ -99,6 +99,10 @@ impl Editor {
     }
 
     pub fn new_project_dialog(&mut self, ctx: &Context) {
+        // Comes back if the question about unsaved changes is cancelled.
+        if self.waiting.is_some() {
+            return;
+        }
         let Some(project) = &mut self.new_project else {
             return;
         };
@@ -126,7 +130,7 @@ impl Editor {
                         Ok(file) => soft(format!("Saved as {}", short(file))),
                         Err(problem) => RichText::new(*problem).color(HALT),
                     };
-                    ui.add(Label::new(text).truncate());
+                    ui.add(Label::new(text).wrap());
                 });
                 ui.add_space(12.0);
                 let size = vec2(ui.available_width(), 28.0);
@@ -144,7 +148,6 @@ impl Editor {
         let closes = modal.should_close();
         let (create, cancel, asks) = modal.inner;
         if let Some(file) = create {
-            self.new_project = None;
             self.commands.push(Command::CreateProject(file));
         } else if asks {
             self.ask_for_file(Purpose::ProjectFolder);
@@ -291,9 +294,11 @@ mod tests {
         let mut editor = Editor::new(None, None);
         run(&mut editor, Command::Add(Shape::Cube, None));
         editor.finish_frame(false);
+        run(&mut editor, Command::NewProject);
         run(&mut editor, Command::CreateProject(file.clone()));
         assert!(editor.waiting.is_some() && !file.exists());
         editor.answer(false);
+        assert!(editor.new_project.is_none());
         assert!(file.exists() && editor.path() == Some(file.as_path()));
         std::fs::remove_dir_all(folder).unwrap();
     }

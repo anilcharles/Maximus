@@ -1673,6 +1673,7 @@ impl Editor {
         let others = std::mem::take(&mut document.others);
         self.scenes = SceneTabs::new(others, std::mem::take(&mut document.place));
         self.recovery.forget();
+        self.new_project = None;
         self.path = path;
         self.show_scene(document)
     }

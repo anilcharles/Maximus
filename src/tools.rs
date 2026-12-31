@@ -654,6 +654,9 @@ pub fn run(
     if editor.file_window.is_some() {
         return Err("The person is choosing a file in the editor. Wait for them.".into());
     }
+    if editor.new_project.is_some() {
+        return Err("The person is naming a new project in the editor. Wait for them.".into());
+    }
     // What the person did just before is a step of its own.
     editor.keep_steering();
     editor.finish_frame(false);
