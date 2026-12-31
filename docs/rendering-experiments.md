@@ -267,7 +267,7 @@ the sky, as before. Nothing is random, so it needs no denoiser, and works withou
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
-What glows is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+What has **Glow** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
 
 A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
@@ -689,7 +689,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
-- Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
+- Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
+  Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
+  finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
   new ones in the editor do.
 - Outside of path tracing, thick things that let light through are too bright, because the sky lights
