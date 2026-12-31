@@ -1260,7 +1260,7 @@ impl Renderer {
     }
 
     /// Upscales with a shader of our own from now on.
-    fn leave_metal_fx(&mut self) {
+    pub fn leave_metal_fx(&mut self) {
         self.shared.metal_fx_failed = true;
         self.resize(self.output_size);
     }

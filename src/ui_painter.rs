@@ -7,13 +7,13 @@ use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use egui::{
-    ClippedPrimitive, ImageData, TextureId,
+    ClippedPrimitive, ColorImage, ImageData, TextureId,
     epaint::{ImageDelta, Primitive, textures::TexturesDelta},
 };
 use glam::UVec2;
 use wgpu::{BufferUsages, TextureUsages};
 
-use crate::gfx;
+use crate::{gfx, upscaler::Sent};
 
 /// An interface that is ready to be drawn.
 pub struct Picture {
@@ -59,9 +59,16 @@ pub struct UiPainter {
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     textures: HashMap<TextureId, (wgpu::Texture, wgpu::BindGroup)>,
+    /// What the interface gave, which it does only once.
+    images: Images,
+    /// Every frame ends with the interface.
+    pub sent: Sent,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
 }
+
+/// The pictures of the interface itself, such as its letters.
+pub type Images = HashMap<TextureId, ColorImage>;
 
 impl UiPainter {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -107,6 +114,8 @@ impl UiPainter {
             pipeline,
             sampler,
             textures: HashMap::new(),
+            images: Images::new(),
+            sent: Sent::default(),
             vertices: room(device, BufferUsages::VERTEX, 64 * 1024),
             indices: room(device, BufferUsages::INDEX, 64 * 1024),
         }
@@ -123,8 +132,27 @@ impl UiPainter {
         for (id, deltas) in textures.set.drain() {
             for delta in deltas {
                 self.update_texture(device, queue, id, &delta);
+                let ImageData::Color(image) = delta.image;
+                match (delta.pos, self.images.get_mut(&id)) {
+                    (Some(at), Some(whole)) => put(whole, at, &image),
+                    (Some(_), None) => {}
+                    (None, _) => drop(self.images.insert(id, (*image).clone())),
+                }
             }
         }
+    }
+
+    /// For a painter on another device, which knows nothing yet.
+    pub fn take_images(&mut self) -> Images {
+        std::mem::take(&mut self.images)
+    }
+
+    pub fn put_images(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: Images) {
+        for (id, image) in &images {
+            let whole = ImageDelta::full(image.clone(), Default::default());
+            self.update_texture(device, queue, *id, &whole);
+        }
+        self.images = images;
     }
 
     /// Lets the interface show `view` as `id`.
@@ -153,6 +181,7 @@ impl UiPainter {
     pub fn free_textures(&mut self, textures: &mut TexturesDelta) {
         for id in textures.free.drain() {
             self.textures.remove(&id);
+            self.images.remove(&id);
         }
     }
 
@@ -241,7 +270,18 @@ impl UiPainter {
             pass.draw_indexed(batch.indices, 0, 0..1);
         }
         drop(pass);
+        self.sent.watch(&mut encoder);
         queue.submit([encoder.finish()]);
+    }
+}
+
+/// Changes a part of `whole`.
+fn put(whole: &mut ColorImage, [x, y]: [usize; 2], part: &ColorImage) {
+    let ([width, height], [across, _]) = (part.resolution(), whole.resolution());
+    for row in 0..height {
+        let from = (y + row) * across + x;
+        whole.pixels_mut()[from..from + width]
+            .copy_from_slice(&part.pixels()[row * width..(row + 1) * width]);
     }
 }
 
@@ -312,4 +352,24 @@ fn upload<T: Pod>(
         *buffer = room(device, buffer.usage() - BufferUsages::COPY_DST, size);
     }
     queue.write_buffer(buffer, 0, bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Color32;
+
+    #[test]
+    fn a_part_of_an_image_changes_only_that_part() {
+        let mut whole = ColorImage::filled([4, 3], Color32::BLACK);
+        put(
+            &mut whole,
+            [1, 1],
+            &ColorImage::filled([2, 2], Color32::WHITE),
+        );
+        let white: Vec<_> = (0..12)
+            .filter(|place| whole.pixels()[*place] == Color32::WHITE)
+            .collect();
+        assert_eq!(white, [5, 6, 9, 10]);
+    }
 }

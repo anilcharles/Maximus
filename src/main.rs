@@ -136,6 +136,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// How long a static picture waits at least before the interface looks at where the mouse is.
 const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
+/// How long the graphics card has to work before it is worth starting again.
+const SETTLES: Duration = Duration::from_secs(20);
+
 struct App {
     window: Option<Arc<Window>>,
     target: Option<WindowTarget>,
@@ -150,6 +153,8 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// When the graphics card got everything.
+    started: Instant,
     /// Until when nothing has to be drawn, unless something happens.
     sleeps_until: Option<Instant>,
     /// Takes the calls of AI tools, while they may connect.
@@ -176,6 +181,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            started: Instant::now(),
             sleeps_until: None,
             server: None,
             server_for: None,
@@ -322,6 +328,7 @@ impl App {
             window.set_title(&title);
             self.title = title;
         }
+        self.start_again_if_needed();
         let Some(target) = &mut self.target else {
             return;
         };
@@ -414,6 +421,31 @@ impl App {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Connects to the graphics card again after it gave up on a frame. Until then, the window would
+    /// stay as it is.
+    fn start_again_if_needed(&mut self) {
+        let Some(target) = self.target.take_if(|target| {
+            // If it gives up at once, it would only do the same again and again.
+            target.gave_up() && self.started.elapsed() > SETTLES
+        }) else {
+            return;
+        };
+        log::error!("the graphics card gave up on a frame, so everything is loaded again");
+        if self.editor.pictures.current().is_some() {
+            self.editor
+                .finish_still(Err("the graphics card gave up".into()));
+        }
+        let scene = self.editor.scene();
+        self.target = Some(pollster::block_on(target.again(scene)));
+        self.editor.materials.previews.forget();
+        self.editor.say(
+            Level::Warning,
+            "The graphics card took too long for a frame and gave up. Everything was loaded \
+             again. Lower quality or a smaller \"Drawn at\" helps.",
+        );
+        self.started = Instant::now();
     }
 
     /// Lets the editor react to what happened, and returns how it looks, and when it will look

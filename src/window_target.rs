@@ -196,6 +196,24 @@ impl WindowTarget {
         }
     }
 
+    /// True once the graphics card gave up on a frame. Nothing is drawn after that, until
+    /// `again` makes another connection to it.
+    pub fn gave_up(&self) -> bool {
+        self.painter.sent.has_failed()
+    }
+
+    /// The same window with everything new on the graphics card.
+    pub async fn again(mut self, scene: Scene) -> Self {
+        let (window, images) = (self.window.clone(), self.painter.take_images());
+        // The window can only have one surface, and there may be no room for everything twice.
+        drop(self);
+        let mut target = Self::new(window, scene).await;
+        let (device, queue) = (&target.gpu.device, &target.gpu.queue);
+        target.painter.put_images(device, queue, images);
+        target.renderer.leave_metal_fx();
+        target
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         // A minimized window reports a size of zero, which cannot be drawn to.
         if size.width == 0 || size.height == 0 {

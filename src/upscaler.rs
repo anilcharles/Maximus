@@ -117,7 +117,21 @@ impl Own {
 }
 
 #[cfg(target_os = "macos")]
-pub use metal::Upscaler;
+pub use metal::{Sent, Upscaler};
+
+/// Other systems report a lost graphics card themselves.
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+pub struct Sent;
+
+#[cfg(not(target_os = "macos"))]
+impl Sent {
+    pub fn watch(&self, _: &mut wgpu::CommandEncoder) {}
+
+    pub fn has_failed(&self) -> bool {
+        false
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod metal {
@@ -136,12 +150,44 @@ mod metal {
 
     pub struct Upscaler {
         scaler: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
-        /// Those of the last few frames, to notice when the graphics card gives up on one.
-        sent: RefCell<VecDeque<Commands>>,
+        sent: Sent,
     }
+
+    /// The commands of the last few frames, to notice when the graphics card gives up on one.
+    #[derive(Default)]
+    pub struct Sent(RefCell<VecDeque<Commands>>);
 
     /// More frames than are ever drawn at the same time.
     const KEPT: usize = 8;
+
+    impl Sent {
+        fn keep(&self, commands: &ProtocolObject<dyn MTLCommandBuffer>) {
+            let mut sent = self.0.borrow_mut();
+            sent.push_back(Retained::from(commands));
+            if sent.len() > KEPT {
+                sent.pop_front();
+            }
+        }
+
+        /// Watches what is in `encoder`, which must be submitted.
+        pub fn watch(&self, encoder: &mut wgpu::CommandEncoder) {
+            // SAFETY: the raw commands are only asked how they went.
+            unsafe {
+                encoder.as_hal_mut::<Metal, _, _>(|encoder| {
+                    if let Some(commands) = encoder.and_then(|e| e.raw_command_buffer()) {
+                        self.keep(commands);
+                    }
+                });
+            }
+        }
+
+        /// True once the graphics card gave up on a frame. It then draws nothing more for this
+        /// device.
+        pub fn has_failed(&self) -> bool {
+            let failed = |commands: &Commands| commands.status() == MTLCommandBufferStatus::Error;
+            self.0.borrow().iter().any(failed)
+        }
+    }
 
     // SAFETY: a whole renderer can be made by one thread and handed to another, see
     // material_preview.rs. Only the one that has it uses the scaler, and Metal does not tie it to
@@ -183,7 +229,7 @@ mod metal {
                 let scaler = descriptor.newTemporalScalerWithDevice(device)?;
                 Some(Self {
                     scaler,
-                    sent: RefCell::default(),
+                    sent: Sent::default(),
                 })
             }
         }
@@ -192,8 +238,7 @@ mod metal {
         /// MetalFX must not be used after that: a part of it runs on the neural engine, waits for
         /// the frame that never came, and then ends the whole program.
         pub fn has_failed(&self) -> bool {
-            let failed = |commands: &Commands| commands.status() == MTLCommandBufferStatus::Error;
-            self.sent.borrow().iter().any(failed)
+            self.sent.has_failed()
         }
 
         /// Returns commands that must be submitted between those that draw the input and those
@@ -229,11 +274,7 @@ mod metal {
                 encoder.as_hal_mut::<Metal, _, _>(|encoder| {
                     if let Some(commands) = encoder.and_then(|e| e.raw_command_buffer()) {
                         scaler.encodeToCommandBuffer(commands);
-                        let mut sent = self.sent.borrow_mut();
-                        sent.push_back(Retained::from(commands));
-                        if sent.len() > KEPT {
-                            sent.pop_front();
-                        }
+                        self.sent.keep(commands);
                     }
                 });
             }
