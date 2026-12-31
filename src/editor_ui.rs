@@ -1291,6 +1291,8 @@ impl Editor {
                 ));
             });
         }
+        let stands =
+            |shape| !matches!(shape, Shape::Camera | Shape::Generator) && !Shape::is_far(shape);
         section(ui, "Object", |ui| {
             if let Some(model) = &object.model {
                 property(ui, "File", false, |ui| {
@@ -1298,16 +1300,12 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else if object.mesh.is_some()
-                || object.shape.has_material()
-                || object.shape == Shape::Lamp
-            {
+            } else if object.mesh.is_some() || stands(object.shape) {
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         let shapes = SHAPES.into_iter();
                         // Cameras and the like are something else.
-                        let shapes = shapes
-                            .filter(|(_, shape)| shape.has_material() || *shape == Shape::Lamp);
+                        let shapes = shapes.filter(|(_, shape)| stands(*shape));
                         for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
@@ -1333,7 +1331,7 @@ impl Editor {
             });
         });
         // Both are only seen while the scene plays.
-        let moves = object.shape.has_material() || object.shape == Shape::Lamp;
+        let moves = stands(object.shape);
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
