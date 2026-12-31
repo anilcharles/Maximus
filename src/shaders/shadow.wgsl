@@ -70,7 +70,7 @@ fn fs_cutout(in: CutoutVertex) {
         return;
     }
     let image = max(material.images.x & 0xffffu, 1u) - 1u;
-    if textureSampleGrad(colors, image_sampler, in.uv, image, uv_x, uv_y).a < cutoff(material) {
+    if read_image(true, image, in.uv, uv_x, uv_y).a < cutoff(material) {
         discard;
     }
 }

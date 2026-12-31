@@ -325,7 +325,8 @@ fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f 
     let z = vec3f(object.model[0].z, object.model[1].z, object.model[2].z);
     // One image for each meter, upright on every side.
     let p = (place + 0.5) * vec3f(length(x), length(y), length(z));
-    // Modelled meshes say which side of a box each face is most like, from 1 to 6.
+    // Modelled meshes, and imported ones that have images but don't say where they go, say which
+    // side of a box each face is most like, from 1 to 6.
     var facing = normal;
     if uv.x > 0.5 {
         let number = u32(uv.x + 0.5) - 1u;
@@ -356,40 +357,6 @@ fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
     let b = bump * 2.0 - 1.0;
     let up = sqrt(max(1.0 - dot(b, b), 0.0));
     return normalize((right * b.x - down * b.y) / sqrt(size) + normal * up);
-}
-
-// How rough and metallic something is, its color and its small bumps, all from its images.
-// `sizes` is how far `uv` moves within a pixel, or zero for the largest images.
-fn add_images(
-    plain: Surface,
-    material: Material,
-    place: Place,
-    sizes: mat2x2f,
-    colors: texture_2d_array<f32>,
-    values: texture_2d_array<f32>,
-    image_sampler: sampler,
-) -> Surface {
-    var surface = plain;
-    let color = material.images.x & 0xffffu;
-    if color != 0u {
-        let found = textureSampleGrad(
-            colors, image_sampler, place.uv, color - 1u, sizes[0], sizes[1]);
-        surface.color *= found.rgb;
-    }
-    let bumps = material.images.x >> 16u;
-    if bumps != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, bumps - 1u, sizes[0], sizes[1]);
-        surface.normal = bumpy_normal(surface.normal, found.xy, place);
-    }
-    let rough = material.images.y & 0xffffu;
-    if rough != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, rough - 1u, sizes[0], sizes[1]);
-        surface.roughness *= found.g;
-        surface.metallic *= found.b;
-    }
-    return surface;
 }
 
 // The least alpha that is solid. 0 if nothing is cut out.

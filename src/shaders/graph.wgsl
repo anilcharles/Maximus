@@ -1,6 +1,47 @@
 // What the code of material graphs uses. Comes after common.wgsl, in the shaders that have
 // `parameters`, `colors`, `values` and `image_sampler`. materials.rs adds the graphs themselves.
 
+// Reads an image, as a color or as plain numbers. `image` counts from 0. virtual_textures.rs makes a
+// version that reads tiles.
+fn read_image(is_color: bool, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) -> vec4f {
+    //#virtual if uses(USE_VIRTUALTEXTURING) { return read_virtual(is_color, image, uv, uv_x, uv_y); }
+    if is_color {
+        return textureSampleGrad(colors, image_sampler, uv, image, uv_x, uv_y);
+    }
+    return textureSampleGrad(values, image_sampler, uv, image, uv_x, uv_y);
+}
+
+// How rough and metallic something is, its color and its small bumps, all from its images.
+// `sizes` is how far `uv` moves within a pixel, or zero for the largest images.
+fn add_images(
+    plain: Surface,
+    material: Material,
+    place: Place,
+    sizes: mat2x2f,
+) -> Surface {
+    var surface = plain;
+    let color = material.images.x & 0xffffu;
+    if color != 0u {
+        let found = read_image(
+            true, color - 1u, place.uv, sizes[0], sizes[1]);
+        surface.color *= found.rgb;
+    }
+    let bumps = material.images.x >> 16u;
+    if bumps != 0u {
+        let found = read_image(
+            false, bumps - 1u, place.uv, sizes[0], sizes[1]);
+        surface.normal = bumpy_normal(surface.normal, found.xy, place);
+    }
+    let rough = material.images.y & 0xffffu;
+    if rough != 0u {
+        let found = read_image(
+            false, rough - 1u, place.uv, sizes[0], sizes[1]);
+        surface.roughness *= found.g;
+        surface.metallic *= found.b;
+    }
+    return surface;
+}
+
 // What a graph knows about a point.
 struct GraphPlace {
     uv: vec2f,
@@ -47,9 +88,9 @@ fn graph_image(reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) ->
         return select(vec4f(1.0), vec4f(0.0, 0.0, 1.0, 1.0), reading == 2u);
     }
     if reading == 0u {
-        return textureSampleGrad(colors, image_sampler, uv, image - 1u, uv_x, uv_y);
+        return read_image(true, image - 1u, uv, uv_x, uv_y);
     }
-    var found = textureSampleGrad(values, image_sampler, uv, image - 1u, uv_x, uv_y);
+    var found = read_image(false, image - 1u, uv, uv_x, uv_y);
     if reading == 2u {
         found = vec4f(found.xyz * 2.0 - 1.0, found.w);
     }

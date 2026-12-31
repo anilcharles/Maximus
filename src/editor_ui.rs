@@ -1912,7 +1912,7 @@ pub struct Technique {
 pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 13] = [
+pub const EXPLAINED: [Technique; 14] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1976,6 +1976,14 @@ pub const EXPLAINED: [Technique; 13] = [
         title: "Show clusters",
         about: "Gives each cluster of virtualized geometry a color of its own.",
         more: "Only does something while Virtualized geometry is on.",
+        is_light: false,
+    },
+    Technique {
+        name: "virtualtexturing",
+        title: "Virtual texturing",
+        about: "Only keeps the parts of images that can be seen in graphics memory.",
+        more: "Shows images with up to 4096 instead of 2048 pixels on each side. What comes into \
+               view can be blurry for a moment.",
         is_light: false,
     },
     Technique {

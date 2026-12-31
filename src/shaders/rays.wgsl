@@ -80,7 +80,14 @@ fn is_solid(found: RayIntersection) -> bool {
     if image == 0u {
         return true;
     }
-    let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
+    var uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
+    if object.tiled != 0u {
+        let normal = load_vertex(corner.x, 3u) * w.x
+            + load_vertex(corner.y, 3u) * w.y + load_vertex(corner.z, 3u) * w.z;
+        let position = load_vertex(corner.x, 0u) * w.x
+            + load_vertex(corner.y, 0u) * w.y + load_vertex(corner.z, 0u) * w.z;
+        uv = image_place(object, uv, position, normal);
+    }
     return textureSampleLevel(colors, image_sampler, uv, image - 1u, 0.0).a >= cutoff(material);
 }
 
@@ -146,8 +153,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             return true;
         }
         // Many samples of the largest images look better than smaller ones.
-        (*hit).surface = add_images(
-            (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);
+        (*hit).surface = add_images((*hit).surface, material, place, mat2x2f());
     }
     return true;
 }

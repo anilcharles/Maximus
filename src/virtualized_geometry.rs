@@ -24,7 +24,7 @@ use glam::{Mat4, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{
-    gfx::{self, view},
+    gfx,
     mesh::{Mesh, Vertex},
     profiler::Profiler,
     scene::Scene,
@@ -135,7 +135,7 @@ impl Clusters {
         let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
         let vertices = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0)
             .expect("vertices start with their position");
-        // The direction, and the place on the images. Those of a mesh without images are zero.
+        // The direction, and the place on the images. Zero if it has none.
         let attributes: Vec<[f32; 5]> = (mesh.vertices.iter().enumerate())
             .map(|(index, vertex)| {
                 let [x, y, z] = vertex.normal;
@@ -627,24 +627,19 @@ impl VirtualizedGeometry {
             gfx::bind(device, &self.cull[entry].get_bind_group_layout(0), &used)
         });
         let draw = self.draw.each_ref().map(|pipeline| {
-            gfx::bind(
-                device,
-                &pipeline.get_bind_group_layout(0),
-                &[
-                    (0, frame_buffer.as_entire_binding()),
-                    (1, data.objects.as_entire_binding()),
-                    (2, data.materials.as_entire_binding()),
-                    (5, view(&data.colors)),
-                    (6, view(&data.values)),
-                    (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                    (8, data.parameters.as_entire_binding()),
-                    (9, clusters.as_entire_binding()),
-                    (10, visible.as_entire_binding()),
-                    (11, numbers.as_entire_binding()),
-                    (12, vertices.as_entire_binding()),
-                    (13, self.params.as_entire_binding()),
-                ],
-            )
+            let mut resources = vec![
+                (0, frame_buffer.as_entire_binding()),
+                (1, data.objects.as_entire_binding()),
+                (2, data.materials.as_entire_binding()),
+                (8, data.parameters.as_entire_binding()),
+                (9, clusters.as_entire_binding()),
+                (10, visible.as_entire_binding()),
+                (11, numbers.as_entire_binding()),
+                (12, vertices.as_entire_binding()),
+                (13, self.params.as_entire_binding()),
+            ];
+            resources.extend(data.image_bindings([5, 6, 7]));
+            gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
         });
         debug_assert!(u64::from(end) * 4 <= indices.size());
         Some(Buffers {
