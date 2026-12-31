@@ -23,7 +23,8 @@ pub struct ChangeGenerator {
     /// Another whole number gives another arrangement.
     seed: Option<u32>,
     /// The name of the only object that things stand on, such as the ground. Nothing is placed where
-    /// another object covers it. An empty text stands for whatever is highest.
+    /// another object covers it. An empty text stands for whatever is
+    /// highest. Plants, hidden objects and what moves don't count.
     surface: Option<String>,
     /// All of its layers, in order. The clearance of each is to the ones before it. A layer that has the
     /// name of one from before keeps what isn't given here. Layers that aren't in the list are removed.
@@ -156,7 +157,7 @@ pub fn change_generator(editor: &mut Editor, given: ChangeGenerator) -> Result<O
                 let known = &editor.document.objects[find(editor, &surface)?];
                 if !can_hold(known) {
                     return Err(format!(
-                        "Nothing can stand on {surface:?}: it is hidden, it moves, or it is a plant."
+                        "Nothing can stand on {surface:?}: only on shapes and models that aren't hidden, plants or moving."
                     ));
                 }
                 Some(surface)

@@ -86,7 +86,7 @@ pub const SHAPES: [(&str, Shape); 13] = [
 ];
 
 impl Shape {
-    /// Lamps have a color, and cameras can't be seen.
+    /// Lamps have a color, and cameras and generators can't be seen.
     pub fn has_material(self) -> bool {
         !matches!(self, Self::Lamp | Self::Camera | Self::Generator) && !self.is_far()
     }

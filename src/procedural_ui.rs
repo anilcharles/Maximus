@@ -281,7 +281,7 @@ fn summary(generation: &Generation, made: &Made, document: &Document) -> String 
         .filter_map(|&n| generation.layers.get(n));
     let thinned: Vec<_> = thinned.map(|layer| layer.name.as_str()).collect();
     match (made.objects.len(), &thinned[..]) {
-        (0, _) => "Nothing is placed. The box has to go through a surface.".into(),
+        (0, _) => "Nothing is placed. The box has to go through something that doesn't move and is no plant.".into(),
         (count, []) => format!("{count} placed"),
         (count, names) => format!(
             "{count} placed. {} would be too many, so there are fewer. Make the box smaller.",

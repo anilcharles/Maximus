@@ -47,7 +47,7 @@ pub struct Generation {
     /// Another number gives another arrangement.
     pub seed: u32,
     /// The name of the only object that things stand on. Nothing is placed where another object covers
-    /// it. Without one, they stand on whatever is highest.
+    /// it. Without one, they stand on whatever is highest. See `can_hold`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
     pub layers: Vec<Layer>,
@@ -407,7 +407,9 @@ impl Terrain {
                 let corners = corners.map(|corner| points[corner as usize]);
                 let least = corners.into_iter().fold(Vec3::INFINITY, Vec3::min);
                 let most = corners.into_iter().fold(Vec3::NEG_INFINITY, Vec3::max);
-                let is_inside = least.with_y(low.y).cmple(high).all() && most.cmpge(low).all();
+                // Also far below and above the box, to know what is inside a tower.
+                let is_inside =
+                    least.with_y(low.y).cmple(high).all() && most.with_y(high.y).cmpge(low).all();
                 is_inside.then_some((corners, number))
             }));
         }
@@ -448,7 +450,7 @@ impl Terrain {
     fn highest(&self, place: Vec2, counts: impl Fn(f32) -> bool) -> Option<Ground> {
         let [x, z] = self.cell_at(place);
         let mut best: Option<Ground> = None;
-        let mut higher: Vec<(usize, f32)> = Vec::new();
+        let mut hits: Vec<(usize, f32)> = Vec::new();
         for &number in &self.cells[z * self.side + x] {
             let ([a, b, c], surface) = self.triangles[number as usize];
             let (ab, ac) = (b - a, c - a);
@@ -465,9 +467,8 @@ impl Terrain {
                 continue;
             }
             let height = a.y + ab.y * along_b + ac.y * along_c;
-            if !counts(height) {
-                higher.push((surface, height));
-            } else if best.is_none_or(|best| height > best.height) {
+            hits.push((surface, height));
+            if counts(height) && best.is_none_or(|best| height > best.height) {
                 let normal = ab.cross(ac).normalize_or(Vec3::Y);
                 best = Some(Ground {
                     height,
@@ -477,15 +478,15 @@ impl Terrain {
             }
         }
         let best = best?;
-        higher.retain(|(_, height)| *height > best.height);
-        higher.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         // Where two triangles meet, both are hit.
-        higher.dedup_by(|a, b| a.0 == b.0 && a.1 - b.1 < 1e-3);
-        // Going up from inside a solid leads out once more than in. From inside a room or a cave,
-        // it leads into its ceiling and out again.
-        let is_inside = higher
-            .chunk_by(|a, b| a.0 == b.0)
-            .any(|hits| hits.len() % 2 == 1);
+        hits.dedup_by(|a, b| a.0 == b.0 && a.1 - b.1 < 1e-3);
+        // From inside a solid, the way out goes through its surface an odd number of times, both up and
+        // down. From a room or a cave it doesn't, nor from below a roof or leaves.
+        let is_inside = hits.chunk_by(|a, b| a.0 == b.0).any(|hits| {
+            let below = hits.partition_point(|(_, height)| *height <= best.height + 1e-3);
+            below % 2 == 1 && (hits.len() - below) % 2 == 1
+        });
         (!is_inside).then_some(best)
     }
 }
@@ -863,6 +864,12 @@ mod tests {
         assert!(!around_tower.is_empty());
         let is_outside = |place: &Vec3| place.x.abs().max(place.z.abs()) >= 4.0;
         assert!(around_tower.iter().all(is_outside));
+        // It can go deep into the ground, and a sail high above covers nothing.
+        document.objects[2].position.y = 0.0;
+        let mut sail = Object::new(Shape::Plane);
+        (sail.position.y, sail.scale) = (50.0, vec3(90.0, 1.0, 90.0));
+        document.objects.push(sail);
+        assert_eq!(places(&document), around_tower);
         // What moves away can't hold anything.
         document.objects[0].turning = 10.0;
         assert!(places(&document).is_empty());

@@ -1574,7 +1574,7 @@ impl Editor {
                                  the scene"
                             }
                             Shape::Generator => {
-                                "Procedural Generation: places trees, rocks or anything else by \
+                                "Procedural Generation: places trees, rocks and other models by \
                                  rules. Click to add, or drag into the scene"
                             }
                             _ => "Click to add, or drag into the scene",
