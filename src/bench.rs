@@ -20,6 +20,7 @@ use crate::{
     document::{Document, Library},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
+    probes::{PLAN, Plan},
     profiler::{PassTime, Profiler},
     reference::Reference,
     renderer::{Frame, Renderer},
@@ -77,6 +78,25 @@ pub struct Options {
     pub pictures_only: bool,
     /// Short runs and one picture for each scene.
     pub quick: bool,
+}
+
+/// Splits `high@128:13:12` into techniques and how probes are lit: budget, demand and memory.
+fn split_plan(text: &str) -> Result<(&str, Plan), String> {
+    let Some((techniques, plan)) = text.split_once('@') else {
+        return Ok((text, *PLAN.lock().unwrap()));
+    };
+    let numbers: Vec<u32> = (plan.split(':').map(str::parse).collect::<Result<_, _>>())
+        .map_err(|_| format!("not a probe plan: {plan:?}"))?;
+    let [budget, demand, memory] = numbers[..] else {
+        return Err(format!("not a probe plan: {plan:?}"));
+    };
+    let plan = Plan {
+        budget,
+        demand,
+        memory,
+        exact: 0,
+    };
+    Ok((techniques, plan))
 }
 
 /// The frame at a place on the scene's path. 60 frames are always one second.
@@ -170,6 +190,7 @@ impl Bench<'_> {
         settings: Settings,
         frames: &[u32],
     ) -> Result<Vec<f32>, Box<dyn Error>> {
+        let file = name.replace(':', "_");
         let mut scores = Vec::new();
         for &number in frames {
             for number in number - LEAD_IN..=number {
@@ -177,10 +198,10 @@ impl Bench<'_> {
             }
             let picture = self.canvas.read(self.gpu)?;
             let scene = self.renderer.scene.name;
-            picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
+            picture.save(&dir.join(format!("{scene}-{number}-{file}.png")))?;
             let reference = reference_path(scene, number);
             if let Some((score, map)) = compare(&picture, &reference)? {
-                map.save(&dir.join(format!("{scene}-{number}-{name}-difference.png")))?;
+                map.save(&dir.join(format!("{scene}-{number}-{file}-difference.png")))?;
                 scores.push(score);
             }
         }
@@ -240,15 +261,16 @@ fn summary(mut stats: Vec<&Stats>) -> String {
 /// Measures every configuration until its runs agree, and returns the fastest `RUNS` of each.
 fn measure(
     bench: &mut Bench,
-    configurations: &[(&str, Settings)],
+    configurations: &[(&str, Settings, Plan)],
     length: (u32, u32),
 ) -> Result<Vec<Vec<Run>>, Box<dyn Error>> {
     let mut results: Vec<Vec<Run>> = configurations.iter().map(|_| Vec::new()).collect();
     for _ in 0..MOST_RUNS {
         // Taking turns, so that a warmer computer slows all configurations equally.
-        for ((_, settings), runs) in configurations.iter().zip(&mut results) {
+        for ((_, settings, plan), runs) in configurations.iter().zip(&mut results) {
             let averages: Vec<_> = runs.iter().map(Run::average).collect();
             if !steady(&averages) {
+                *PLAN.lock().unwrap() = *plan;
                 runs.push(bench.run(*settings, length)?);
                 runs.sort_by(|a, b| a.average().total_cmp(&b.average()));
             }
@@ -265,13 +287,16 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let configurations = options
         .settings
         .iter()
-        .map(|text| Ok((text.as_str(), Settings::parse(text)?)))
+        .map(|text| {
+            let (techniques, plan) = split_plan(text)?;
+            Ok((text.as_str(), Settings::parse(techniques)?, plan))
+        })
         .collect::<Result<Vec<_>, String>>()?;
     fs::create_dir_all(&options.dir)?;
     // wgpu calls ray queries experimental, so what doesn't need them is measured without.
     let trace_rays = configurations
         .iter()
-        .any(|(_, settings)| settings.has("gi"));
+        .any(|(_, settings, _)| settings.has("gi"));
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, trace_rays));
     let length = if gpu.is_software() {
         SOFTWARE_LENGTH
@@ -326,7 +351,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             measure(&mut bench, &configurations, length)?
         };
         let mut passes = String::new();
-        for ((text, settings), runs) in configurations.iter().zip(results) {
+        for ((text, settings, plan), runs) in configurations.iter().zip(results) {
+            *PLAN.lock().unwrap() = *plan;
             let scores = bench.pictures(&options.dir, text, *settings, pictures)?;
             let score = if scores.is_empty() {
                 "no reference".into()

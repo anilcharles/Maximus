@@ -319,7 +319,12 @@ impl Probes {
 
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
         let demand = plan().demand > 0 && self.turn > FIRST_ROUNDS * TURNS;
-        let planning = if demand { &self.steps[4..] } else { &[] };
+        let planning = match plan().demand {
+            _ if !demand => &[],
+            // The last step aims the rays.
+            wishes if wishes & 2 != 0 => &self.steps[4..],
+            _ => &self.steps[4..6],
+        };
         for step in planning.iter().chain(&self.steps[..4]) {
             let (pipeline, bindings) = (&step.pipeline, &step.bindings);
             gfx::compute(encoder, profiler, step.name, pipeline, bindings, step.size);
