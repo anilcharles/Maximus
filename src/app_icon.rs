@@ -50,7 +50,15 @@ pub fn show(_: &Window) {
 #[cfg(not(target_os = "macos"))]
 pub fn show(window: &Window) {
     match winit::window::Icon::from_rgba(picture().into_raw(), SIZE, SIZE) {
-        Ok(icon) => window.set_window_icon(Some(icon)),
+        Ok(icon) => {
+            // Windows has a small one for the title bar and a large one for the taskbar.
+            #[cfg(windows)]
+            winit::platform::windows::WindowExtWindows::set_taskbar_icon(
+                window,
+                Some(icon.clone()),
+            );
+            window.set_window_icon(Some(icon));
+        }
         Err(error) => log::warn!("could not make the icon: {error}"),
     }
 }

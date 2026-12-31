@@ -24,7 +24,7 @@ work with a software graphics card.
 
 Do these by hand:
 
-1. Run `cargo run --release` and try what you changed.
+1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), press F5 and Shift F5, resize the window,
