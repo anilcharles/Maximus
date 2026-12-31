@@ -1,5 +1,6 @@
 // What the code of material graphs uses. Comes after common.wgsl, in the shaders that have
 // `parameters`, `colors`, `values` and `image_sampler`. materials.rs adds the graphs themselves.
+// Displacement needs the same formulas on the processor: change material_values.rs too.
 
 // Reads an image, as a color or as plain numbers. `image` counts from 0. virtual_textures.rs makes a
 // version that reads tiles.
@@ -211,4 +212,56 @@ fn graph_noise(place: vec3f, levels: u32) -> f32 {
     }
     // An average is rarely near 0 or 1, so this spreads it.
     return saturate((sum / total - 0.5) * 1.8 + 0.5);
+}
+
+// Turns a place on an image around `center`.
+fn graph_turned(uv: vec2f, degrees: f32, center: vec2f) -> vec2f {
+    let angle = degrees * (PI / 180.0);
+    let away = uv - center;
+    let turned = vec2f(
+        away.x * cos(angle) - away.y * sin(angle), away.x * sin(angle) + away.y * cos(angle));
+    return center + turned;
+}
+
+// Turns a color around the line from black to white. 1 is once around.
+fn graph_hue(color: vec3f, shift: f32) -> vec3f {
+    let gray = vec3f(0.57735027);
+    let angle = shift * 2.0 * PI;
+    return max(vec3f(0.0), color * cos(angle) + cross(gray, color) * sin(angle)
+        + gray * dot(gray, color) * (1.0 - cos(angle)));
+}
+
+fn graph_checker(place: vec2f) -> f32 {
+    let square = floor(place);
+    return fract((square.x + square.y) * 0.5) * 2.0;
+}
+
+// 1 in the middle of a ball and 0 outside.
+fn graph_ball(far: f32, radius: f32, hardness: f32) -> f32 {
+    let size = max(radius, 1e-5);
+    return 1.0 - graph_smooth_step(size * min(saturate(hardness), 0.999), size, far);
+}
+
+// x: how far the nearest point is of those that lie at random, one in each cell of a grid.
+// y: a random number for that point.
+// After "A Cellular Texture Basis Function" (Worley, 1996).
+fn graph_cells(place: vec3f) -> vec2f {
+    let corner = vec3i(floor(place));
+    let inside = fract(place);
+    var nearest = 1e9;
+    var found = 0.0;
+    for (var i = 0; i < 27; i++) {
+        let step = vec3i(i % 3, (i / 3) % 3, i / 9) - 1;
+        let cell = corner + step;
+        let point = vec3f(
+            graph_corner(cell), graph_corner(cell + vec3i(131, 0, 0)),
+            graph_corner(cell + vec3i(0, 131, 0)));
+        let away = vec3f(step) + point - inside;
+        let far = dot(away, away);
+        if far < nearest {
+            nearest = far;
+            found = graph_corner(cell + vec3i(0, 0, 131));
+        }
+    }
+    return vec2f(sqrt(nearest), found);
 }

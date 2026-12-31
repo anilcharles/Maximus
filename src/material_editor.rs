@@ -17,7 +17,7 @@ use crate::{
     editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
-    material_graph::{Graph, Kind, Pin, Value},
+    material_graph::{Displacement, Graph, Kind, Pin, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
@@ -87,6 +87,14 @@ pub enum Edit {
     /// Removes all wires of some nodes.
     DisconnectNodes(Vec<u32>),
     MakeParameter(u32),
+    /// Gives a node a name. Without one, it is called what it is.
+    Rename(u32, String),
+    /// Writes something above a node.
+    Note(u32, String),
+    /// Lets the wire to an input go through a new point.
+    Reroute(Pin, [f32; 2]),
+    /// How the displacement moves the surface.
+    Displace(Displacement),
     /// Whether there are holes, and from which value of the mask on.
     Blend(bool, f32),
     /// How much light shines through, and how far it gets inside.
@@ -210,8 +218,21 @@ impl Document {
         let materials = self.materials.iter().filter(|material| {
             matches!(&material.source, Source::Nodes { graph, draft }
                 if reads(graph) || draft.as_ref().is_some_and(reads))
+                || self.chosen_images(material).any(|id| id == image)
         });
         materials.map(|material| material.name.as_str()).collect()
+    }
+
+    /// The images that a Material Instance has in place of those of its parent.
+    pub fn chosen_images<'a>(&'a self, material: &'a MaterialAsset) -> impl Iterator<Item = u32> {
+        let values = match &material.source {
+            Source::Instance { values, .. } => Some(values),
+            Source::Nodes { .. } => None,
+        };
+        let resolved = values.and_then(|_| material.resolve(&self.materials));
+        let nodes = resolved.into_iter().flat_map(|(_, graph, _)| &graph.nodes);
+        let nodes = nodes.filter(|node| node.kind == Kind::TextureParameter);
+        nodes.filter_map(move |node| Some(values?.get(&node.title())?.number() as u32))
     }
 
     /// Adds a material under a name that no other has, and returns its id.
@@ -277,7 +298,8 @@ impl Document {
         let parameters = nodes.map(|node| {
             let name = node.title();
             let usual = above.get(name.as_str()).copied().cloned();
-            let usual = usual.unwrap_or_else(|| node.get("value"));
+            let setting = node.kind.parameter().unwrap_or("value");
+            let usual = usual.unwrap_or_else(|| node.get(setting));
             let value = values.get(name.as_str()).copied().cloned();
             Parameter {
                 node,
@@ -451,6 +473,7 @@ impl Editor {
                 graph.set(node, "read_as", Value::Text(reading.into()))?;
                 let (output, input) = match reading {
                     "Normal" => ("rgb", "normal"),
+                    "Linear" if known.is_height() => ("r", "displacement"),
                     "Linear" => ("r", "roughness"),
                     _ => ("rgb", "base_color"),
                 };
@@ -546,8 +569,16 @@ impl Editor {
                 let known = self.document.parameters(id);
                 let known = known.iter().find(|known| known.name == name);
                 let known = known.ok_or_else(|| format!("There is no parameter {name:?}."))?;
+                let is_image = known.node.kind.has_image();
+                if let Some(value) = &value
+                    && is_image
+                    && self.document.image(value.number() as u32).is_none()
+                {
+                    return Err("There is no such image.".into());
+                }
                 let value = match (&known.usual, value) {
                     (_, None) => None,
+                    (Value::Flag(_), Some(value)) => Some(Value::Flag(value.number() > 0.5)),
                     (Value::Color(_), Some(value)) => Some(Value::Color(value.color())),
                     (_, Some(value)) => Some(Value::Number(value.number())),
                 };
@@ -663,6 +694,10 @@ impl Editor {
         let mut next = draft
             .ok_or("A Material Instance has no nodes. Open its parent.")?
             .clone();
+        // A new node must not look like one that was deleted since the last Apply.
+        if let Source::Nodes { graph, .. } = &known.source {
+            next.reserved = graph.highest_id();
+        }
         let mut selected = None;
         let mut made = None;
         // The person can give it a name right away.
@@ -728,6 +763,14 @@ impl Editor {
                 next.make_parameter(node)?;
                 selected = Some(vec![node]);
             }
+            Edit::Rename(node, name) => next.rename(node, &name)?,
+            Edit::Note(node, note) => next.write_note(node, &note)?,
+            Edit::Reroute(pin, at) => {
+                let node = next.reroute(pin.node, &pin.id, at)?;
+                made = Some(node);
+                selected = Some(vec![node]);
+            }
+            Edit::Displace(displacement) => next.displacement = displacement.limited(),
             Edit::Blend(masked, clip) => {
                 if !clip.is_finite() {
                     return Err("That number is too large.".into());
@@ -751,13 +794,16 @@ impl Editor {
                 }
             }
         }
+        next.reserved = 0;
         let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
             return Ok(None);
         };
         // Nothing has to be applied if the scene looks the same.
         if graph.differs_only_in_layout(&next) || graph.looks_like(&next) {
+            let renamed = next.renamed(graph);
             *graph = next;
             *draft = None;
+            self.document.rename_values(id, &renamed);
         } else {
             *draft = Some(next);
         }
@@ -781,8 +827,10 @@ impl Editor {
         if let Some(problem) = problems.iter().find(|problem| problem.is_error) {
             return Err(format!("Not applied: {}", problem.text));
         }
+        let renamed = next.renamed(graph);
         *graph = next.clone();
         *draft = None;
+        self.document.rename_values(id, &renamed);
         Ok(())
     }
 
@@ -1028,6 +1076,61 @@ mod tests {
         act(&mut editor, Act::Close(id));
         editor.close_waiting(true);
         assert!(seen(&editor) == 1.0 && editor.materials.open.is_empty());
+    }
+
+    #[test]
+    fn instances_keep_their_values_when_a_parameter_is_renamed() {
+        let (mut editor, id) = editor();
+        let add = Edit::Add {
+            kind: Kind::ScalarParameter,
+            place: [-300.0, 0.0],
+            settings: vec![("name".into(), Value::Text("Wet".into()))],
+            wire: Some(Pin::input(1, "roughness")),
+        };
+        act(&mut editor, Act::Edit(id, add));
+        let first = editor.act_now(Act::Instance(id, vec![])).unwrap().unwrap();
+        let second = editor.act_now(Act::Instance(first, vec![])).unwrap();
+        let second = second.unwrap();
+        let set = Act::SetValue(second, "Wet".into(), Some(Value::Number(0.25)));
+        act(&mut editor, set);
+        let graph = editor.document.material(id).unwrap().draft().unwrap();
+        let node = graph.parameters()[0].id;
+        act(
+            &mut editor,
+            Act::Edit(id, Edit::Rename(node, "Rain".into())),
+        );
+        act(&mut editor, Act::Apply(id));
+        let instance = editor.document.material(second).unwrap();
+        let (_, _, values) = instance.resolve(&editor.document.materials).unwrap();
+        assert_eq!(values["Rain"], &Value::Number(0.25));
+        assert_eq!(values.len(), 1);
+
+        // Two that swap their names, which looks the same, and one that nothing uses.
+        let names = |editor: &Editor| {
+            let instance = editor.document.material(second).unwrap();
+            let (_, _, values) = instance.resolve(&editor.document.materials).unwrap();
+            let names = values.keys().map(|name| name.to_string());
+            names.collect::<Vec<_>>()
+        };
+        let add = |name: &str, input: &str| Edit::Add {
+            kind: Kind::ScalarParameter,
+            place: [-300.0, 200.0],
+            settings: vec![("name".into(), Value::Text(name.into()))],
+            wire: Some(Pin::input(1, input)),
+        };
+        let other = editor.act_now(Act::Edit(id, add("Other", "metallic")));
+        let other = other.unwrap().unwrap();
+        act(&mut editor, Act::Apply(id));
+        for (node, name) in [(node, "Third"), (other, "Rain"), (node, "Other")] {
+            act(&mut editor, Act::Edit(id, Edit::Rename(node, name.into())));
+        }
+        act(&mut editor, Act::Apply(id));
+        assert_eq!(names(&editor), ["Other"]);
+        // One that takes the place of another isn't the same.
+        act(&mut editor, Act::Edit(id, Edit::Remove(vec![other, node])));
+        act(&mut editor, Act::Edit(id, add("New", "metallic")));
+        act(&mut editor, Act::Apply(id));
+        assert_eq!(names(&editor), ["Other"]);
     }
 
     #[test]

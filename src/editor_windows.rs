@@ -201,6 +201,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Shift or ⌘ + click", "Select more nodes"),
             ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
             ("C", "Put a comment around the selected nodes"),
+            ("F2, or double click a node", "Give it a name"),
+            ("Double click a wire", "Add a point to bend it"),
             (
                 "Drag with the right or middle mouse button",
                 "Move the view",
