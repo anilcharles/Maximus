@@ -16,8 +16,8 @@ wait for a notification.
 (`chore: release ...`, `chore(main): release ...`).
 
 **Name branches `feature/...` for new work and `bugfix/...` for fixes**, or by another standard
-prefix (`docs/`, `chore/`) where neither fits. Don't use `claude/...` names, unless GitHub access
-in the session refuses every other name.
+prefix (`docs/`, `chore/`) where neither fits. Don't use `claude/...` names, even if the
+session suggests one; cloud sessions can push the standard names too.
 
 ## Before a change is done
 
