@@ -1988,7 +1988,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 24] = [
+pub const EXPLAINED: [Technique; 26] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2144,6 +2144,22 @@ pub const EXPLAINED: [Technique; 24] = [
                For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
                the picture.",
         is_light: true,
+    },
+    Technique {
+        name: "depthoffield",
+        title: "Depth of field",
+        about: "Blurs what is out of focus.",
+        more: "Each camera has its own aperture and focus distance. The view of the editor focuses \
+               on what is in its middle. Path tracing shows everything sharp.",
+        is_light: false,
+    },
+    Technique {
+        name: "motionblur",
+        title: "Motion blur",
+        about: "Blurs what moves, as in a film.",
+        more: "Also when the camera moves. The shutter is open half of the time from one picture to \
+               the next. Path tracing and saved pictures show everything sharp.",
+        is_light: false,
     },
     Technique {
         name: "autoexposure",

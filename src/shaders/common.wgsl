@@ -60,6 +60,9 @@ struct Frame {
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
     // previous frame
     wind: vec4f,
+    // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
+    // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
+    lens: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

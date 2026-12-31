@@ -210,6 +210,8 @@ impl WindowTarget {
             // It would forget what the viewport saw.
             settings.switch("occlusion", false);
             settings.switch("virtualshadows", false);
+            // It is not drawn again after the camera stops, so it would stay blurred.
+            settings.switch("motionblur", false);
             // Its shadows need many frames, and a preview is only drawn once for each change.
             if settings.has("manylights") {
                 settings.switch("manylights", false);

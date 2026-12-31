@@ -44,6 +44,10 @@ const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// The focal lengths that a camera can have, in millimeters.
 pub const LENSES: RangeInclusive<f32> = 12.0..=200.0;
 pub const USUAL_LENS: f32 = 35.0;
+/// How wide the lens of a camera can be open. Smaller numbers are wider.
+pub const F_STOPS: RangeInclusive<f32> = 0.7..=32.0;
+/// How far away a camera can focus, in meters. 0 is for what is in the middle.
+pub const FOCUS: RangeInclusive<f32> = 0.0..=10000.0;
 
 impl Filmback {
     fn known(self) -> &'static (Self, &'static str, [f32; 2]) {
@@ -82,7 +86,9 @@ impl Object {
     /// What a camera sees, where it was put.
     pub fn as_camera(&self) -> Camera {
         let [_, height] = self.filmback.size();
-        Camera::turned(self.position, self.turn()).with_slope(height / 2.0 / self.focal_length)
+        Camera::turned(self.position, self.turn())
+            .with_slope(height / 2.0 / self.focal_length)
+            .with_lens(self.focal_length / self.f_stop / 1000.0, self.focus)
     }
 
     /// Puts an object where a camera is, looking the same way.

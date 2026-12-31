@@ -18,6 +18,7 @@ use crate::{
     gpu::Gpu,
     impostors::{self, Impostors},
     lamp_shadows::{self, FACES, LampShadows},
+    lens::{self, Lens},
     many_lights::{self, ManyLights},
     materials::Graphs,
     mesh::Vertex,
@@ -86,6 +87,7 @@ pub struct FrameUniform {
     previous_jitter: Vec4,
     air: Vec4,
     wind: Vec4,
+    lens: Vec4,
 }
 
 impl FrameUniform {
@@ -165,6 +167,7 @@ struct Targets {
     /// Stands in for `reflections` and `many_lights`.
     nothing_known: wgpu::TextureView,
     tonemap: Shown,
+    lens: Option<Lens>,
     exposure: Exposure,
     grid: wgpu::BindGroup,
 }
@@ -226,6 +229,8 @@ struct Shared {
     lighting_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
     exposure: exposure::Pipelines,
+    /// Made when it is first needed.
+    lens: Option<lens::Pipelines>,
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
@@ -357,6 +362,7 @@ impl Renderer {
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
+            lens: None,
             tonemap_pipeline: create_picture_pipeline(
                 device,
                 "tonemap",
@@ -705,6 +711,12 @@ impl Renderer {
         if hides && self.shared.occlusion.is_none() {
             self.shared.occlusion = Some(occlusion::Pipelines::new(&self.device));
         }
+        if lens::is_wanted(settings) && self.shared.lens.is_none() {
+            self.shared.lens = Some(lens::Pipelines::new(&self.device));
+        }
+        let other_lens = ["depthoffield", "motionblur"]
+            .iter()
+            .any(|name| known.has(name) != settings.has(name));
         let reflects = settings.has("reflections");
         if reflects && self.shared.reflections.is_none() {
             self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
@@ -716,6 +728,7 @@ impl Renderer {
             || self.targets.air.is_some() != has_air
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
+            || other_lens
             || known.scale != settings.scale
             || known.has("upscaling") != settings.has("upscaling")
         {
@@ -894,6 +907,9 @@ impl Renderer {
         let last = self.shown_at.replace(now).filter(|_| self.takes_time);
         let seconds = last.map(|last| (now - last).as_secs_f32());
         self.targets.exposure.wait(&self.queue, seconds);
+        if let Some(lens) = &self.targets.lens {
+            lens.wait(&self.queue, seconds);
+        }
         let uniform = FrameUniform {
             view_projection,
             inverse_view_projection: view_projection.inverse(),
@@ -938,6 +954,11 @@ impl Renderer {
                 0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            lens: {
+                let slope = frame.camera.slopes(1.0).y;
+                let blur = frame.camera.aperture / (4.0 * slope);
+                Vec4::new(blur, frame.camera.focus, 0.0, 0.0)
+            },
         };
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
@@ -1250,6 +1271,9 @@ impl Renderer {
                 reset,
             };
             commands.push(upscaler.encode(&self.device, &input));
+        }
+        if let Some(lens) = &self.targets.lens {
+            lens.draw(encoder, &mut profiler);
         }
         self.tonemap(encoder, output, &mut profiler);
         if frame.grid {
@@ -1653,6 +1677,20 @@ impl Targets {
             device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
+        let lens = (shared.lens.as_ref())
+            .filter(|_| lens::is_wanted(settings))
+            .map(|pipelines| {
+                let inputs = lens::Inputs {
+                    frame_buffer,
+                    sampler: &shared.linear_sampler,
+                    picture: shown,
+                    depth: &depth,
+                    motion: &gbuffer[2],
+                };
+                let size = if upscaler.is_some() { output } else { size };
+                Lens::new(device, pipelines, size, settings, inputs)
+            });
+        let shown = lens.as_ref().map_or(shown, |lens| &lens.shown);
         let exposure = Exposure::new(device);
         let tonemap = bind_tonemap(device, shared, &exposure, shown);
         let grid = gfx::bind(
@@ -1685,6 +1723,7 @@ impl Targets {
             has_history: false,
             nothing_known,
             tonemap,
+            lens,
             exposure,
             grid,
         }
@@ -3195,6 +3234,112 @@ mod tests {
             }
             document.world.weather.wind = 12.0;
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_lens_blurs_what_is_out_of_focus() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.set_lighting(&Document::default().lighting(), |_| true);
+        for (index, z) in [2.2, 0.0, -9.0].into_iter().enumerate() {
+            for part in 0..5 {
+                let mut post = Object::new(Shape::Post);
+                let x = (index as f32 - 1.0) * (4.0 - z) * 0.55
+                    + (part as f32 - 2.0) * 0.02 * (4.0 - z);
+                post.position = Vec3::new(x, 0.0, z);
+                post.scale = Vec3::new(0.01 * (4.0 - z), 1.5, 0.01 * (4.0 - z));
+                post.color = [0.9, 0.3 * index as f32, 0.1];
+                document.objects.push(post);
+            }
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            library.scene(&document, Moves::Game),
+            picture::FORMAT,
+            size,
+        );
+        let from = Vec3::new(0.0, 0.9, 4.0);
+        let mut look = |extra: &str, aperture: f32, focus: f32| {
+            let frame = Frame {
+                camera: Camera::new(from, Vec3::new(0.0, 0.7, 0.0)).with_lens(aperture, focus),
+                settings: Settings::parse(&format!("none+sun+sky+culling{extra}")).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let sharp = look("", 0.03, 4.0);
+        assert!(look("+depthoffield", 0.0, 4.0).difference(&sharp) < 0.1);
+        // Each third of the picture has things at another distance.
+        let mut errors = Vec::new();
+        for (name, focus) in [("close", 1.8), ("middle", 4.0), ("far", 13.0), ("own", 0.0)] {
+            let picture = look("+depthoffield", 0.03, focus);
+            save_for_a_look(&picture, &format!("lens-{name}"));
+            errors.push([0, 1, 2].map(|third| picture.part_difference(&sharp, third, 3)));
+        }
+        println!("off focus in path tracer: {errors:?}");
+        for (sharp, [errors, focus]) in [
+            (0, [errors[0], errors[1]]),
+            (1, [errors[1], errors[0]]),
+            (2, [errors[2], errors[0]]),
+        ] {
+            assert!(errors[sharp] < focus[sharp] * 0.5, "{sharp}");
+        }
+        // The middle of the picture shows what is 4 m away.
+        assert!(errors[3][1] < errors[0][1] * 0.5);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_shutter_blurs_what_moves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects[1].turning = 0.0;
+        let mut ball = Object::new(Shape::Sphere);
+        ball.scale = Vec3::splat(0.5);
+        ball.position = Vec3::new(1.5, 1.0, 0.5);
+        ball.circle = [0.0, 2.0];
+        ball.circling = 500.0;
+        document.objects.push(ball);
+        let new = || {
+            let scene = library.scene(&document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str, time: f32, turn: f32| {
+            let from = Vec3::new(4.5, 1.5, 0.5);
+            let frame = Frame {
+                camera: Camera::new(from, Vec3::new(0.0, 0.7, turn)),
+                settings: Settings::parse(&format!("none+sun+sky+culling{extra}")).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let mut blurry = new();
+        let start = draw(&mut blurry, "+motionblur", 1.0, 0.0);
+        // Nothing moved before the first picture, or since the last.
+        assert!(start.difference(&draw(&mut new(), "", 1.0, 0.0)) < 0.1);
+        assert!(start.difference(&draw(&mut blurry, "+motionblur", 1.0, 0.0)) < 0.1);
+        let sharp = draw(&mut new(), "", 1.04, 0.0);
+        let moving = draw(&mut blurry, "+motionblur", 1.04, 0.0);
+        save_for_a_look(&moving, "shutter-ball");
+        let turned = draw(&mut blurry, "+motionblur", 1.04, 0.25);
+        save_for_a_look(&turned, "shutter-turn");
+        let expected = draw(&mut new(), "", 1.04, 0.25);
+        let (ball, all) = (moving.difference(&sharp), turned.difference(&expected));
+        println!("moved in path tracer: {ball} ball, {all} camera");
+        assert!(ball > 1.0 && all > 1.0);
+        // All light is still there.
+        let light = moving.sum() as f32 / sharp.sum() as f32;
+        assert!((light - 1.0).abs() < 0.02, "{light}");
     }
 
     #[test]
