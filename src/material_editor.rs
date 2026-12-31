@@ -232,7 +232,7 @@ impl Document {
         let mut shapes = objects.iter().map(|index| Ok(known(index)?.shape));
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
-            return Err("Lamps, cameras and generators have no material.".into());
+            return Err("Lamps, water, particles, cameras and generators have no material.".into());
         }
         for &index in objects {
             let object = &mut self.objects[index];

@@ -249,7 +249,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -636,8 +636,8 @@ const OBJECT: &[Field] = &[
         Kind::Shape,
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
-         changes. Without an image it is a round stain. Water is a level surface with waves. Path tracing \
-         shows neither.",
+         changes. Without an image it is a round stain. Water is a level surface with waves. Smoke and sparks \
+         come out of the object's box, and dust fills it. Path tracing shows none of these.",
     ),
     field(
         "position",
@@ -659,7 +659,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, water, cameras and generators can't have one.",
+         do nothing while it has one. Lamps, water, particles, cameras and generators can't have one.",
     ),
     field(
         "color",
@@ -692,7 +692,7 @@ const OBJECT: &[Field] = &[
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
          with the technique wind. For water, how high its waves are, which the wind of the world makes, \
-         also without that technique.",
+         also without that technique. For smoke, dust and sparks, how much the wind takes them along.",
     ),
     field(
         "circling",
@@ -730,12 +730,13 @@ const OBJECT: &[Field] = &[
     field(
         "power",
         Kind::Number(0.0, 1000.0),
-        "How strong a lamp is. 8 is usual.",
+        "How strong a lamp is, where 8 is usual, or how much smoke, dust or sparks there are, where 1 is.",
     ),
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, or how far one can see into water, in meters.",
+        "How far a lamp's light goes, how high smoke and sparks get, or how far one can see into water, in \
+         meters.",
     ),
     field(
         "filmback",
@@ -833,17 +834,29 @@ const NOT_FOR_DECALS: [&str; 6] = ["metallic", "glow", "sway", "body", "mass", "
 /// What does nothing for water.
 const NOT_FOR_WATER: [&str; 6] = ["material", "metallic", "glow", "body", "mass", "bounce"];
 
+/// What does nothing for smoke, dust and sparks.
+const NOT_FOR_PARTICLES: [&str; 7] = [
+    "material",
+    "roughness",
+    "metallic",
+    "glow",
+    "body",
+    "mass",
+    "bounce",
+];
+
 /// Refuses what does nothing for a decal or water.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let useless: &[&str] = match shape {
         Shape::Decal => &NOT_FOR_DECALS,
         Shape::Water => &NOT_FOR_WATER,
+        _ if shape.is_particles() => &NOT_FOR_PARTICLES,
         _ => return Ok(()),
     };
     match useless.iter().find(|name| set.contains_key(**name)) {
         None => Ok(()),
         Some(name) => Err(format!(
-            "{name} does nothing for a {}",
+            "{name} does nothing for this kind of object: {}",
             shape.name().to_lowercase()
         )),
     }
@@ -953,8 +966,8 @@ const WORLD: &[Field] = &[
     field(
         "wind",
         Kind::Number(0.0, 40.0),
-        "How fast the wind blows, in meters a second. It moves the clouds, and plants with the technique \
-         wind.",
+        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
+         and moves plants with the technique wind.",
     ),
     field(
         "wind_direction",
@@ -2001,6 +2014,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                 Shape::Camera => &NOT_FOR_CAMERAS,
                 Shape::Decal => &NOT_FOR_DECALS,
                 Shape::Water => &NOT_FOR_WATER,
+                shape if shape.is_particles() => &NOT_FOR_PARTICLES,
                 Shape::Sun => &NOT_FOR_SUNS,
                 Shape::Sky => &NOT_FOR_SKIES,
                 _ => &[],
@@ -2311,7 +2325,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
-        return Err("lamps, water, cameras and generators have no material".into());
+        return Err("lamps, water, particles, cameras and generators have no material".into());
     }
     Ok(())
 }
@@ -2401,6 +2415,19 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| can_have_its_material(&object).map(|()| object));
         let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        if object.shape != old.shape {
+            // What is usual for the new shape, such as waves for water.
+            let usual = Object::new(object.shape);
+            if !change.set.contains_key("sway") {
+                object.sway = usual.sway;
+            }
+            if !change.set.contains_key("power") {
+                object.power = usual.power;
+            }
+            if !change.set.contains_key("reach") {
+                object.reach = usual.reach;
+            }
+        }
         // An edited mesh stays the same one, until another shape takes its place.
         object.mesh = match change.set.contains_key("shape") {
             true => None,

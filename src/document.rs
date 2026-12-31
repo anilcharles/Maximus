@@ -18,6 +18,7 @@ use crate::{
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
+    particles,
     physics::Physics,
     procedural::{self, Generation},
     random::Random,
@@ -61,6 +62,11 @@ pub enum Shape {
     /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
     /// waves are, and `reach` how far one can see into it.
     Water,
+    /// These come out of the object's box, or fill it for dust. `power` is how much there is of them,
+    /// `reach` how far they get, and `sway` how much the wind takes them along.
+    Smoke,
+    Dust,
+    Sparks,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
@@ -74,7 +80,7 @@ pub enum Shape {
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 15] = [
+pub const SHAPES: [(&str, Shape); 18] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -86,6 +92,9 @@ pub const SHAPES: [(&str, Shape); 15] = [
     ("Lamp", Shape::Lamp),
     ("Decal", Shape::Decal),
     ("Water", Shape::Water),
+    ("Smoke", Shape::Smoke),
+    ("Dust", Shape::Dust),
+    ("Sparks", Shape::Sparks),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
@@ -93,12 +102,26 @@ pub const SHAPES: [(&str, Shape); 15] = [
 ];
 
 impl Shape {
-    /// Lamps have a color, and cameras and generators can't be seen.
+    pub fn is_particles(self) -> bool {
+        self.particles().is_some()
+    }
+
+    pub fn particles(self) -> Option<particles::Kind> {
+        match self {
+            Self::Smoke => Some(particles::Kind::Smoke),
+            Self::Dust => Some(particles::Kind::Dust),
+            Self::Sparks => Some(particles::Kind::Sparks),
+            _ => None,
+        }
+    }
+
+    /// Lamps, water and particles only have a color, and cameras and generators can't be seen.
     pub fn has_material(self) -> bool {
         !matches!(
             self,
             Self::Lamp | Self::Camera | Self::Water | Self::Generator
         ) && !self.is_far()
+            && !self.is_particles()
     }
 
     /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
@@ -123,6 +146,9 @@ impl Shape {
                 | Self::Lamp
                 | Self::Decal
                 | Self::Water
+                | Self::Smoke
+                | Self::Dust
+                | Self::Sparks
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
@@ -136,8 +162,8 @@ impl Shape {
         match self {
             // Water is drawn without its mesh, which is for picking it in the editor.
             Self::Plane | Self::Water => &[0],
-            // A decal is the box that it is looked for in, for picking it in the editor.
-            Self::Cube | Self::Decal => &[1],
+            // Decals and particles are the box that they are in, for picking it in the editor.
+            Self::Cube | Self::Decal | Self::Smoke | Self::Dust | Self::Sparks => &[1],
             Self::Sphere | Self::Lamp => &[2],
             Self::Torus => &[3],
             Self::Post => &[4],
@@ -305,6 +331,21 @@ impl Object {
                 object.color = [0.09, 0.065, 0.045];
                 object.roughness = 0.9;
                 object.scale = vec3(1.0, 0.5, 1.0);
+            }
+            Shape::Smoke => {
+                object.color = [0.4, 0.4, 0.4];
+                object.scale = Vec3::splat(0.4);
+                (object.power, object.reach, object.sway) = (1.0, 4.0, 0.3);
+            }
+            Shape::Dust => {
+                object.color = [0.8, 0.75, 0.65];
+                object.scale = Vec3::splat(4.0);
+                (object.power, object.sway) = (1.0, 1.0);
+            }
+            Shape::Sparks => {
+                object.color = [1.0, 0.35, 0.06];
+                object.scale = Vec3::splat(0.1);
+                (object.power, object.reach, object.sway) = (1.0, 1.0, 0.3);
             }
             Shape::Water => {
                 object.color = [0.03, 0.12, 0.13];
@@ -1567,6 +1608,22 @@ impl Library {
                     motion,
                     sway: object.sway,
                     clear: object.reach,
+                });
+                continue;
+            }
+            if let Some(kind) = object.shape.particles().filter(|_| object.mesh.is_none()) {
+                scene.emitters.push(particles::Emitter {
+                    kind,
+                    source: crate::scene::Object {
+                        mesh: 0,
+                        material,
+                        transform: object.transform(),
+                        motion,
+                        sway: object.sway,
+                        clear: 0.0,
+                    },
+                    amount: object.power,
+                    reach: object.reach,
                 });
                 continue;
             }

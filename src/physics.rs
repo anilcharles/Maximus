@@ -77,6 +77,9 @@ impl Physics {
                     Shape::Grass
                         | Shape::Decal
                         | Shape::Water
+                        | Shape::Smoke
+                        | Shape::Dust
+                        | Shape::Sparks
                         | Shape::Camera
                         | Shape::Sun
                         | Shape::Sky
@@ -298,6 +301,9 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         Shape::Grass
         | Shape::Decal
         | Shape::Water
+        | Shape::Smoke
+        | Shape::Dust
+        | Shape::Sparks
         | Shape::Camera
         | Shape::Sun
         | Shape::Sky
