@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Slider, Stroke, StrokeKind,
-    TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
-    collapsing_header::CollapsingState, pos2, vec2,
+    Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Slider, Stroke,
+    StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, WidgetText,
+    collapsing_header::CollapsingState,
+    containers::menu::{MenuState, SubMenu},
+    pos2, vec2,
 };
 use glam::Vec3;
 
@@ -243,6 +245,11 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, hint: &str, look: Look, enabled: boo
     response.on_hover_text(hint)
 }
 
+pub fn drop_button_width(ui: &Ui, text: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
+    galley.size().x + 32.0
+}
+
 /// A button that opens a menu.
 pub fn drop_button(ui: &mut Ui, text: &str) -> Response {
     let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
@@ -449,6 +456,39 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
         ui.close();
     }
     response.clicked()
+}
+
+/// The entries of a menu, which scroll if they don't all fit in the window.
+pub fn tall_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    // Room for the bar that the menu hangs from, and its edges.
+    let most = ui.ctx().content_rect().height() - 48.0;
+    ScrollArea::vertical()
+        .max_height(most)
+        // A new menu is first measured in less room than it has.
+        .min_scrolled_height(most)
+        .show(ui, content);
+}
+
+/// An entry of a menu that opens another menu beside it.
+pub fn sub_menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
+    let sense = if ui.is_enabled() {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(245.0, 24.0), sense);
+    let menu = SubMenu::id_from_widget_id(response.id);
+    let is_open = MenuState::from_ui(ui, |state, _| state.open_item == Some(menu));
+    let lit = ui.is_enabled() && (is_open || response.hovered() || response.has_focus());
+    let color = if lit { Color32::WHITE } else { TEXT };
+    if lit {
+        ui.painter().rect_filled(rect, 3.0, SELECTED);
+    }
+    let place = Rect::from_x_y_ranges(rect.left() + 26.0..=rect.right() - 24.0, rect.y_range());
+    text_in(ui, place, Align::Min, name, font(NORMAL), color);
+    let arrow = Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), Vec2::splat(11.0));
+    icons::FOLD.paint(ui.painter(), arrow, color);
+    SubMenu::new().show(ui, &response, |ui| tall_menu(ui, content));
 }
 
 /// What the entries below it in a menu are about.
@@ -691,7 +731,20 @@ pub fn number(
     limits: std::ops::RangeInclusive<f32>,
     fine: bool,
 ) {
-    let reset = property(ui, name, *value != usual, |ui| {
+    wide_number(ui, name, 70.0, value, usual, limits, fine);
+}
+
+/// The same, with this much room for the name.
+pub fn wide_number(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    value: &mut f32,
+    usual: f32,
+    limits: std::ops::RangeInclusive<f32>,
+    fine: bool,
+) {
+    let reset = wide_property(ui, name, width, *value != usual, |ui| {
         slider(ui, value, limits, fine, "");
     });
     if reset {
