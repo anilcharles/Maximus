@@ -1909,7 +1909,7 @@ impl Editor {
                             continue;
                         }
                         let adds = adds && !(shape.is_far() && self.far_object(shape).is_some());
-                        // Those that can't be seen in a scene have an icon.
+                        // The others have an icon, such as the sun and smoke.
                         let picture = shape_picture(ui, shape);
                         let icon = picture.is_none().then(|| shape_icon(shape));
                         let response = tile(ui, name, icon, adds);

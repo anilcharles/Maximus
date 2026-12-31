@@ -80,7 +80,7 @@ pub fn picture(name: &str) -> Option<egui::ColorImage> {
     read_picture(bytes)
 }
 
-/// A small picture of a shape, for those that can be seen. `pictures_of_the_shapes` in renderer.rs
+/// A small picture of a shape, for those that have one. `pictures_of_the_shapes` in renderer.rs
 /// makes them.
 pub fn shape_picture(shape: Shape) -> Option<egui::ColorImage> {
     let bytes: &[u8] = match shape {
