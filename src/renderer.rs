@@ -971,7 +971,8 @@ impl Renderer {
             .update(&self.queue, &self.scene, frame.time, previous.time);
         let environment = self.scene.environment.as_ref();
         self.shared.panorama.show(&self.queue, environment);
-        let sky = (self.scene.sky)(frame.time);
+        let place = frame.camera.position;
+        let (sky, film_tone) = self.scene.sky_around(frame.time, place);
         let lamps: Vec<_> = (self.scene.lights.iter())
             .map(|light| light.at(frame.time))
             .collect();
@@ -1050,7 +1051,7 @@ impl Renderer {
                 0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
-            look: self.look(&sky, frame),
+            look: self.look(&sky, film_tone, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1126,16 +1127,16 @@ impl Renderer {
     }
 
     /// See `Frame::look` in common.wgsl.
-    fn look(&self, sky: &Sky, frame: &Frame) -> [Vec4; 3] {
-        let look = if frame.settings.has("film") {
-            sky.look
+    fn look(&self, sky: &Sky, film_tone: f32, frame: &Frame) -> [Vec4; 3] {
+        let (look, film_tone) = if frame.settings.has("film") {
+            (sky.look, film_tone)
         } else {
-            Look::default()
+            (Look::default(), 0.0)
         };
         [
             Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
             look.balance().extend(look.grain),
-            Vec4::new(f32::from(look.film_tone), 0.0, 0.0, 0.0),
+            Vec4::new(film_tone, 0.0, 0.0, 0.0),
         ]
     }
 

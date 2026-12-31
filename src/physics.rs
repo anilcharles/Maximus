@@ -84,6 +84,8 @@ impl Physics {
                         | Shape::Sun
                         | Shape::Sky
                         | Shape::Generator
+                        | Shape::Terrain
+                        | Shape::Volume
                 )
         };
         if !document.objects.iter().any(falls) {
@@ -307,7 +309,9 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         | Shape::Camera
         | Shape::Sun
         | Shape::Sky
-        | Shape::Generator => return None,
+        | Shape::Generator
+        | Shape::Volume => return None,
+        Shape::Terrain => return hulls.surface(object, library),
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
                 let points = library.outer_points(object);

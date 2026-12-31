@@ -67,7 +67,8 @@ fn fs_cutout(in: CutoutVertex) {
         // The side that the camera sees, as when its picture is drawn.
         let normal = own * select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
         let place = GraphPlace(
-            in.uv, uv_x, uv_y, x, y, in.position, normal, to_camera, frame.jitter.z);
+            in.uv, uv_x, uv_y, x, y, in.position, normal, to_camera, frame.jitter.z,
+            mat2x3f());
         if !graph_is_solid(material.graph, material.parameters, place) {
             discard;
         }

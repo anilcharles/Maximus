@@ -24,9 +24,9 @@ use crate::{
     mcp::State,
     mesh_edit::MeshCommand,
     path_settings::{DENOISE, DENOISE_STATIC, GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
-    sky::LOOKS,
     still_denoiser,
     timeline::{Action, key_button},
     widgets::*,
@@ -78,6 +78,8 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
         Shape::Generator => icons::GENERATOR,
+        Shape::Terrain => icons::TERRAIN,
+        Shape::Volume => icons::VOLUME,
         Shape::Model => icons::CUBE,
     }
 }
@@ -1259,8 +1261,15 @@ impl Editor {
                 }
             });
         }
+        if object.shape == Shape::Terrain {
+            self.terrain_section(ui, index, object);
+        }
         if object.shape == Shape::Generator {
             self.generator_sections(ui, index, object);
+        } else if object.shape == Shape::Volume {
+            if let Some(volume) = &mut object.volume {
+                volume_sections(ui, volume);
+            }
         } else if object.shape.is_far() {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
@@ -1418,8 +1427,13 @@ impl Editor {
                 ));
             });
         }
-        let stands =
-            |shape| !matches!(shape, Shape::Camera | Shape::Generator) && !Shape::is_far(shape);
+        let stands = |shape| {
+            let is_other = matches!(
+                shape,
+                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume
+            );
+            !is_other && !Shape::is_far(shape)
+        };
         section(ui, "Object", |ui| {
             if let Some(model) = &object.model {
                 property(ui, "File", false, |ui| {
@@ -1664,42 +1678,7 @@ impl Editor {
             );
         });
         section(ui, "Look", |ui| {
-            let (look, usual) = (&mut world.look, usual.look);
-            let reset = property(ui, "Look", *look != usual, |ui| {
-                let name = look.name().unwrap_or("Your own");
-                Popup::menu(&drop_button(ui, name)).show(|ui| {
-                    for (name, ready) in LOOKS {
-                        if ui.selectable_label(*look == ready, name).clicked() {
-                            *look = ready;
-                        }
-                    }
-                });
-            });
-            if reset {
-                *look = usual;
-            }
-            flag(ui, "Film tones", &mut look.film_tone, usual.film_tone);
-            for (name, value, usual, limits) in [
-                ("Bloom", &mut look.bloom, usual.bloom, 0.0..=1.0),
-                ("Contrast", &mut look.contrast, usual.contrast, 0.5..=2.0),
-                (
-                    "Saturation",
-                    &mut look.saturation,
-                    usual.saturation,
-                    0.0..=2.0,
-                ),
-                (
-                    "Warmth",
-                    &mut look.temperature,
-                    usual.temperature,
-                    -1.0..=1.0,
-                ),
-                ("Tint", &mut look.tint, usual.tint, -1.0..=1.0),
-                ("Vignette", &mut look.vignette, usual.vignette, 0.0..=1.0),
-                ("Grain", &mut look.grain, usual.grain, 0.0..=1.0),
-            ] {
-                number(ui, name, value, usual, limits, false);
-            }
+            look_rows(ui, &mut world.look, &usual.look);
             if !self.settings.has("film") {
                 hint_with_link(ui, "Only seen with Film look on.", "film", &mut linked);
             }
@@ -1967,6 +1946,14 @@ impl Editor {
                             Shape::Generator => {
                                 "Procedural Generation: places trees, rocks and other models by \
                                  rules. Click to add, or drag into the scene"
+                            }
+                            Shape::Terrain => {
+                                "Hills with a valley and a river bed. Click to add, or drag into the \
+                                 scene"
+                            }
+                            Shape::Volume => {
+                                "Post Process Volume: gives a place its own fog, brightness and \
+                                 colors. Click to add, or drag into the scene"
                             }
                             _ => "Click to add, or drag into the scene",
                         });

@@ -519,11 +519,9 @@ fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f 
 // finds how the image lies on the surface, from "Followup: Normal Mapping Without Precomputed
 // Tangents" (Schüler, 2013).
 fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
-    let across_x = cross(normal, place.x);
-    let across_y = cross(place.y, normal);
-    let side = select(-1.0, 1.0, dot(place.x, across_y) >= 0.0);
-    let right = (across_y * place.uv_x.x + across_x * place.uv_y.x) * side;
-    let down = (across_y * place.uv_x.y + across_x * place.uv_y.y) * side;
+    let lies = image_lies(normal, place);
+    let right = lies[0];
+    let down = lies[1];
     let size = max(dot(right, right), dot(down, down));
     if size <= 0.0 {
         return normal;
@@ -531,6 +529,16 @@ fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
     let b = bump * 2.0 - 1.0;
     let up = sqrt(max(1.0 - dot(b, b), 0.0));
     return normalize((right * b.x - down * b.y) / sqrt(size) + normal * up);
+}
+
+// The ways that an image goes to the right and down on a surface, longer where it is smaller.
+fn image_lies(normal: vec3f, place: Place) -> mat2x3f {
+    let across_x = cross(normal, place.x);
+    let across_y = cross(place.y, normal);
+    let side = select(-1.0, 1.0, dot(place.x, across_y) >= 0.0);
+    let right = (across_y * place.uv_x.x + across_x * place.uv_y.x) * side;
+    let down = (across_y * place.uv_x.y + across_x * place.uv_y.y) * side;
+    return mat2x3f(right, down);
 }
 
 // The least alpha that is solid. 0 if nothing is cut out.

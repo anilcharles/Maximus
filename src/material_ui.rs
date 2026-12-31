@@ -458,10 +458,10 @@ impl Editor {
                             }
                         });
                     }
-                    (Kind::TextureSample, "image") => {
+                    (kind, "image") if kind.has_image() => {
                         edits.extend(self.image_details(ui, node));
                     }
-                    (Kind::TextureSample, "read_as") => {
+                    (_, "read_as") => {
                         wide_property(ui, setting.name, NAMES, false, |ui| {
                             let known = node.get("read_as");
                             Popup::menu(&drop_button(ui, known.text())).show(|ui| {

@@ -203,6 +203,53 @@ impl Look {
         looks.find(|(_, look)| look == self).map(|(name, _)| *name)
     }
 
+    pub fn is_finite(&self) -> bool {
+        self.numbers().iter().all(|number| number.is_finite())
+    }
+
+    fn numbers(&self) -> [f32; 7] {
+        [
+            self.bloom,
+            self.contrast,
+            self.saturation,
+            self.temperature,
+            self.tint,
+            self.vignette,
+            self.grain,
+        ]
+    }
+
+    /// This one with some of another, from 0 to 1.
+    pub fn mixed(&self, other: &Self, part: f32) -> Self {
+        let (own, others) = (self.numbers(), other.numbers());
+        let [
+            bloom,
+            contrast,
+            saturation,
+            temperature,
+            tint,
+            vignette,
+            grain,
+        ] = std::array::from_fn(|index| match part >= 1.0 {
+            true => others[index],
+            false => own[index] + (others[index] - own[index]) * part,
+        });
+        Self {
+            film_tone: if part < 0.5 {
+                self.film_tone
+            } else {
+                other.film_tone
+            },
+            bloom,
+            contrast,
+            saturation,
+            temperature,
+            tint,
+            vignette,
+            grain,
+        }
+    }
+
     /// How much stronger red, green and blue get, for the same brightness of gray.
     pub fn balance(&self) -> Vec3 {
         let (warm, pink) = (self.temperature * 0.5, self.tint * 0.25);

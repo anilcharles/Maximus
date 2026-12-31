@@ -45,8 +45,9 @@ fn corners(mesh: vec4u, triangle: u32) -> vec3u {
 }
 
 // Many samples of the largest images look better than smaller ones, so nothing moves within a pixel.
-fn graph_place(uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
+fn graph_place(lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
     var place: GraphPlace;
+    place.lies = lies;
     place.uv = uv;
     place.position = position;
     place.normal = normal;
@@ -75,7 +76,8 @@ fn is_solid(found: RayIntersection) -> bool {
         let own = normalize(transform_normal(object.model, normal));
         let side = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
         return graph_is_solid(
-            material.graph, material.parameters, graph_place(seen, place, own * side, to_camera));
+            material.graph, material.parameters, 
+                graph_place(mat2x3f(), seen, place, own * side, to_camera));
     }
     if image == 0u {
         return true;
@@ -142,7 +144,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             let normal = (*hit).surface.normal;
             let made = run_graph(
                 material.graph, material.parameters,
-                graph_place(place.uv, (*hit).surface.position, normal, -direction));
+                graph_place(image_lies(normal, place), place.uv, (*hit).surface.position, normal, -direction));
             (*hit).surface.color = saturate(made.color);
             (*hit).surface.roughness = clamp(made.roughness, 0.03, 1.0);
             (*hit).surface.metallic = saturate(made.metallic);

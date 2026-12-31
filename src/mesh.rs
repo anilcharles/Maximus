@@ -31,6 +31,8 @@ pub struct Mesh {
     /// Then `uvs` are either empty or have the side of a box that each vertex belongs to, as
     /// `image_place` in common.wgsl reads them.
     pub tiled: bool,
+    /// Simpler versions have the same edge, so that they fit to other meshes beside it.
+    pub keeps_edge: bool,
     /// How many vertices each leaf or blade has, if the mesh is made of many loose ones.
     piece: Option<usize>,
     /// How many vertices it had before it got simpler versions. Some of those add their own.
@@ -179,6 +181,10 @@ impl Mesh {
         let positions: &[u8] = bytemuck::cast_slice(&self.vertices);
         let adapter = meshopt::VertexDataAdapter::new(positions, size_of::<Vertex>(), 0)
             .expect("vertices start with their position");
+        let mut options = meshopt::SimplifyOptions::ErrorAbsolute;
+        if self.keeps_edge {
+            options |= meshopt::SimplifyOptions::LockBorder;
+        }
         let mut count = self.indices.len();
         while self.lods.len() < MAX_LODS && count / 6 >= FEWEST_TRIANGLES {
             let mut error = 0.0;
@@ -188,7 +194,7 @@ impl Mesh {
                 &adapter,
                 count / 6 * 3,
                 f32::MAX,
-                meshopt::SimplifyOptions::ErrorAbsolute,
+                options,
                 Some(&mut error),
             );
             // Some shapes can't get much simpler.

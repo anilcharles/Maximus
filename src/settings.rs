@@ -99,6 +99,11 @@ pub const PRESETS: &[(&str, &str)] = &[
         "ultra",
         "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
     ),
+    (
+        "cinematic",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film\
+         +virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+scale80",
+    ),
 ];
 
 /// What earlier versions saved for the presets that are different now. Presets are saved by name

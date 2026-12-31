@@ -29,7 +29,8 @@ use crate::{
     texture_cache::TextureCache,
 };
 
-const SIZE: UVec2 = uvec2(2560, 1440);
+/// How large pictures are, unless `--size` says something else.
+pub const SIZE: UVec2 = uvec2(2560, 1440);
 const RUNS: usize = 3;
 /// Other programs can only make a run slower. So runs are repeated, up to this many times,
 /// until `RUNS` of them agree.
@@ -78,6 +79,7 @@ pub struct Options {
     pub pictures_only: bool,
     /// Short runs and one picture for each scene.
     pub quick: bool,
+    pub size: UVec2,
 }
 
 /// The frame at a place on the scene's path. 60 frames are always one second.
@@ -95,13 +97,18 @@ fn reference_path(scene: &str, number: u32) -> PathBuf {
     Path::new(REFERENCE_DIR).join(format!("{scene}-{number}.png"))
 }
 
-fn renderer(gpu: &Gpu, scene: &str) -> Result<Renderer, Box<dyn Error>> {
+fn renderer(gpu: &Gpu, scene: &str, size: UVec2) -> Result<Renderer, Box<dyn Error>> {
     let scene = scenes::by_name(scene).ok_or_else(|| format!("unknown scene: {scene:?}"))?;
-    Ok(Renderer::new(gpu, scene, picture::FORMAT, SIZE))
+    Ok(Renderer::new(gpu, scene, picture::FORMAT, size))
 }
 
 /// Opens a saved scene. Also returns the camera that it was saved with.
-fn open(gpu: &Gpu, file: &Path, moves: Moves) -> Result<(Renderer, Camera), Box<dyn Error>> {
+fn open(
+    gpu: &Gpu,
+    file: &Path,
+    moves: Moves,
+    size: UVec2,
+) -> Result<(Renderer, Camera), Box<dyn Error>> {
     let document = Document::open(file)?;
     let mut library = Library::new();
     library.largest_buffer = gpu.largest_buffer();
@@ -114,7 +121,7 @@ fn open(gpu: &Gpu, file: &Path, moves: Moves) -> Result<(Renderer, Camera), Box<
         Some(view) => view.camera(),
         None => (scene.path)(0.0),
     };
-    Ok((Renderer::new(gpu, scene, picture::FORMAT, SIZE), start))
+    Ok((Renderer::new(gpu, scene, picture::FORMAT, size), start))
 }
 
 /// The camera in a saved scene: it starts at `start`, looks around and walks a little.
@@ -339,17 +346,17 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
          marked as unsteady never did. Times are in milliseconds: the middle run, with the\n\
          lowest and highest average in brackets. FLIP is the difference from the path-traced\n\
          reference, where 0 is the same.\n",
-        SIZE.x, SIZE.y, length.1, length.0
+        options.size.x, options.size.y, length.1, length.0
     )?;
     for name in &options.scenes {
         // One that comes with the engine, or a file.
         let (renderer, start, name) = if name.ends_with(".json") {
             let file = Path::new(name);
-            let (renderer, start) = open(&gpu, file, Moves::Game)?;
+            let (renderer, start) = open(&gpu, file, Moves::Game, options.size)?;
             // Never the name of an example, whose reference it would be compared with.
             (renderer, Some(start), name.replace(['/', '\\', ':'], "-"))
         } else {
-            let renderer = renderer(&gpu, name)?;
+            let renderer = renderer(&gpu, name, options.size)?;
             let name = renderer.scene.name.to_string();
             (renderer, None, name)
         };
@@ -357,7 +364,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             name: name.clone(),
             renderer,
             start,
-            canvas: Canvas::new(&gpu, SIZE),
+            canvas: Canvas::new(&gpu, options.size),
             profiler: Profiler::new(&gpu, length.1),
             gpu: &gpu,
         };
@@ -417,11 +424,16 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 }
 
 /// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
-pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), Box<dyn Error>> {
+pub fn picture_of(
+    file: &Path,
+    settings: Settings,
+    samples: u32,
+    size: UVec2,
+) -> Result<(), Box<dyn Error>> {
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-    let (mut renderer, camera) = open(&gpu, file, Moves::Nothing)?;
+    let (mut renderer, camera) = open(&gpu, file, Moves::Nothing, size)?;
     let mut reference = Reference::new(&gpu, &renderer)?;
-    let canvas = Canvas::new(&gpu, SIZE);
+    let canvas = Canvas::new(&gpu, size);
     let start = Instant::now();
     let frame = Frame {
         camera,
@@ -443,7 +455,7 @@ pub fn make_references(
 ) -> Result<(), Box<dyn Error>> {
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
     for name in scenes {
-        let mut renderer = renderer(&gpu, name)?;
+        let mut renderer = renderer(&gpu, name, SIZE)?;
         let mut reference = Reference::new(&gpu, &renderer)?;
         let canvas = Canvas::new(&gpu, SIZE);
         for number in PICTURE_FRAMES {
