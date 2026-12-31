@@ -9,7 +9,7 @@ use std::{collections::HashMap, f32::consts::SQRT_2, thread};
 
 use glam::Vec3;
 
-use crate::mesh::{FEWEST_TRIANGLES, Lod, MAX_LODS, Mesh, Vertex};
+use crate::mesh::{Lod, Mesh, Vertex, gets_simpler};
 
 /// A mesh of fewer pieces, or of larger ones, is not foliage.
 const FEWEST_PIECES: usize = 8;
@@ -232,7 +232,7 @@ pub fn add_lods(mesh: &mut Mesh) -> bool {
     let full_area = small_area(mesh, &pieces);
     let mut known = 0.0;
     let mut before = triangles;
-    while mesh.lods.len() < MAX_LODS && before / 2 >= FEWEST_TRIANGLES {
+    while gets_simpler(mesh.lods.len(), before) {
         let count = |pieces: &[Piece]| pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>();
         let radius = average_radius(small(&pieces));
         let thinning = f32::max(known, radius * SQRT_2 * THINNING_ERROR);
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn plants_cover_as_much_with_fewer_triangles() {
         let mesh = crown().with_lods();
-        assert!((6..=MAX_LODS).contains(&mesh.lods.len()));
+        assert_eq!(mesh.lods.len(), 5);
         assert_eq!(mesh.uvs.len(), mesh.vertices.len());
         let area = |indices: &[u32]| Piece::new(&mesh, indices.to_vec()).area(&mesh);
         let mut previous = (mesh.indices.len(), 0.0);
@@ -319,7 +319,7 @@ mod tests {
         mesh.uvs.extend([[0.0; 2]; 3]);
         mesh.indices.extend([first, first + 1, first + 2]);
         let mesh = mesh.with_lods();
-        assert!((6..=MAX_LODS).contains(&mesh.lods.len()));
+        assert_eq!(mesh.lods.len(), 5);
         assert!(mesh.lods.iter().all(|lod| lod.indices.contains(&first)));
     }
 
@@ -329,5 +329,16 @@ mod tests {
         assert!(!add_lods(&mut ball));
         ball.cutout = true;
         assert!(ball.with_lods().lods.is_empty());
+    }
+
+    #[test]
+    fn a_detailed_plant_gets_more_simple_versions() {
+        let (_, crown) = mesh::tree(&mut Random::new(1), 200_000);
+        let points = (crown.vertices.iter()).map(|v| (v.position.into(), v.normal.into()));
+        let mut mesh = Mesh::new(points, crown.indices, None);
+        mesh.cutout = true;
+        let mesh = mesh.with_lods();
+        let last = mesh.lods.last().unwrap().indices.len() / 3;
+        assert!(mesh.lods.len() > 5 && last < 4000, "{last}");
     }
 }

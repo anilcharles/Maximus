@@ -172,7 +172,10 @@ Willett (2013) and used for mountains as in Cordonnier et al. (2016). Its parts 
 share their edges, so there are no cracks. A drawing test compares it with the path tracer.
 
 A mesh had at most 5 simpler versions, each with about half the triangles of the one before. A fir with 446,074
-triangles still had 23,374 on the horizon. Since 31 December 2026 there can be 9, and it goes down to 4,694. An
+triangles still had 23,374 on the horizon. Since 31 December 2026
+there can be 9 for a mesh that still has more than 4,000 triangles, and the fir goes down to 4,694. Smaller
+meshes keep 5: with 9, the trees of the stress scene differed more from full detail (an average of 9.2 out of 255
+instead of 7.2). An
 error that can be seen is still not allowed, so near trees look as before. Not timed on the M1 Max yet.
 
 `docs/valley.py` makes a scene to look at all of this: a square kilometer with a river, a wood and

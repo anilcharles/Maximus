@@ -51,8 +51,23 @@ pub struct Lod {
 
 /// The simpler versions a mesh can have. Must fit in `MeshInfo` of visibility.rs with the mesh itself.
 pub const MAX_LODS: usize = 9;
+/// Only a mesh that still has more triangles than `MANY` gets more simpler versions than this. For
+/// others, the last ones save little and can be told apart.
+const USUAL_LODS: usize = 5;
+const MANY: usize = 4000;
+
+/// Whether a mesh that has this many simpler versions gets another one. `triangles` are those of the
+/// last one.
+pub fn gets_simpler(lods: usize, triangles: usize) -> bool {
+    let most = if triangles > MANY {
+        MAX_LODS
+    } else {
+        USUAL_LODS
+    };
+    lods < most && triangles / 2 >= FEWEST_TRIANGLES
+}
 /// Simplifying even smaller meshes gains nothing.
-pub const FEWEST_TRIANGLES: usize = 24;
+const FEWEST_TRIANGLES: usize = 24;
 
 impl Mesh {
     /// From points and the directions they face.
@@ -186,7 +201,7 @@ impl Mesh {
             options |= meshopt::SimplifyOptions::LockBorder;
         }
         let mut count = self.indices.len();
-        while self.lods.len() < MAX_LODS && count / 6 >= FEWEST_TRIANGLES {
+        while gets_simpler(self.lods.len(), count / 3) {
             let mut error = 0.0;
             // Always from the original, so that errors don't add up.
             let indices = meshopt::simplify(
@@ -212,7 +227,7 @@ impl Mesh {
         let pieces = self.vertices.len() / piece;
         let indices_each = self.indices.len() / pieces;
         let size = (0..pieces).map(|i| self.piece_size(i, piece)).sum::<f32>() / pieces as f32;
-        for level in 1..=MAX_LODS {
+        for level in 1..=USUAL_LODS {
             let step = 1 << level;
             if pieces / step < FEWEST_TRIANGLES {
                 break;
