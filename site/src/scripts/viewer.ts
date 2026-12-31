@@ -46,7 +46,7 @@ export class Viewer {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    // The lamp's shadow is drawn once for each model, because nothing in the scene moves.
+    // The lamp's shadow is only drawn when the model or its wireframe changes, because nothing moves.
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -177,6 +177,7 @@ export class Viewer {
   wireframe(on: boolean) {
     this.wire = on;
     this.shown?.traverse((o) => { if (o instanceof THREE.Mesh) (o.material as THREE.MeshStandardMaterial).wireframe = on; });
+    this.renderer.shadowMap.needsUpdate = true; // Wires cast thin shadows.
     this.draw();
   }
 
