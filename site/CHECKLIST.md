@@ -16,7 +16,7 @@ Go through this for every change to the website before calling it done.
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
-4. **Pictures.** The home page's big editor picture is `src/assets/editor-forest.jpg`, the material editor comes from `assets`, the forest from `docs/images`. Pictures of the editor and the demos should be 4K, 3840 pixels wide. `editor-forest.jpg` isn't yet. If the engine
+4. **Pictures.** The home page's big editor picture is `src/assets/editor-forest.jpg`, the one with the V8 engine is `src/assets/editor-v8.jpg`, the material editor comes from `assets`, the forest from `docs/images`. Pictures of the editor and the demos should be 4K, 3840 pixels wide. `editor-forest.jpg` isn't yet. If the engine
    draws the gallery differently, make it again: see `pictures.mjs`.
 5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.

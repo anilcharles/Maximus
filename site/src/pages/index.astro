@@ -2,6 +2,7 @@
 import { getImage, Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
 import editor from '../assets/editor-forest.jpg';
+import engine from '../assets/editor-v8.jpg';
 import materials from '../../../assets/material-editor.png';
 import forest from '../../../docs/images/forest.jpg';
 import { url } from '../engine';
@@ -39,6 +40,8 @@ const gallery = [
   <section class="band">
     <div class="wrap">
       <h2 id="gallery">Made in Maximus</h2>
+      <a class="big" href={await full(engine)}><Image src={engine} widths={[640, 960, 1440, 2400, 3840]} sizes="(max-width: 1200px) 100vw, 1150px" alt="The Maximus editor with a red V8 engine on a stand in a dark photo studio, and its materials below" /></a>
+      <p>A V8 engine in a photo studio. It is one of the examples: open Maximus and click V8 to download it.</p>
       <div class="gallery">
         {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
       </div>
