@@ -1,0 +1,410 @@
+//! The meshes on the graphics card, and which of them are whole.
+//!
+//! In a large world most meshes are far away, and only their simplest versions are drawn. With
+//! streaming, those stay on the graphics card for all meshes, so that a distant tower is always
+//! there. The detailed ones share a pool, and only come once the camera is so close that it could
+//! tell the difference.
+
+use std::{ops::Range, sync::Arc};
+
+use glam::Vec3;
+use wgpu::BufferUsages as Usage;
+
+use crate::{
+    mesh::{Mesh, Vertex},
+    scene::Scene,
+    scene_data::MeshRange,
+};
+
+/// The most memory for whole meshes, in bytes.
+const POOL: u64 = if cfg!(test) { 8 << 20 } else { 256 << 20 };
+/// Smaller meshes are always whole, in bytes.
+const SMALL: u64 = 32 << 10;
+/// How much is sent in each frame, in bytes. A single mesh can be more.
+const EACH_FRAME: u64 = 8 << 20;
+/// A mesh only has to go for one that is this many times more urgent, or the two could take turns.
+const MORE_URGENT: f32 = 1.25;
+
+/// The buffers with every mesh.
+pub struct Geometry {
+    pub vertices: wgpu::Buffer,
+    pub uvs: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    pub meshes: Vec<MeshRange>,
+    pub streaming: Option<Streaming>,
+}
+
+/// Where the camera is, and how far a surface may be from the real one for each meter from it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct View {
+    pub position: Vec3,
+    pub detail: f32,
+}
+
+/// A mesh that comes and goes.
+struct Streamed {
+    mesh: usize,
+    /// What it is when it isn't whole.
+    simple: Range<u32>,
+    simple_vertices: Range<u32>,
+    /// Its places in the pool, if it is whole.
+    places: Option<[Range<u32>; 2]>,
+}
+
+pub struct Streaming {
+    meshes: Vec<Streamed>,
+    /// The place of each mesh of the scene in `meshes`.
+    numbers: Vec<Option<usize>>,
+    vertices: Pool,
+    indices: Pool,
+    /// What the meshes were last chosen for. `None` if some are still on their way.
+    settled: Option<View>,
+    /// Nothing was sent yet. After an edit, everything has to come back at once.
+    is_new: bool,
+}
+
+/// Hands out parts of a buffer.
+struct Pool {
+    all: Range<u32>,
+    /// In order, and never empty.
+    taken: Vec<Range<u32>>,
+}
+
+impl Pool {
+    fn take(&mut self, length: u32) -> Option<Range<u32>> {
+        let mut start = self.all.start;
+        for (index, taken) in self.taken.iter().enumerate() {
+            if taken.start - start >= length {
+                self.taken.insert(index, start..start + length);
+                return Some(start..start + length);
+            }
+            start = taken.end;
+        }
+        if self.all.end - start < length {
+            return None;
+        }
+        self.taken.push(start..start + length);
+        Some(start..start + length)
+    }
+
+    fn give_back(&mut self, part: &Range<u32>) {
+        self.taken.retain(|taken| taken != part);
+    }
+}
+
+const VERTEX_BYTES: u64 = (size_of::<Vertex>() + size_of::<[f32; 2]>()) as u64;
+
+/// How many vertices and indices a whole mesh has.
+fn lengths(mesh: &Mesh) -> [u64; 2] {
+    let simpler = mesh.lods.iter().map(|lod| lod.indices.len());
+    let indices = mesh.indices.len() + simpler.sum::<usize>();
+    [mesh.vertices.len() as u64, indices as u64]
+}
+
+fn bytes([vertices, indices]: [u64; 2]) -> u64 {
+    vertices * VERTEX_BYTES + indices * 4
+}
+
+/// The places on the images, one for each vertex.
+fn uvs(mesh: &Mesh) -> Vec<[f32; 2]> {
+    let mut uvs = mesh.uvs.clone();
+    uvs.resize(mesh.vertices.len(), [0.0; 2]);
+    uvs
+}
+
+impl Geometry {
+    /// With `streams`, large meshes start as their simplest version.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, streams: bool) -> Self {
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let mut places = Vec::new();
+        let mut indices: Vec<u32> = Vec::new();
+        let mut meshes = Vec::new();
+        let mut streamed = Vec::new();
+        let mut numbers = Vec::new();
+        for (number, mesh) in scene.meshes.iter().enumerate() {
+            let first_vertex = vertices.len() as u32;
+            let mut add = |new: &[u32]| {
+                let first = indices.len() as u32;
+                indices.extend_from_slice(new);
+                first..indices.len() as u32
+            };
+            let simplest = mesh.lods.last().filter(|_| streams);
+            let simplest = simplest.filter(|_| bytes(lengths(mesh)) > SMALL);
+            let mut lods = Vec::new();
+            if let Some(simplest) = simplest {
+                let all = uvs(mesh);
+                let mut known = vec![u32::MAX; mesh.vertices.len()];
+                let mut own = Vec::with_capacity(simplest.indices.len());
+                for &index in &simplest.indices {
+                    let place = &mut known[index as usize];
+                    if *place == u32::MAX {
+                        *place = vertices.len() as u32 - first_vertex;
+                        vertices.push(mesh.vertices[index as usize]);
+                        places.push(all[index as usize]);
+                    }
+                    own.push(*place);
+                }
+                let range = add(&own);
+                let errors = std::iter::once(0.0).chain(mesh.lods.iter().map(|lod| lod.error));
+                lods.extend(errors.map(|error| (range.clone(), error)));
+                numbers.push(Some(streamed.len()));
+                streamed.push(Streamed {
+                    mesh: number,
+                    simple: range,
+                    simple_vertices: first_vertex..vertices.len() as u32,
+                    places: None,
+                });
+            } else {
+                vertices.extend_from_slice(&mesh.vertices);
+                places.extend(uvs(mesh));
+                lods.push((add(&mesh.indices), 0.0));
+                lods.extend(mesh.lods.iter().map(|lod| (add(&lod.indices), lod.error)));
+                numbers.push(None);
+            }
+            let (center, radius) = mesh.bounds();
+            meshes.push(MeshRange {
+                center,
+                radius,
+                lods,
+                vertices: first_vertex..vertices.len() as u32,
+                cutout: mesh.cutout,
+                is_whole: simplest.is_none(),
+            });
+        }
+
+        // The pool is as large as all meshes that come and go, or as the limit if they are more.
+        let sizes = streamed
+            .iter()
+            .map(|mesh| lengths(&scene.meshes[mesh.mesh]));
+        let (mut total, mut largest) = ([0u64; 2], [0u64; 2]);
+        for size in sizes {
+            for part in 0..2 {
+                total[part] += size[part];
+                largest[part] = largest[part].max(size[part]);
+            }
+        }
+        let share = (POOL as f64 / bytes(total).max(1) as f64).min(1.0);
+        let start = [vertices.len() as u32, indices.len() as u32];
+        let most = device.limits().max_storage_buffer_binding_size;
+        let most = [most / size_of::<Vertex>() as u64, most / 4];
+        let room: [u64; 2] = std::array::from_fn(|part| {
+            let wanted = ((total[part] as f64 * share) as u64).max(largest[part]);
+            // Where even one doesn't fit, the simplest versions have to do.
+            wanted.min(most[part].saturating_sub(u64::from(start[part])))
+        });
+        let [vertex_end, index_end] = [0, 1].map(|part: usize| u64::from(start[part]) + room[part]);
+
+        let mut usage = Usage::STORAGE | Usage::COPY_DST;
+        if device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            usage |= Usage::BLAS_INPUT;
+        }
+        let buffer = |label, contents: &[u8], size: u64, usage| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                // An empty buffer can't be bound.
+                size: size.max(32),
+                usage,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, contents);
+            buffer
+        };
+        let vertex = size_of::<Vertex>() as u64;
+        Self {
+            vertices: buffer(
+                "vertices",
+                bytemuck::cast_slice(&vertices),
+                vertex_end * vertex,
+                usage | Usage::VERTEX,
+            ),
+            uvs: buffer(
+                "uvs",
+                bytemuck::cast_slice(&places),
+                vertex_end * 8,
+                Usage::STORAGE | Usage::COPY_DST,
+            ),
+            indices: buffer(
+                "indices",
+                bytemuck::cast_slice(&indices),
+                index_end * 4,
+                usage | Usage::INDEX,
+            ),
+            meshes,
+            streaming: streams.then(|| Streaming {
+                meshes: streamed,
+                numbers,
+                vertices: Pool {
+                    all: start[0]..vertex_end as u32,
+                    taken: Vec::new(),
+                },
+                indices: Pool {
+                    all: start[1]..index_end as u32,
+                    taken: Vec::new(),
+                },
+                settled: None,
+                is_new: true,
+            }),
+        }
+    }
+}
+
+impl Streaming {
+    /// How urgent each mesh is: above 1 if its simplest version looks different from the camera.
+    fn urgency(&self, scene: &Scene, meshes: &[MeshRange], view: View) -> Vec<f32> {
+        let mut urgent = vec![0.0f32; self.meshes.len()];
+        for object in &scene.objects {
+            let Some(number) = self.numbers[object.mesh] else {
+                continue;
+            };
+            let mesh = &meshes[object.mesh];
+            // Where it was put. Few things move far, and those are drawn a little simpler for it.
+            let place = object.transform;
+            let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length_squared());
+            let scale = axes.into_iter().fold(0.0, f32::max).sqrt();
+            let away = place.transform_point3(mesh.center).distance(view.position);
+            let distance = (away - mesh.radius * scale).max(0.1);
+            let error = mesh.lods.last().map_or(0.0, |(_, error)| *error) * scale;
+            urgent[number] = urgent[number].max(error / (view.detail * distance).max(1e-9));
+        }
+        urgent
+    }
+
+    pub fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        buffers: [&wgpu::Buffer; 3],
+        scene: &Scene,
+        meshes: &mut [MeshRange],
+        view: View,
+        all: bool,
+    ) -> Vec<usize> {
+        let near = |known: View| {
+            known.detail == view.detail && known.position.distance(view.position) < 0.5
+        };
+        if self.settled.is_some_and(near) {
+            return Vec::new();
+        }
+        let all = all || std::mem::take(&mut self.is_new);
+        let urgent = self.urgency(scene, meshes, view);
+        let mut order: Vec<_> = (0..self.meshes.len()).collect();
+        order.sort_by(|a, b| urgent[*b].total_cmp(&urgent[*a]));
+        // The ones that can go first are at the end.
+        let mut can_go: Vec<_> = (order.iter().copied())
+            .filter(|number| self.meshes[*number].places.is_some())
+            .collect();
+        let mut changed = Vec::new();
+        let mut sent = 0;
+        self.settled = Some(view);
+        let missing = (order.iter().copied())
+            .take_while(|number| urgent[*number] > 1.0)
+            .filter(|number| self.meshes[*number].places.is_none())
+            .collect::<Vec<_>>();
+        for number in missing {
+            let source = &scene.meshes[self.meshes[number].mesh];
+            let size = lengths(source);
+            if !all && sent > 0 && sent + bytes(size) > EACH_FRAME {
+                self.settled = None;
+                break;
+            }
+            let places = loop {
+                let places = [&mut self.vertices, &mut self.indices];
+                let [vertices, indices] = places;
+                let found = vertices.take(size[0] as u32);
+                if let Some(vertices) = &found
+                    && let Some(indices) = indices.take(size[1] as u32)
+                {
+                    break Some([vertices.clone(), indices]);
+                }
+                if let Some(found) = found {
+                    vertices.give_back(&found);
+                }
+                let Some(gone) =
+                    (can_go.pop()).filter(|gone| urgent[*gone] * MORE_URGENT < urgent[number])
+                else {
+                    break None;
+                };
+                self.unload(gone, meshes);
+                changed.push(self.meshes[gone].mesh);
+            };
+            // Everything that is left is less urgent, and has less room.
+            let Some([vertices, indices]) = places else {
+                break;
+            };
+            sent += bytes(size);
+            load(queue, buffers, source, [&vertices, &indices]);
+            let streamed = &mut self.meshes[number];
+            let mesh = &mut meshes[streamed.mesh];
+            let mut first = indices.start;
+            let lengths = std::iter::once(source.indices.len())
+                .chain(source.lods.iter().map(|lod| lod.indices.len()));
+            for ((range, _), length) in mesh.lods.iter_mut().zip(lengths) {
+                *range = first..first + length as u32;
+                first = range.end;
+            }
+            mesh.vertices = vertices.clone();
+            mesh.is_whole = true;
+            changed.push(streamed.mesh);
+            streamed.places = Some([vertices, indices]);
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        changed
+    }
+
+    fn unload(&mut self, number: usize, meshes: &mut [MeshRange]) {
+        let streamed = &mut self.meshes[number];
+        if let Some([vertices, indices]) = streamed.places.take() {
+            self.vertices.give_back(&vertices);
+            self.indices.give_back(&indices);
+        }
+        let mesh = &mut meshes[streamed.mesh];
+        for (range, _) in &mut mesh.lods {
+            *range = streamed.simple.clone();
+        }
+        mesh.vertices = streamed.simple_vertices.clone();
+        mesh.is_whole = false;
+    }
+}
+
+/// Sends a whole mesh to its places.
+fn load(
+    queue: &wgpu::Queue,
+    [vertex_buffer, uv_buffer, index_buffer]: [&wgpu::Buffer; 3],
+    mesh: &Arc<Mesh>,
+    [vertices, indices]: [&Range<u32>; 2],
+) {
+    let first = u64::from(vertices.start);
+    let at = first * size_of::<Vertex>() as u64;
+    queue.write_buffer(vertex_buffer, at, bytemuck::cast_slice(&mesh.vertices));
+    queue.write_buffer(uv_buffer, first * 8, bytemuck::cast_slice(&uvs(mesh)));
+    let mut at = u64::from(indices.start) * 4;
+    for part in std::iter::once(&mesh.indices).chain(mesh.lods.iter().map(|lod| &lod.indices)) {
+        queue.write_buffer(index_buffer, at, bytemuck::cast_slice(part));
+        at += part.len() as u64 * 4;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pool_fills_its_gaps() {
+        let mut pool = Pool {
+            all: 10..40,
+            taken: Vec::new(),
+        };
+        let [a, b, c] = [10, 10, 10].map(|length| pool.take(length).unwrap());
+        assert_eq!([&a, &b, &c], [&(10..20), &(20..30), &(30..40)]);
+        assert_eq!(pool.take(1), None);
+        pool.give_back(&b);
+        assert_eq!(pool.take(11), None);
+        assert_eq!(pool.take(4), Some(20..24));
+        assert_eq!(pool.take(6), Some(24..30));
+        pool.give_back(&a);
+        assert_eq!(pool.take(10), Some(10..20));
+    }
+}

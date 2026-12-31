@@ -50,6 +50,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "impostors",
         "draw small, distant objects as flat pictures of them",
     ),
+    (
+        "streaming",
+        "only keep detailed meshes in graphics memory near the camera",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

@@ -134,6 +134,7 @@ impl Bench<'_> {
     fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
         let profiler = self.profiler.as_mut().filter(|_| timed);
+        self.renderer.stream(frame.settings.has("streaming"));
         self.renderer.draw(&self.canvas.view, frame, profiler);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;

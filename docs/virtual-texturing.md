@@ -44,7 +44,8 @@ A picture that is only drawn once, such as a screenshot or one from the Render Q
 
 - **Path tracing** reads whole images of up to 2048 pixels, because rays hit places that no pixel
   asks for. While it is on, those take their memory as without virtual texturing.
-- **Bounced light** reads the versions with 128 pixels.
+- **Bounced light** reads the versions with 128 pixels. So do the rays of `manylights`, which gives the
+  shadows of leaves coarser outlines.
 - **Shadows of leaves** use the tiles that are there, but don't ask for any. The shadow of a plant that
   is out of view can have a coarser outline.
 - Loading tiles from files. All images are in main memory, compressed.

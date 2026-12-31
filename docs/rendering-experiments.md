@@ -3,7 +3,7 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Impostors, many-light sampling and
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, many-light sampling and
 screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -94,7 +94,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
-   are built, and off in every preset until they are measured on the M1 Max.
+   and mesh streaming are built, and off in every preset until they are measured on the M1 Max.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -302,6 +302,28 @@ At 480×270, with a camera 6 m higher than usual, on a software graphics card. T
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+impostors`.
 
+### World streaming
+
+A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
+of each stays there, so a distant tower never disappears. A detailed one comes once the camera is so close
+that the simplest version would be wrong by more than half a pixel. All detailed models share up to 256 MiB,
+and those that are needed least make room. At most 8 MB, or one model, comes in each frame.
+
+A row of 60 balls with about 19,000 triangles each, no two alike, at 160×90 and with a limit of 8 MB, on a software
+graphics card. The difference is from 0 to 255:
+
+| | Memory for meshes | Difference from all meshes |
+|---|---|---|
+| All meshes | 47 MB | |
+| Streamed, at five places along the row | 9.5 MB | 0.2 at most |
+
+It only helps with many *different* models, because copies of one share its mesh. The scene file is still
+loaded as a whole into the computer's own memory. It only streams meshes, and
+[virtual texturing](virtual-texturing.md) does it for images. Virtualized geometry keeps a
+copy of all meshes, so with both on little is saved. Path tracing always has all meshes. **The speed on the
+M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab, or with
+`--with high+streaming`.
+
 ### Shadows for every lamp
 
 Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
@@ -433,7 +455,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
   yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
-- **Virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtual shadow maps, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 

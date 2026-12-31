@@ -61,6 +61,7 @@ mod sky;
 mod sky_ui;
 mod solid;
 mod still_denoiser;
+mod streaming;
 mod texture_cache;
 mod timeline;
 mod tools;

@@ -67,6 +67,25 @@ impl World {
         }
     }
 
+    /// Call when meshes are somewhere else in the same buffers, and look different.
+    pub fn meshes_moved(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        data: &SceneData,
+        moved: &[usize],
+    ) {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for &mesh in moved {
+            self.blases[mesh].1 = create_blas(device, &mut encoder, data, mesh);
+        }
+        let meshes = mesh_places(scene, data);
+        queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
+        queue.submit([encoder.finish()]);
+        self.placed = None;
+    }
+
     /// Lets rays hit the objects where they are at `time`, if they aren't there already.
     pub fn follow(&mut self, encoder: &mut wgpu::CommandEncoder, scene: &Scene, time: f32) {
         let moves = || {
@@ -127,16 +146,18 @@ fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
 }
 
 fn create_meshes(device: &wgpu::Device, scene: &Scene, data: &SceneData) -> wgpu::Buffer {
-    let meshes: Vec<[u32; 4]> = data
-        .meshes
-        .iter()
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    gfx::buffer(device, "meshes", &mesh_places(scene, data), usage)
+}
+
+fn mesh_places(scene: &Scene, data: &SceneData) -> Vec<[u32; 4]> {
+    (data.meshes.iter())
         .zip(&scene.meshes)
         .map(|(range, mesh)| {
             let two_sided = u32::from(mesh.two_sided);
             [range.lods[0].0.start, range.vertices.start, two_sided, 0]
         })
-        .collect();
-    gfx::buffer(device, "meshes", &meshes, wgpu::BufferUsages::STORAGE)
+        .collect()
 }
 
 /// Prepares every mesh for tracing rays, except for those that are `known` already.
@@ -148,55 +169,12 @@ fn create_blases(
     known: &[(Arc<Mesh>, wgpu::Blas)],
 ) -> Vec<(Arc<Mesh>, wgpu::Blas)> {
     let mut encoder = device.create_command_encoder(&Default::default());
-    let blases = data
-        .meshes
-        .iter()
-        .zip(&scene.meshes)
-        .map(|(mesh, source)| {
+    let blases = (scene.meshes.iter().enumerate())
+        .map(|(number, source)| {
             if let Some(known) = known.iter().find(|(known, _)| Arc::ptr_eq(known, source)) {
                 return known.clone();
             }
-            let indices = &mesh.lods[0].0;
-            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-                vertex_format: wgpu::VertexFormat::Float32x3,
-                vertex_count: mesh.vertices.len() as u32,
-                index_format: Some(wgpu::IndexFormat::Uint32),
-                index_count: Some(indices.len() as u32),
-                // Rays only have to look at the images of what has holes.
-                flags: if mesh.cutout {
-                    wgpu::AccelerationStructureGeometryFlags::empty()
-                } else {
-                    wgpu::AccelerationStructureGeometryFlags::OPAQUE
-                },
-            };
-            let blas = device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("mesh"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            encoder.build_acceleration_structures(
-                [&wgpu::BlasBuildEntry {
-                    blas: &blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                        wgpu::BlasTriangleGeometry {
-                            size: &size,
-                            vertex_buffer: &data.vertices,
-                            first_vertex: mesh.vertices.start,
-                            vertex_stride: size_of::<Vertex>() as u64,
-                            index_buffer: Some(&data.indices),
-                            first_index: Some(indices.start),
-                            transform_buffer: None,
-                            transform_buffer_offset: None,
-                        },
-                    ]),
-                }],
-                [],
-            );
+            let blas = create_blas(device, &mut encoder, data, number);
             (source.clone(), blas)
         })
         .collect();
@@ -205,4 +183,53 @@ fn create_blases(
     // device is noticed when the next frame is drawn.
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     blases
+}
+
+fn create_blas(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    data: &SceneData,
+    mesh: usize,
+) -> wgpu::Blas {
+    let mesh = &data.meshes[mesh];
+    let indices = &mesh.lods[0].0;
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: mesh.vertices.len() as u32,
+        index_format: Some(wgpu::IndexFormat::Uint32),
+        index_count: Some(indices.len() as u32),
+        // Rays only have to look at the images of what has holes.
+        flags: if mesh.cutout {
+            wgpu::AccelerationStructureGeometryFlags::empty()
+        } else {
+            wgpu::AccelerationStructureGeometryFlags::OPAQUE
+        },
+    };
+    let blas = device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: Some("mesh"),
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    encoder.build_acceleration_structures(
+        [&wgpu::BlasBuildEntry {
+            blas: &blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size: &size,
+                vertex_buffer: &data.vertices,
+                first_vertex: mesh.vertices.start,
+                vertex_stride: size_of::<Vertex>() as u64,
+                index_buffer: Some(&data.indices),
+                first_index: Some(indices.start),
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        }],
+        [],
+    );
+    blas
 }
