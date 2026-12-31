@@ -313,6 +313,14 @@ fn limits_of(node: &Node, id: &str) -> Option<[f32; 2]> {
 
 /// Which numbers a value can have at all.
 pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
+    if node.kind == Kind::ScalarParameter && id == "value" {
+        let [least, most] = ["least", "most"].map(|id| node.get(id).number());
+        return if least < most {
+            [least, most]
+        } else {
+            [-1e4, 1e4]
+        };
+    }
     match id {
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
@@ -339,7 +347,11 @@ impl Dragged {
             known,
             exact: known,
             limits,
-            bounds: limits.unwrap_or(bounds_of(node, id)),
+            // One that is outside already doesn't jump inside.
+            bounds: limits.unwrap_or_else(|| {
+                let [least, most] = bounds_of(node, id);
+                [least.min(known), most.max(known)]
+            }),
         }
     }
 
@@ -1502,18 +1514,15 @@ impl Editor {
                 let (id, setting, mut color) = (*id, *setting, *known);
                 ui.spacing_mut().slider_width = 200.0;
                 let alpha = egui::color_picker::Alpha::Opaque;
+                let before = color.to_rgb();
                 egui::color_picker::color_picker_hsva_2d(ui, &mut color, alpha);
                 menu.kind = MenuKind::Color(id, setting, color);
-                let Some(node) = graph.node(id) else {
-                    return true;
-                };
                 // Only showing a color already rounds it a little, which must not count as a change.
-                if let Value::Color(known) = node.get(setting) {
-                    let shown = color.to_rgb();
-                    let mut both = shown.iter().zip(known);
-                    if both.any(|(shown, known)| (shown - known).abs() > 1e-4) {
-                        self.edit_nodes(Edit::Set(id, setting.into(), Value::Color(shown)));
-                    }
+                let shown = color.to_rgb();
+                let mut both = shown.iter().zip(before);
+                if both.any(|(shown, before)| (shown - before).abs() > 1e-4 * before.abs().max(1.0))
+                {
+                    self.edit_nodes(Edit::Set(id, setting.into(), Value::Color(shown)));
                 }
                 return !ui.ctx().text_edit_focused()
                     && ui.input(|input| input.key_pressed(Key::Enter));

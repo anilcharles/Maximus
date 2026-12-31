@@ -414,7 +414,7 @@ impl App {
             let busy = leaves
                 || ui.ctx().text_edit_focused()
                 || egui::Popup::is_any_open(ui.ctx())
-                || editor.materials.menu.is_some();
+                || editor.shown_graph().is_some() && editor.materials.menu.is_some();
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
