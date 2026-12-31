@@ -108,6 +108,7 @@ struct Targets {
     gtao: wgpu::BindGroup,
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
+    demand: Option<wgpu::BindGroup>,
     tonemap: wgpu::BindGroup,
     grid: wgpu::BindGroup,
 }
@@ -137,6 +138,7 @@ struct Shared {
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
     lighting_pipeline: wgpu::ComputePipeline,
+    demand_pipeline: wgpu::ComputePipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
     reflection_table: wgpu::TextureView,
@@ -238,6 +240,7 @@ impl Renderer {
             cluster_bindings,
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
+            demand_pipeline: compute("demand", include_str!("shaders/probe_demand.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             tonemap_pipeline: create_picture_pipeline(
                 device,
@@ -447,6 +450,10 @@ impl Renderer {
 
     pub fn can_upscale(&self) -> bool {
         Upscaler::is_possible(&self.device)
+    }
+
+    pub fn probes(&mut self) -> Option<&mut Probes> {
+        self.shared.probes.as_mut()
     }
 
     pub fn size(&self) -> UVec2 {
@@ -682,6 +689,22 @@ impl Renderer {
                 let size = targets.size.into();
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
+        }
+        if let Some(demand) = self
+            .targets
+            .demand
+            .as_ref()
+            .filter(|_| bounce && probes::asks())
+        {
+            let size = self.targets.size;
+            gfx::compute(
+                encoder,
+                &mut profiler,
+                "probe demand",
+                &shared.demand_pipeline,
+                demand,
+                (size.x.div_ceil(8), size.y.div_ceil(8)),
+            );
         }
         gfx::compute(
             encoder,
@@ -942,6 +965,24 @@ impl Targets {
         );
         let glow = create_glow(device, size, has_glow);
         let lighting = bind_lighting(device, shared, &gbuffer, &glow, &depth, &occlusion, &hdr);
+        let demand = shared.probes.as_ref().map(|probes| {
+            let textures = &probes.textures;
+            gfx::bind(
+                device,
+                &shared.demand_pipeline.get_bind_group_layout(0),
+                &[
+                    (0, frame_buffer.as_entire_binding()),
+                    (1, view(&gbuffer[0])),
+                    (2, view(&gbuffer[1])),
+                    (3, view(&depth)),
+                    (4, view(&hdr)),
+                    (14, view(&textures.distance)),
+                    (15, textures.states.as_entire_binding()),
+                    (16, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+                    (28, textures.demand.as_entire_binding()),
+                ],
+            )
+        });
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let tonemap = bind_tonemap(device, shared, shown);
         let grid = gfx::bind(
@@ -963,6 +1004,7 @@ impl Targets {
             gtao,
             blur,
             lighting,
+            demand,
             tonemap,
             grid,
         }

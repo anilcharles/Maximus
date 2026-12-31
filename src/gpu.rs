@@ -123,7 +123,7 @@ impl Gpu {
                 required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
                 required_limits: wgpu::Limits {
                     // Following rays for bounced light reads this many.
-                    max_storage_buffers_per_shader_stage: 10,
+                    max_storage_buffers_per_shader_stage: 12,
                     ..limits
                         .clone()
                         .using_acceleration_structure_values(adapter.limits())

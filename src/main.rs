@@ -40,6 +40,8 @@ mod picture;
 mod picture_ui;
 mod pictures;
 mod preferences;
+#[cfg(feature = "flip")]
+mod probe_lab;
 mod probes;
 mod profiler;
 mod random;
@@ -611,7 +613,7 @@ impl Arguments {
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
                 "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
-                | "--last-light" => {
+                | "--last-light" | "--probe-lab" => {
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
@@ -682,6 +684,15 @@ impl Arguments {
             Some("--gpu-info") => {
                 let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
                 print!("{}", gpu.report());
+            }
+            #[cfg(feature = "flip")]
+            Some("--probe-lab") => {
+                probe_lab::run(
+                    self.out.as_ref(),
+                    &self.scenes(),
+                    &self.settings,
+                    self.samples,
+                )?;
             }
             Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
             Some("--last-light") => last_light::play()?,

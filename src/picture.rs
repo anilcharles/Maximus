@@ -20,6 +20,14 @@ pub struct Picture {
     rgb: Vec<u8>,
 }
 
+impl Picture {
+    /// Red, green and blue of every pixel.
+    #[cfg(feature = "flip")]
+    pub fn values(&self) -> &[u8] {
+        &self.rgb
+    }
+}
+
 #[cfg(test)]
 impl Picture {
     /// All of its light, to tell if a picture is darker than another.
