@@ -674,7 +674,7 @@ fn paint_picture(ui: &Ui, texture: TextureId, size: [f32; 2], rect: Rect) {
     ui.painter().image(texture, place, WHOLE, Color32::WHITE);
 }
 
-fn text_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
+pub fn text_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
     let field = TextEdit::singleline(text)
         .margin(Margin::symmetric(6, 3))
         .desired_width(width);
@@ -682,7 +682,7 @@ fn text_field(ui: &mut Ui, text: &mut String, width: f32) -> egui::Response {
 }
 
 /// The button that most people want.
-fn main_button(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> bool {
+pub fn main_button(ui: &mut Ui, text: &str, width: f32, enabled: bool) -> bool {
     let sense = if enabled {
         Sense::click()
     } else {

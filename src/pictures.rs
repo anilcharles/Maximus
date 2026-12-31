@@ -61,11 +61,7 @@ pub const MOST_TIMES: u32 = 8;
 
 impl Output {
     pub fn folder(&self) -> PathBuf {
-        let typed = Path::new(self.folder.trim());
-        match (typed.strip_prefix("~"), home()) {
-            (Ok(rest), Some(home)) => home.join(rest),
-            _ => typed.into(),
-        }
+        full_path(&self.folder)
     }
 
     /// The name of the file for a camera's picture, without its ending.
@@ -86,6 +82,15 @@ pub fn home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let home = std::env::var_os(name).filter(|home| !home.is_empty());
     home.map(PathBuf::from)
+}
+
+/// A path as it is typed. It can start with ~ for the home folder.
+pub fn full_path(typed: &str) -> PathBuf {
+    let typed = Path::new(typed.trim());
+    match (typed.strip_prefix("~"), home()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => typed.into(),
+    }
 }
 
 /// A name that a file can have on every system.

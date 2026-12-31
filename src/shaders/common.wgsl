@@ -489,7 +489,7 @@ struct Place {
 }
 
 // Where a corner of a mesh is on the images of its material. `place` and `normal` are before the
-// object's own transform.
+// object's own transform. displacement.rs has the same in tiled_place.
 fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f {
     if object.tiled == 0u {
         return uv;

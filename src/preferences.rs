@@ -15,6 +15,8 @@ const RECENT: usize = 8;
 pub struct Preferences {
     /// The scenes that were opened or saved, the last one first.
     pub recent: Vec<PathBuf>,
+    /// Where the last new project was stored.
+    pub project_folder: Option<PathBuf>,
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
     /// The preset that they were before something was changed.
