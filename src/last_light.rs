@@ -520,6 +520,7 @@ impl ApplicationHandler for App {
             .with_inner_size(LogicalSize::new(1280, 720));
         let opened = event_loop.create_window(attributes);
         let window = Arc::new(opened.expect("could not open a window"));
+        crate::app_icon::show(&window);
         match self.game.scene(1 << 30) {
             Ok(scene) => {
                 let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
