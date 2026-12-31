@@ -3,7 +3,7 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual texturing, virtual shadow maps, occlusion culling, many-light sampling,
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, occlusion culling, many-light sampling,
 screen-space reflections (step 9), fog and clouds, wind, decals, water, particles, contact shadows, subsurface scattering, depth of field, motion blur
 and automatic exposure are built, but their speed on the M1 Max is not measured yet.**
 
