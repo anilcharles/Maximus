@@ -76,6 +76,8 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for path-traced pictures that stand still. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs. `half` 2.7 (MIT or Apache-2.0) reads its numbers |
+| [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), a part of Mesa, with LLVM | MIT, and Apache-2.0 with exceptions for LLVM | In use, to follow light on the processor of a Mac or on Linux. `ash` 0.38 (MIT or Apache-2.0) opens it. `get-cpu-renderer.sh` downloads it for a Mac, as Homebrew builds it |
+| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) 1.9 | MIT and the University of Illinois license | In use on Windows, only to follow light on the processor: the compiler that comes with Windows knows no ray queries. Downloaded by `get-cpu-renderer.sh` |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
@@ -692,6 +694,22 @@ To measure it again:
 ```sh
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 ```
+
+### Path tracing on the processor
+
+**Device** in the Render tab lets the processor follow the light instead of the graphics card, as in Cycles. It is not
+a second path tracer: a program that stands in for a graphics card runs the same shaders. On Windows that is WARP,
+and elsewhere lavapipe. So every method, material and light works, and nothing has to be written twice.
+
+It has a thread, a renderer and a copy of the scene of its own, and hands finished pictures to the window. The window
+stays on the graphics card and goes on drawing. In the test `the_processor_draws_what_the_graphics_card_draws`, on a
+computer where lavapipe also stands in for the graphics card, no pixel differs.
+
+- A path tracer written in Rust would run everywhere without a library. But it would need every material node, light, sky and
+  method a second time, and the two would drift apart.
+- A Mac has no program like this. `wgpu` asks every Vulkan driver there for an extension that lavapipe doesn't have, so
+  `src/processor.rs` leaves it out.
+- lavapipe reads at most 128 MiB from one buffer. That is enough for the samples of 3840×2160 pixels.
 
 ### Denoiser for pictures that stand still
 

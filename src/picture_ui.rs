@@ -448,9 +448,7 @@ impl Editor {
                 if let Some(clicked) = choices(ui, &["Realtime", "Path Traced"], Some(chosen)) {
                     self.pictures.output.path_traced = clicked == 1;
                     if clicked == 1 && !self.can_path_trace {
-                        let text =
-                            "Path tracing needs a graphics card with ray queries and timers.";
-                        self.alert = Some(text.into());
+                        self.alert = Some(crate::path_settings::NEEDED.into());
                     }
                 }
             });

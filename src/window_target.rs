@@ -15,9 +15,12 @@ use winit::{dpi::PhysicalSize, window::Window};
 use crate::{
     gpu::Gpu,
     material_preview::{Order, Previews},
-    path_settings::PathSettings,
+    path_settings::{Device, Devices, PathSettings},
     picture::{self, Canvas},
     pictures::{Saved, Source, Still},
+    processor,
+    processor_tracer::ProcessorTracer,
+    profiler::FrameTimer,
     reference::{Live, Reference},
     renderer::{Frame, Renderer, Side},
     scene::Scene,
@@ -34,6 +37,10 @@ pub struct WindowTarget {
     pub renderer: Renderer,
     /// Draws the viewport instead of the renderer while path tracing.
     path_tracer: Option<Live>,
+    /// The same if the processor does it. There is never more than one of the two.
+    processor: Option<ProcessorTracer>,
+    /// Processors that were told to end.
+    ending: Vec<thread::JoinHandle<()>>,
     painter: UiPainter,
     /// The system says that nobody can see the window.
     pub is_hidden: bool,
@@ -53,6 +60,8 @@ pub struct WindowTarget {
     pub was_skipped: bool,
     /// The interface in the window, and since when. Nothing if the window has to be drawn again.
     presented: Option<(Picture, Instant)>,
+    /// Times frames while the frame rate is shown.
+    timer: Option<FrameTimer>,
 }
 
 /// How long the window can stay as it is. After that it is drawn again, in case the system lost it.
@@ -174,7 +183,10 @@ impl WindowTarget {
             is_resting: false,
             was_skipped: false,
             presented: None,
+            timer: None,
             path_tracer: None,
+            processor: None,
+            ending: Vec::new(),
             painter,
             is_hidden: false,
             window,
@@ -193,6 +205,34 @@ impl WindowTarget {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    /// Whether every frame waits for the screen, which can't show more of them anyway.
+    pub fn wait_for_screen(&mut self, waits: bool) {
+        let mode = match waits {
+            true => wgpu::PresentMode::AutoVsync,
+            false => wgpu::PresentMode::AutoNoVsync,
+        };
+        if self.config.present_mode != mode {
+            self.presented = None;
+            self.config.present_mode = mode;
+            self.surface.configure(&self.gpu.device, &self.config);
+        }
+    }
+
+    /// Starts or stops timing frames.
+    pub fn time_frames(&mut self, times: bool) {
+        if !times {
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = FrameTimer::new(&self.gpu);
+        }
+    }
+
+    /// How long the graphics card worked on a frame, in seconds, once that is known. Each time is
+    /// only told once. The path tracer decides itself how long it works, so it has none.
+    pub fn work_time(&mut self) -> Option<f32> {
+        self.timer.as_mut()?.read(&self.gpu)
     }
 
     /// Lets fewer finished frames wait for the screen, so that what is dragged stays at the mouse.
@@ -228,6 +268,9 @@ impl WindowTarget {
     /// Changes to another scene, or an edited version of this one.
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
         self.rest = Rest::default();
+        if let Some(processor) = &mut self.processor {
+            processor.scene_changed(scene.clone(), time);
+        }
         match self.renderer.edit(scene, time) {
             Ok(edit) => {
                 if edit != Edit::Kept {
@@ -338,7 +381,9 @@ impl WindowTarget {
             return Err(too_large("is too large. Choose a smaller size"));
         }
         let traced = matches!(still.source, Source::PathTraced(_));
-        if traced && pixels * 16 > self.largest_buffer() {
+        let on_processor =
+            matches!(still.source, Source::PathTraced(paths) if self.needs_processor(paths));
+        if traced && !on_processor && pixels * 16 > self.largest_buffer() {
             let reason =
                 "is too large to be path traced on this graphics card. Choose a smaller size";
             return Err(too_large(reason));
@@ -365,13 +410,17 @@ impl WindowTarget {
             self.renderer.restart_light();
             return self.save_still(&still, view.texture(), UVec2::ZERO, size);
         };
-        self.stream(false);
-        let mut path_tracer = match self.path_tracer.take() {
-            Some(path_tracer) => path_tracer,
-            None => Live::new(&self.gpu, &self.renderer).map_err(|error| error.to_string())?,
-        };
-        path_tracer.start_still();
-        self.path_tracer = Some(path_tracer);
+        if let Some(failed) = self.processor.take_if(|processor| processor.has_failed) {
+            self.ending.push(failed.end());
+        }
+        self.choose_tracer(Some(paths))
+            .map_err(|error| error.to_string())?;
+        if let Some(path_tracer) = &mut self.path_tracer {
+            path_tracer.start_still();
+        }
+        if let Some(processor) = &mut self.processor {
+            processor.start_still();
+        }
         let settings = still.frame.settings.path_traced();
         let side = self.renderer.side(size, settings);
         self.still = Some(Job::Tracing(Box::new(Tracing {
@@ -428,16 +477,28 @@ impl WindowTarget {
                     side,
                     view,
                 } = &mut *job;
-                let path_tracer = self.path_tracer.as_mut()?;
-                self.renderer.swap(side);
-                path_tracer.draw(&self.gpu, &mut self.renderer, view, &still.frame, *paths);
-                self.renderer.swap(side);
-                let (samples, enough) = path_tracer.samples();
-                if samples < enough || path_tracer.is_cleaning() {
+                if let Some(processor) = &mut self.processor {
+                    let scene = &mut self.renderer.scene;
+                    processor.draw(&self.gpu, scene, view, &still.frame, *paths);
+                    if processor.has_failed {
+                        let why = processor.take_problem();
+                        // The viewport starts a new one.
+                        self.ending
+                            .extend(self.processor.take().map(ProcessorTracer::end));
+                        return Some(Err(why.unwrap_or("the processor stopped".into())));
+                    }
+                } else {
+                    let path_tracer = self.path_tracer.as_mut()?;
+                    self.renderer.swap(side);
+                    path_tracer.draw(&self.gpu, &mut self.renderer, view, &still.frame, *paths);
+                    self.renderer.swap(side);
+                }
+                let (samples, enough) = self.samples()?;
+                if samples < enough || self.is_cleaning() {
                     self.still = Some(Job::Tracing(job));
                     return None;
                 }
-                path_tracer.end_still();
+                self.end_still();
                 let texture = view.texture().clone();
                 self.save_still(&job.still, &texture, UVec2::ZERO, job.still.size)
                     .err()
@@ -448,10 +509,17 @@ impl WindowTarget {
 
     /// Forgets the picture that is being made.
     pub fn stop_still(&mut self) {
-        if let Some(Job::Tracing(_)) = self.still.take()
-            && let Some(path_tracer) = &mut self.path_tracer
-        {
+        if let Some(Job::Tracing(_)) = self.still.take() {
+            self.end_still();
+        }
+    }
+
+    fn end_still(&mut self) {
+        if let Some(path_tracer) = &mut self.path_tracer {
             path_tracer.end_still();
+        }
+        if let Some(processor) = &mut self.processor {
+            processor.end_still();
         }
     }
 
@@ -466,24 +534,63 @@ impl WindowTarget {
 
     /// The samples of the picture that is being made, and how many it will get.
     pub fn still_samples(&self) -> (u32, u32) {
-        let samples = self
-            .path_tracer
-            .as_ref()
-            .filter(|_| self.is_tracing_still());
-        samples.map_or((0, 0), Live::samples)
+        let samples = self.samples().filter(|_| self.is_tracing_still());
+        samples.unwrap_or_default()
     }
 
-    /// False if this computer can't trace rays, or can't time how long that takes.
-    pub fn can_path_trace(&self) -> bool {
-        Live::is_possible(&self.gpu)
+    fn samples(&self) -> Option<(u32, u32)> {
+        let processor = self.processor.as_ref().map(ProcessorTracer::samples);
+        processor.or(self.path_tracer.as_ref().map(Live::samples))
+    }
+
+    /// The names of what can follow paths of light here. A graphics card has to trace rays, and
+    /// tell how long that takes.
+    pub fn devices(&self) -> Devices {
+        let name = self.gpu.adapter.get_info().name;
+        let can_trace = Live::is_possible(&self.gpu);
+        let is_software = self.gpu.is_software();
+        Devices {
+            gpu: (can_trace && !is_software).then_some(name),
+            cpu: (can_trace && is_software || processor::is_there()).then(processor::name),
+        }
+    }
+
+    /// If another thread has to do it. A processor that stands in for a graphics card draws the
+    /// window already.
+    fn needs_processor(&self, paths: PathSettings) -> bool {
+        let draws_window = self.gpu.is_software() && Live::is_possible(&self.gpu);
+        self.devices().used(paths.device) == Device::Cpu && !draws_window
+    }
+
+    /// Gets what follows paths of light ready, or removes it.
+    fn choose_tracer(&mut self, paths: Option<PathSettings>) -> Result<(), Box<dyn Error>> {
+        let on_processor = paths.is_some_and(|paths| self.needs_processor(paths));
+        if !on_processor && let Some(processor) = self.processor.take() {
+            self.ending.push(processor.end());
+        }
+        self.ending.retain(|thread| !thread.is_finished());
+        if paths.is_none() || on_processor {
+            self.path_tracer = None;
+        }
+        if paths.is_none() {
+            return Ok(());
+        }
+        // Path tracing shows everything exactly as it is.
+        self.stream(false);
+        if on_processor {
+            if self.processor.is_none() {
+                let scene = self.renderer.scene.clone();
+                self.processor = Some(ProcessorTracer::new(scene, self.config.format));
+            }
+        } else if self.path_tracer.is_none() {
+            self.path_tracer = Some(Live::new(&self.gpu, &self.renderer)?);
+        }
+        Ok(())
     }
 
     /// How many samples the picture has, and how many it will get. `None` if not path tracing.
     pub fn path_samples(&self) -> Option<(u32, u32)> {
-        let path_tracer = self.path_tracer.as_ref();
-        path_tracer
-            .filter(|_| !self.is_tracing_still())
-            .map(Live::samples)
+        self.samples().filter(|_| !self.is_tracing_still())
     }
 
     /// Draws a scene to a picture instead of the window, and waits until it is done. With
@@ -495,7 +602,11 @@ impl WindowTarget {
         size: UVec2,
         paths: Option<PathSettings>,
     ) -> Result<picture::Picture, Box<dyn Error>> {
-        let gpu = &self.gpu;
+        let processor = match paths {
+            Some(paths) if self.needs_processor(paths) => Some(Gpu::of_processor()?),
+            _ => None,
+        };
+        let gpu = processor.as_ref().unwrap_or(&self.gpu);
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
         let canvas = Canvas::new(gpu, size);
         if let Some(paths) = paths {
@@ -527,12 +638,21 @@ impl WindowTarget {
 
     /// True if a path-traced picture has all of its samples, but will still get cleaner.
     pub fn is_cleaning(&self) -> bool {
+        let processor = self.processor.as_ref();
         self.path_tracer.as_ref().is_some_and(Live::is_cleaning)
+            || processor.is_some_and(ProcessorTracer::is_cleaning)
     }
 
     /// What went wrong while path tracing. Each problem is only told once.
     pub fn take_problem(&mut self) -> Option<String> {
-        self.path_tracer.as_mut()?.problem.take()
+        match &mut self.processor {
+            Some(processor) => processor.take_problem(),
+            None => self.path_tracer.as_mut()?.problem.take(),
+        }
+    }
+
+    fn is_tracing(&self) -> bool {
+        self.path_tracer.is_some() || self.processor.is_some()
     }
 
     fn viewport_size(&self) -> UVec2 {
@@ -570,19 +690,14 @@ impl WindowTarget {
         if !rests {
             self.rest = Rest::default();
         }
-        let traces = path_trace.is_some() && self.can_path_trace();
+        // Otherwise a picture needs the path tracer, or what it has so far stays for later.
         if !tracing && !self.scene_is_hidden {
-            // Path tracing shows everything exactly as it is.
-            self.stream(frame.settings.has("streaming") && !traces);
-        }
-        if tracing || self.scene_is_hidden {
-            // It needs the path tracer, or the picture it has so far stays for later.
-        } else if !traces {
-            self.path_tracer = None;
-        } else if self.path_tracer.is_none() {
-            self.path_tracer = Live::new(&self.gpu, &self.renderer)
-                .inspect_err(|error| log::warn!("could not start path tracing: {error}"))
-                .ok();
+            if let Err(error) = self.choose_tracer(path_trace) {
+                log::warn!("could not start path tracing: {error}");
+            }
+            if self.path_tracer.is_none() && self.processor.is_none() {
+                self.stream(frame.settings.has("streaming"));
+            }
         }
         if self.still.is_none() {
             self.painter.forget(STILL);
@@ -597,7 +712,7 @@ impl WindowTarget {
         // Moving the mouse over things that don't react to it changes nothing.
         let is_finished = rests
             && self.still.is_none()
-            && (self.scene_is_hidden || self.path_tracer.is_none() && !self.rest.needs(frame));
+            && (self.scene_is_hidden || !self.is_tracing() && !self.rest.needs(frame));
         let is_same = !has_new_textures
             && self.presented.as_ref().is_some_and(|(last, since)| {
                 since.elapsed() < LONGEST_SHOWN && interface.looks_like(last)
@@ -645,19 +760,27 @@ impl WindowTarget {
         };
 
         let view = output.texture.create_view(&Default::default());
-        match &mut self.path_tracer {
+        match (&mut self.path_tracer, &mut self.processor) {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
             _ if self.scene_is_hidden => self.is_resting = rests,
-            Some(path_tracer) => {
+            (_, Some(processor)) => {
+                let scene = &mut self.renderer.scene;
+                processor.draw(&self.gpu, scene, &self.viewport, frame, paths);
+            }
+            (Some(path_tracer), _) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
-            None if !self.rest.needs(frame) => self.is_resting = true,
-            None => {
+            _ if !self.rest.needs(frame) => self.is_resting = true,
+            _ => {
                 self.rest.drawn(frame);
                 self.renderer.takes_time = true;
-                self.renderer.draw(&self.viewport, frame, None);
+                let profiler = self.timer.as_mut().and_then(FrameTimer::profiler);
+                self.renderer.draw(&self.viewport, frame, profiler);
                 self.renderer.takes_time = false;
+                if let Some(timer) = &mut self.timer {
+                    timer.start_reading(&self.gpu);
+                }
             }
         }
         let size = UVec2::new(self.config.width, self.config.height);
@@ -670,6 +793,17 @@ impl WindowTarget {
             self.resize(self.window.inner_size());
         }
         true
+    }
+}
+
+/// The threads use libraries that the end of the program takes away.
+impl Drop for WindowTarget {
+    fn drop(&mut self) {
+        self.ending
+            .extend(self.processor.take().map(ProcessorTracer::end));
+        for thread in self.ending.drain(..) {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -703,7 +837,8 @@ pub fn create_shown(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[plain],
         texture_binding_view_dimension: None,
     });

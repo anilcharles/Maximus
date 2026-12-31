@@ -4,6 +4,8 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
+use crate::processor;
+
 /// Features the engine or a planned technique uses, and what for. Only the indirect draws are
 /// needed to run.
 const FEATURES: &[(Features, &str, &str)] = &[
@@ -94,6 +96,11 @@ impl Gpu {
             })
             .await
             .expect("no compatible graphics card found");
+        Self::open(instance, adapter, trace_rays).await
+    }
+
+    /// The same for the adapter that was chosen.
+    async fn open(instance: wgpu::Instance, adapter: wgpu::Adapter, trace_rays: bool) -> Self {
         let info = adapter.get_info();
         log::info!("using {} ({:?})", info.name, info.backend);
 
@@ -144,15 +151,14 @@ impl Gpu {
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };
-            let result = adapter.request_device(&tracing).await;
+            let result = processor::request_device(&adapter, &tracing).await;
             opened = result
                 .inspect_err(|error| log::warn!("continuing without ray queries: {error}"))
                 .ok();
         }
         let (device, queue) = match opened {
             Some(opened) => opened,
-            None => adapter
-                .request_device(&plain)
+            None => processor::request_device(&adapter, &plain)
                 .await
                 .expect("could not open the graphics device"),
         };
@@ -164,8 +170,28 @@ impl Gpu {
         }
     }
 
+    /// Opens the processor as if it were a graphics card, so that it runs the same shaders. This takes
+    /// a moment, so it is not for the thread that draws the window.
+    pub fn of_processor() -> Result<Self, Box<dyn Error>> {
+        let (instance, adapter) = processor::adapter()?;
+        if !adapter
+            .features()
+            .contains(Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            let name = adapter.get_info().name;
+            return Err(format!("{name} can't trace rays").into());
+        }
+        Ok(pollster::block_on(Self::open(instance, adapter, true)))
+    }
+
     pub fn instance() -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+        #[allow(unused_mut, reason = "only a Mac changes it")]
+        let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        // Vulkan is only there for the processor. Some Macs have it for the graphics card too, which
+        // would be slower.
+        #[cfg(target_os = "macos")]
+        wanted.backends.remove(wgpu::Backends::VULKAN);
+        wgpu::Instance::new(wanted)
     }
 
     /// Waits for the graphics card, and copies a buffer that can be mapped.

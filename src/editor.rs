@@ -32,7 +32,7 @@ use crate::{
     materials::Source,
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
-    path_settings::PathSettings,
+    path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
     pictures::Pictures,
     preferences::Preferences,
@@ -311,6 +311,10 @@ pub struct FrameRate {
     each: f32,
     /// How long the scene has not been drawn, in seconds.
     rested: f32,
+    /// How long the graphics card worked on some of these frames, in seconds, and how many.
+    timed: (f32, u32),
+    /// How long it worked on a frame. 0 if it isn't known.
+    work: f32,
 }
 
 impl FrameRate {
@@ -338,13 +342,35 @@ impl FrameRate {
         self.seconds += seconds;
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
+            let (seconds, frames) = std::mem::take(&mut self.timed);
+            // A slow frame can take longer than this until its time is known.
+            if frames > 0 {
+                self.work = seconds / frames as f32;
+            }
             (self.frames, self.seconds) = (0, 0.0);
         }
     }
 
+    /// The graphics card worked this long on one of the frames.
+    pub fn worked(&mut self, seconds: f32) {
+        self.timed.0 += seconds;
+        self.timed.1 += 1;
+    }
+
+    /// Nothing times the frames any more.
+    pub fn forget_work(&mut self) {
+        (self.timed, self.work) = ((0.0, 0), 0.0);
+    }
+
+    /// The frame rate alone says little about a setting: it stops at what the screen can show.
     pub fn text(&self) -> Option<String> {
         let each = self.each;
-        (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))
+        let mut text =
+            (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))?;
+        if self.work > 0.0 {
+            text += &format!("  GPU {:.1} ms", self.work * 1000.0);
+        }
+        Some(text)
     }
 }
 
@@ -433,6 +459,8 @@ pub struct Editor {
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
+    /// What it can do that with.
+    pub devices: Devices,
     pub can_upscale: bool,
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
@@ -481,6 +509,8 @@ pub struct Editor {
     pub time: f32,
     pub show_grid: bool,
     pub show_frame_rate: bool,
+    /// Every frame waits for the screen.
+    pub vsync: bool,
     pub frame_rate: FrameRate,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
@@ -584,6 +614,7 @@ impl Editor {
             path_settings: preferences.path_settings.checked(),
             settings: settings_now,
             can_path_trace: false,
+            devices: Devices::default(),
             can_upscale: false,
             can_bounce_light: false,
             can_page_shadows: false,
@@ -619,6 +650,7 @@ impl Editor {
             time: 0.0,
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
+            vsync: !preferences.no_vsync,
             frame_rate: FrameRate::default(),
             show_start: false,
             below: Below::Assets,
@@ -724,6 +756,7 @@ impl Editor {
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
         known.frame_rate = self.show_frame_rate;
+        known.no_vsync = !self.vsync;
         known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
@@ -1391,8 +1424,7 @@ impl Editor {
 
     pub fn set_mode(&mut self, mode: Mode) {
         if mode == Mode::PathTraced && !self.can_path_trace {
-            let text = "Path tracing needs a graphics card with ray queries and timers.";
-            self.alert = Some(text.into());
+            self.alert = Some(NEEDED.into());
             return;
         }
         self.still = mode == Mode::Static;

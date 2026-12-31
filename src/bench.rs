@@ -431,45 +431,45 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 
 /// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
 pub fn picture_of(
+    gpu: &Gpu,
     file: &Path,
     settings: Settings,
     samples: u32,
     size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
-    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-    let (mut renderer, camera) = open(&gpu, file, Moves::Nothing, size)?;
-    let mut reference = Reference::new(&gpu, &renderer)?;
-    let canvas = Canvas::new(&gpu, size);
+    let (mut renderer, camera) = open(gpu, file, Moves::Nothing, size)?;
+    let mut reference = Reference::new(gpu, &renderer)?;
+    let canvas = Canvas::new(gpu, size);
     let start = Instant::now();
     let frame = Frame {
         camera,
         ..frame(&renderer, 0, settings)
     };
-    reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+    reference.draw(gpu, &mut renderer, &canvas.view, &frame, samples)?;
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let path = Path::new(REFERENCE_DIR).join(format!("{name}.png"));
-    canvas.read(&gpu)?.save(&path)?;
+    canvas.read(gpu)?.save(&path)?;
     println!("{} ({:.0?})", path.display(), start.elapsed());
     Ok(())
 }
 
 /// Draws the reference pictures.
 pub fn make_references(
+    gpu: &Gpu,
     scenes: &[String],
     settings: Settings,
     samples: u32,
 ) -> Result<(), Box<dyn Error>> {
-    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
     for name in scenes {
-        let mut renderer = renderer(&gpu, name, SIZE)?;
-        let mut reference = Reference::new(&gpu, &renderer)?;
-        let canvas = Canvas::new(&gpu, SIZE);
+        let mut renderer = renderer(gpu, name, SIZE)?;
+        let mut reference = Reference::new(gpu, &renderer)?;
+        let canvas = Canvas::new(gpu, SIZE);
         for number in PICTURE_FRAMES {
             let start = Instant::now();
             let frame = frame(&renderer, number, settings);
-            reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;
+            reference.draw(gpu, &mut renderer, &canvas.view, &frame, samples)?;
             let path = reference_path(name, number);
-            canvas.read(&gpu)?.save(&path)?;
+            canvas.read(gpu)?.save(&path)?;
             println!("{} ({:.0?})", path.display(), start.elapsed());
         }
     }

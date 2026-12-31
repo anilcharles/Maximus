@@ -41,6 +41,16 @@ macro_rules! choice {
 }
 
 choice! {
+    /// What follows the light. Cycles calls it the same.
+    Device {
+        /// The graphics card.
+        Gpu = "GPU Compute",
+        /// The processor: see processor.rs.
+        Cpu = "CPU",
+    }
+}
+
+choice! {
     /// How light is followed. path_methods.rs has more about each.
     Method {
         /// Every path finds its own way, as in Cycles.
@@ -135,6 +145,7 @@ pub struct CleanUp {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PathSettings {
+    pub device: Device,
     pub method: Method,
     /// How many paths of light are followed for each pixel.
     pub samples: u32,
@@ -174,6 +185,7 @@ pub struct PathSettings {
 impl Default for PathSettings {
     fn default() -> Self {
         Self {
+            device: Device::Gpu,
             method: Method::BruteForce,
             samples: 1024,
             noise_threshold: 0.0,
@@ -220,6 +232,7 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 4] = ["Sampling", "Denoising", "Light Paths", "Clamping"];
 
+pub const DEVICE: &str = "Device";
 pub const METHOD: &str = "Method";
 pub const CLEAN_UP: &str = "Clean Up";
 
@@ -228,7 +241,15 @@ fn cleans_up(paths: PathSettings) -> bool {
 }
 
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 20] = [
+pub const OPTIONS: [PathOption; 21] = [
+    PathOption {
+        group: GROUPS[0],
+        name: DEVICE,
+        about: "What follows the light: the graphics card or the processor.",
+        more: "The picture is the same. GPU Compute is much faster on most computers. CPU leaves the graphics card free for other work, except for Clean Up while Use GPU is on, and works without one that can trace rays.",
+        value: |paths| Value::Choice(&mut paths.device),
+        used: |_| true,
+    },
     PathOption {
         group: GROUPS[0],
         name: METHOD,
@@ -332,7 +353,7 @@ pub const OPTIONS: [PathOption; 20] = [
         group: GROUPS[1],
         name: "Use GPU",
         about: "Cleans up on the graphics card, if it can.",
-        more: "Off uses the processor. That is slower, but leaves the graphics card to the samples.",
+        more: "Off uses the processor. That is slower, but leaves the graphics card free for the samples or other work.",
         value: |paths| Value::Switch(&mut paths.denoise_on_gpu),
         used: cleans_up,
     },
@@ -394,6 +415,68 @@ pub const OPTIONS: [PathOption; 20] = [
         used: |_| true,
     },
 ];
+
+/// Shown where path tracing would be.
+pub const NEEDED: &str = if cfg!(target_os = "linux") {
+    "Path tracing needs a graphics card with ray queries and timers, or lavapipe to use the \
+     processor. Many systems have it in the package mesa-vulkan-drivers."
+} else if cfg!(windows) {
+    "Path tracing needs a graphics card with ray queries and timers. A release of Maximus on a \
+     newer Windows can also use the processor."
+} else {
+    "Path tracing needs a graphics card with ray queries and timers, or lavapipe to use the \
+     processor. Releases of Maximus come with it."
+};
+
+impl Device {
+    /// Why it can't be chosen.
+    pub fn missing(self) -> &'static str {
+        match self {
+            Self::Gpu => "No graphics card here has ray queries and timers.",
+            Self::Cpu if cfg!(target_os = "linux") => {
+                "This needs lavapipe. Many systems have it in the package mesa-vulkan-drivers."
+            }
+            Self::Cpu if cfg!(windows) => {
+                "This needs a newer version of Windows, and the folder cpu-renderer from the download \
+                 of Maximus next to the program. If you build Maximus yourself, run \
+                 ./get-cpu-renderer.sh in Git Bash and start it again."
+            }
+            Self::Cpu => {
+                "Releases of Maximus come with lavapipe for this, which needs macOS 15. If you \
+                 build Maximus yourself, run ./get-cpu-renderer.sh and start it again."
+            }
+        }
+    }
+}
+
+/// The names of what can follow light on this computer.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Devices {
+    pub gpu: Option<String>,
+    pub cpu: Option<String>,
+}
+
+impl Devices {
+    pub fn name(&self, device: Device) -> Option<&str> {
+        match device {
+            Device::Gpu => self.gpu.as_deref(),
+            Device::Cpu => self.cpu.as_deref(),
+        }
+    }
+
+    /// What does the work if this one was chosen. A choice may come from another computer.
+    pub fn used(&self, chosen: Device) -> Device {
+        match (&self.gpu, &self.cpu) {
+            (None, Some(_)) => Device::Cpu,
+            (_, None) => Device::Gpu,
+            _ => chosen,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 impl PathOption {
     pub fn is_changed(&self, paths: PathSettings) -> bool {

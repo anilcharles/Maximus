@@ -65,6 +65,9 @@ impl Editor {
         if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
             self.show_frame_rate = !self.show_frame_rate;
         }
+        if menu_item(ui, "VSync", "", self.vsync, true) {
+            self.vsync = !self.vsync;
+        }
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);

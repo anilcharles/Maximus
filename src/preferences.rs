@@ -25,6 +25,8 @@ pub struct Preferences {
     pub snapping: bool,
     /// Show how many frames are drawn each second.
     pub frame_rate: bool,
+    /// Draw more frames than the screen can show.
+    pub no_vsync: bool,
     /// Only the tabs of the bottom panel are shown.
     pub folded_below: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
