@@ -209,7 +209,7 @@ impl Document {
     }
 
     /// Adds a material under a name that no other has, and returns its id.
-    fn add_material(&mut self, name: &str, source: Source) -> u32 {
+    pub fn add_material(&mut self, name: &str, source: Source) -> u32 {
         let id = self.materials.iter().map(|known| known.id).max();
         let id = id.unwrap_or(0) + 1;
         let taken = self.materials.iter().map(|known| known.name.as_str());
@@ -234,7 +234,9 @@ impl Document {
         let mut shapes = objects.iter().map(|index| Ok(known(index)?.shape));
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
-            return Err("Lamps, water, particles, cameras and generators have no material.".into());
+            return Err(
+                "Lamps, water, particles, cameras, generators and volumes have no material.".into(),
+            );
         }
         for &index in objects {
             let object = &mut self.objects[index];

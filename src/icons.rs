@@ -100,6 +100,12 @@ pub const TREE: Icon = Icon(
 );
 pub const GRASS: Icon =
     Icon("M8 13.5C8 9 7.5 6 6 3M5 13.5C5 11 4 8.5 2 7M11 13.5C11 10 11.8 7.5 14 5.5");
+pub const TERRAIN: Icon = Icon("M1.5 12.5L6 4.5L9 9.5L11 6.5L14.5 12.5ZM4.6 7L6 8L7.4 6.9");
+/// A box with a soft one around it.
+pub const VOLUME: Icon = Icon(
+    "M5 5.5L8 4L11 5.5L11 10.5L8 12L5 10.5ZM5 5.5L8 7L11 5.5M8 7L8 12M2 4.5L2 2.5L4 2.5M12 2.5\
+     L14 2.5L14 4.5M14 11.5L14 13.5L12 13.5M4 13.5L2 13.5L2 11.5",
+);
 /// Things that rules placed inside a box.
 pub const GENERATOR: Icon = Icon(
     "M2 5L2 2L5 2M11 2L14 2L14 5M14 11L14 14L11 14M5 14L2 14L2 11M5.5 4.5L7.2 7.5L3.8 7.5Z \

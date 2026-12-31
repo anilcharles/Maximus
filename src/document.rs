@@ -25,7 +25,9 @@ use crate::{
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
+    terrain::{SharedTerrain, Terrain},
     texture_cache::TextureCache,
+    volumes::{Volume, VolumeSettings},
 };
 
 /// True if both have the same images, in whatever folders.
@@ -41,7 +43,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 
@@ -75,12 +77,16 @@ pub enum Shape {
     Sky,
     /// A box in which rules place things. See `Object::generation`.
     Generator,
+    /// Hills and a valley. See `Object::terrain`.
+    Terrain,
+    /// A box in which the picture has another mood. See `Object::volume`.
+    Volume,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 18] = [
+pub const SHAPES: [(&str, Shape); 20] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -90,6 +96,7 @@ pub const SHAPES: [(&str, Shape); 18] = [
     ("Tree", Shape::Tree),
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
+    ("Terrain", Shape::Terrain),
     ("Decal", Shape::Decal),
     ("Water", Shape::Water),
     ("Smoke", Shape::Smoke),
@@ -99,6 +106,7 @@ pub const SHAPES: [(&str, Shape); 18] = [
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
     ("Procedural Generation", Shape::Generator),
+    ("Post Process Volume", Shape::Volume),
 ];
 
 impl Shape {
@@ -115,11 +123,12 @@ impl Shape {
         }
     }
 
-    /// Lamps, water and particles only have a color, and cameras and generators can't be seen.
+    /// Lamps, water and particles only have a color, and cameras, generators and volumes can't be
+    /// seen.
     pub fn has_material(self) -> bool {
         !matches!(
             self,
-            Self::Lamp | Self::Camera | Self::Water | Self::Generator
+            Self::Lamp | Self::Camera | Self::Water | Self::Generator | Self::Volume
         ) && !self.is_far()
             && !self.is_particles()
     }
@@ -154,6 +163,8 @@ impl Shape {
                 | Self::Sun
                 | Self::Sky
                 | Self::Generator
+                | Self::Terrain
+                | Self::Volume
         )
     }
 
@@ -174,7 +185,12 @@ impl Shape {
             // Only the editor shows it.
             Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
-            Self::Model | Self::Sun | Self::Sky | Self::Generator => &[],
+            Self::Model
+            | Self::Sun
+            | Self::Sky
+            | Self::Generator
+            | Self::Terrain
+            | Self::Volume => &[],
         }
     }
 }
@@ -250,6 +266,12 @@ pub struct Object {
     /// The rules of a `Shape::Generator`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<Generation>,
+    /// The hills of a `Shape::Terrain`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<SharedTerrain>,
+    /// What a `Shape::Volume` changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<VolumeSettings>,
     /// What a camera takes its picture with.
     pub filmback: Filmback,
     /// In millimeters.
@@ -307,6 +329,8 @@ impl Default for Object {
             reach: 15.0,
             sky: None,
             generation: None,
+            terrain: None,
+            volume: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             f_stop: 2.8,
@@ -376,6 +400,15 @@ impl Object {
                 object.scale = vec3(20.0, 10.0, 20.0);
                 object.generation = Some(Generation::default());
             }
+            Shape::Terrain => {
+                object.color = [0.12, 0.14, 0.06];
+                object.roughness = 0.95;
+                object.terrain = Some(Terrain::default().into());
+            }
+            Shape::Volume => {
+                object.scale = vec3(10.0, 5.0, 10.0);
+                object.volume = Some(VolumeSettings::default());
+            }
         }
         object
     }
@@ -386,6 +419,7 @@ impl Object {
             Some(_) => "Mesh",
             // Its name is too long for a column.
             None if self.shape == Shape::Generator => "Generator",
+            None if self.shape == Shape::Volume => "Volume",
             None => self.shape.name(),
         }
     }
@@ -434,6 +468,16 @@ impl Object {
                 .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if let Some(terrain) = &self.terrain {
+            terrain
+                .check()
+                .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
+        if let Some(volume) = &self.volume {
+            volume
+                .check()
+                .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -441,6 +485,13 @@ impl Object {
             return Err(format!("{:?} has a wrong aperture or focus", self.name));
         }
         Ok(())
+    }
+
+    /// The hills that it is drawn as.
+    pub fn ground(&self) -> Option<&SharedTerrain> {
+        self.terrain
+            .as_ref()
+            .filter(|_| self.shape == Shape::Terrain)
     }
 
     /// How high a sun is above the horizon, and where around it, in degrees.
@@ -489,12 +540,22 @@ impl Object {
         if self.shape == Shape::Generator && before.generation != after.generation {
             self.generation.clone_from(&after.generation);
         }
-        if matches!(self.shape, Shape::Camera | Shape::Generator) {
+        if self.shape == Shape::Terrain && before.terrain != after.terrain {
+            self.terrain.clone_from(&after.terrain);
+        }
+        if self.shape == Shape::Volume && before.volume != after.volume {
+            self.volume = after.volume;
+        }
+        if matches!(self.shape, Shape::Camera | Shape::Generator | Shape::Volume) {
             // It stays what it is, and has no material or motion.
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
         take!(translucent, subsurface);
+        if self.shape == Shape::Terrain {
+            // It has no motion of its own and never falls.
+            return;
+        }
         take!(
             turning,
             tumbling,
@@ -842,6 +903,14 @@ impl Document {
             let things = object.generation.iter_mut();
             things.flat_map(Generation::objects_mut).for_each(sways);
             sways(object);
+            if object.shape == Shape::Terrain {
+                object
+                    .terrain
+                    .get_or_insert_with(|| Terrain::default().into());
+            }
+            if object.shape == Shape::Volume {
+                object.volume.get_or_insert_default();
+            }
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
@@ -1194,7 +1263,7 @@ impl Library {
                     if shape.is_far() {
                         look.corners = [Vec3::splat(-0.3), Vec3::splat(0.3)];
                     }
-                    if *shape == Shape::Generator {
+                    if matches!(shape, Shape::Generator | Shape::Volume) {
                         look.corners = procedural::HALF_BOX;
                         look.outer_points = outer_points(mesh::cube().vertices.iter());
                     }
@@ -1427,6 +1496,9 @@ impl Library {
         if let Some(mesh) = &object.mesh {
             return &mesh.drawn().outer_points;
         }
+        if let Some(terrain) = object.ground() {
+            return &terrain.drawn().outer_points;
+        }
         &self.look(object).outer_points
     }
 
@@ -1436,6 +1508,10 @@ impl Library {
         let (mut points, mut triangles) = (Vec::new(), Vec::new());
         let meshes = match &object.mesh {
             Some(edited) => vec![&edited.drawn().mesh],
+            None if object.ground().is_some() => {
+                let ground = object.ground().into_iter();
+                ground.flat_map(|ground| &ground.drawn().meshes).collect()
+            }
             None => {
                 let meshes = self.look(object).meshes.iter();
                 meshes.map(|(mesh, _)| &self.meshes[*mesh]).collect()
@@ -1464,6 +1540,9 @@ impl Library {
         if let Some(mesh) = &object.mesh {
             return mesh.drawn().corners;
         }
+        if let Some(terrain) = object.ground() {
+            return terrain.drawn().corners;
+        }
         self.look(object).corners
     }
 
@@ -1477,6 +1556,9 @@ impl Library {
     pub fn hit(&self, object: &Object, from: Vec3, along: Vec3) -> Option<f32> {
         if let Some(mesh) = &object.mesh {
             return mesh.drawn().mesh.hit(from, along);
+        }
+        if let Some(terrain) = object.ground() {
+            return terrain.hit(from, along);
         }
         let meshes = self.look(object).meshes.iter();
         let hits = meshes.filter_map(|(mesh, _)| self.meshes[*mesh].hit(from, along));
@@ -1574,7 +1656,10 @@ impl Library {
         let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
             !object.hidden
-                && !matches!(object.shape, Shape::Camera | Shape::Generator)
+                && !matches!(
+                    object.shape,
+                    Shape::Camera | Shape::Generator | Shape::Volume
+                )
                 && !object.shape.is_far()
         }) {
             // Physics decides where something is that falls, whatever its keys say.
@@ -1640,19 +1725,24 @@ impl Library {
                 });
                 continue;
             }
-            let parts = match &object.mesh {
-                Some(solid) => scene_mesh(&mut scene, &solid.drawn().mesh).map(|mesh| (mesh, None)),
-                None => None,
+            let own: &[Arc<Mesh>] = match (&object.mesh, object.ground()) {
+                (Some(solid), _) => std::slice::from_ref(&solid.drawn().mesh),
+                (None, Some(terrain)) => &terrain.drawn().meshes,
+                (None, None) => &[],
             };
-            let parts = match object.mesh {
-                Some(_) => parts.as_slice(),
-                None => &self.look(object).meshes,
+            let own: Vec<_> = (own.iter())
+                .filter_map(|mesh| Some((scene_mesh(&mut scene, mesh)?, None)))
+                .collect();
+            let is_own = object.mesh.is_some() || object.ground().is_some();
+            let parts = match is_own {
+                true => own.as_slice(),
+                false => &self.look(object).meshes,
             };
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
                     Some(own) => scene.material(*own),
-                    None if index == 0 => material,
+                    None if index == 0 || is_own => material,
                     None => bark,
                 };
                 let part = scene.add(*mesh, material, object.transform());
@@ -1673,6 +1763,17 @@ impl Library {
                 scene.lights.push(lamp);
             }
         }
+        let volumes = document.objects.iter().filter(|object| !object.hidden);
+        scene.volumes = volumes
+            .filter_map(|object| {
+                let settings = object.volume.filter(|_| object.shape == Shape::Volume)?;
+                Some(Volume {
+                    transform: object.transform(),
+                    settings,
+                })
+            })
+            .collect();
+        (scene.volumes).sort_by(|a, b| a.settings.priority.total_cmp(&b.settings.priority));
         scene.graphs = maker.graphs;
         scene.finish()
     }

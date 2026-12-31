@@ -64,6 +64,8 @@ mod reflections;
 mod renderer;
 mod scene;
 mod scene_data;
+mod scenery_tools;
+mod scenery_ui;
 mod scenes;
 mod settings;
 mod shadows;
@@ -74,6 +76,7 @@ mod still_denoiser;
 mod streaming;
 mod subsurface;
 mod technique_ui;
+mod terrain;
 mod texture_cache;
 mod timeline;
 mod tools;
@@ -85,6 +88,7 @@ mod virtual_shadows;
 mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
+mod volumes;
 mod water;
 mod widgets;
 mod window_target;
@@ -639,6 +643,8 @@ Options:
   --pictures-only      let --bench skip the timing, or --last-light save
                        pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
+  --size WIDTHxHEIGHT  how large the pictures of --bench are, and the one of
+                       --reference with --open (default: 2560x1440)
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)";
 
@@ -652,6 +658,7 @@ struct Arguments {
     pictures_only: bool,
     quick: bool,
     samples: u32,
+    size: glam::UVec2,
 }
 
 impl Arguments {
@@ -665,6 +672,7 @@ impl Arguments {
             pictures_only: false,
             quick: false,
             samples: 1024,
+            size: bench::SIZE,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -680,6 +688,15 @@ impl Arguments {
                 "--out" => parsed.out = value()?,
                 "--pictures-only" => parsed.pictures_only = true,
                 "--quick" => parsed.quick = true,
+                "--size" => {
+                    let text = value()?;
+                    let sides = text.split_once('x').and_then(|(width, height)| {
+                        let size = glam::uvec2(width.parse().ok()?, height.parse().ok()?);
+                        let is_right = size.min_element() >= 16 && size.max_element() <= 8192;
+                        is_right.then_some(size)
+                    });
+                    parsed.size = sides.ok_or(format!("not a size: {text:?}"))?;
+                }
                 "--samples" => {
                     let text = value()?;
                     parsed.samples = text
@@ -760,10 +777,16 @@ impl Arguments {
                 },
                 pictures_only: self.pictures_only,
                 quick: self.quick,
+                size: self.size,
             })?,
             Some("--reference") => {
                 if let Some(file) = &self.file {
-                    return bench::picture_of(file.as_ref(), self.settings()?, self.samples);
+                    return bench::picture_of(
+                        file.as_ref(),
+                        self.settings()?,
+                        self.samples,
+                        self.size,
+                    );
                 }
                 bench::make_references(&self.scenes(), self.settings()?, self.samples)?;
             }

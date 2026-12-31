@@ -16,7 +16,7 @@ use crate::{
     graph_ui::{TINTS, group_color, is_found, kind_row, paint_color},
     icons,
     material_editor::{Act, Asset, Edit},
-    material_graph::{GROUPS, Graph, KINDS, Kind, Node, READINGS, Value},
+    material_graph::{GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Value},
     material_preview::{PREVIEW, ball},
     materials::Source,
     widgets::*,
@@ -458,10 +458,10 @@ impl Editor {
                             }
                         });
                     }
-                    (Kind::TextureSample, "image") => {
+                    (kind, "image") if kind.has_image() => {
                         edits.extend(self.image_details(ui, node));
                     }
-                    (Kind::TextureSample, "read_as") => {
+                    (_, "read_as") => {
                         wide_property(ui, setting.name, NAMES, false, |ui| {
                             let known = node.get("read_as");
                             Popup::menu(&drop_button(ui, known.text())).show(|ui| {
@@ -756,7 +756,7 @@ impl Editor {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let nodes = count(compiled.used.len(), "node");
                 ui.label(soft(format!(
-                    "{nodes} in use, {} of 8 images",
+                    "{nodes} in use, {} of {MOST_IMAGES} images",
                     images.len()
                 )));
                 ui.add_space(10.0);

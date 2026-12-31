@@ -171,7 +171,7 @@ impl Thing {
     /// Whether an object can be placed many times. Lamps would light everything many times over, and
     /// decals lie inside what they are on.
     pub fn can_be(object: &Object) -> bool {
-        object.shape.has_material() && object.shape != Shape::Decal
+        object.shape.has_material() && !matches!(object.shape, Shape::Decal | Shape::Terrain)
     }
 
     /// Nothing for what can't be placed.
@@ -280,7 +280,11 @@ fn makes_the_same(a: &Object, b: &Object) -> bool {
 /// The same for two surfaces. Their colors don't matter.
 fn holds_the_same(a: &Object, b: &Object) -> bool {
     let place = |o: &Object| (o.position, o.rotation, o.scale, o.shape, o.piece);
-    place(a) == place(b) && a.name == b.name && a.model == b.model && a.mesh == b.mesh
+    place(a) == place(b)
+        && a.name == b.name
+        && a.model == b.model
+        && a.mesh == b.mesh
+        && a.terrain == b.terrain
 }
 
 /// Whether things can stand on an object, or be covered by it. They stand between plants, not on
@@ -396,7 +400,8 @@ impl Terrain {
             let scale = object.scale.max_element();
             let (mut points, mut corners) = library.surface(object, 0.0);
             for error in SIMPLER {
-                if corners.len() > DETAILED {
+                // Things would stand above or below the ground that is seen near the camera.
+                if corners.len() > DETAILED && object.shape != Shape::Terrain {
                     (points, corners) = library.surface(object, error / scale);
                 }
             }
@@ -504,7 +509,7 @@ fn mixed(numbers: [i64; 4]) -> u64 {
 
 /// Soft hills from 0 to 1 that are about 1 wide: random heights with smooth ways between them, after
 /// "An Image Synthesizer" (Perlin, 1985).
-fn noise(place: Vec2, seed: i64) -> f32 {
+pub fn noise(place: Vec2, seed: i64) -> f32 {
     let cell = place.floor();
     let part = place - cell;
     let part = part * part * (3.0 - 2.0 * part);

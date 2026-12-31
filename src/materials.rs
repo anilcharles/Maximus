@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    material_graph::{Graph, Kind, Value},
+    material_graph::{Graph, Value},
     scene::{Images, Material},
 };
 
@@ -283,7 +283,7 @@ impl<'a> Maker<'a> {
                 .flatten();
             let value = changed.unwrap_or(&own);
             self.graphs.parameters.push(match &own {
-                _ if node.kind == Kind::TextureSample => {
+                _ if slot.setting == "image" => {
                     let image = (self.images)(own.number() as u32);
                     [image.map_or(0.0, |image| image as f32 + 1.0), 0.0, 0.0, 0.0]
                 }
@@ -311,6 +311,7 @@ impl<'a> Maker<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material_graph::Kind;
 
     #[test]
     fn instances_share_the_code_of_their_parent() {
