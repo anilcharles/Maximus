@@ -1,11 +1,13 @@
 ---
-import { Image } from 'astro:assets';
+import { getImage, Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
 import editor from '../assets/editor-forest.jpg';
 import materials from '../../../assets/material-editor.png';
 import forest from '../../../docs/images/forest.jpg';
 import { url } from '../engine';
-const widths = [640, 960, 1280, 1600];
+const widths = [640, 960, 1280, 1600, 2400];
+// What a click on a picture opens: all of its pixels.
+const full = async (src) => (await getImage({ src, quality: 90 })).src;
 const sizes = '(max-width: 860px) 100vw, 800px';
 const gallery = [
   ['outdoor', 'A forest clearing with tall grass and shadows of the trees across it'],
@@ -21,24 +23,24 @@ const gallery = [
   </section>
 
   <div class="wrap" id="editor">
-    <Image class="shot" src={editor} widths={[640, 960, 1440, 2400]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor with a misty forest in the viewport, its objects listed on the left and the assets below" />
+    <a href={await full(editor)}><Image class="shot" src={editor} widths={[640, 960, 1440, 2400]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor with a misty forest in the viewport, its objects listed on the left and the assets below" /></a>
   </div>
 
   <section class="wrap feature">
     <div><h2>Materials from nodes</h2><p>Connect images, noise and math, and watch the surface change.</p></div>
-    <Image src={materials} widths={widths} sizes={sizes} alt="The Material Editor: a ball with bricks and moss, and the nodes it is made of" />
+    <a href={await full(materials)}><Image src={materials} widths={widths} sizes={sizes} alt="The Material Editor: a ball with bricks and moss, and the nodes it is made of" /></a>
   </section>
 
   <section class="wrap feature flip">
     <div><h2>Light it your way</h2><p>A sun, a physical sky or an HDRI picture, with path tracing when you want it.</p></div>
-    <Image src={forest} widths={widths} sizes={sizes} alt="Morning light in a misty fir forest, path traced by Maximus" />
+    <Image src={forest} widths={widths.slice(0, 4)} sizes={sizes} alt="Morning light in a misty fir forest, path traced by Maximus" />
   </section>
 
   <section class="band">
     <div class="wrap">
       <h2 id="gallery">Made in Maximus</h2>
       <div class="gallery">
-        {gallery.map(([scene, alt]) => <img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" />)}
+        {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
       </div>
     </div>
   </section>

@@ -96,9 +96,11 @@ Do these by hand:
 19. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
    click it in Assets with a changed scene open.
 20. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
-   scale them down:
-   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
-   - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
+   scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
+   the website's are made:
+   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
+   - `assets/material-editor.png`: the same window with a material open, 3840×2400. On Linux,
+     `WINIT_X11_SCALE_FACTOR=2.6666667` gives a window of that size the usual layout
    - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays.
      `v8` is cut out of it too, path traced
