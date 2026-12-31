@@ -62,6 +62,9 @@ impl Editor {
         ) {
             self.commands.push(Command::PreviewCameras);
         }
+        if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
+            self.show_frame_rate = !self.show_frame_rate;
+        }
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);

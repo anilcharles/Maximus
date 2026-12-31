@@ -257,8 +257,10 @@ impl App {
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         // Cap the step so a long pause does not fling the camera away.
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        let passed = (now - self.last_frame).as_secs_f32();
+        let dt = passed.min(0.1);
         self.last_frame = now;
+        self.editor.frame_rate.count(passed);
         self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(

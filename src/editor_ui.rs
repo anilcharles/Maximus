@@ -116,9 +116,16 @@ impl Editor {
         text += "     Esc to stop";
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
+        self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
         if let Some(progress) = self.path_progress() {
             let place = rect.left_bottom() + vec2(12.0, -10.0);
             label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
+        }
+    }
+
+    fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
+        if let Some(text) = self.frame_rate.text().filter(|_| self.show_frame_rate) {
+            label_at(ui, place, Align2::LEFT_TOP, &text);
         }
     }
 
@@ -272,6 +279,9 @@ impl Editor {
                     self.item(ui, "Show Hidden Objects", "", editable, Command::ShowAll);
                     if menu_item(ui, "Grid", "", self.show_grid, true) {
                         self.show_grid = !self.show_grid;
+                    }
+                    if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
+                        self.show_frame_rate = !self.show_frame_rate;
                     }
                 });
                 menu(ui, "Object", |ui| {
@@ -783,6 +793,9 @@ impl Editor {
         }
         self.show_previews(ui);
         self.pilot_bar(ui);
+        // Below the bar of a piloted camera.
+        let top = if self.piloted().is_some() { 46.0 } else { 8.0 };
+        self.paint_frame_rate(ui, rect.min + vec2(8.0, top));
         if self.can_edit() {
             self.paint_mesh_warning(ui);
         }
@@ -2564,6 +2577,26 @@ mod tests {
         let has = |name: &str| texts.iter().any(|(text, _)| text == name);
         // egui leaves out what is scrolled out of view.
         assert!(has("Add Plane") && has("Move Object to Camera"));
+    }
+
+    #[test]
+    fn the_frame_rate_is_shown_when_it_is_switched_on() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..60 {
+            editor.frame_rate.count(1.0 / 50.0);
+        }
+        let seen = |editor: &mut Editor| {
+            let texts = draw(editor, &context, Vec::new());
+            texts.iter().any(|(text, _)| text == "50 fps  20.0 ms")
+        };
+        assert!(!seen(&mut editor));
+        editor.show_frame_rate = true;
+        assert!(seen(&mut editor));
+        editor.full_window = true;
+        assert!(seen(&mut editor));
     }
 
     #[test]

@@ -469,7 +469,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ViewSettings,
         change_view_settings,
-        "Changes how the editor draws the scene, and its grid and snapping. The person's choices \
+        "Changes how the editor draws the scene, and its grid, snapping and frame rate. The person's choices \
          are remembered, so only change them when asked to."
     ),
     tool!(
@@ -1575,6 +1575,8 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
+    /// Whether the frame rate is shown over the scene.
+    show_frame_rate: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1778,6 +1780,8 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "path_tracing": shown(&editor.path_settings),
             "grid": editor.show_grid,
             "snapping": editor.snapping,
+            "frame_rate": editor.frame_rate.text(),
+            "shows_frame_rate": editor.show_frame_rate,
         },
     });
     if let Err(note) = editable {
@@ -2772,6 +2776,7 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     }
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
+    editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,
