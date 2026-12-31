@@ -68,6 +68,8 @@ struct Frame {
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
+    // w: with virtualized geometry, the largest error that can't be seen, for each meter from the
+    // camera. Otherwise 0.
     lens: vec4f,
 }
 
@@ -101,7 +103,7 @@ struct MeshInfo {
     first_slot: u32,
     object_count: u32,
     lod_count: u32,
-    // How far each simpler version is from the full mesh.
+    // How far each simpler version is from the full mesh. The last one is for `is_drawn_whole`.
     errors: array<vec4f, 3>,
 }
 
@@ -289,6 +291,14 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     // Every pixel of the pictures then covers at most one of the finished picture.
     let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
     return pixels < 0.5 * f32(IMPOSTOR_TILE);
+}
+
+// True if the camera sees the whole mesh of an object, and not its clusters. From this far away, a
+// version with few triangles is exact enough, so clusters would only take more room and time.
+// `error` is that of this version, see `MeshRange::simple_error`.
+fn is_drawn_whole(error: f32, center: vec3f, radius: f32, scale: f32) -> bool {
+    let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);
+    return frame.lens.w <= 0.0 || error * scale <= frame.lens.w * distance;
 }
 
 // False if everything in the box around an object is behind what is drawn so far. `pyramid` is

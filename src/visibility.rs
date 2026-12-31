@@ -36,7 +36,7 @@ struct ViewData {
 }
 
 /// Room for the errors of every version, in steps of 4.
-const ERRORS: usize = (MAX_LODS + 1).next_multiple_of(4);
+const ERRORS: usize = (MAX_LODS + 2).next_multiple_of(4);
 
 /// Must match `MeshInfo` in common.wgsl.
 #[repr(C)]
@@ -51,7 +51,7 @@ struct MeshInfo {
     /// How many objects are in the batch, and so how long each list is.
     object_count: u32,
     lod_count: u32,
-    /// How far each version is from the full mesh.
+    /// How far each version is from the full mesh. The last one is `MeshRange::simple_error`.
     errors: [f32; ERRORS],
 }
 
@@ -113,6 +113,7 @@ impl Lists {
             for (error, (_, known)) in errors.iter_mut().zip(&mesh.lods) {
                 *error = *known;
             }
+            errors[ERRORS - 1] = mesh.simple_error();
             infos.push(MeshInfo {
                 center: mesh.center.to_array(),
                 radius: mesh.radius,

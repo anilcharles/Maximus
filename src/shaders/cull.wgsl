@@ -84,7 +84,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if view == 0u && uses(USE_OCCLUSION) && seen[id.x] == 0u {
             continue;
         }
-        if view == 0u && is_impostor(stand_ins[id.x], center, radius) {
+        if view == 0u && (is_impostor(stand_ins[id.x], center, radius)
+            || !is_drawn_whole(mesh.errors[2].w, center, radius, scale)) {
             continue;
         }
         if uses(USE_CULLING) && !in_view(view, center, radius) {
@@ -124,6 +125,9 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     seen[id.x] = 2u;
+    if !is_drawn_whole(mesh.errors[2].w, center, radius, scale) {
+        return;
+    }
     var lod = 0u;
     if uses(USE_LOD) {
         let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);

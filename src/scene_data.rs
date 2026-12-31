@@ -79,6 +79,20 @@ pub struct MeshRange {
     pub is_whole: bool,
 }
 
+/// About as many triangles as eight clusters. Choosing clusters of anything simpler is not worth it.
+const SIMPLE: u32 = 1024;
+
+impl MeshRange {
+    /// How far the first version with few triangles is from the full mesh. Very far if none has.
+    pub fn simple_error(&self) -> f32 {
+        let simple = |(indices, _): &&(Range<u32>, f32)| indices.len() as u32 <= SIMPLE * 3;
+        self.lods
+            .iter()
+            .find(simple)
+            .map_or(1e30, |(_, error)| *error)
+    }
+}
+
 /// Neighbouring objects with the same mesh, which are drawn together.
 #[derive(PartialEq)]
 pub struct Batch {

@@ -1372,6 +1372,19 @@ impl Renderer {
             self.shared.virtual_shadows = Some(shadows);
         }
         self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
+        // Without "lod", only what has few triangles anyway is drawn whole.
+        let wrong = if frame.settings.has("lod") {
+            self.detail
+        } else {
+            1e-30
+        };
+        let wrong = if self.clustered { wrong } else { 0.0 };
+        let place = std::mem::offset_of!(FrameUniform, lens) + 3 * size_of::<f32>();
+        (self.queue).write_buffer(
+            &self.shared.frame_buffer,
+            place as u64,
+            bytemuck::bytes_of(&wrong),
+        );
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
@@ -1828,7 +1841,7 @@ impl Renderer {
         let virtualized = self.shared.virtualized.as_ref();
         if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
             virtualized.draw(&mut pass);
-            return;
+            // What is far away or simple is drawn below.
         }
         let view = if late {
             visibility::LATE
@@ -3568,11 +3581,20 @@ mod tests {
                 canvas.read(&gpu).unwrap()
             });
             let (clusters, triangles) = renderer.shared.virtualized.as_ref().unwrap().counts(&gpu);
-            assert!(clusters > 0 && triangles > 0, "{name}");
+            // The others have nothing with so many triangles that clusters are worth it.
+            assert_eq!(clusters > 0 && triangles > 0, name == "outdoor", "{name}");
             let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
         }
+    }
+
+    /// Those of whole meshes and of clusters.
+    fn triangles_drawn(renderer: &Renderer, gpu: &Gpu) -> u64 {
+        let clusters = renderer.shared.virtualized.as_ref();
+        let clusters = clusters.filter(|_| renderer.clustered);
+        renderer.shared.visibility.counts(gpu)[1]
+            + clusters.map_or(0, |clusters| u64::from(clusters.counts(gpu).1))
     }
 
     #[test]
@@ -3609,7 +3631,7 @@ mod tests {
                 // About one pixel at an edge. A hole would be much more.
                 assert!(difference < 0.2, "{name}, step {step}: {difference}");
                 for (sum, renderer) in triangles.iter_mut().zip([&all, &fewer]) {
-                    *sum += renderer.shared.virtualized.as_ref().unwrap().counts(&gpu).1;
+                    *sum += triangles_drawn(renderer, &gpu);
                 }
             }
             println!(
@@ -4061,6 +4083,10 @@ mod tests {
             let at = [index as f32 * 5.0 - 27.0, 0.0, -14.0 - index as f32 * 9.0];
             add(Shape::Tree, at, &|tree| tree.sway = 1.0);
         }
+        // Close enough to be drawn as clusters.
+        add(Shape::Tree, [1.9, 0.0, 3.2], &|tree| {
+            tree.scale = Vec3::splat(0.4);
+        });
         for index in 0..5 {
             let at = [index as f32 * 1.1 - 2.2, 1.6, 1.0];
             add(Shape::Lamp, at, &|lamp| lamp.power = 1.5);
@@ -4082,16 +4108,7 @@ mod tests {
                 frame.camera.position.x += step as f32 * 0.02;
                 renderer.draw(&canvas.view, &frame, None);
             }
-            let triangles = match (settings.has("virtualizedgeometry"), renderer.clusters_fit()) {
-                (true, true) => renderer
-                    .shared
-                    .virtualized
-                    .as_ref()
-                    .map(|it| it.counts(&gpu).1),
-                _ => None,
-            };
-            let triangles =
-                triangles.map_or_else(|| renderer.shared.visibility.counts(&gpu)[1], u64::from);
+            let triangles = triangles_drawn(&renderer, &gpu);
             (canvas.read(&gpu).unwrap(), triangles)
         };
         let base = "none+sun+lights+sky+shadows+gtao+lod+culling+film+scale50";

@@ -65,9 +65,11 @@ fn add_object(id: u32) {
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
     let radius = mesh.bounds.w * scale;
+    // The same as in the other cull.wgsl, which lists those that are drawn whole.
+    let whole = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
     if !in_view(center, radius + sway_reach(object, center, radius))
-        || is_impostor(stand_ins[id], center,
-            mesh.radius * scale + sway_reach(object, center, mesh.radius * scale)) {
+        || is_impostor(stand_ins[id], center, whole)
+        || is_drawn_whole(mesh.simple_error, center, whole, scale) {
         return;
     }
     let count = (mesh.cluster_count + CHUNK - 1u) / CHUNK;

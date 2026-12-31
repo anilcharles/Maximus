@@ -26,7 +26,8 @@ struct ClusteredMesh {
     cluster_count: u32,
     // Of the mesh itself. Clusters can reach out of it.
     radius: f32,
-    padding: u32,
+    // For `is_drawn_whole`.
+    simple_error: f32,
 }
 
 // Must match `Params` in virtualized_geometry.rs.
