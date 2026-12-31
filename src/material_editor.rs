@@ -35,8 +35,8 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
-    /// Gives objects a material, or their own simple color. Lamps, cameras and generators have
-    /// none.
+    /// Gives objects a material, or their own simple color. Shapes without a material,
+    /// such as lamps, stay as they are.
     Assign(Vec<usize>, Option<u32>),
     /// Makes an instance follow another material.
     SetParent(u32, u32),
