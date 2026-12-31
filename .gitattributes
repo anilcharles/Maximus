@@ -1,2 +1,4 @@
-# Signed: the bytes have to stay as they are, also on Windows.
+# Also on Windows: the program looks for whole lines in its shaders.
+* text=auto eol=lf
+# Signed: the bytes have to stay as they are.
 assets/test/maximus-update.txt -text

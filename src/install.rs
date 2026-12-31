@@ -25,6 +25,21 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// The second start may be a second window that was opened at the same time as the first.
 const MOST_TRIES: u32 = 2;
 
+/// Finds a library that comes with the program, in a folder with this name.
+pub fn beside(name: &str, file: &str) -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    // Next to a released program, in the target folder, and inside of a Mac app. Tests are
+    // some folders further down.
+    let near = program.parent()?.join(name);
+    let app = program.parent()?.parent()?.join("Resources").join(name);
+    let target = (program.ancestors().skip(2))
+        .find(|folder| folder.ends_with("target"))
+        .map(|folder| folder.join(name));
+    ([near, app].into_iter().chain(target))
+        .map(|folder| folder.join("lib").join(file))
+        .find(|file| file.is_file())
+}
+
 /// Where this Maximus is: the app on a Mac, and the program file elsewhere.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Program {

@@ -114,7 +114,9 @@ impl Canvas {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -138,6 +140,28 @@ impl Picture {
         corner: UVec2,
         size: UVec2,
     ) -> Result<Self, Box<dyn Error>> {
+        let (bytes_per_row, pixels) = Self::read_rows(gpu, texture, corner, size)?;
+        let order = match texture.format().remove_srgb_suffix() {
+            wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2],
+            wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0],
+            format => return Err(format!("can't save a picture made of {format:?}").into()),
+        };
+        let rgb = pixels
+            .chunks(bytes_per_row as usize)
+            .flat_map(|row| row[..size.x as usize * 4].as_chunks::<4>().0)
+            .flat_map(|pixel| order.map(|index| pixel[index]))
+            .collect();
+        Ok(Self { size, rgb })
+    }
+
+    /// The same part as the texture has it, with four bytes for each pixel. Also returns how many
+    /// bytes there are from one row to the next.
+    pub fn read_rows(
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        corner: UVec2,
+        size: UVec2,
+    ) -> Result<(u32, Vec<u8>), Box<dyn Error>> {
         let bytes_per_row = (size.x * 4).next_multiple_of(256); // As copies require.
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
@@ -170,18 +194,7 @@ impl Picture {
             },
         );
         gpu.queue.submit([encoder.finish()]);
-        let pixels = gpu.read_buffer(&buffer)?;
-        let order = match texture.format().remove_srgb_suffix() {
-            wgpu::TextureFormat::Rgba8Unorm => [0, 1, 2],
-            wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0],
-            format => return Err(format!("can't save a picture made of {format:?}").into()),
-        };
-        let rgb = pixels
-            .chunks(bytes_per_row as usize)
-            .flat_map(|row| row[..size.x as usize * 4].as_chunks::<4>().0)
-            .flat_map(|pixel| order.map(|index| pixel[index]))
-            .collect();
-        Ok(Self { size, rgb })
+        Ok((bytes_per_row, gpu.read_buffer(&buffer)?))
     }
 
     /// A copy that is at most this wide and high, for the editor to show.

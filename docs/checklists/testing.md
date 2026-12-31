@@ -5,7 +5,8 @@ audit, builds for macOS and Windows with a test that replaces a program there, a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
-graphics card.
+graphics card. The processor also path traces a small picture on Windows, with a program that comes
+with Windows and stands in for a graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
@@ -15,7 +16,7 @@ different settings, and check that every method of path tracing shows the same l
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
-ends at the exact picture, and that its blotches stay calm while a scene plays. The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
+ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
 the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
@@ -41,6 +42,9 @@ Do these by hand:
    part of the website. Do it also in a scene with an HDRI: the picture should start again and end up with
    the same light. Fly around and play with each: no trails or blocks of light should stay behind.
    With Light Cache, pause a game for some seconds and play on, and switch the sun off: its light should go away soon.
+   Choose each Device in the Render tab, and a picture from the Render Queue with each: the names should be right, the picture
+   the same, and the window should go on drawing while the processor works. Turn around, play, and change the scene with
+   CPU, and quit while it works.
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
