@@ -18,6 +18,7 @@ use crate::{
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
+    particles,
     physics::Physics,
     procedural::{self, Generation},
     random::Random,
@@ -61,6 +62,11 @@ pub enum Shape {
     /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
     /// waves are, and `reach` how far one can see into it.
     Water,
+    /// These come out of the object's box, or fill it for dust. `power` is how much there is of them,
+    /// `reach` how far they get, and `sway` how much the wind takes them along.
+    Smoke,
+    Dust,
+    Sparks,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
@@ -74,7 +80,7 @@ pub enum Shape {
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 15] = [
+pub const SHAPES: [(&str, Shape); 18] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -86,6 +92,9 @@ pub const SHAPES: [(&str, Shape); 15] = [
     ("Lamp", Shape::Lamp),
     ("Decal", Shape::Decal),
     ("Water", Shape::Water),
+    ("Smoke", Shape::Smoke),
+    ("Dust", Shape::Dust),
+    ("Sparks", Shape::Sparks),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
@@ -93,12 +102,26 @@ pub const SHAPES: [(&str, Shape); 15] = [
 ];
 
 impl Shape {
-    /// Lamps have a color, and cameras and generators can't be seen.
+    pub fn is_particles(self) -> bool {
+        self.particles().is_some()
+    }
+
+    pub fn particles(self) -> Option<particles::Kind> {
+        match self {
+            Self::Smoke => Some(particles::Kind::Smoke),
+            Self::Dust => Some(particles::Kind::Dust),
+            Self::Sparks => Some(particles::Kind::Sparks),
+            _ => None,
+        }
+    }
+
+    /// Lamps, water and particles only have a color, and cameras and generators can't be seen.
     pub fn has_material(self) -> bool {
         !matches!(
             self,
             Self::Lamp | Self::Camera | Self::Water | Self::Generator
         ) && !self.is_far()
+            && !self.is_particles()
     }
 
     /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
@@ -123,6 +146,9 @@ impl Shape {
                 | Self::Lamp
                 | Self::Decal
                 | Self::Water
+                | Self::Smoke
+                | Self::Dust
+                | Self::Sparks
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
@@ -136,8 +162,8 @@ impl Shape {
         match self {
             // Water is drawn without its mesh, which is for picking it in the editor.
             Self::Plane | Self::Water => &[0],
-            // A decal is the box that it is looked for in, for picking it in the editor.
-            Self::Cube | Self::Decal => &[1],
+            // Decals and particles are the box that they are in, for picking it in the editor.
+            Self::Cube | Self::Decal | Self::Smoke | Self::Dust | Self::Sparks => &[1],
             Self::Sphere | Self::Lamp => &[2],
             Self::Torus => &[3],
             Self::Post => &[4],
@@ -189,6 +215,11 @@ pub struct Object {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: bool,
+    /// How much of the light shines through to the other side, as in a leaf. From 0 to 1.
+    pub translucent: f32,
+    /// How far light gets inside of it, in millimeters, as in skin or wax. Then nothing shines
+    /// through. Skin has about 4. What glows has neither.
+    pub subsurface: f32,
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
@@ -209,7 +240,8 @@ pub struct Object {
     pub mass: f32,
     /// How much of its speed is left after it hits something, from 0 to 1.
     pub bounce: f32,
-    /// How strong a lamp is, and how far its light reaches.
+    /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
+    /// there are and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
     /// What a `Shape::Sky` looks like.
@@ -259,6 +291,8 @@ impl Default for Object {
             color: [0.6; 3],
             roughness: 0.6,
             metallic: false,
+            translucent: 0.0,
+            subsurface: 0.0,
             glow: 0.0,
             turning: 0.0,
             tumbling: 0.0,
@@ -290,13 +324,16 @@ impl Object {
             shape,
             ..Self::default()
         };
+        if matches!(shape, Shape::Tree | Shape::Grass) {
+            (object.sway, object.translucent) = (1.0, 0.4);
+        }
         match shape {
             Shape::Plane => object.scale = vec3(10.0, 1.0, 10.0),
             Shape::Cube | Shape::Torus | Shape::Sphere | Shape::Model | Shape::Camera => {}
             Shape::Post => object.scale = vec3(0.1, 3.0, 0.1),
             Shape::Rock => object.color = [0.34, 0.33, 0.31],
-            Shape::Tree => (object.color, object.sway) = ([0.15, 0.26, 0.05], 1.0),
-            Shape::Grass => (object.color, object.sway) = ([0.16, 0.27, 0.06], 1.0),
+            Shape::Tree => object.color = [0.15, 0.26, 0.05],
+            Shape::Grass => object.color = [0.16, 0.27, 0.06],
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
@@ -305,6 +342,21 @@ impl Object {
                 object.color = [0.09, 0.065, 0.045];
                 object.roughness = 0.9;
                 object.scale = vec3(1.0, 0.5, 1.0);
+            }
+            Shape::Smoke => {
+                object.color = [0.4, 0.4, 0.4];
+                object.scale = Vec3::splat(0.4);
+                (object.power, object.reach, object.sway) = (1.0, 4.0, 0.3);
+            }
+            Shape::Dust => {
+                object.color = [0.8, 0.75, 0.65];
+                object.scale = Vec3::splat(4.0);
+                (object.power, object.sway) = (1.0, 1.0);
+            }
+            Shape::Sparks => {
+                object.color = [1.0, 0.35, 0.06];
+                object.scale = Vec3::splat(0.1);
+                (object.power, object.reach, object.sway) = (1.0, 1.0, 0.3);
             }
             Shape::Water => {
                 object.color = [0.03, 0.12, 0.13];
@@ -442,6 +494,7 @@ impl Object {
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
+        take!(translucent, subsurface);
         take!(
             turning,
             tumbling,
@@ -695,6 +748,7 @@ impl Document {
                 color: material.color.to_array(),
                 roughness: material.roughness,
                 metallic: material.metallic > 0.5,
+                translucent: material.translucent,
                 ..Object::new(shape)
             };
             object.set_turn(turn);
@@ -1570,6 +1624,22 @@ impl Library {
                 });
                 continue;
             }
+            if let Some(kind) = object.shape.particles().filter(|_| object.mesh.is_none()) {
+                scene.emitters.push(particles::Emitter {
+                    kind,
+                    source: crate::scene::Object {
+                        mesh: 0,
+                        material,
+                        transform: object.transform(),
+                        motion,
+                        sway: object.sway,
+                        clear: 0.0,
+                    },
+                    amount: object.power,
+                    reach: object.reach,
+                });
+                continue;
+            }
             let parts = match &object.mesh {
                 Some(solid) => scene_mesh(&mut scene, &solid.drawn().mesh).map(|mesh| (mesh, None)),
                 None => None,
@@ -1631,6 +1701,8 @@ fn material(object: &Object) -> Material {
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
+        translucent: object.translucent,
+        scatter: object.subsurface / 1000.0,
         ..Material::plain([0.0; 3], 0.0)
     }
 }
@@ -1984,6 +2056,8 @@ mod tests {
             name: "Other".into(),
             position: vec3(0.0, 2.0, 0.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 0.0],
             ..before.clone()
         };
@@ -1993,6 +2067,8 @@ mod tests {
         let expected = Object {
             position: vec3(5.0, 2.0, 7.0),
             glow: 3.0,
+            subsurface: 4.0,
+            translucent: 0.2,
             circle: [4.0, 2.0],
             ..other.clone()
         };

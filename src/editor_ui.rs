@@ -71,6 +71,9 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Lamp => icons::LAMP,
         Shape::Decal => icons::DECAL,
         Shape::Water => icons::WATER,
+        Shape::Smoke => icons::SMOKE,
+        Shape::Dust => icons::DUST,
+        Shape::Sparks => icons::SPARKS,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1285,6 +1288,45 @@ impl Editor {
                     true,
                 );
             });
+        } else if object.shape.is_particles() {
+            section(ui, object.shape.name(), |ui| {
+                self.mark(ui, Property::Color, key);
+                color(ui, "Color", &mut object.color, usual.color);
+                number(
+                    ui,
+                    "Amount",
+                    &mut object.power,
+                    usual.power,
+                    0.0..=1000.0,
+                    true,
+                );
+                if object.shape != Shape::Dust {
+                    number(
+                        ui,
+                        "Reach",
+                        &mut object.reach,
+                        usual.reach,
+                        0.1..=200.0,
+                        true,
+                    );
+                }
+                number(
+                    ui,
+                    "In wind",
+                    &mut object.sway,
+                    usual.sway,
+                    0.0..=5.0,
+                    false,
+                );
+                ui.label(soft(match object.shape {
+                    Shape::Dust => {
+                        "Fills its box. In the Hierarchy it can be chosen without the things in it. \
+                         Path tracing leaves it out."
+                    }
+                    _ => "Come out of its box, and move while the scene plays. Path tracing leaves \
+                          them out.",
+                }));
+            });
         } else if object.shape == Shape::Water {
             section(ui, "Water", |ui| {
                 self.mark(ui, Property::Color, key);
@@ -1332,6 +1374,35 @@ impl Editor {
                 if object.shape == Shape::Decal {
                     return;
                 }
+                let reset = property(
+                    ui,
+                    "Through",
+                    object.translucent != usual.translucent,
+                    |ui| {
+                        value_bar(ui, &mut object.translucent, 0.0..=1.0, false, "", Some(usual.translucent)).on_hover_text(
+                            "How much light shines through to the other side, as in a leaf. Not for \
+                             what glows",
+                        );
+                    },
+                );
+                if reset {
+                    object.translucent = usual.translucent;
+                }
+                let reset = property(
+                    ui,
+                    "Subsurface",
+                    object.subsurface != usual.subsurface,
+                    |ui| {
+                        let limits = 0.0..=crate::subsurface::FURTHEST;
+                        value_bar(ui, &mut object.subsurface, limits, false, " mm", Some(usual.subsurface)).on_hover_text(
+                            "How far light gets inside, as in skin, which has about 4 mm. Seen with \
+                             the technique Subsurface scattering, and not for what glows",
+                        );
+                    },
+                );
+                if reset {
+                    object.subsurface = usual.subsurface;
+                }
                 self.mark(ui, Property::Glow, key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
@@ -1347,6 +1418,8 @@ impl Editor {
                 ));
             });
         }
+        let stands =
+            |shape| !matches!(shape, Shape::Camera | Shape::Generator) && !Shape::is_far(shape);
         section(ui, "Object", |ui| {
             if let Some(model) = &object.model {
                 property(ui, "File", false, |ui| {
@@ -1354,23 +1427,21 @@ impl Editor {
                     let label = egui::Label::new(soft(name)).truncate();
                     ui.add(label).on_hover_text(model.display().to_string());
                 });
-            } else if object.mesh.is_some()
-                || object.shape.has_material()
-                || object.shape == Shape::Lamp
-            {
+            } else if object.mesh.is_some() || stands(object.shape) {
                 let can_model = self.can_model() && self.modelling().is_none();
                 property(ui, "Shape", false, |ui| {
                     Popup::menu(&drop_button(ui, kind)).show(|ui| {
                         let shapes = SHAPES.into_iter();
                         // Cameras and the like are something else.
-                        let shapes = shapes
-                            .filter(|(_, shape)| shape.has_material() || *shape == Shape::Lamp);
+                        let shapes = shapes.filter(|(_, shape)| stands(*shape));
                         for (name, shape) in shapes {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
                                 let new = Object::new(shape);
-                                (object.sway, object.reach) = (new.sway, new.reach);
+                                (object.sway, object.reach, object.power) =
+                                    (new.sway, new.reach, new.power);
+                                object.translucent = new.translucent;
                                 object.mesh = None;
                                 *new_shape = true;
                             }
@@ -1393,10 +1464,15 @@ impl Editor {
             });
         });
         // Both are only seen while the scene plays.
-        let moves = object.shape.has_material() || object.shape == Shape::Lamp;
+        let moves = stands(object.shape);
         let is_still = object.body != Body::Moving && object.bounce == 0.0;
+        // For these, sway means something else, or nothing.
+        let is_loose =
+            matches!(object.shape, Shape::Decal | Shape::Water) || object.shape.is_particles();
+        let has_body = !is_loose && object.shape != Shape::Grass;
+        let is_still = is_still || !has_body;
         let physics_summary = match object.body {
-            _ if matches!(object.shape, Shape::Decal | Shape::Water | Shape::Grass) => "None",
+            _ if !has_body => "None",
             Body::None => "None",
             Body::Fixed => "Fixed in place",
             Body::Moving => "Moving",
@@ -1407,18 +1483,22 @@ impl Editor {
             ("Turning", object.turning != 0.0),
             ("Tumbling", object.tumbling != 0.0),
             ("Circling", object.circling != 0.0),
-            ("Sway", object.sway != usual.sway),
+            ("Sway", object.sway != usual.sway && !is_loose),
         ];
         let motions = motions.iter().filter(|(_, is_set)| *is_set);
         let motions: Vec<_> = motions.map(|(name, _)| *name).collect();
         let motion_summary = match motions[..] {
-            _ if object.body == Body::Moving => "By physics".into(),
+            _ if object.body == Body::Moving && has_body => "By physics".into(),
             [] => NO_MOTION.to_string(),
             _ => motions.join(", "),
         };
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
+            if object.shape.is_particles() {
+                ui.label(soft("Everything goes through these."));
                 return;
             }
             if object.shape == Shape::Water {
@@ -1472,6 +1552,7 @@ impl Editor {
         let motion = |ui: &mut Ui| {
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
+                && !object.shape.is_particles()
             {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
@@ -1493,7 +1574,8 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            if !matches!(object.shape, Shape::Decal | Shape::Water) {
+            if !matches!(object.shape, Shape::Decal | Shape::Water) && !object.shape.is_particles()
+            {
                 number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };
@@ -1631,7 +1713,6 @@ impl Editor {
     pub fn can(&self, technique: &str) -> bool {
         match technique {
             PAGED => self.can_page_shadows,
-            "upscaling" => self.can_upscale,
             _ => !NEEDS_RAYS.contains(&technique) || self.can_bounce_light,
         }
     }
@@ -2286,7 +2367,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 27] = [
+pub const EXPLAINED: [Technique; 28] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2405,7 +2486,7 @@ pub const EXPLAINED: [Technique; 27] = [
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
                something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
-               in fog that light shines through. \
+               on water, smoke and dust, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
         is_light: true,
     },
@@ -2441,6 +2522,15 @@ pub const EXPLAINED: [Technique; 27] = [
         more: "Looks for small things next to each point that are too fine for the other shadows. \
                For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
                the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "subsurface",
+        title: "Subsurface scattering",
+        about: "Light gets into skin and wax, which makes them soft.",
+        more: "For objects and materials whose Subsurface is above 0. Light comes out next to \
+               where it went in, red light the furthest. Only sees what is in the picture. Path \
+               tracing leaves it out.",
         is_light: true,
     },
     Technique {

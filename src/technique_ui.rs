@@ -11,7 +11,10 @@ use crate::{
 
 /// Every technique once. A row for both kinds of lamp shadows is called `LAMPS`.
 const GROUPS: [(&str, &[&str]); 6] = [
-    ("Light", &["sun", "lights", "sky", "gi", "reflections"]),
+    (
+        "Light",
+        &["sun", "lights", "sky", "gi", "reflections", "subsurface"],
+    ),
     (
         "Shadows",
         &["shadows", "virtualshadows", LAMPS, "contactshadows", "gtao"],
@@ -314,7 +317,10 @@ impl Editor {
         show_focus(ui, &response);
         let tag = match needed.filter(|_| is_missing) {
             Some(needed) => Some((format!("Needs {}", technique(needed).title), DIM)),
-            None if !can => Some(("Not on this computer".into(), DIM)),
+            // It can be switched off there, to draw at another size without it.
+            None if !can || name == "upscaling" && !self.can_upscale => {
+                Some(("Not on this computer".into(), DIM))
+            }
             None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
         };
         if let Some((tag, color)) = tag {
@@ -333,7 +339,7 @@ impl Editor {
         }
         about.union(response).on_hover_ui(|ui| {
             explain(ui, name);
-            if !can {
+            if !can || name == "upscaling" && !self.can_upscale {
                 ui.label(why_not(name));
             }
         });

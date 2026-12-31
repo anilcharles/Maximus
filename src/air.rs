@@ -139,6 +139,11 @@ impl Air {
         }
     }
 
+    /// The fog between the camera and each place.
+    pub fn fog(&self) -> &TextureView {
+        &self.cells[1]
+    }
+
     pub fn draw(
         &self,
         device: &wgpu::Device,

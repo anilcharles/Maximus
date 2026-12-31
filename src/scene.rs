@@ -62,6 +62,8 @@ pub struct Material {
     pub translucent: f32,
     /// How much weaker it mirrors than most things, if it isn't metal. From 0 to 1.
     pub dull: f32,
+    /// How far light gets inside of it, in meters, as in skin. Then nothing shines through.
+    pub scatter: f32,
     pub images: Images,
     /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
     /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
@@ -79,6 +81,7 @@ impl Material {
             emission: 0.0,
             translucent: 0.0,
             dull: 0.0,
+            scatter: 0.0,
             images: Images::NONE,
             graph: 0,
             parameters: 0,
@@ -376,6 +379,7 @@ pub struct Scene {
     pub decals: Vec<Object>,
     /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
     pub waters: Vec<Object>,
+    pub emitters: Vec<crate::particles::Emitter>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
@@ -434,6 +438,7 @@ impl Scene {
             objects: Vec::new(),
             decals: Vec::new(),
             waters: Vec::new(),
+            emitters: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
             environment: None,

@@ -1340,7 +1340,7 @@ impl Editor {
             let from = self.camera.position;
             let along = self.viewport.ray(point);
             let floor = Some(-from.y / along.y).filter(|&far| far > 0.0 && far < 200.0);
-            let hit = self.hit_along(along, |other| other.shape != Shape::Decal);
+            let hit = self.hit_along(along, is_solid);
             let hit = hit.map(|(_, far)| far);
             let far = hit.into_iter().chain(floor).fold(f32::INFINITY, f32::min);
             let far = if far.is_finite() { far } else { self.distance };
@@ -1367,7 +1367,7 @@ impl Editor {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
-                    Shape::Grass | Shape::Decal => 0.1,
+                    Shape::Grass | Shape::Decal | Shape::Dust => 0.1,
                     _ => 0.9,
                 };
                 let place = self.shown(other).transform_at(self.time).w_axis.truncate();
@@ -1674,14 +1674,17 @@ impl Editor {
 
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
-        self.hit_along(self.viewport.ray(point), |_| true)
+        let along = self.viewport.ray(point);
+        // The box of dust can have everything else in it.
+        self.hit_along(along, |object| object.shape != Shape::Dust)
+            .or_else(|| self.hit_along(along, |_| true))
     }
 
     /// Which way what is seen at a point in the window faces, without decals.
     fn surface_at(&self, point: Pos2) -> Option<Vec3> {
         let place = |x: f32, y: f32| {
             let along = self.viewport.ray(point + egui::vec2(x, y));
-            let (index, far) = self.hit_along(along, |other| other.shape != Shape::Decal)?;
+            let (index, far) = self.hit_along(along, is_solid)?;
             Some((index, self.camera.position + along * far))
         };
         let (index, middle) = place(0.0, 0.0)?;
@@ -2079,6 +2082,11 @@ fn around(mut points: Vec<Pos2>) -> Vec<Pos2> {
 /// The nearest place on a grid.
 fn snapped(place: Vec3, step: f32) -> Vec3 {
     (place / step).round() * step
+}
+
+/// False for what other things aren't put on.
+fn is_solid(object: &Object) -> bool {
+    object.shape != Shape::Decal && !object.shape.is_particles()
 }
 
 /// How far a ray goes until it is in a box, in lengths of `along`.

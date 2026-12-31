@@ -41,6 +41,11 @@ impl Picture {
         sum as f32 / self.rgb.len() as f32
     }
 
+    /// Red, green and blue of each.
+    pub fn pixels(&self) -> &[[u8; 3]] {
+        self.rgb.as_chunks::<3>().0
+    }
+
     /// All of its light, to tell if a picture is darker than another.
     pub fn sum(&self) -> u64 {
         self.rgb.iter().map(|part| u64::from(*part)).sum()

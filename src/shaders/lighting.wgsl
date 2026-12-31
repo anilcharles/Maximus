@@ -24,6 +24,11 @@
 @group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
 // How much of the sun arrives, with virtual shadow maps. Or a single pixel.
 @group(0) @binding(23) var sun_part_texture: texture_2d<f32>;
+// The matte light on surfaces that light gets into, for subsurface.wgsl. Or a single pixel.
+@group(0) @binding(26) var matte_output: texture_storage_2d<rgba16float, write>;
+
+// That light, as far as it is added up. Only for such surfaces.
+var<private> matte: vec3f;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -160,42 +165,53 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
     if distance >= light.range {
         return vec3f(0.0);
     }
-    var color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+    var arrives = vec3f(1.0);
+    let color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
     if uses(USE_LAMPSHADOWS) && !knows_lamp_part() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
-                color *= lamp_visibility(slot, light, surface.position, surface.normal);
+                arrives *= lamp_visibility(slot, light, surface.position, surface.normal);
                 if uses(USE_CONTACTSHADOWS) {
                     let direction = to_light / distance;
-                    color *= contact_visibility(
+                    arrives *= contact_visibility(
                         surface.position, lit_side(surface, direction), direction, distance);
                 }
             }
         }
     }
-    return color;
+    if surface.scatter > 0.0 {
+        matte += arrives * matte_brdf(surface, to_light / distance) * light.color
+            * falloff(distance, light.range);
+    }
+    return color * arrives;
 }
 
 fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     var light = vec3f(0.0);
     if uses(USE_SUN) {
-        var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
-        if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
+        let whole = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
+        var sun = 1.0;
+        if uses(USE_SHADOWS) && any(whole > vec3f(0.0)) {
             let to_sun = lit_side(surface, frame.sun_direction.xyz);
             if uses(USE_VIRTUALSHADOWS) {
                 sun *= textureLoad(sun_part_texture, vec2u(uv * frame.size.xy), 0).r;
             } else {
                 sun *= sun_visibility(surface.position, to_sun);
             }
-            if uses(USE_CONTACTSHADOWS) && any(sun > vec3f(0.0)) {
+            if uses(USE_CONTACTSHADOWS) && sun > 0.0 {
                 sun *= contact_visibility(
                     surface.position, to_sun, frame.sun_direction.xyz, 1000.0);
             }
         }
-        light += sun * cloud_shadow(surface.position);
+        sun *= cloud_shadow(surface.position);
+        light += whole * sun;
+        if surface.scatter > 0.0 {
+            matte += matte_brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb * sun;
+        }
     }
     if uses(USE_LIGHTS) {
         var lamps = vec3f(0.0);
+        let without_lamps = matte;
         if uses(USE_CLUSTERS) {
             let tile = vec2u(uv * vec2f(CLUSTERS.xy));
             let slice = cluster_slice(view_distance(depth));
@@ -215,7 +231,9 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
             }
         }
         if knows_lamp_part() {
-            lamps *= textureLoad(lamp_part_texture, vec2u(uv * frame.size.xy), 0).rgb;
+            let part = textureLoad(lamp_part_texture, vec2u(uv * frame.size.xy), 0).rgb;
+            lamps *= part;
+            matte = without_lamps + (matte - without_lamps) * part;
         }
         light += lamps;
     }
@@ -229,8 +247,11 @@ fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f) -> vec3f {
     let table = textureSampleLevel(
         reflection_table, linear_sampler, vec2f(n_v, surface.roughness), 0.0).xy;
     let specular = reflectance(surface) * table.x + grazing_reflectance(surface) * table.y;
-    let matte = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
-    return matte * diffuse + specular * reflected;
+    let own = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
+    if surface.scatter > 0.0 {
+        matte += own * diffuse;
+    }
+    return own * diffuse + specular * reflected;
 }
 
 // Light also bounces between the surfaces that block each other, more so if they are bright.
@@ -252,6 +273,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let pixel = id.xy;
     if any(pixel >= vec2u(frame.size.xy)) {
         return;
+    }
+    if uses(USE_SUBSURFACE) {
+        textureStore(matte_output, pixel, vec4f(0.0));
     }
     let depth = textureLoad(depth_texture, pixel, 0);
     let uv = (vec2f(pixel) + 0.5) * frame.size.zw;
@@ -284,6 +308,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let leaf = unpack_leaf(normal.w);
         surface.translucent = leaf.x;
         surface.dull = leaf.y;
+        surface.scatter = leaf.z;
         light = direct_light(surface, uv, depth);
         let probes = uses(USE_GI) && frame.probe_levels[0].w > 0.0;
         var seen = vec4f(0.0);
@@ -338,6 +363,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             // What is in the picture is better known than what the sky and the probes say.
             reflected = mix(reflected, seen.rgb, seen.a);
             light += ambient_light(surface, diffuse, reflected);
+        }
+        if uses(USE_SUBSURFACE) && surface.scatter > 0.0 {
+            matte = matte / max(surface.color, vec3f(1e-3));
+            textureStore(matte_output, pixel, vec4f(matte, surface.scatter));
         }
         if all(pixel < textureDimensions(glow_texture)) {
             light += textureLoad(glow_texture, pixel, 0).rgb;

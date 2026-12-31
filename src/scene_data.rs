@@ -52,7 +52,7 @@ struct MaterialData {
     dull: f32,
     graph: u32,
     parameters: u32,
-    padding: u32,
+    scatter: f32,
 }
 
 /// Must match `Light` in common.wgsl.
@@ -228,7 +228,13 @@ fn image_numbers(material: &Material) -> [u32; 2] {
     let images = &material.images;
     let number = |image: Option<usize>| image.map_or(0, |image| image as u32 + 1);
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0) as u32;
-    let (cutoff, translucent) = (byte(images.cutoff), byte(material.translucent));
+    // Light that gets around inside doesn't come out on the other side.
+    let through = if material.scatter > 0.0 {
+        0.0
+    } else {
+        material.translucent
+    };
+    let (cutoff, translucent) = (byte(images.cutoff), byte(through));
     [
         number(images.color) | number(images.normal) << 16,
         number(images.surface) | cutoff << 16 | translucent << 24,
@@ -266,7 +272,7 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
             dull: (material.dull * 15.0).round() / 15.0,
             graph: material.graph,
             parameters: material.parameters,
-            padding: 0,
+            scatter: material.scatter,
         })
         .collect()
 }

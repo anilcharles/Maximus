@@ -55,6 +55,11 @@ pub struct ChangeMaterial {
     masked: Option<bool>,
     /// From which value of the opacity mask on there is something. 0.333 is usual.
     clip: Option<f32>,
+    /// How much light shines through to the other side, from 0 to 1. 0.4 is usual for leaves.
+    translucent: Option<f32>,
+    /// How far light gets inside, from 0 to 20 millimeters. Skin has about 4. Only seen with the
+    /// technique subsurface. With it, nothing shines through.
+    subsurface: Option<f32>,
     /// For an instance: the material that it follows.
     parent: Option<String>,
     /// For an instance: values of parameters by their names, a number or a list of three. null
@@ -296,6 +301,8 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     answer["wires"] = shown(&graph.wires);
     answer["masked"] = graph.masked.into();
     answer["clip"] = shown(&graph.clip);
+    answer["translucent"] = shown(&graph.translucent);
+    answer["subsurface"] = shown(&graph.subsurface);
     let problems = graph.compile(None).problems.into_iter();
     let problems = problems.map(|problem| json!({ "node": problem.node, "text": problem.text }));
     answer["problems"] = problems.collect();
@@ -371,24 +378,34 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         acts.push(Act::SetValue(id, name, value));
     }
     let blend = given.masked.is_some() || given.clip.is_some();
+    let inside = given.translucent.is_some() || given.subsurface.is_some();
     if let Some(name) = &given.name {
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
     }
-    if acts.is_empty() && !blend {
+    if acts.is_empty() && !blend && !inside {
         return Err("Say what to change.".into());
     }
     all_or_nothing(editor, |editor| {
         for act in acts {
             editor.act_quietly(act)?;
         }
-        if blend {
+        if blend || inside {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
-            let graph = material.draft().ok_or("Only its parent can be masked.")?;
+            let graph = material
+                .draft()
+                .ok_or("Only its parent can be masked or let light in.")?;
             let masked = given.masked.unwrap_or(graph.masked);
             let clip = given.clip.unwrap_or(graph.clip);
-            editor.act_quietly(Act::Edit(id, Edit::Blend(masked, clip)))?;
+            let translucent = given.translucent.unwrap_or(graph.translucent);
+            let subsurface = given.subsurface.unwrap_or(graph.subsurface);
+            if blend {
+                editor.act_quietly(Act::Edit(id, Edit::Blend(masked, clip)))?;
+            }
+            if inside {
+                editor.act_quietly(Act::Edit(id, Edit::Inside(translucent, subsurface)))?;
+            }
             if !was_waiting {
                 editor.act_quietly(Act::Apply(id))?;
             }
