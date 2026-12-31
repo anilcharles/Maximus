@@ -187,6 +187,13 @@ impl WindowTarget {
         }
     }
 
+    fn stream(&mut self, on: bool) {
+        if self.renderer.stream(on) {
+            self.path_tracer = None;
+            self.previews.clear();
+        }
+    }
+
     /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
     /// looks the same, except for a while with virtual texturing, until the images are sharp.
     pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
@@ -278,6 +285,7 @@ impl WindowTarget {
             self.renderer.restart_light();
             return self.save_still(&still, view.texture(), UVec2::ZERO, size);
         };
+        self.stream(false);
         let mut path_tracer = match self.path_tracer.take() {
             Some(path_tracer) => path_tracer,
             None => Live::new(&self.gpu, &self.renderer).map_err(|error| error.to_string())?,
@@ -421,6 +429,7 @@ impl WindowTarget {
             path_tracer.set(gpu, paths);
             path_tracer.draw(gpu, &mut renderer, &canvas.view, &frame, paths.samples)?;
         } else {
+            renderer.stream(frame.settings.has("streaming"));
             // Upscaling gets sharper with every frame.
             let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
             for _ in 1..if upscales { 32 } else { 1 } {
@@ -461,7 +470,6 @@ impl WindowTarget {
         size: Option<UVec2>,
         path_trace: Option<PathSettings>,
     ) -> bool {
-        let device = &self.gpu.device;
         self.scene_is_hidden = size.is_none();
         let size = size.map_or_else(
             || self.viewport_size(),
@@ -470,12 +478,18 @@ impl WindowTarget {
         let tracing = self.is_tracing_still();
         if size != self.viewport_size() && !tracing {
             let format = self.config.format;
-            self.viewport = create_shown(device, &mut self.painter, VIEWPORT, format, size);
+            self.viewport =
+                create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
             self.renderer.resize(size);
+        }
+        let traces = path_trace.is_some() && self.can_path_trace();
+        if !tracing && !self.scene_is_hidden {
+            // Path tracing shows everything exactly as it is.
+            self.stream(frame.settings.has("streaming") && !traces);
         }
         if tracing || self.scene_is_hidden {
             // It needs the path tracer, or the picture it has so far stays for later.
-        } else if path_trace.is_none() || !self.can_path_trace() {
+        } else if !traces {
             self.path_tracer = None;
         } else if self.path_tracer.is_none() {
             self.path_tracer = Live::new(&self.gpu, &self.renderer)

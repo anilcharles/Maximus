@@ -17,7 +17,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 

@@ -1914,7 +1914,7 @@ pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 17] = [
+pub const EXPLAINED: [Technique; 18] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2025,6 +2025,14 @@ pub const EXPLAINED: [Technique; 17] = [
         more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
                models. Simple shapes, glowing things, materials made of nodes and images that repeat \
                every meter keep their meshes.",
+        is_light: false,
+    },
+    Technique {
+        name: "streaming",
+        title: "World streaming",
+        about: "Only keeps detailed models in graphics memory where the camera is close.",
+        more: "The simplest version of every model stays, so distant things never disappear. For \
+               worlds with many different models. Path tracing always has all of them.",
         is_light: false,
     },
     Technique {

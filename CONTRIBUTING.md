@@ -93,6 +93,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/impostors.rs` | Drawing small, distant objects as flat pictures |
+| `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Shadows for every lamp, with rays |

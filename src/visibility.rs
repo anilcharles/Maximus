@@ -92,7 +92,7 @@ impl Lists {
     ) -> Self {
         let mut infos = Vec::with_capacity(data.batches.len());
         let mut batch_draws = Vec::new();
-        // For one view: the mesh, the version and the first slot of each draw.
+        // For one view: the first slot of each draw.
         let mut draws = Vec::new();
         let mut slots = 0;
         for batch in &data.batches {
@@ -112,23 +112,14 @@ impl Lists {
                 errors,
             });
             batch_draws.push((draws.len(), mesh.lods.len()));
-            for (indices, _) in &mesh.lods {
-                draws.push((indices.clone(), mesh.vertices.start, slots));
+            for _ in &mesh.lods {
+                draws.push(slots);
                 slots += object_count;
             }
         }
         let empty_draws: Vec<u32> = (0..VIEWS as u32)
             .flat_map(|view| draws.iter().map(move |draw| (view, draw)))
-            .flat_map(|(view, (indices, first_vertex, first_slot))| {
-                let count = indices.len() as u32;
-                [
-                    count,
-                    0,
-                    indices.start,
-                    *first_vertex,
-                    view * slots + first_slot,
-                ]
-            })
+            .flat_map(|(view, first_slot)| [0, 0, 0, 0, view * slots + first_slot])
             .collect();
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
         let draw_buffer = gfx::buffer(
@@ -157,7 +148,7 @@ impl Lists {
                 (7, data.stand_ins.as_entire_binding()),
             ],
         );
-        Self {
+        let mut lists = Self {
             draw_buffer,
             empty_draws,
             draws_per_view: draws.len(),
@@ -165,6 +156,23 @@ impl Lists {
             visible,
             object_count: data.object_count,
             bindings,
+        };
+        lists.find_meshes(data);
+        lists
+    }
+
+    /// Finds out where each mesh is in the shared buffers.
+    fn find_meshes(&mut self, data: &SceneData) {
+        for (batch, (first, _)) in data.batches.iter().zip(&self.batch_draws) {
+            let mesh = &data.meshes[batch.mesh];
+            for (lod, (indices, _)) in mesh.lods.iter().enumerate() {
+                for view in 0..VIEWS {
+                    let at = (view * self.draws_per_view + first + lod) * DRAW_LENGTH;
+                    self.empty_draws[at] = indices.len() as u32;
+                    self.empty_draws[at + 2] = indices.start;
+                    self.empty_draws[at + 3] = mesh.vertices.start;
+                }
+            }
         }
     }
 }
@@ -194,6 +202,13 @@ impl Visibility {
         data: &SceneData,
     ) {
         self.lists = Lists::new(device, &self.pipeline, &self.views, frame_buffer, data);
+    }
+
+    /// Call when meshes are somewhere else in the same buffers.
+    pub fn meshes_moved(&mut self, queue: &wgpu::Queue, data: &SceneData) {
+        self.lists.find_meshes(data);
+        let draws = bytemuck::cast_slice(&self.lists.empty_draws);
+        queue.write_buffer(&self.lists.draw_buffer, 0, draws);
     }
 
     /// The numbers of the visible objects.

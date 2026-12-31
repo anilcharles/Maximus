@@ -11,6 +11,7 @@ use crate::{
     mesh::Mesh,
     model::{Image, decompress},
     scene::{Images, Light, Material, Object, Scene},
+    streaming::{self, Geometry, Streaming},
     virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
@@ -60,6 +61,9 @@ pub struct MeshRange {
     /// A ball around the mesh.
     pub center: Vec3,
     pub radius: f32,
+    /// False while only its simplest version is on the graphics card. All of `lods` are that one
+    /// then.
+    pub is_whole: bool,
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
@@ -107,6 +111,10 @@ pub struct SceneData {
     pub batches: Vec<Batch>,
     pub object_count: u32,
     pub light_count: u32,
+    /// Which meshes are whole, if not all of them have to be.
+    streaming: Option<Streaming>,
+    /// Whether the next `edit` should have `streaming`.
+    streams: bool,
     material_count: usize,
     parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
@@ -266,58 +274,6 @@ impl Changing {
     }
 }
 
-/// The buffers with every mesh.
-struct Geometry {
-    vertices: wgpu::Buffer,
-    uvs: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    meshes: Vec<MeshRange>,
-}
-
-impl Geometry {
-    fn new(device: &wgpu::Device, scene: &Scene) -> Self {
-        let mut vertices = Vec::new();
-        let mut uvs: Vec<[f32; 2]> = Vec::new();
-        let mut indices = Vec::new();
-        let mut meshes = Vec::new();
-        for mesh in &scene.meshes {
-            let first_vertex = vertices.len() as u32;
-            vertices.extend_from_slice(&mesh.vertices);
-            uvs.extend_from_slice(&mesh.uvs);
-            uvs.resize(vertices.len(), [0.0; 2]);
-            let mut add = |new: &[u32], error| {
-                let first = indices.len() as u32;
-                indices.extend_from_slice(new);
-                (first..indices.len() as u32, error)
-            };
-            let mut lods = vec![add(&mesh.indices, 0.0)];
-            lods.extend(mesh.lods.iter().map(|lod| add(&lod.indices, lod.error)));
-            let (center, radius) = mesh.bounds();
-            meshes.push(MeshRange {
-                center,
-                radius,
-                lods,
-                vertices: first_vertex..vertices.len() as u32,
-                cutout: mesh.cutout,
-            });
-        }
-
-        let mut usage = Usage::STORAGE;
-        if device
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
-        {
-            usage |= Usage::BLAS_INPUT;
-        }
-        Self {
-            vertices: gfx::buffer(device, "vertices", &vertices, usage | Usage::VERTEX),
-            uvs: gfx::buffer(device, "uvs", &uvs, Usage::STORAGE),
-            indices: gfx::buffer(device, "indices", &indices, usage | Usage::INDEX),
-            meshes,
-        }
-    }
-}
-
 impl SceneData {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> Self {
         let Geometry {
@@ -325,7 +281,8 @@ impl SceneData {
             uvs,
             indices,
             meshes,
-        } = Geometry::new(device, scene);
+            streaming,
+        } = Geometry::new(device, queue, scene, false);
         let largest_image = virtual_textures::TILE;
         let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
         let batches = batches(scene);
@@ -362,6 +319,8 @@ impl SceneData {
             lights,
             meshes,
             batches,
+            streaming,
+            streams: false,
             object_count: scene.objects.len() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
@@ -455,9 +414,10 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene);
+        let same_meshes = self.has_meshes_of(scene) && self.streams == self.streaming.is_some();
         if !same_meshes {
-            let new = Geometry::new(device, scene);
+            let new = Geometry::new(device, queue, scene, self.streams);
+            self.streaming = new.streaming;
             self.vertices = new.vertices;
             self.uvs = new.uvs;
             self.indices = new.indices;
@@ -510,6 +470,38 @@ impl SceneData {
         let lights = light_data(scene, time);
         queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
         Edit::Kept
+    }
+
+    /// True if only some meshes are whole.
+    pub fn streams(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    /// From the next `edit` on, meshes are only whole where the camera can tell.
+    pub fn set_streams(&mut self, streams: bool) {
+        self.streams = streams;
+    }
+
+    /// Brings meshes that the camera comes close to, and returns the ones that changed. With `all`,
+    /// it doesn't leave any of them for the next frames.
+    pub fn stream(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        view: streaming::View,
+        all: bool,
+    ) -> Vec<usize> {
+        let Some(streaming) = &mut self.streaming else {
+            return Vec::new();
+        };
+        let buffers = [&self.vertices, &self.uvs, &self.indices];
+        streaming.update(queue, buffers, scene, &mut self.meshes, view, all)
+    }
+
+    /// How many bytes of the graphics card's memory the meshes take.
+    #[cfg(test)]
+    pub fn mesh_memory(&self) -> u64 {
+        self.vertices.size() + self.uvs.size() + self.indices.size()
     }
 
     /// Moves everything that moves to where it is at `time`.

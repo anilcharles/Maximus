@@ -26,6 +26,7 @@ use crate::{
     scene_data::{Edit, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
+    streaming,
     upscaler::{self, Upscaler},
     virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
@@ -490,6 +491,40 @@ impl Renderer {
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
     }
 
+    /// Keeps detailed meshes only where they are needed, or all of them. Returns true if that is a
+    /// change, which is like an edit that returned `Edit::ReplacedMeshes`.
+    pub fn stream(&mut self, on: bool) -> bool {
+        if self.shared.data.streams() == on {
+            return false;
+        }
+        self.shared.data.set_streams(on);
+        let empty = Scene::new("", |_| unreachable!("never drawn"), self.scene.path);
+        let scene = std::mem::replace(&mut self.scene, empty);
+        self.scene.graphs = scene.graphs.clone();
+        let time = self.previous.map_or(0.0, |previous| previous.time);
+        let edit = self.edit(scene, time);
+        debug_assert!(matches!(edit, Ok(Edit::ReplacedMeshes)));
+        true
+    }
+
+    /// Brings the detailed meshes that this frame needs, or some of them.
+    fn stream_meshes(&mut self, frame: &Frame) {
+        let shared = &mut self.shared;
+        let view = streaming::View {
+            position: frame.camera.position,
+            detail: self.detail,
+        };
+        let all = !self.builds_in_background;
+        let moved = shared.data.stream(&self.queue, &self.scene, view, all);
+        if moved.is_empty() {
+            return;
+        }
+        shared.visibility.meshes_moved(&self.queue, &shared.data);
+        if let Some(world) = &mut shared.world {
+            world.meshes_moved(&self.device, &self.queue, &self.scene, &shared.data, &moved);
+        }
+    }
+
     /// Prepares for another picture. It has to be thrown away after `edit` returned
     /// anything else than `Edit::Kept`.
     pub fn side(&self, size: UVec2, settings: Settings) -> Side {
@@ -840,6 +875,7 @@ impl Renderer {
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
         let uniform = self.prepare(frame);
+        self.stream_meshes(frame);
         if uses_tiles && reset && !self.loads_in_background {
             self.wait_for_tiles(uniform);
         }
@@ -2690,6 +2726,89 @@ mod tests {
             assert!(count > 1, "edit {index}: {count}");
             assert!((picture, count) == draw(&mut new(document)), "edit {index}");
         }
+    }
+
+    /// A long row of large balls, each with a shape of its own.
+    fn row_of_balls() -> Scene {
+        let mut scene = crate::scenes::by_name("demo").unwrap();
+        let plane = scene.objects.iter().position(|object| object.mesh == 1);
+        let ground = scene.objects.swap_remove(plane.unwrap());
+        scene.objects = vec![ground];
+        let paint = scene.material(crate::scene::Material::plain([0.7, 0.4, 0.2], 0.6));
+        for number in 0..60 {
+            let bumps = 3.0 + number as f32 * 0.3;
+            let mesh = scene.mesh(crate::mesh::bumpy_sphere(70, |d| {
+                1.0 + 0.1 * (d.x * bumps).sin() * (d.y * bumps).cos()
+            }));
+            let side = if number % 2 == 0 { -1.6 } else { 1.6 };
+            let place = Vec3::new(side, 1.2, -4.0 * number as f32);
+            scene.add(mesh, paint, Mat4::from_translation(place));
+        }
+        scene
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn streamed_meshes_look_like_whole_ones() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [mut whole, mut streamed] =
+            [0; 2].map(|_| Renderer::new(&gpu, row_of_balls(), picture::FORMAT, SIZE));
+        let everything = whole.data().mesh_memory();
+        assert!(streamed.stream(true) && !streamed.stream(true));
+        let memory = streamed.data().mesh_memory();
+        println!("memory in path tracer: {everything}, streamed {memory}");
+        assert!(memory < everything * 7 / 10);
+        let draw = |renderer: &mut Renderer, z: f32| {
+            let from = Vec3::new(0.0, 1.6, z);
+            let mut frame = Frame {
+                camera: Camera::new(from, from + Vec3::new(0.0, -0.05, -1.0)),
+                ..frame(renderer, 0.0)
+            };
+            frame.settings.switch("upscaling", false);
+            frame.settings.switch("gi", false);
+            if gpu_traces(&gpu) {
+                frame.settings.switch("manylights", true);
+            }
+            renderer.number = 0;
+            renderer.previous = None;
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let mut seen = std::collections::HashSet::new();
+        // Past every ball, and back to the first. By then, others need its place.
+        for step in 0..=60 {
+            let z = if step == 60 {
+                5.0
+            } else {
+                5.0 - 4.0 * step as f32
+            };
+            if step % 15 != 0 {
+                draw(&mut streamed, z);
+                continue;
+            }
+            let [expected, found] = [&mut whole, &mut streamed].map(|renderer| draw(renderer, z));
+            let difference = expected.difference(&found);
+            let is_whole = streamed.data().meshes.iter().enumerate();
+            let is_whole = is_whole
+                .filter(|(_, mesh)| mesh.is_whole)
+                .map(|(mesh, _)| mesh);
+            let is_whole: Vec<_> = is_whole.collect();
+            println!(
+                "{z} in path tracer: {difference}, whole: {}",
+                is_whole.len()
+            );
+            seen.extend(is_whole.iter().copied());
+            assert!(difference < 0.5, "at {z}: {difference}");
+            assert!(is_whole.len() < 55, "at {z}: {}", is_whole.len());
+        }
+        assert!(seen.len() > 30, "{}", seen.len());
+        assert!(streamed.stream(false));
+        assert!(draw(&mut streamed, 5.0) == draw(&mut whole, 5.0));
+    }
+
+    fn gpu_traces(gpu: &Gpu) -> bool {
+        World::is_possible(&gpu.device)
     }
 
     #[test]

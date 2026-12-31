@@ -500,7 +500,11 @@ impl Impostors {
 
     /// Takes the next few pictures, or all that are missing.
     pub fn take_pictures(&mut self, inputs: &Inputs, all: bool) {
-        while let Some(place) = (self.impostors.iter()).position(|impostor| !impostor.is_ready()) {
+        // The simplest version of a mesh that isn't whole would not do.
+        let is_next = |impostor: &Impostor| {
+            !impostor.is_ready() && inputs.data.meshes[impostor.look.0].is_whole
+        };
+        while let Some(place) = self.impostors.iter().position(is_next) {
             self.take_row(inputs, place);
             self.impostors[place].rows += 1;
             if self.impostors[place].is_ready() {
