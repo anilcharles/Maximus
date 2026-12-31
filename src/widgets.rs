@@ -33,7 +33,7 @@ pub const FOCUS: Color32 = Color32::from_rgb(106, 169, 236);
 /// The part of a value's bar that is filled, also under the mouse and while it is dragged.
 const BAR_FILL: Color32 = Color32::from_rgb(52, 80, 111);
 const BAR_LIT: Color32 = Color32::from_rgb(61, 95, 133);
-const BAR_HELD: Color32 = Color32::from_rgb(66, 105, 154);
+pub const BAR_HELD: Color32 = Color32::from_rgb(66, 105, 154);
 pub const ACCENT: Color32 = Color32::from_rgb(54, 115, 181);
 pub const SELECTED: Color32 = Color32::from_rgb(45, 79, 120);
 pub const ON_SELECTED: Color32 = Color32::from_rgb(201, 216, 234);

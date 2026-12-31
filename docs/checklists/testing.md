@@ -61,7 +61,7 @@ Do these by hand:
    with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
-   apply it. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
+   apply it. In a node, drag a number, type one and pick a color, and undo each. Look at it in Realtime and Path Traced. Create an instance, change a parameter in the
    inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a

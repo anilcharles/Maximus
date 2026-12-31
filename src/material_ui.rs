@@ -1353,12 +1353,8 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
             value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
         }
         Value::Number(number) => {
-            let limits = match id {
-                "levels" => 1.0..=8.0,
-                "scale" | "exponent" => 0.0..=1e4,
-                _ => -1e4..=1e4,
-            };
-            number_value(ui, number, limits);
+            let [least, most] = crate::graph_ui::bounds_of(node, id);
+            number_value(ui, number, least..=most);
         }
         Value::Text(_) => {}
     });

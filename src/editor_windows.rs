@@ -166,6 +166,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ + drag from an input", "Move the end of a wire"),
             ("Alt + click a pin or a wire", "Disconnect"),
             ("Drag a node, or a box", "Move / select nodes"),
+            ("Drag / click a value in a node", "Change it / type it"),
             ("Shift or ⌘ + click", "Select more nodes"),
             ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
             ("C", "Put a comment around the selected nodes"),

@@ -60,7 +60,7 @@ impl Value {
 }
 
 /// The usual value of a setting, which can be written down in a constant.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Usual {
     Flag(bool),
     Number(f32),
@@ -89,6 +89,7 @@ pub enum Width {
     Exactly(u8),
 }
 
+#[derive(PartialEq)]
 pub struct Input {
     pub id: &'static str,
     pub name: &'static str,
@@ -117,6 +118,7 @@ enum Free {
     Flat,
 }
 
+#[derive(PartialEq)]
 pub struct Output {
     pub id: &'static str,
     pub name: &'static str,
@@ -126,6 +128,7 @@ pub struct Output {
 
 /// Something that can be changed on a node. If an input has the same id, it only counts while
 /// nothing is connected there.
+#[derive(PartialEq)]
 pub struct Setting {
     pub id: &'static str,
     pub name: &'static str,
@@ -258,7 +261,7 @@ pub const KINDS: [Info; 25] = [
         group: "Texture",
         key: "T",
         words: "image picture",
-        about: "Reads an image. RGB is its color, and R, G, B and A are its single channels.",
+        about: "Reads an image. Its color is at the heading, and R, G, B and A are its single channels.",
         inputs: &[knows("uvs", "UVs", 2, Free::Uv)],
         outputs: &[
             gives("rgb", "RGB", THREE, "xyz"),
@@ -576,8 +579,8 @@ pub const KINDS: [Info; 25] = [
         words: "edge rim",
         about: "0 where you look straight at the surface, 1 at its edges.",
         inputs: &[
-            takes("exponent", "ExponentIn", ONE),
-            takes("base_reflect", "BaseReflectFractionIn", ONE),
+            takes("exponent", "Exponent", ONE),
+            takes("base_reflect", "Base Reflect", ONE),
         ],
         outputs: NUMBER,
         settings: &[
@@ -746,6 +749,9 @@ pub struct Graph {
     pub subsurface: f32,
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
+    /// False in files from before nodes had their values in them. Those need more room.
+    #[serde(default)]
+    pub roomy: bool,
 }
 
 impl Default for Graph {
@@ -763,6 +769,7 @@ impl Default for Graph {
                 settings: BTreeMap::new(),
             }],
             wires: Vec::new(),
+            roomy: true,
         }
     }
 }
@@ -1159,6 +1166,9 @@ impl Graph {
             let to = known(wire.to).and_then(|node| node.kind.info().input(&wire.input));
             from.is_some() && to.is_some() && inputs.insert((wire.to, wire.input.clone()))
         });
+        if !std::mem::replace(&mut self.roomy, true) {
+            crate::graph_ui::give_room(self);
+        }
         Ok(())
     }
 
