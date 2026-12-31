@@ -1071,6 +1071,13 @@ const WORLD: &[Field] = &[
 /// Has to match `OPTIONS` in path_settings.rs.
 const PATHS: &[Field] = &[
     field(
+        "method",
+        Kind::Choice(&["path_tracing", "restir", "light_cache"]),
+        "How light is followed. path_tracing works like Cycles and is exact. restir lets pixels share \
+         bounced light, which is calmer with few samples. \
+         light_cache stops paths where light is known, which is faster but less exact.",
+    ),
+    field(
         "samples",
         Kind::Whole(1, 16384),
         "Paths of light for each pixel in the editor. More give less noise. take_picture has its \

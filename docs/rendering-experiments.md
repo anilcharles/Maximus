@@ -544,6 +544,58 @@ It needs ray queries. Previews of cameras use shadow maps instead. Where somethi
 **The speed on the M1 Max is not measured yet**, and that chip follows rays in software, so it is off in
 every preset. Switch it on in the Render tab, or with `--with high+manylights`.
 
+### Methods for path tracing
+
+**Method** in the Render tab chooses how **Path Traced** follows light:
+
+- **Path Tracing** works like Blender's Cycles: every path finds its own way, and aims at the sun, a lamp
+  and the bright parts of an HDRI at every surface. It is the default, and the reference pictures use it.
+- **ReSTIR GI** lets pixels share the bounced light they find with their neighbors and the next sample
+  ([Ouyang et al., 2021](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing)).
+  Corners can be a little too dark until 40 samples. From then on nothing is shared any more.
+- **Light Cache** keeps how bright places are in a table, as NVIDIA's SHaRC does, and ends paths at the
+  second surface if the light there is known. Light is only about right near edges and thin walls.
+
+The difference from Path Tracing with 384 or 512 samples, from 0 to 255, without a denoiser, at 240×136 on
+a software graphics card. The time is for all samples, and varied by up to a fifth between runs:
+
+| Scene | Samples | Path Tracing | ReSTIR GI | Light Cache |
+|---|---|---|---|---|
+| indoor | 16 | 24.0 in 0.81 s | 16.1 in 0.91 s | 21.2 in 0.67 s |
+| indoor | 64 | 14.5 in 3.2 s | 12.1 in 3.8 s | 12.3 in 2.5 s |
+| night | 16 | 8.4 in 1.1 s | 6.4 in 1.2 s | 8.4 in 1.2 s |
+| outdoor | 16 | 8.9 in 4.1 s | 9.3 in 4.4 s | 8.9 in 4.2 s |
+
+The same while the camera and the lamps move, at 320×180 with one path for each pixel:
+
+| Scene | Denoise | Path Tracing | ReSTIR GI | Light Cache |
+|---|---|---|---|---|
+| indoor | off | 48.7 | 30.7 | 44.6 |
+| indoor | on | 15.7 | 16.2 | 15.5 |
+| night | off | 20.9 | 16.1 | 20.6 |
+| night | on | 9.8 | 9.9 | 9.8 |
+
+- With **Denoise** on, ReSTIR GI gains nothing while something moves: neighbors that share light are
+  alike, which the denoiser can't tell from the scene.
+- Aiming at the bright parts of an HDRI, with one small bright place in a dark sky, took the
+  difference with 16 samples from 46.4 to 4.9. Each sample took 2.5 times as long in that simple scene.
+- ReSTIR GI takes 64 bytes for each pixel, 225 MiB at 2560×1440 by calculation. Light Cache takes 5 MiB.
+- **None of this is measured on the M1 Max yet.**
+
+Built and left out: path guiding, which learns from which sides light comes. With 64 samples it took
+`indoor` from 14.5 to 13.1, but each sample took about 28% longer, so it was no better for the same time. In
+`night` and `outdoor` it also gained less than it cost.
+
+Not built, because they don't fit: bidirectional path tracing and photon mapping are for caustics through
+glass, which Maximus doesn't have yet. Metropolis light transport follows each path from the last one,
+which a graphics card with thousands of paths at once is bad at, and its noise comes in blotches.
+
+To measure it again, with `SCENE` as indoor, night, outdoor or sky:
+
+```sh
+SCENE=indoor cargo test --release the_methods_can_be_compared -- --ignored --nocapture
+```
+
 ### Denoiser for path tracing
 
 Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light

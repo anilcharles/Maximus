@@ -19,7 +19,8 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
-    path_settings::{Guides, PathSettings, PathUniform},
+    path_methods::{self, Memory, Recalled},
+    path_settings::{Guides, Method, PathSettings, PathUniform},
     rays::World,
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
@@ -33,8 +34,10 @@ struct Part {
     first_row: u32,
     /// Follows one path for each block of this many pixels on a side.
     block: u32,
-    padding: [u32; 2],
+    half: u32,
+    previous_block: u32,
     paths: PathUniform,
+    recalled: Recalled,
 }
 
 impl Part {
@@ -42,9 +45,17 @@ impl Part {
         Self {
             first_row: 0,
             block: 1,
-            padding: [0; 2],
+            half: 0,
+            previous_block: 0,
             paths: paths.uniform(),
+            recalled: Recalled::zeroed(),
         }
+    }
+
+    fn recall(&mut self, memory: &Memory, sample: u32, moves: bool, denoise: bool) {
+        self.half = memory.half;
+        self.previous_block = memory.previous_block();
+        self.recalled = memory.recall(sample, moves, denoise);
     }
 }
 
@@ -67,6 +78,8 @@ pub struct Reference {
     /// The images in `bindings`. They are loaded when a picture is drawn.
     images: wgpu::TextureView,
     world: World,
+    paths: PathSettings,
+    memory: Memory,
 }
 
 impl Reference {
@@ -76,10 +89,12 @@ impl Reference {
             return Err("path tracing needs a graphics card with ray queries".into());
         }
         let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
-        let pipeline = create_pipeline(device, &renderer.scene.graphs);
+        let paths = PathSettings::default();
+        let memory = Memory::new(device, paths.method, renderer.size());
+        let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
-        let usual = Part::everything(PathSettings::default());
+        let usual = Part::everything(paths);
         let part = gfx::buffer(device, "part", &[usual], part);
         let total = create_total(device, renderer, false);
         let spread = create_spread(device, renderer);
@@ -94,6 +109,7 @@ impl Reference {
                 &total,
                 &spread,
                 &for_denoiser,
+                &memory,
             ),
             total,
             spread,
@@ -105,6 +121,8 @@ impl Reference {
             graphs: renderer.scene.graphs.shader_code(),
             part,
             world,
+            paths,
+            memory,
         })
     }
 
@@ -113,7 +131,7 @@ impl Reference {
         let graphs = &renderer.scene.graphs;
         if self.graphs != graphs.shader_code() {
             self.graphs = graphs.shader_code();
-            self.pipeline = create_pipeline(device, graphs);
+            self.pipeline = create_pipeline(device, graphs, self.memory.method());
         }
         self.images = renderer.data().colors.clone();
         self.bindings = bind(
@@ -125,14 +143,18 @@ impl Reference {
             &self.total,
             &self.spread,
             &self.for_denoiser,
+            &self.memory,
         );
     }
 
     /// Changes how `draw` makes pictures.
-    pub fn set(&self, gpu: &Gpu, paths: PathSettings) {
-        let part = Part::everything(paths);
-        gpu.queue
-            .write_buffer(&self.part, 0, bytemuck::bytes_of(&part));
+    pub fn set(&mut self, gpu: &Gpu, renderer: &Renderer, paths: PathSettings) {
+        self.paths = paths;
+        if paths.method != self.memory.method() {
+            self.memory = Memory::new(&gpu.device, paths.method, renderer.size());
+            self.pipeline = create_pipeline(&gpu.device, &renderer.scene.graphs, paths.method);
+            self.bind(&gpu.device, renderer);
+        }
     }
 
     /// Draws a frame to `output`, following `samples` paths of light for each pixel.
@@ -154,11 +176,17 @@ impl Reference {
             .place(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
 
+        self.memory.forget();
         // One submission for each sample, so that no command runs long enough to be stopped.
         for sample in 0..samples {
             uniform.sample = sample;
             renderer.write_frame(&uniform);
+            let mut part = Part::everything(self.paths);
+            part.recall(&self.memory, sample, false, false);
+            gpu.queue
+                .write_buffer(&self.part, 0, bytemuck::bytes_of(&part));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            self.memory.prepare(&mut encoder);
             gfx::compute(
                 &mut encoder,
                 &mut None,
@@ -168,6 +196,7 @@ impl Reference {
                 renderer.size().into(),
             );
             gpu.queue.submit([encoder.finish()]);
+            self.memory.finish(1, uniform.screen());
             gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -177,9 +206,18 @@ impl Reference {
     }
 }
 
-fn create_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::ComputePipeline {
+fn create_pipeline(
+    device: &wgpu::Device,
+    graphs: &Graphs,
+    method: Method,
+) -> wgpu::ComputePipeline {
     let source = include_str!("shaders/path_trace.wgsl");
-    let module = gfx::shader_with(device, "path trace", &graphs.shader_code(), source);
+    let module = gfx::shader_with(
+        device,
+        "path trace",
+        &(graphs.shader_code() + path_methods::code(method)),
+        source,
+    );
     gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
@@ -221,38 +259,39 @@ fn bind(
     total: &wgpu::Buffer,
     spread: &wgpu::TextureView,
     [matte, glossy]: &denoiser::Samples,
+    memory: &Memory,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
-    gfx::bind(
-        device,
-        &pipeline.get_bind_group_layout(0),
-        &[
-            (0, renderer.frame_buffer().as_entire_binding()),
-            (1, world.tlas.as_binding()),
-            (2, data.objects.as_entire_binding()),
-            (3, data.materials.as_entire_binding()),
-            (4, world.meshes.as_entire_binding()),
-            (5, data.vertices.as_entire_binding()),
-            (6, data.indices.as_entire_binding()),
-            (7, data.lights.as_entire_binding()),
-            (20, view(&renderer.panorama().view)),
-            (
-                21,
-                wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
-            ),
-            (8, total.as_entire_binding()),
-            (9, view(renderer.hdr())),
-            (10, part.as_entire_binding()),
-            (23, data.uvs.as_entire_binding()),
-            (24, view(&data.colors)),
-            (25, view(&data.values)),
-            (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
-            (27, data.parameters.as_entire_binding()),
-            (15, view(matte)),
-            (16, view(glossy)),
-            (22, view(spread)),
-        ],
-    )
+    let mut bindings = vec![
+        (0, renderer.frame_buffer().as_entire_binding()),
+        (1, world.tlas.as_binding()),
+        (2, data.objects.as_entire_binding()),
+        (3, data.materials.as_entire_binding()),
+        (4, world.meshes.as_entire_binding()),
+        (5, data.vertices.as_entire_binding()),
+        (6, data.indices.as_entire_binding()),
+        (7, data.lights.as_entire_binding()),
+        (20, view(&renderer.panorama().view)),
+        (
+            21,
+            wgpu::BindingResource::Sampler(&renderer.panorama().sampler),
+        ),
+        (8, total.as_entire_binding()),
+        (9, view(renderer.hdr())),
+        (10, part.as_entire_binding()),
+        (23, data.uvs.as_entire_binding()),
+        (24, view(&data.colors)),
+        (25, view(&data.values)),
+        (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
+        (27, data.parameters.as_entire_binding()),
+        (15, view(matte)),
+        (16, view(glossy)),
+        (22, view(spread)),
+    ];
+    if let Some(buffer) = &memory.buffer {
+        bindings.push((28, buffer.as_entire_binding()));
+    }
+    gfx::bind(device, &pipeline.get_bind_group_layout(0), &bindings)
 }
 
 /// The graphics card's time for one frame of a live picture, in milliseconds.
@@ -364,6 +403,7 @@ impl Live {
         }
         self.shown = None;
         self.placed = None;
+        self.reference.memory.forget();
     }
 
     /// Starts a new picture, which is saved once it has all of its samples.
@@ -402,6 +442,8 @@ impl Live {
         // More samples go on from the ones that are there.
         if !paths.looks_like(self.paths) {
             self.shown = None;
+            self.reference.memory.forget();
+            self.reference.set(gpu, renderer, paths);
         }
         self.paths = paths;
         let mut settings = frame.settings.path_traced();
@@ -437,6 +479,7 @@ impl Live {
             known.glow = renderer.glow().clone();
             known.total = create_total(&gpu.device, renderer, self.has_guides);
             known.spread = create_spread(&gpu.device, renderer);
+            known.memory = Memory::new(&gpu.device, paths.method, renderer.size());
         }
         if resized || paths.denoise != self.denoiser.is_some() {
             if resized || !self.keeps_samples(paths) {
@@ -491,6 +534,7 @@ impl Live {
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
         let moved = known.is_none();
+        let mut objects_move = false;
         if let Some(still) = &mut self.still {
             if moved {
                 still.restart();
@@ -520,6 +564,7 @@ impl Live {
                 };
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
+                    objects_move = only_moving;
                     self.reference
                         .world
                         .place(&mut encoder, scene, frame.time, only_moving);
@@ -558,6 +603,14 @@ impl Live {
             self.full_costs.get_or_insert(self.costs);
         }
         renderer.write_frame(&uniform);
+        let memory = &mut self.reference.memory;
+        let known_samples = if preview { 0 } else { self.samples };
+        self.part
+            .recall(memory, known_samples, objects_move, paths.denoise);
+        memory.prepare(&mut encoder);
+        if preview || self.part.first_row + rows >= size.y {
+            memory.finish(self.part.block, uniform.screen());
+        }
         let part = bytemuck::bytes_of(&self.part);
         gpu.queue.write_buffer(&self.reference.part, 0, part);
         let paths_in = UVec2::new(size.x, rows).map(|length| length.div_ceil(self.part.block));
@@ -845,10 +898,15 @@ impl Timer {
 
 #[cfg(test)]
 mod tests {
+    use glam::{Vec3, vec3};
+
     use super::*;
     use crate::{
+        environment::Environment,
+        path_settings::Choice,
         picture::{self, Canvas, Picture},
         profiler::Profiler,
+        scene::{Scene, Sky, SkyMap},
         scenes,
         settings::Settings,
     };
@@ -872,11 +930,26 @@ mod tests {
 
     /// Plays a scene for a while with one path for each `block`, and returns the last picture.
     fn play(gpu: &Gpu, scene: &str, block: u32, frames: Range<u32>, denoise: bool) -> Picture {
+        play_with(gpu, scene, block, frames, denoise, Method::PathTracing)
+    }
+
+    fn play_with(
+        gpu: &Gpu,
+        scene: &str,
+        block: u32,
+        frames: Range<u32>,
+        denoise: bool,
+        method: Method,
+    ) -> Picture {
         let scene = scenes::by_name(scene).unwrap();
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, SIZE);
         let mut live = Live::new(gpu, &renderer).unwrap();
         let canvas = Canvas::new(gpu, SIZE);
-        let paths = PathSettings { denoise, ..usual() };
+        let paths = PathSettings {
+            method,
+            denoise,
+            ..usual()
+        };
         for number in frames {
             let frame = frame(&renderer, number);
             let budget = if denoise { MOVING_BUDGET } else { BUDGET };
@@ -1196,6 +1269,198 @@ mod tests {
         });
         let count = (errors.len() - 1) * errors[0].len();
         (changes.sum::<f32>() / count as f32).sqrt()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn every_method_can_be_played() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        for name in ["indoor", "night"] {
+            let expected = expected(&gpu, name);
+            let mut method = Method::PathTracing;
+            for (block, denoise) in [(1, false), (1, true), (4, true)] {
+                let mut usual = 0.0;
+                for index in 0..method.names().len() {
+                    method.choose(index);
+                    let picture = play_with(&gpu, name, block, 44..60, denoise, method);
+                    let off = picture.difference(&expected);
+                    println!("{name}, blocks of {block}, {denoise}, {method:?}: {off:.1} off");
+                    if let Some(dir) = std::env::var_os("PICTURES") {
+                        let file = format!("play-{name}-{block}-{denoise}-{index}.png");
+                        (picture.save(&std::path::Path::new(&dir).join(file))).unwrap();
+                    }
+                    if index == 0 {
+                        usual = off;
+                    }
+                    assert!(off < usual * 1.15, "{name}, {method:?}");
+                }
+            }
+        }
+    }
+
+    /// The demo in an HDRI, or without one in a sky that is just as bright, if it is `None`.
+    fn demo_in(environment: Option<Environment>, [zenith, horizon]: [Vec3; 2]) -> Scene {
+        let mut scene = scenes::by_name("demo").unwrap();
+        let map = environment.is_some().then_some(SkyMap {
+            turn: 0.7,
+            strength: 1.0,
+            background: true,
+        });
+        scene.environment = environment.map(Into::into);
+        let sky = scene.sky;
+        scene.sky = Box::new(move |time| Sky {
+            zenith,
+            horizon,
+            map,
+            haze: 0.0,
+            fog: 0.0,
+            sun_color: Vec3::ZERO,
+            ..sky(time)
+        });
+        scene
+    }
+
+    /// `sky` is a sky that is dark but for one bright place, which few bounces find.
+    fn scene(name: &str) -> Scene {
+        if name != "sky" {
+            return scenes::by_name(name).unwrap();
+        }
+        let image = image::Rgb32FImage::from_fn(256, 128, |x, y| {
+            let is_bright = (60..68).contains(&x) && (30..38).contains(&y);
+            image::Rgb(if is_bright {
+                [90.0, 75.0, 60.0]
+            } else {
+                [0.05, 0.06, 0.08]
+            })
+        });
+        demo_in(Some(Environment::new(image)), [Vec3::ZERO; 2])
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn an_hdri_lights_like_a_sky_that_looks_the_same() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let colors = [vec3(4.0, 2.0, 1.0), vec3(0.1, 0.2, 0.3)];
+        // As `Sky::color` does it.
+        let image = image::Rgb32FImage::from_fn(512, 256, |_, y| {
+            let up = ((y as f32 + 0.5) / 256.0 * std::f32::consts::PI).cos();
+            let color = colors[1].lerp(colors[0], up.max(0.0).sqrt());
+            image::Rgb(color.to_array())
+        });
+        let size = UVec2::new(160, 90);
+        let [plain, hdri] = [None, Some(Environment::new(image))].map(|environment| {
+            let mut renderer =
+                Renderer::new(&gpu, demo_in(environment, colors), picture::FORMAT, size);
+            let mut reference = Reference::new(&gpu, &renderer).unwrap();
+            let canvas = Canvas::new(&gpu, size);
+            let mut last = frame(&renderer, 59);
+            last.settings = last.settings.path_traced();
+            (reference.draw(&gpu, &mut renderer, &canvas.view, &last, 128)).unwrap();
+            canvas.read(&gpu).unwrap()
+        });
+        let errors = hdri.coarse_error(&plain, 10);
+        let off = errors.iter().map(|error| error.abs()).sum::<f32>() / errors.len() as f32;
+        println!("{off:.2} off");
+        assert!(off < 1.0, "{off}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_methods_show_the_same_light() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let size = UVec2::new(160, 90);
+        for (name, most) in [("indoor", 5.0), ("sky", 2.0)] {
+            let mut method = Method::PathTracing;
+            let mut pictures = Vec::new();
+            for index in 0..method.names().len() {
+                method.choose(index);
+                let mut renderer = Renderer::new(&gpu, scene(name), picture::FORMAT, size);
+                let mut reference = Reference::new(&gpu, &renderer).unwrap();
+                let paths = PathSettings { method, ..usual() };
+                reference.set(&gpu, &renderer, paths);
+                let canvas = Canvas::new(&gpu, size);
+                let mut last = frame(&renderer, 59);
+                last.settings = last.settings.path_traced();
+                (reference.draw(&gpu, &mut renderer, &canvas.view, &last, 128)).unwrap();
+                pictures.push(canvas.read(&gpu).unwrap());
+                if let Some(dir) = std::env::var_os("PICTURES") {
+                    let file = format!("same-{name}-{index}.png");
+                    let path = std::path::Path::new(&dir).join(file);
+                    pictures[index].save(&path).unwrap();
+                }
+            }
+            for (index, picture) in pictures.iter().enumerate().skip(1) {
+                let errors = picture.coarse_error(&pictures[0], 8);
+                let off = errors.iter().map(|error| error.abs()).sum::<f32>() / errors.len() as f32;
+                println!("{name}, method {index}: {off:.2} off");
+                assert!(off < most, "{name}, method {index}: {off}");
+            }
+        }
+    }
+
+    /// How much noise each method leaves, and how long it takes. With `--nocapture`, and `SCENE`.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_methods_can_be_compared() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let name = std::env::var("SCENE").unwrap_or("indoor".into());
+        let size = UVec2::new(240, 136);
+        let draw = |paths: PathSettings| {
+            let scene = scene(&name);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let mut reference = Reference::new(&gpu, &renderer).unwrap();
+            reference.set(&gpu, &renderer, paths);
+            let canvas = Canvas::new(&gpu, size);
+            let mut last = frame(&renderer, 59);
+            last.settings = last.settings.path_traced();
+            let start = std::time::Instant::now();
+            let samples = paths.samples;
+            (reference.draw(&gpu, &mut renderer, &canvas.view, &last, samples)).unwrap();
+            let time = start.elapsed().as_secs_f32() * 1000.0;
+            (canvas.read(&gpu).unwrap(), time)
+        };
+        let usual = PathSettings::default();
+        let expected = draw(PathSettings {
+            samples: std::env::var("EXPECTED").map_or(512, |count| count.parse().unwrap()),
+            seed: 7,
+            ..usual
+        });
+        let mut method = usual.method;
+        for (index, title) in method.names().iter().enumerate() {
+            if std::env::var("METHOD").is_ok_and(|only| only != index.to_string()) {
+                continue;
+            }
+            method.choose(index);
+            let only = std::env::var("SAMPLES").map(|count| count.parse::<u32>().unwrap());
+            for samples in [1, 4, 16, 64, 256] {
+                if only.as_ref().is_ok_and(|only| *only != samples) {
+                    continue;
+                }
+                let (picture, time) = draw(PathSettings {
+                    method,
+                    samples,
+                    ..usual
+                });
+                let off = picture.difference(&expected.0);
+                println!("{name} {title}, {samples}: {off:.2} off, {time:.0} ms");
+                if let Some(dir) = std::env::var_os("PICTURES") {
+                    let file = format!("{name}-{index}-{samples}.png");
+                    (picture.save(&std::path::Path::new(&dir).join(file))).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
