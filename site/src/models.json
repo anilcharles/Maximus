@@ -1,0 +1,101 @@
+{
+ "tag": "assets-1",
+ "viewer": "09a83aa42e28a2df0f661263f5e10308d9e87c04647890b1756005509e04a8f8",
+ "models": [
+  {
+   "id": "v8-engine",
+   "name": "V8 engine",
+   "about": "A V8 on an engine stand, with its belts, wiring and exhaust. Every part is an object of its own.",
+   "lods": [
+    {
+     "triangles": 2257574,
+     "texture": 2048,
+     "files": {
+      "glb": {
+       "file": "v8-engine-lod0.glb",
+       "size": 119949912
+      },
+      "fbx": {
+       "file": "v8-engine-lod0.fbx",
+       "size": 129548076
+      },
+      "obj": {
+       "file": "v8-engine-lod0-obj.zip",
+       "size": 112983429
+      },
+      "usdz": {
+       "file": "v8-engine-lod0.usdz",
+       "size": 161326986
+      }
+     }
+    },
+    {
+     "triangles": 761282,
+     "texture": 1024,
+     "files": {
+      "glb": {
+       "file": "v8-engine-lod1.glb",
+       "size": 41658264
+      },
+      "fbx": {
+       "file": "v8-engine-lod1.fbx",
+       "size": 48728252
+      },
+      "obj": {
+       "file": "v8-engine-lod1-obj.zip",
+       "size": 39278251
+      },
+      "usdz": {
+       "file": "v8-engine-lod1.usdz",
+       "size": 57551017
+      }
+     }
+    },
+    {
+     "triangles": 113020,
+     "texture": 1024,
+     "files": {
+      "glb": {
+       "file": "v8-engine-lod2.glb",
+       "size": 18833268
+      },
+      "fbx": {
+       "file": "v8-engine-lod2.fbx",
+       "size": 21580332
+      },
+      "obj": {
+       "file": "v8-engine-lod2-obj.zip",
+       "size": 18879975
+      },
+      "usdz": {
+       "file": "v8-engine-lod2.usdz",
+       "size": 21434228
+      }
+     }
+    },
+    {
+     "triangles": 11769,
+     "texture": 512,
+     "files": {
+      "glb": {
+       "file": "v8-engine-lod3.glb",
+       "size": 3652224
+      },
+      "fbx": {
+       "file": "v8-engine-lod3.fbx",
+       "size": 4771084
+      },
+      "obj": {
+       "file": "v8-engine-lod3-obj.zip",
+       "size": 3763990
+      },
+      "usdz": {
+       "file": "v8-engine-lod3.usdz",
+       "size": 4050025
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -44,6 +44,18 @@ test('every scene has its pictures', () => {
     for (const width of [960, 1920]) assert.ok(isFile(`${BASE}img/scenes/${scene}-high-${width}.webp`), `${scene} ${width}`);
 });
 
+test('the Assets page offers every file of every model, and has what the viewer loads', () => {
+  const { tag, models } = JSON.parse(read('site/src/models.json'));
+  const page = pages.get(BASE + 'assets/');
+  for (const { id, lods } of models) for (const [lod, { files }] of lods.entries()) {
+    for (const { file } of Object.values(files)) assert.ok(page.includes(`/releases/download/${tag}/${file}`), file);
+    const scene = `${id}/lod${lod}.gltf`;
+    assert.ok(isFile(`${BASE}models/${scene}`), scene);
+    const { buffers, images } = JSON.parse(fs.readFileSync(path.join(dist, 'models', scene), 'utf8'));
+    for (const { uri } of [...buffers.filter((b) => b.uri), ...images]) assert.ok(isFile(`${BASE}models/${id}/${uri}`), uri);
+  }
+});
+
 test('the docs list every control of the editor, and only options the engine has', () => {
   const docs = text(pages.get(BASE + 'docs/'));
   const controls = read('src/editor_windows.rs').split('const CONTROLS')[1].split('\n];')[0];

@@ -18,4 +18,6 @@ Go through this for every change to the website before calling it done.
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
 4. **Pictures.** The home page's big editor picture is `src/assets/editor-forest.jpg`, the material editor comes from `assets`, the forest from `docs/images`. If the engine
    draws the gallery differently, make it again: see `pictures.mjs`.
-5. **Say what you did not check.**
+5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
+   them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
+6. **Say what you did not check.**
