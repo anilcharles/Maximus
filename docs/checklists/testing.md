@@ -12,7 +12,7 @@ the renderer: `cargo test -- --ignored`. They compare an edited scene with a new
 animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
 one that has the same values, and path-traced pictures with
 different settings, and check that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
-what the path tracer shows and bounced light follows edits. One draws textures
+what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for pictures that stand still is only checked after `./get-denoiser.sh`. One

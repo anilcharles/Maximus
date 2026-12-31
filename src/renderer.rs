@@ -167,6 +167,8 @@ struct Targets {
     gtao: wgpu::BindGroup,
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
+    /// What asks the probes for light. Only once it is needed.
+    demand: Option<wgpu::BindGroup>,
     /// Only while they are on.
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
@@ -258,6 +260,8 @@ struct Shared {
     linear_sampler: wgpu::Sampler,
     /// Made when they are first needed.
     probes: Option<Probes>,
+    /// Only once it is needed.
+    demand_pipeline: Option<wgpu::ComputePipeline>,
     no_probes: probes::Textures,
     /// The same.
     reflections: Option<reflections::Pipelines>,
@@ -418,6 +422,7 @@ impl Renderer {
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
+            demand_pipeline: None,
             reflections: None,
             many_lights: None,
             world: None,
@@ -736,6 +741,21 @@ impl Renderer {
             let probes = Probes::new(&self.device, &self.scene, inputs);
             self.shared.probes = Some(probes);
         }
+        let by_demand = bounces && settings.has("demandprobes");
+        if by_demand && self.shared.demand_pipeline.is_none() {
+            let shared = &mut self.shared;
+            shared.demand_pipeline = Some(probes::demand_pipeline(&self.device));
+            if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
+                let inputs = probes::Inputs {
+                    data: &shared.data,
+                    world,
+                    frame_buffer: &shared.frame_buffer,
+                    sampler: &shared.linear_sampler,
+                    panorama: &shared.panorama,
+                };
+                probes.prepare_demand(&self.device, inputs);
+            }
+        }
         if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
             let shared = &mut self.shared;
             let (caster, data) = (&shared.shadows.caster, &shared.data);
@@ -792,6 +812,9 @@ impl Renderer {
                 glow,
             );
             self.previous = None;
+        }
+        if by_demand && self.targets.demand.is_none() {
+            self.targets.bind_demand(&self.device, &self.shared);
         }
         let targets = &mut self.targets;
         match &self.shared.data.virtual_textures {
@@ -1364,6 +1387,21 @@ impl Renderer {
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
         }
+        if let Some((demand, pipeline)) = (self.targets.demand.as_ref())
+            .zip(shared.demand_pipeline.as_ref())
+            .filter(|_| bounce && frame.settings.has("demandprobes"))
+        {
+            // One pixel of every 8 x 8.
+            let size = self.targets.size.map(|side| side.div_ceil(8)).into();
+            gfx::compute(
+                encoder,
+                &mut profiler,
+                "probe demand",
+                pipeline,
+                demand,
+                size,
+            );
+        }
         let mirrors = self
             .targets
             .reflections
@@ -1616,7 +1654,11 @@ impl Renderer {
             self.queue.submit([encoder.finish()]);
         }
         uniform.number = number;
-        uniform.probe_turn = probes.next_turn(still);
+        uniform.probe_turn = if frame.settings.has("demandprobes") {
+            probes.next_choice(still)
+        } else {
+            probes.next_turn(still)
+        };
         write(&uniform);
     }
 
@@ -1912,6 +1954,7 @@ impl Targets {
             gtao,
             blur,
             lighting,
+            demand: None,
             reflections,
             many_lights,
             pyramid,
@@ -1945,6 +1988,25 @@ impl Targets {
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
             &self.matte,
         )
+    }
+
+    fn bind_demand(&mut self, device: &wgpu::Device, shared: &Shared) {
+        let known = shared.probes.as_ref().zip(shared.demand_pipeline.as_ref());
+        self.demand = known.map(|(probes, pipeline)| {
+            let probes = &probes.textures;
+            let resources = [
+                (0, shared.frame_buffer.as_entire_binding()),
+                (1, view(&self.gbuffer[0])),
+                (2, view(&self.gbuffer[1])),
+                (3, view(&self.depth)),
+                (4, view(&self.hdr)),
+                (14, view(&probes.distance)),
+                (15, probes.states.as_entire_binding()),
+                (16, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+                (28, probes.demand.as_entire_binding()),
+            ];
+            gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
+        });
     }
 
     fn bind_many_lights(&mut self, device: &wgpu::Device, shared: &Shared) {
@@ -2670,6 +2732,51 @@ mod tests {
             let difference = picture.difference(&lit(&mut new(document)));
             println!("edit {index}: {difference}");
             assert!(difference < 2.0, "edit {index}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn probes_lit_by_demand_end_at_the_same_light() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let size = UVec2::new(320, 180);
+        let library = Library::new();
+        let new = |document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let lit = |renderer: &mut Renderer, by_demand: bool, frames: u32| {
+            let canvas = Canvas::new(&gpu, size);
+            let mut frame = frame(renderer, 0.0);
+            frame.settings.switch("demandprobes", by_demand);
+            for _ in 0..frames {
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let document = Document::default();
+        let mut other = document.clone();
+        other.objects[0].color = [0.9, 0.1, 0.05];
+        let mut renderer = new(&document);
+        let before = lit(&mut renderer, true, 100);
+        let expected = lit(&mut new(&document), false, 100);
+        let difference = before.difference(&expected);
+        println!("the same scene: {difference}");
+        assert!(difference < 1.0, "{difference}");
+        // Follows an edit, and forgets what was there before.
+        let edit = renderer.edit(library.scene(&other, Moves::Game), 0.0);
+        assert!(edit.is_ok());
+        let expected = lit(&mut new(&other), false, 100);
+        assert!(before.difference(&expected) > 2.0);
+        for (by_demand, frames) in [(true, 60), (false, 30), (true, 30)] {
+            // The others go on with what the probes know.
+            let difference = lit(&mut renderer, by_demand, frames).difference(&expected);
+            println!("after an edit, by demand {by_demand}: {difference}");
+            assert!(difference < 1.0, "{difference}");
         }
     }
 

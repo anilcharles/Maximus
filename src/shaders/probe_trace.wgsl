@@ -15,11 +15,6 @@ struct Ray {
 
 @group(0) @binding(8) var<storage, read_write> rays: array<Ray>;
 
-// Must match probe_update.wgsl.
-fn probe_in_turn(turn: u32) -> u32 {
-    return (frame.probe_turn.x + turn) * 2477u % PROBES;
-}
-
 fn probe_cell(probe: u32) -> vec4i {
     let level = probe / PROBES_PER_LEVEL;
     let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
@@ -29,10 +24,10 @@ fn probe_cell(probe: u32) -> vec4i {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if id.y >= frame.probe_turn.y {
+    let probe = probe_in_turn(id.y);
+    if probe == NO_PROBE {
         return;
     }
-    let probe = probe_in_turn(id.y);
     let cell = probe_cell(probe);
     let origin = (vec3f(cell.xyz) + 0.5) * frame.probe_levels[cell.w].w;
 
@@ -75,6 +70,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let around_hit = probe_light_at(
             hit.surface.position, hit.surface.normal, -direction, hit.surface.normal);
         ray.light += around_hit.diffuse * hit.surface.color / PI;
+        pass_demand_on(probe, direction, hit.surface);
     }
     rays[id.y * RAYS + id.x] = ray;
 }

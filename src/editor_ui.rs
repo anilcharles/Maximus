@@ -2367,10 +2367,10 @@ pub fn why_not(technique: &str) -> &'static str {
     }
 }
 /// The techniques that need them.
-pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
+pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 28] = [
+pub const EXPLAINED: [Technique; 29] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2398,6 +2398,14 @@ pub const EXPLAINED: [Technique; 28] = [
         about: "Light bounces from one surface to the next.",
         more: "A red wall colors what is next to it, and a closed room is dark. Follows changes \
                within about a second. Needs a graphics card with ray queries.",
+        is_light: true,
+    },
+    Technique {
+        name: "demandprobes",
+        title: "Demand-driven probes",
+        about: "Spends the rays of bounced light where the picture needs them.",
+        more: "Needs Bounced light. More accurate indoors, with a quarter of the rays. Little to see \
+               in the open. Older light may show after a quick turn.",
         is_light: true,
     },
     Technique {

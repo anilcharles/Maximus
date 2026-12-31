@@ -38,7 +38,7 @@ struct Frame {
     // xyz: the first cell of each grid of probes. w: how far apart they are, or 0 for no probes.
     probe_levels: array<vec4f, PROBE_LEVELS>,
     // The probes to light in this frame. x: the first, y: how many, z: how many earlier times
-    // still count.
+    // still count. With demandprobes: how many frames still count, and w: how many times at least.
     probe_turn: vec4u,
     light_count: u32,
     // The techniques that are on: USE_SKY and so on.
