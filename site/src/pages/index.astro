@@ -2,6 +2,7 @@
 import { getImage, Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
 import editor from '../assets/editor-forest.jpg';
+import code from '../assets/editor-code.jpg';
 import materials from '../../../assets/material-editor.png';
 import forest from '../../../docs/images/forest.jpg';
 import { url } from '../engine';
@@ -15,16 +16,21 @@ const gallery = [
   ['stress', 'Hundreds of colorful spheres, rings and spiked shapes above a gray floor'],
 ];
 ---
-<Site title="Maximus: a 3D game engine in Rust" description="A 3D game engine and editor, built in Rust. Build a scene, light it, animate it and play it.">
+<Site title="Maximus: a 3D game engine in Rust" description="A 3D game engine and editor, built in Rust. Build a scene, light it, animate it, write its rules in Rust and play it.">
   <section class="hero wrap">
     <h1>Build a world,<br>then press Play.</h1>
-    <p>Maximus is a 3D game engine written in Rust, with its own editor. It is at an early stage: there are no scripts yet, so you can't build a whole game.</p>
+    <p>Maximus is a 3D game engine written in Rust, with its own editor. It is at an early stage: you can write a small game in it, but it can't be turned into a program of its own yet, and there is no sound.</p>
     <p><a class="button" href={url('docs/') + '#build'}>Get Maximus</a></p>
   </section>
 
   <div class="wrap" id="editor">
     <a href={await full(editor)}><Image class="shot" src={editor} widths={[640, 960, 1440, 2400]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor with a misty forest in the viewport, its objects listed on the left and the assets below" /></a>
   </div>
+
+  <section class="wrap feature flip">
+    <div><h2>Write the game in Rust</h2><p>Give an object a script, and it reacts to keys, to the mouse and to whatever touches it. A player with a camera that follows is ready to use.</p><p><a href={url('docs/') + '#code'}>How to make a game</a></p></div>
+    <a href={await full(code)}><Image src={code} widths={widths} sizes={sizes} alt="A code file open in the editor: the script of a coin that counts how many are left when the player touches it" /></a>
+  </section>
 
   <section class="wrap feature">
     <div><h2>Materials from nodes</h2><p>Connect images, noise and math, and watch the surface change.</p></div>

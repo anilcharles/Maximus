@@ -14,6 +14,7 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
+    editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
     material_graph::{Graph, Kind, Pin, Value},
@@ -100,6 +101,8 @@ pub enum Asset {
     Shape(Shape),
     Material(u32),
     Image(u32),
+    /// A file with code.
+    Code(u32),
     /// The HDRI of the sky.
     Hdri,
 }
@@ -159,6 +162,7 @@ impl MaterialTabs {
         self.asset = self.asset.filter(|asset| match asset {
             Asset::Material(id) => has(id),
             Asset::Image(id) => document.image(*id).is_some(),
+            Asset::Code(id) => document.script(*id).is_some(),
             Asset::Shape(_) | Asset::Hdri => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());
@@ -605,7 +609,7 @@ impl Editor {
             Act::Open(id) => {
                 let known = self.document.material(id).ok_or_else(|| unknown(id))?;
                 if known.is_instance() {
-                    self.materials.shown = None;
+                    self.show_viewport();
                     self.choose(Asset::Material(id));
                 } else {
                     self.open_material(id);
@@ -619,7 +623,7 @@ impl Editor {
                     self.close_material(id);
                 }
             }
-            Act::ShowScene => self.materials.shown = None,
+            Act::ShowScene => self.show_viewport(),
             Act::Apply(id) => self.apply(id)?,
             Act::Discard(id) => {
                 if let Source::Nodes { draft, .. } = &mut self.document.material_mut(id)?.source {
@@ -813,6 +817,7 @@ impl Editor {
         }
         // From now on, the keys are for the nodes.
         self.editing = None;
+        self.codes.shown = None;
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);
@@ -861,6 +866,7 @@ impl Editor {
                 && self.seen_asset_folder().is_some() => {}
             Asset::Material(_) if self.folder != 0 => self.folder = 2,
             Asset::Image(_) if self.folder != 0 => self.folder = 3,
+            Asset::Code(_) if self.folder != 0 => self.folder = CODE_FOLDER,
             _ => {}
         }
     }

@@ -19,12 +19,14 @@ use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     cameras::Pilot,
+    code_editor::{CodeAct, CodeTabs},
     demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
     folder_ui::Renaming,
     folders::{FolderAct, Kind as FolderKind},
+    game::Game,
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
@@ -38,6 +40,7 @@ use crate::{
     scene::Scene,
     scene_tabs::{SceneAct, SceneTabs},
     scenes,
+    scripts::Builds,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     technique_ui::Pointed,
@@ -144,6 +147,8 @@ pub enum Command {
     Animate(Action),
     Material(Act),
     Folder(FolderAct),
+    /// Something for the code files, or for the scripts of objects.
+    Code(CodeAct),
     /// Puts the selected nodes into the clipboard.
     CopyNodes,
 }
@@ -488,6 +493,12 @@ pub struct Editor {
     pub play: Play,
     /// What falls and collides while the scene plays.
     pub physics: Option<Physics>,
+    /// The scripts, while a scene that has some plays.
+    pub game: Option<Game>,
+    /// The mouse belongs to the game: it is hidden, and Esc gives it back.
+    pub grabbed: bool,
+    /// The scene plays as soon as its code is compiled. True for the full window.
+    pub waits_to_play: Option<bool>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
     /// If the view moved since then. Without that, it was only a click.
@@ -513,6 +524,9 @@ pub struct Editor {
     pub base_preset: &'static str,
     pub timeline: Timeline,
     pub materials: MaterialTabs,
+    pub codes: CodeTabs,
+    /// Compiles the code files.
+    pub builds: Builds,
     /// Where the nodes of a material are in the window.
     pub graph_rect: Rect,
     pub settings_page: Option<Page>,
@@ -626,6 +640,9 @@ impl Editor {
             select_box: None,
             play: Play::Stopped,
             physics: None,
+            game: None,
+            grabbed: false,
+            waits_to_play: None,
             flying: false,
             flew: false,
             full_window: false,
@@ -643,6 +660,8 @@ impl Editor {
             side_searches: Default::default(),
             timeline: Timeline::default(),
             materials: MaterialTabs::default(),
+            codes: CodeTabs::default(),
+            builds: Builds::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
@@ -713,9 +732,20 @@ impl Editor {
         self.materials.shown.is_some() && !self.full_window
     }
 
+    /// True if a material or code is where the viewport is.
+    pub fn is_tab_open(&self) -> bool {
+        self.is_material_open() || self.codes.shown.is_some() && !self.full_window
+    }
+
+    /// Goes back to the scene, whatever is in its place.
+    pub fn show_viewport(&mut self) {
+        self.materials.shown = None;
+        self.codes.shown = None;
+    }
+
     /// False if something else is in its place.
     pub fn is_scene_seen(&self) -> bool {
-        !self.show_start && !self.is_material_open()
+        !self.show_start && !self.is_tab_open()
     }
 
     /// Writes down what should be the same next time, if it changed.
@@ -829,7 +859,8 @@ impl Editor {
     pub fn scene(&self) -> Scene {
         self.example.and_then(scenes::by_name).unwrap_or_else(|| {
             let physics = self.physics.as_ref();
-            (self.library).scene_in_play(&self.document, self.moves(), physics)
+            let document = self.game.as_ref().map_or(&self.document, Game::document);
+            (self.library).scene_in_play(document, self.moves(), physics)
         })
     }
 
@@ -923,7 +954,9 @@ impl Editor {
         );
         let imports = matches!(
             command,
-            Command::ImportFile(_) | Command::Material(Act::ImportFile(_))
+            Command::ImportFile(_)
+                | Command::Material(Act::ImportFile(_))
+                | Command::Code(CodeAct::ImportFile(_))
         );
         if self.show_start && imports {
             self.run_now(Command::New);
@@ -960,9 +993,11 @@ impl Editor {
         // Else it would be for the nodes or the asset that the person looks at.
         let selects = matches!(command, Command::Select(_) | Command::SelectAll);
         let shown = self.materials.shown.take();
+        let code = self.codes.shown.take();
         let asset = self.materials.asset.take();
         self.run_now(command);
         self.materials.shown = shown;
+        self.codes.shown = code;
         self.materials.asset = asset.filter(|_| !selects);
     }
 
@@ -1014,6 +1049,7 @@ impl Editor {
                 self.recovery.forget();
                 self.stop();
                 self.materials = MaterialTabs::default();
+                self.codes = CodeTabs::default();
                 self.scenes = SceneTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
@@ -1061,6 +1097,8 @@ impl Editor {
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
             Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
+            // What they are for can't be seen behind code.
+            Command::Focus | Command::Select(None) if self.codes.shown.is_some() => {}
             Command::Focus => self.focus(),
             Command::Look(View::Perspective) if self.piloted().is_some() => self.stop_piloting(),
             Command::Look(view) => {
@@ -1227,19 +1265,23 @@ impl Editor {
                     Err(error) => self.fail(error),
                 }
             }
+            Command::Code(act) => self.run_code_act(act),
+            Command::Duplicate | Command::Delete | Command::SelectAll
+                if self.codes.shown.is_some() => {}
             Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
             Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
             Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),
             Command::Rename if self.materials.shown.is_some() => self.materials.rename = true,
             Command::SelectAll if self.materials.shown.is_some() => self.select_all_nodes(),
-            Command::Duplicate if self.materials.asset.is_some() => {
-                if let Some(Asset::Material(id)) = self.materials.asset {
-                    self.run_act(Act::Duplicate(id));
-                }
-            }
+            Command::Duplicate if self.materials.asset.is_some() => match self.materials.asset {
+                Some(Asset::Material(id)) => self.run_act(Act::Duplicate(id)),
+                Some(Asset::Code(id)) => self.run_code_act(CodeAct::Duplicate(id)),
+                _ => {}
+            },
             Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
                 Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
                 Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
+                Some(Asset::Code(id)) => self.run_code_act(CodeAct::Delete(id)),
                 _ => {}
             },
             Command::Duplicate => {
@@ -1340,27 +1382,35 @@ impl Editor {
         self.look_at(center, size.max(least));
     }
 
-    fn start(&mut self, full_window: bool) {
+    pub fn start(&mut self, full_window: bool) {
         if self.play == Play::Stopped {
+            let game = match self.prepare_game(full_window) {
+                Ok(game) => game,
+                // The code is still being compiled, or something is wrong with it.
+                Err(()) => return,
+            };
             self.end_drag(false);
             self.end_key_drag(false);
             self.stop_piloting();
             self.timeline.playing = false;
             self.timeline.recording = false;
             self.timeline.select_nothing();
-            self.materials.shown = None;
+            self.show_viewport();
             self.camera_before_play = Some((self.camera, self.view));
             self.time = 0.0;
             if self.example.is_none() {
                 self.physics = Physics::new(&self.document, &self.library);
                 self.changed |= self.physics.is_some();
+                self.game = game;
             }
         }
         self.select_box = None;
         self.still = false;
         self.play = Play::Playing;
         self.full_window = full_window;
-        self.flying = full_window;
+        // With scripts, the keys and the mouse are for the game.
+        self.flying = full_window && self.game.is_none();
+        self.grabbed = full_window && self.game.is_some();
     }
 
     /// How the scene is drawn now.
@@ -1407,12 +1457,20 @@ impl Editor {
         }
     }
 
+    /// Where the scene was seen from before it started to play.
+    pub fn camera_before_play(&self) -> Camera {
+        (self.camera_before_play).map_or(self.camera, |(camera, _)| camera)
+    }
+
     /// Ends playing, and puts everything back as it was.
     pub fn stop(&mut self) {
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
         self.changed |= self.physics.take().is_some();
+        self.game = None;
+        self.grabbed = false;
+        self.waits_to_play = None;
         self.time = 0.0;
         if let Some((camera, view)) = self.camera_before_play.take() {
             (self.camera, self.view) = (camera, view);
@@ -1584,6 +1642,7 @@ impl Editor {
         self.check_selected_keys();
         self.materials.held = None;
         self.materials.check(&self.document);
+        self.codes.check(&self.document);
         self.changed = true;
     }
 
@@ -1615,6 +1674,7 @@ impl Editor {
         self.redo.clear();
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
+        self.codes = CodeTabs::default();
         self.leave_cameras();
         self.go_to(document);
         self.selected.clear();

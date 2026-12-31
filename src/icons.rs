@@ -176,6 +176,7 @@ pub const ERROR: Icon = Icon(
 /// Nothing, but it takes the same room.
 pub const EMPTY: Icon = Icon("");
 pub const IMAGE: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 11L6 7L9 10L11 8L14 11M10.2 5.8L10.3 5.8");
+pub const CODE: Icon = Icon("M5.2 4.2L1.6 8L5.2 11.8M10.8 4.2L14.4 8L10.8 11.8M9.1 3L6.9 13");
 pub const MATERIAL: Icon = Icon(
     "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
      C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM5 7.2 \

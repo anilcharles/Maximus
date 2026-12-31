@@ -38,6 +38,8 @@ struct Parked {
     selected: Vec<usize>,
     /// The materials with a tab.
     materials: Vec<u32>,
+    /// The code files with a tab.
+    codes: Vec<u32>,
     /// Nothing if it was never looked at.
     seen: Option<(Camera, f32, View)>,
 }
@@ -56,6 +58,7 @@ impl Parked {
             redo: Vec::new(),
             selected: Vec::new(),
             materials: Vec::new(),
+            codes: Vec::new(),
             seen,
         }
     }
@@ -280,7 +283,7 @@ impl Editor {
     /// Returns false if there is no such scene.
     fn open_scene(&mut self, place: usize) -> bool {
         if place == self.scenes.place {
-            self.materials.shown = None;
+            self.show_viewport();
             return true;
         }
         let Some(index) = self.scenes.other(place) else {
@@ -302,6 +305,7 @@ impl Editor {
             redo: std::mem::take(&mut self.redo),
             selected: self.selected.clone(),
             materials: self.materials.open.clone(),
+            codes: self.codes.open.clone(),
             seen: Some((self.camera, self.distance, self.view)),
         };
         // Without the next one, the scenes behind the open one move up.
@@ -324,6 +328,7 @@ impl Editor {
         self.redo = scene.redo;
         self.selected = scene.selected;
         self.materials.open = scene.materials;
+        self.codes.open = scene.codes;
         if let Some(seen) = scene.seen {
             (self.camera, self.distance, self.view) = seen;
         }
@@ -369,7 +374,7 @@ impl Editor {
         self.scene_item(ui, "Delete Scene…", "", several, SceneAct::AskDelete(place));
     }
 
-    /// The tabs of all scenes, a button for another one, and the tabs of open materials.
+    /// The tabs of all scenes, a button for another one, and the tabs of open materials and code files.
     pub fn document_tabs(&mut self, ui: &mut Ui) {
         bar(ui, 26.0, STRIP, 0.0, |ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
@@ -382,6 +387,7 @@ impl Editor {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         self.scene_tabs(ui);
                         self.material_tabs(ui);
+                        self.code_tabs(ui);
                     });
                 });
         });
@@ -395,14 +401,14 @@ impl Editor {
                 continue;
             }
             let is_open = is_example || place == self.scenes.place;
-            let is_shown = is_open && self.materials.shown.is_none();
+            let is_shown = is_open && !self.is_tab_open();
             let tab = document_tab(ui, &self.scene_tab(place), is_shown, None);
             if is_open && std::mem::take(&mut self.scenes.reveal) {
                 tab.scroll_to_me(None);
             }
             if is_example {
                 if tab.clicked() {
-                    self.materials.shown = None;
+                    self.show_viewport();
                 }
                 continue;
             }

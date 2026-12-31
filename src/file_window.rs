@@ -11,6 +11,7 @@ use std::{
 use rfd::{AsyncFileDialog, FileHandle};
 
 use crate::{
+    code_editor::{CODE_FILES, CodeAct},
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
     material_editor::{Act, IMAGE_FILES},
@@ -38,6 +39,8 @@ pub enum Purpose {
     Copy(PathBuf),
     /// An image for the materials, and the node that asked for it.
     Image(Option<(u32, u32)>),
+    /// A file with code.
+    Code,
 }
 
 pub struct FileWindow {
@@ -65,6 +68,7 @@ impl Editor {
             Purpose::Hdri => SKIES,
             Purpose::Copy(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
+            Purpose::Code => CODE_FILES,
             Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
         };
         let mut dialog = AsyncFileDialog::new();
@@ -76,7 +80,7 @@ impl Editor {
         }
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
-            Purpose::Open | Purpose::Import | Purpose::Hdri | Purpose::Image(_) => {
+            Purpose::Open | Purpose::Import | Purpose::Hdri | Purpose::Image(_) | Purpose::Code => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -138,6 +142,7 @@ impl Editor {
             Purpose::Import => self.run_now(Command::ImportFile(path)),
             Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
+            Purpose::Code => self.run_now(Command::Code(CodeAct::ImportFile(path))),
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
                 None

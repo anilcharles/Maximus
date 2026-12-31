@@ -1,6 +1,7 @@
 //! Objects that fall and collide while a scene plays, with the library Rapier.
 
 use std::{
+    collections::HashMap,
     f32::consts::TAU,
     path::PathBuf,
     time::{Duration, Instant},
@@ -8,29 +9,38 @@ use std::{
 
 use glam::{Mat4, Quat, Vec3, vec3};
 use rapier3d::{
+    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     parry::shape::{ConvexPolyhedron, TriMesh},
     prelude::{
-        CoefficientCombineRule, ColliderBuilder, PhysicsWorld, Pose, RigidBodyBuilder,
-        RigidBodyHandle, RigidBodySet, Rotation, SharedShape, Vector,
+        ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, PhysicsWorld,
+        Pose, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType,
+        Rotation, SharedShape, Vector,
     },
 };
 
 use crate::{
     animation::{Animated, Moves, Property},
     document::{Body, Document, Library, Object, Shape},
+    game::Game,
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
     terrain::SharedTerrain,
 };
 
 /// Steps are always this long, so that a slow computer gets the same result as a fast one.
-const STEP: f32 = 1.0 / 60.0;
+pub const STEP: f32 = 1.0 / 60.0;
 /// Half of how thick a plane is, downwards from what is seen.
 const PLANE: f32 = 0.05;
 /// How far the surface that others collide with can be from the one that is seen.
 const SMOOTHED: f32 = 0.01;
 
-/// Something that falls.
+/// Two objects that touch count as apart after this many steps, so that something that trembles
+/// doesn't touch again and again.
+const APART: u32 = 6;
+/// Whatever a script moves further in one step was put there. It didn't go through what is between.
+const JUMP: f32 = 1.0;
+
+/// Something that falls, or that a script moves.
 struct Falling {
     handle: RigidBodyHandle,
     scale: Vec3,
@@ -39,6 +49,7 @@ struct Falling {
 }
 
 /// Something fixed that turns or goes in a circle, and pushes others away.
+#[derive(Clone)]
 struct Pushing {
     handle: RigidBodyHandle,
     object: Object,
@@ -61,6 +72,15 @@ pub struct Physics {
     /// For each object of the document, if it falls.
     falling: Vec<Option<Falling>>,
     pushing: Vec<Pushing>,
+    /// For each object of the document, if scripts run. Also for those that nothing collides with.
+    bodies: Vec<Option<RigidBodyHandle>>,
+    scales: Vec<Vec3>,
+    /// The pairs of objects that touched in one of the last steps, and in which.
+    touching: HashMap<(usize, usize), u32>,
+    /// Those that began to touch in the last step, and those that something walked into.
+    touched: Vec<(usize, usize)>,
+    walked_into: Vec<(usize, usize)>,
+    steps: u32,
     /// How far the world is. Never before the moment that is shown.
     time: f32,
     /// How long one step takes, evened out.
@@ -68,7 +88,7 @@ pub struct Physics {
 }
 
 impl Physics {
-    /// Nothing if no object moves, because then nothing can happen.
+    /// Nothing if no object moves and none has a script, because then nothing can happen.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
@@ -89,7 +109,8 @@ impl Physics {
                         | Shape::Volume
                 )
         };
-        if !document.objects.iter().any(falls) {
+        let scripted = document.has_running_scripts();
+        if !scripted && !document.objects.iter().any(falls) {
             return None;
         }
         let mut world = PhysicsWorld::new();
@@ -109,18 +130,25 @@ impl Physics {
             ..object.clone()
         });
         let made: Vec<_> = made.collect();
-        for object in document.objects.iter().chain(&made) {
+        let mut bodies = vec![None; document.objects.len()];
+        let count = if scripted { bodies.len() } else { 0 };
+        for (index, object) in document.objects.iter().chain(&made).enumerate() {
             falling.push(None);
-            if object.hidden || object.body == Body::None {
+            // A script can find, move and touch everything that has a place in the list.
+            let is_scripted = index < count;
+            let is_missing = object.hidden || object.body == Body::None;
+            if is_missing && !is_scripted {
                 continue;
             }
             // Keys can say that it starts somewhere else.
             let object = &document.posed(object, Moves::Game, 0.0);
-            let Some(collider) = collider(object, library, &mut hulls) else {
+            let collider = collider(object, library, &mut hulls);
+            if collider.is_none() && !is_scripted {
                 continue;
-            };
-            // A terrain never falls. It only moves with keys.
-            let moves = object.body == Body::Moving && object.shape != Shape::Terrain;
+            }
+            // A terrain never falls. It only moves with keys and scripts.
+            let moves =
+                object.body == Body::Moving && object.shape != Shape::Terrain && collider.is_some();
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
             let pushes = animated.is_some() || object.motion().is_some();
@@ -133,16 +161,29 @@ impl Physics {
             } else {
                 RigidBodyBuilder::fixed()
             };
-            let handle = world.bodies.insert(body.pose(pose(place)));
-            let collider = match moves {
-                true => collider.mass(object.mass),
-                false => collider,
-            };
-            let collider = collider
-                .friction(0.6)
-                .restitution(object.bounce)
-                .restitution_combine_rule(CoefficientCombineRule::Max);
-            (world.colliders).insert_with_parent(collider, handle, &mut world.bodies);
+            let body = body.pose(pose(place)).enabled(!object.hidden);
+            let handle = world.bodies.insert(body);
+            if is_scripted {
+                bodies[index] = Some(handle);
+            }
+            if let Some(collider) = collider {
+                let collider = match moves {
+                    true => collider.mass(object.mass),
+                    false => collider,
+                };
+                let mut collider = collider
+                    .friction(0.6)
+                    .restitution(object.bounce)
+                    .restitution_combine_rule(CoefficientCombineRule::Max);
+                if is_scripted {
+                    // Without a body nothing is stopped, but scripts hear of it.
+                    let kinds = ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED;
+                    collider = (collider.user_data(index as u128 + 1))
+                        .sensor(object.body == Body::None)
+                        .active_collision_types(kinds);
+                }
+                (world.colliders).insert_with_parent(collider, handle, &mut world.bodies);
+            }
             if moves {
                 *falling.last_mut()? = Some(Falling {
                     handle,
@@ -157,10 +198,23 @@ impl Physics {
                 });
             }
         }
-        falling.iter().any(Option::is_some).then_some(Self {
+        if scripted {
+            // Nothing moves yet, but the first step of a script can already look around.
+            world.integration_parameters.dt = 0.0;
+            world.step();
+            world.integration_parameters.dt = STEP;
+        }
+        let is_needed = scripted || falling.iter().any(Option::is_some);
+        is_needed.then_some(Self {
             world,
             falling,
             pushing,
+            bodies: if scripted { bodies } else { Vec::new() },
+            scales: document.objects.iter().map(|object| object.scale).collect(),
+            touching: HashMap::new(),
+            touched: Vec::new(),
+            walked_into: Vec::new(),
+            steps: 0,
             time: 0.0,
             cost: Duration::ZERO,
         })
@@ -169,22 +223,30 @@ impl Physics {
     /// Goes on until `time`, in seconds since the start.
     pub fn advance(&mut self, time: f32) {
         while self.time < time {
-            let start = Instant::now();
-            for falling in self.falling.iter_mut().flatten() {
-                falling.before = place_of(&self.world.bodies, falling.handle);
-            }
-            for pushing in &self.pushing {
-                let next = pose(pushing.place_at(self.time + STEP));
-                self.world.bodies[pushing.handle].set_next_kinematic_position(next);
-            }
-            self.world.step();
-            self.time += STEP;
-            let took = start.elapsed();
-            self.cost = match self.cost {
-                Duration::ZERO => took,
-                known => (known * 19 + took) / 20,
-            };
+            self.start_step();
+            self.end_step();
         }
+    }
+
+    fn start_step(&mut self) {
+        for falling in self.falling.iter_mut().flatten() {
+            falling.before = place_of(&self.world.bodies, falling.handle);
+        }
+    }
+
+    fn end_step(&mut self) {
+        let start = Instant::now();
+        for pushing in &self.pushing {
+            let next = pose(pushing.place_at(self.time + STEP));
+            self.world.bodies[pushing.handle].set_next_kinematic_position(next);
+        }
+        self.world.step();
+        self.time += STEP;
+        let took = start.elapsed();
+        self.cost = match self.cost {
+            Duration::ZERO => took,
+            known => (known * 19 + took) / 20,
+        };
     }
 
     /// How long one step takes.
@@ -210,12 +272,310 @@ impl Physics {
         self.place_at(index, time).map(|(position, _)| position)
     }
 
+    /// The same for everything that scripts know, whether it moves or not.
+    pub fn shown_at(&self, index: usize, time: f32) -> Option<Vec3> {
+        let still = || Some(self.place_now(index)?.0);
+        self.position_at(index, time).or_else(still)
+    }
+
     /// Where an object is at the start, if it falls. `place` moves it on from there.
     pub fn placed(&self, index: usize) -> Option<Box<Placed>> {
         let (position, turn) = self.place_at(index, 0.0)?;
         let scale = self.falling[index].as_ref()?.scale;
         let place = Mat4::from_scale_rotation_translation(scale, turn, position);
         Some(Box::new(Placed::new(index, position, place)))
+    }
+
+    /// Notes which objects began to touch in the last step.
+    fn find_touched(&mut self) {
+        self.steps += 1;
+        let index = |collider: &Collider| (collider.user_data as usize).checked_sub(1);
+        let pair = |a: &Collider, b: &Collider| {
+            let (a, b) = (index(a)?, index(b)?);
+            Some((a.min(b), a.max(b)))
+        };
+        let world = &self.world;
+        let contacts = world
+            .contact_pairs()
+            .filter(|pair| pair.has_any_active_contact());
+        let contacts = contacts.filter_map(|contact| {
+            let colliders = &world.colliders;
+            pair(
+                colliders.get(contact.collider1)?,
+                colliders.get(contact.collider2)?,
+            )
+        });
+        let inside = world.intersection_pairs().filter(|(.., inside)| *inside);
+        let inside = inside.filter_map(|(_, a, _, b, _)| pair(a, b));
+        let walked = self.walked_into.drain(..);
+        self.touched.clear();
+        for pair in contacts.chain(inside).chain(walked) {
+            if self.touching.insert(pair, self.steps).is_none() {
+                self.touched.push(pair);
+            }
+        }
+        let now = self.steps;
+        self.touching.retain(|_, last| *last + APART > now);
+        // The same order every time.
+        self.touched.sort_unstable();
+    }
+
+    pub fn touched(&self) -> &[(usize, usize)] {
+        &self.touched
+    }
+
+    fn handle(&self, index: usize) -> Option<RigidBodyHandle> {
+        *self.bodies.get(index)?
+    }
+
+    /// Where an object is after the last step, or where a script just put it.
+    pub fn place_now(&self, index: usize) -> Option<(Vec3, Quat)> {
+        let body = &self.world.bodies[self.handle(index)?];
+        let pose = match body.is_kinematic() {
+            true => body.next_position(),
+            false => body.position(),
+        };
+        Some(place_from(pose))
+    }
+
+    /// Lets a script move something. Returns true if that didn't move by itself before, so the scene
+    /// has to know.
+    fn take_over(&mut self, index: usize) -> Option<bool> {
+        let handle = self.handle(index)?;
+        if self.falling[index].is_some() {
+            return Some(false);
+        }
+        self.pushing.retain(|pushing| pushing.handle != handle);
+        let body = &mut self.world.bodies[handle];
+        if body.is_fixed() {
+            body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        }
+        self.falling[index] = Some(Falling {
+            handle,
+            scale: self.scales[index],
+            before: place_from(body.position()),
+        });
+        Some(true)
+    }
+
+    /// Puts an object somewhere. Returns what `take_over` does.
+    pub fn put(&mut self, index: usize, place: (Vec3, Quat)) -> Option<bool> {
+        let is_new = self.take_over(index)?;
+        let falling = self.falling[index].as_mut()?;
+        let body = &mut self.world.bodies[falling.handle];
+        let is_far = place_from(body.position()).0.distance(place.0) > JUMP;
+        if body.is_kinematic() && !is_far {
+            // On its way, it pushes what is loose.
+            body.set_next_kinematic_position(pose(place));
+        } else {
+            body.set_position(pose(place), true);
+            falling.before = place;
+        }
+        Some(is_new)
+    }
+
+    pub fn velocity(&self, index: usize) -> Vec3 {
+        let handle = self.handle(index);
+        handle.map_or(Vec3::ZERO, |handle| {
+            Vec3::from_array(self.world.bodies[handle].linvel().to_array())
+        })
+    }
+
+    fn falling_body(&mut self, index: usize) -> Option<&mut rapier3d::prelude::RigidBody> {
+        let handle = self.handle(index)?;
+        let body = &mut self.world.bodies[handle];
+        body.is_dynamic().then_some(body)
+    }
+
+    pub fn set_velocity(&mut self, index: usize, velocity: Vec3) {
+        if let Some(body) = self.falling_body(index) {
+            body.set_linvel(Vector::from_array(velocity.to_array()), true);
+        }
+    }
+
+    pub fn push(&mut self, index: usize, push: Vec3) {
+        if let Some(body) = self.falling_body(index) {
+            body.apply_impulse(Vector::from_array(push.to_array()), true);
+        }
+    }
+
+    /// Moves something for one step so that it slides along what is in the way. Returns if it stands
+    /// on something, and what `take_over` does.
+    pub fn walk(&mut self, index: usize, velocity: Vec3) -> Option<(bool, bool)> {
+        let is_new = self.take_over(index)?;
+        let handle = self.handle(index)?;
+        let body = &mut self.world.bodies[handle];
+        if body.is_dynamic() {
+            body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        }
+        let from = *body.next_position();
+        let way = Vector::from_array((velocity * STEP).to_array());
+        let collider = body.colliders().first().copied();
+        let shape = collider.map(|collider| &self.world.colliders[collider]);
+        let Some(collider) = shape.filter(|collider| !collider.is_sensor()) else {
+            let to = Pose::from_parts(from.translation + way, from.rotation);
+            self.world.bodies[handle].set_next_kinematic_position(to);
+            return Some((false, is_new));
+        };
+        let (shape, mass) = (collider.shared_shape().clone(), 60.0);
+        let own = collider
+            .position_wrt_parent()
+            .copied()
+            .unwrap_or(Pose::IDENTITY);
+        // Something round goes over small steps and along walls without getting stuck, and the real
+        // shape can be one that can't be swept.
+        let around = shape.compute_local_aabb();
+        let (half, middle) = (around.half_extents(), around.center());
+        let own = own * Pose::from_translation(middle);
+        let radius = half.x.min(half.z);
+        let shape = match half.y > radius {
+            true => SharedShape::capsule_y(half.y - radius, radius),
+            false => SharedShape::cuboid(half.x, half.y, half.z),
+        };
+        let walker = KinematicCharacterController {
+            offset: CharacterLength::Absolute(0.02),
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.35),
+                min_width: CharacterLength::Absolute(0.2),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.25)),
+            max_slope_climb_angle: 50_f32.to_radians(),
+            min_slope_slide_angle: 50_f32.to_radians(),
+            ..KinematicCharacterController::default()
+        };
+        let mut hits = Vec::new();
+        let filter = || {
+            let filter = QueryFilter::default().exclude_sensors();
+            filter.exclude_rigid_body(handle)
+        };
+        let world = &mut self.world;
+        let queries = world.query_pipeline_with_filter(filter());
+        let start = from * own;
+        let moved = walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
+        let mut queries = world.broad_phase.as_query_pipeline_mut(
+            world.narrow_phase.query_dispatcher(),
+            &mut world.bodies,
+            &mut world.colliders,
+            filter(),
+        );
+        walker.solve_character_collision_impulses(STEP, &mut queries, &*shape, mass, &hits);
+        let to = Pose::from_parts(from.translation + moved.translation, from.rotation);
+        world.bodies[handle].set_next_kinematic_position(to);
+        for hit in hits {
+            let other = world
+                .colliders
+                .get(hit.handle)
+                .map(|hit| hit.user_data as usize);
+            if let Some(other) = other.and_then(|other| other.checked_sub(1)) {
+                self.walked_into.push((index.min(other), index.max(other)));
+            }
+        }
+        Some((moved.grounded, is_new))
+    }
+
+    pub fn scale(&self, index: usize) -> Vec3 {
+        self.scales.get(index).copied().unwrap_or(Vec3::ONE)
+    }
+
+    pub fn set_scale(&mut self, index: usize, scale: Vec3) -> Option<bool> {
+        let is_new = self.take_over(index)?;
+        // Nothing can grow back from nothing.
+        let scale = scale.map(|side| side.abs().max(1e-3));
+        let by = scale / self.scales[index].map(|side| side.abs().max(1e-3));
+        self.scales[index] = scale;
+        let falling = self.falling[index].as_mut()?;
+        falling.scale = scale;
+        let colliders = self.world.bodies[falling.handle].colliders().to_vec();
+        for collider in colliders {
+            let collider = &mut self.world.colliders[collider];
+            let by = Vector::from_array(by.to_array());
+            if let Some(shape) = collider.shape().scale_dyn(by, 12) {
+                collider.set_shape(SharedShape(shape.into()));
+            }
+            if let Some(own) = collider.position_wrt_parent().copied() {
+                let place = Pose::from_parts(own.translation * by, own.rotation);
+                collider.set_position_wrt_parent(place);
+            }
+        }
+        Some(is_new)
+    }
+
+    /// Nothing touches it then, and it stays where it is.
+    pub fn set_hidden(&mut self, index: usize, hidden: bool) {
+        if let Some(handle) = self.handle(index) {
+            self.world.bodies[handle].set_enabled(!hidden);
+            self.touching.retain(|(a, b), _| *a != index && *b != index);
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
+            self.world.remove_body_with_colliders(handle, true);
+            self.falling[index] = None;
+            self.pushing.retain(|pushing| pushing.handle != handle);
+            self.touching.retain(|(a, b), _| *a != index && *b != index);
+        }
+    }
+
+    /// Adds another one of an object behind the last one of the document.
+    pub fn copy(&mut self, index: usize) -> Option<()> {
+        let from = self.handle(index)?;
+        let new = self.bodies.len();
+        let body = &self.world.bodies[from];
+        let place = self.place_now(index)?;
+        let colliders = body.colliders().iter();
+        let colliders = colliders.map(|&collider| self.world.colliders[collider].clone());
+        let colliders: Vec<_> = colliders.collect();
+        let copy = RigidBodyBuilder::new(body.body_type())
+            .pose(pose(place))
+            .linvel(body.linvel())
+            .angvel(body.angvel())
+            .ccd_enabled(body.is_ccd_enabled());
+        let handle = self.world.bodies.insert(copy);
+        for mut collider in colliders {
+            collider.user_data = new as u128 + 1;
+            self.world.insert_collider(collider, Some(handle));
+        }
+        let scale = self.scales[index];
+        self.bodies.push(Some(handle));
+        self.scales.push(scale);
+        let falling = self.falling[index].is_some().then_some(Falling {
+            handle,
+            scale,
+            before: place,
+        });
+        let pushing = self.pushing.iter().find(|pushing| pushing.handle == from);
+        if let Some(pushing) = pushing.cloned() {
+            self.pushing.push(Pushing { handle, ..pushing });
+        }
+        // What generators place comes after the objects of the document.
+        self.falling.insert(new, falling);
+        Some(())
+    }
+
+    /// The first object that a ray hits, where, which way its surface looks, and how far that is.
+    /// Things that generators place count as nothing in particular, and have no index.
+    pub fn ray(
+        &self,
+        from: Vec3,
+        way: Vec3,
+        far: f32,
+        without: Option<usize>,
+    ) -> Option<(Option<usize>, Vec3, f32)> {
+        let ray = Ray::new(
+            Vector::from_array(from.to_array()),
+            Vector::from_array(way.to_array()),
+        );
+        let mut filter = QueryFilter::default().exclude_sensors();
+        if let Some(own) = without.and_then(|index| self.handle(index)) {
+            filter = filter.exclude_rigid_body(own);
+        }
+        let queries = self.world.query_pipeline_with_filter(filter);
+        let (collider, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
+        let index = (self.world.colliders[collider].user_data as usize).checked_sub(1);
+        let normal = Vec3::from_array(hit.normal.to_array());
+        Some((index, normal, hit.time_of_impact))
     }
 
     /// Moves everything that falls to where it is now. Call for every frame, after `advance`.
@@ -238,6 +598,27 @@ impl Physics {
     }
 }
 
+/// Goes on until `time` with everything that moves: what falls, and the scripts if there are any.
+pub fn advance(physics: &mut Option<Physics>, game: &mut Option<Game>, time: f32) {
+    let Some(game) = game else {
+        if let Some(physics) = physics {
+            physics.advance(time);
+        }
+        return;
+    };
+    while !game.has_ended() && physics.as_ref().is_some_and(|physics| physics.time < time) {
+        if let Some(physics) = physics {
+            physics.start_step();
+        }
+        game.step(physics);
+        if let Some(physics) = physics {
+            physics.end_step();
+            physics.find_touched();
+        }
+        game.touch(physics);
+    }
+}
+
 // Rapier uses another version of glam.
 fn pose((position, turn): (Vec3, Quat)) -> Pose {
     let turn = Rotation::from_array(turn.to_array());
@@ -245,7 +626,10 @@ fn pose((position, turn): (Vec3, Quat)) -> Pose {
 }
 
 fn place_of(bodies: &RigidBodySet, handle: RigidBodyHandle) -> (Vec3, Quat) {
-    let pose = bodies[handle].position();
+    place_from(bodies[handle].position())
+}
+
+fn place_from(pose: &Pose) -> (Vec3, Quat) {
     (
         Vec3::from_array(pose.translation.to_array()),
         Quat::from_array(pose.rotation.to_array()),

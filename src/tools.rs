@@ -20,12 +20,12 @@ use crate::{
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     folders::{FolderAct, Kind as FolderKind},
+    game::Game,
     material_editor::Asset,
     material_tools::*,
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     path_settings::PathSettings,
-    physics::Physics,
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
     renderer::Frame,
@@ -33,6 +33,10 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
+    script_tools::{
+        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
+        change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
+    },
     settings::Settings,
     sky::Lighting,
     subsurface::FURTHEST,
@@ -53,19 +57,24 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials and images: change_folders. A Material Instance looks like its parent, with other values for the parameters.
+in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
 that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in three ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in four ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
+
+Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
+touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
+change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
+figure that can be walked around, with its code.
 
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
@@ -306,7 +315,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials and images, into folders: adds, renames and deletes \
+        "Sorts the hierarchy, or the materials, images and code files, into folders: adds, renames and deletes \
          folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
     ),
@@ -484,6 +493,53 @@ const TOOLS: &[Tool] = &[
          nothing, it looks at everything."
     ),
     tool!(
+        "get_code",
+        "Read code files",
+        Reads,
+        GetCode,
+        get_code,
+        "Gives the Rust code files of the scene: the settings of each script, the objects that have \
+         it, whether everything compiles, and the code of the files that are named. \
+         what_scripts_can_use gives all that code can call."
+    ),
+    tool!(
+        "change_code",
+        "Write a code file",
+        Changes,
+        ChangeCode,
+        change_code,
+        "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
+         problems with their lines. Give the script to objects with change_scripts."
+    ),
+    tool!(
+        "change_scripts",
+        "Give objects a script",
+        Changes,
+        ChangeScripts,
+        change_scripts,
+        "Gives the script of a code file to objects, with values for its settings, or takes it \
+         from them."
+    ),
+    tool!(
+        "add_player",
+        "Add a player",
+        Changes,
+        AddPlayer,
+        add_player,
+        "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
+         camera that follows it. Its code is a file of the scene, player.rs, that can be changed."
+    ),
+    tool!(
+        "try_game",
+        "Try the game",
+        Reads,
+        TryGame,
+        try_game,
+        "Plays the scene from its start without showing it, with keys that are pressed at certain \
+         times. Gives what scripts wrote to the console, what went wrong, and where objects are \
+         at the end. take_picture takes the same keys."
+    ),
+    tool!(
         "play",
         "Play the scene",
         Changes,
@@ -550,7 +606,7 @@ const TOOLS: &[Tool] = &[
         Replaces,
         ChangeScenes,
         change_scenes,
-        "A project has one or more scenes, each with its own objects and materials, and a tab for each. \
+        "A project has one or more scenes, each with its own objects, materials and code, and a tab for each. \
          This opens another one, or adds, duplicates, renames or deletes one. A new or duplicated scene is \
          opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
          person first. get_scene lists the scenes."
@@ -835,7 +891,7 @@ const NOT_FOR_MODELS: [&str; 9] = [
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
 /// through all of it.
-const LONGEST_FALL: f32 = 60.0;
+pub const LONGEST_FALL: f32 = 60.0;
 
 /// What the sun and the sky have, besides their shape. The sky's look is changed with
 /// `change_world`.
@@ -854,7 +910,7 @@ const NOT_FOR_SUNS: [&str; 10] = [
     "reach",
     "body",
 ];
-const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
+const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
 const NOT_FOR_SKIES: [&str; 13] = [
     "translucent",
     "subsurface",
@@ -930,7 +986,7 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "bounce",
 ];
 
-/// What does nothing for a terrain, which only moves with keys.
+/// What does nothing for a terrain, which only moves with keys and scripts.
 const NOT_FOR_TERRAIN: [&str; 12] = [
     "turning",
     "tumbling",
@@ -1472,8 +1528,11 @@ struct TakePicture {
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
-    /// the editor shows now if left out. Up to 60 for the game if something falls.
+    /// the editor shows now if left out. Up to 60 for the game if something falls or has a script.
     time: Option<f32>,
+    /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
+    #[serde(default)]
+    keys: Vec<Held>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
@@ -1524,7 +1583,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials and images.
+    /// Materials, images and code files.
     Assets,
 }
 
@@ -1547,7 +1606,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials and images.
+    /// For move: names of objects, or of materials, images and code files such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -2117,7 +2176,11 @@ fn folders_of(document: &Document) -> Value {
         let images = (document.images.iter())
             .filter(|known| known.folder.as_ref() == Some(folder))
             .map(|known| known.name.as_str());
-        let inside: Vec<_> = materials.chain(images).take(PAGE).collect();
+        let code = (document.scripts.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.file());
+        let named = materials.chain(images).map(String::from);
+        let inside: Vec<_> = named.chain(code).take(PAGE).collect();
         (folder.clone(), json!(inside))
     });
     json!({
@@ -2157,7 +2220,8 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                         let asset = asset.or_else(|error| {
                             let mut images = document.images.iter();
                             let image = images.find(|image| image.name == *name);
-                            image.map(|image| Asset::Image(image.id)).ok_or(error)
+                            let image = image.map(|image| Asset::Image(image.id));
+                            image.or_else(|| code_asset(&document, name)).ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
                     }
@@ -2185,6 +2249,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value["mesh"] = json!({ "points": mesh.points.len(), "faces": mesh.faces.len() });
         }
         value["keys"] = keys_of(editor, object);
+        value["scripts"] = shown_scripts(editor, place);
         let material = object.material;
         value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
         if let Some(value) = value.as_object_mut() {
@@ -2312,8 +2377,16 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
+    if !given.keys.is_empty() && (given.time.is_none() || given.clip.is_some()) {
+        return Err("Keys are for the game: give a time, and no clip.".into());
+    }
+    let mut ahead = None;
+    if given.time.is_some() && given.clip.is_none() && editor.example.is_none() {
+        ahead = Some(play_ahead(editor, time, &given.keys)?);
+    }
     let document = &editor.document;
     let mut moves = None;
+    let mut seen = editor.camera;
     let scene = match (&given.clip, given.time) {
         // Something else than the editor shows, which an example doesn't have.
         (Some(clip), _) => {
@@ -2321,22 +2394,25 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             moves = Some(Moves::Clip(clip));
             editor.library.scene(document, Moves::Clip(clip))
         }
-        (None, Some(_)) if editor.example.is_none() => {
+        (None, Some(_)) => {
             moves = Some(Moves::Game);
-            match Physics::new(document, &editor.library) {
-                Some(_) if time > LONGEST_FALL => {
-                    return Err(format!(
-                        "With objects that fall, the time should be up to {LONGEST_FALL} seconds."
-                    ));
-                }
-                Some(mut physics) => {
-                    physics.advance(time);
+            match &mut ahead {
+                Some(ahead) => {
+                    if let Some(error) = ahead.game.as_mut().and_then(Game::take_error) {
+                        return Err(format!("The game stopped.\n{error}"));
+                    }
+                    let physics = ahead.physics.as_ref();
                     let library = &editor.library;
-                    let mut scene = library.scene_in_play(document, Moves::Game, Some(&physics));
-                    physics.place(&mut scene, time);
+                    let played = ahead.document(editor);
+                    let mut scene = library.scene_in_play(played, Moves::Game, physics);
+                    if let Some(physics) = physics {
+                        physics.place(&mut scene, time);
+                        let game = ahead.game.as_ref().filter(|game| game.moves_camera());
+                        seen = game.map_or(seen, |game| game.camera(physics, time));
+                    }
                     scene
                 }
-                None => editor.library.scene(document, Moves::Game),
+                None => editor.scene(),
             }
         }
         _ => editor.scene(),
@@ -2350,7 +2426,7 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             let moves = moves.unwrap_or(editor.moves());
             document.posed(camera, moves, time).as_camera()
         }
-        (None, None) => editor.camera,
+        (None, None) => seen,
     };
     let mut settings = editor.settings;
     settings.scale = 100;
@@ -3036,6 +3112,15 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
 fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     needs_scene(editor)?;
     needs_no_rendering(editor)?;
+    if matches!(given.action, PlayAction::Play)
+        && editor.play == Play::Stopped
+        && editor.document.has_running_scripts()
+    {
+        let build = editor.builds.wait(&editor.document.scripts);
+        if let Some(error) = build.error(&editor.document.scripts) {
+            return Err(error);
+        }
+    }
     let (command, what) = match given.action {
         PlayAction::Play => (Command::Play, "Playing"),
         PlayAction::Stop => (Command::Stop, "Stopped"),
@@ -3351,6 +3436,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 pub mod tests {
     use super::*;
     use crate::{
+        code_editor::CodeAct,
         document::Body,
         material_editor::Act,
         mesh_edit::MeshCommand,
@@ -3411,6 +3497,13 @@ pub mod tests {
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",
         Command::Focus | Command::Look(_) => "move_camera",
+        Command::Code(CodeAct::New(_) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
+        Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
+        Command::Code(CodeAct::Attach(..)) => "change_scripts",
+        Command::Code(CodeAct::AddPlayer) => "add_player",
+        // What the person looks at, and what is put on the computer.
+        Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
+        Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
@@ -3538,6 +3631,8 @@ pub mod tests {
             // For change_terrain and change_volume.
             terrain: _,
             volume: _,
+            // For the tools in script_tools.rs.
+            scripts: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

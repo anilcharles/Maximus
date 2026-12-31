@@ -179,7 +179,8 @@ impl Editor {
             let mark = if material.is_waiting() { " *" } else { "" };
             let name = format!("{}{mark}", material.name);
             let mut close = false;
-            let tab = document_tab(ui, &name, shown == Some(id), Some(&mut close));
+            let is_shown = shown == Some(id);
+            let tab = document_tab(ui, &name, is_shown, Some((icons::MATERIAL, &mut close)));
             if close || tab.middle_clicked() {
                 self.act(Act::Close(id));
             } else if tab.clicked() {
@@ -1051,6 +1052,7 @@ impl Editor {
         let rename = std::mem::take(&mut self.rename);
         match asset {
             Asset::Shape(_) | Asset::Hdri => {}
+            Asset::Code(id) => self.code_inspector(ui, id, rename),
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
                     return;
@@ -1276,9 +1278,12 @@ impl Editor {
     /// Lets go of something from the assets over the scene.
     pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
+        let Some(point) = point else { return };
+        if self.drop_code(ui, response, point) {
+            return;
+        }
         let hovered = response.dnd_hover_payload::<Asset>();
         let dropped = response.dnd_release_payload::<Asset>();
-        let Some(point) = point else { return };
         let is_material = |asset: &Asset| matches!(asset, Asset::Material(_) | Asset::Image(_));
         if hovered.as_ref().is_some_and(|asset| !is_material(asset)) {
             let stroke = Stroke::new(2.0, FOCUS);
@@ -1315,7 +1320,8 @@ impl Editor {
                     self.commands.push(Command::SetHdri(file));
                 }
             }
-            (_, None) => {}
+            // See `drop_code`.
+            (Asset::Code(_), _) | (_, None) => {}
         }
     }
 
@@ -1365,7 +1371,12 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
 }
 
 /// One of the tabs above the viewport. `close` is for those that have a button for it.
-pub fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bool>) -> Response {
+pub fn document_tab(
+    ui: &mut Ui,
+    name: &str,
+    chosen: bool,
+    close: Option<(icons::Icon, &mut bool)>,
+) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(name.into(), font(13.0), Color32::PLACEHOLDER);
@@ -1396,9 +1407,9 @@ pub fn document_tab(ui: &mut Ui, name: &str, chosen: bool, close: Option<&mut bo
         font(13.0),
         color,
     );
-    if let Some(close) = close {
+    if let Some((picture, close)) = close {
         let icon = Rect::from_center_size(rect.left_center() + vec2(19.0, 1.0), Vec2::splat(14.0));
-        icons::MATERIAL.paint(ui.painter(), icon, color);
+        picture.paint(ui.painter(), icon, color);
         let place =
             Rect::from_center_size(rect.right_center() - vec2(15.0, -1.0), Vec2::splat(18.0));
         let button = ui.interact(place, response.id.with("close"), Sense::click());
@@ -1436,7 +1447,7 @@ fn wide_drop(ui: &mut Ui, text: &str) -> Response {
     response
 }
 
-fn asset_name(
+pub fn asset_name(
     ui: &mut Ui,
     icon: icons::Icon,
     name: &str,

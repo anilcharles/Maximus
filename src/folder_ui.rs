@@ -215,7 +215,7 @@ impl Editor {
         });
     }
 
-    /// The same for a material or an image.
+    /// The same for a material, an image or a code file.
     pub fn asset_folder_menu(&mut self, ui: &mut Ui, asset: Asset, editable: bool) {
         let folders = self.document.asset_folders.clone();
         ui.add_enabled_ui(editable && !folders.is_empty(), |ui| {
@@ -244,7 +244,10 @@ impl Editor {
             let materials = materials.filter(|known| known.folder.as_ref() == Some(name));
             let images = self.document.images.iter();
             let images = images.filter(|known| known.folder.as_ref() == Some(name));
-            let number = (materials.count() + images.count()).to_string();
+            let codes = self.document.scripts.iter();
+            let codes = codes.filter(|known| known.folder.as_ref() == Some(name));
+            let number = materials.count() + images.count() + codes.count();
+            let number = number.to_string();
             let row = Row {
                 icon: Some(icons::FOLDER),
                 text: name,
@@ -269,12 +272,12 @@ impl Editor {
         }
     }
 
-    /// Moves a material or an image that is let go on a folder.
+    /// Moves a material, an image or a code file that is let go on a folder.
     pub fn drop_asset(&mut self, response: &Response, folder: Option<String>, editable: bool) {
         let dragged = response.dnd_hover_payload::<Asset>();
         let fits = matches!(
             dragged.as_deref(),
-            Some(Asset::Material(_) | Asset::Image(_))
+            Some(Asset::Material(_) | Asset::Image(_) | Asset::Code(_))
         );
         if fits
             && editable

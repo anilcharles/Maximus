@@ -275,9 +275,9 @@ impl Editor {
         let (size, camera) = self.screenshot_frame(times);
         let source = match self.path_samples.filter(|_| self.is_path_tracing()) {
             None => Source::Realtime,
-            // It is there already, with all the samples so far. Behind a material, it is not
+            // It is there already, with all the samples so far. Behind a material or code, it is not
             // drawn, and may show what was applied since.
-            Some((1.., _)) if times == 1 && !self.is_material_open() => {
+            Some((1.., _)) if times == 1 && !self.is_tab_open() => {
                 let frame = self.picture_frame().unwrap_or(self.viewport.rect);
                 let corner = (frame.min - self.viewport.rect.min) * self.pictures.scale;
                 Source::Viewport(UVec2::new(corner.x.round() as u32, corner.y.round() as u32))

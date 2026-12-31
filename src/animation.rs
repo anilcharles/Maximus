@@ -272,6 +272,7 @@ pub enum Moves {
 }
 
 /// An object that has keys, on its own.
+#[derive(Clone)]
 pub struct Animated {
     /// Without its name and keys, so that a copy is cheap.
     still: Object,

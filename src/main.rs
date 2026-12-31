@@ -6,6 +6,8 @@ mod bench;
 mod camera;
 mod camera_ui;
 mod cameras;
+mod code_editor;
+mod code_ui;
 mod decals;
 mod demo_ui;
 mod demos;
@@ -22,6 +24,7 @@ mod find_ui;
 mod folder_ui;
 mod folders;
 mod foliage;
+mod game;
 mod gfx;
 mod gpu;
 mod graph_ui;
@@ -72,6 +75,8 @@ mod scene_tabs;
 mod scenery_tools;
 mod scenery_ui;
 mod scenes;
+mod script_tools;
+mod scripts;
 mod settings;
 mod shadows;
 mod sky;
@@ -110,7 +115,9 @@ use winit::{
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
+use code_editor::CodeAct;
 use editor::{Command, Editor, FrameRate, Level, Mode, Play, Request};
+use game::Button;
 use gpu::Gpu;
 use material_editor::{Act, is_image};
 use path_settings::{Device, NEEDED, PathSettings};
@@ -320,6 +327,8 @@ impl App {
         if target.is_making_still() && self.editor.pictures.current().is_none() {
             target.stop_still();
         }
+        // Scripts can change what is there.
+        self.editor.go_on_playing();
         if !target.is_tracing_still()
             && let Some(scene) = self.editor.take_changed_scene()
         {
@@ -327,8 +336,7 @@ impl App {
             target.set_scene(scene, self.editor.shown_time());
         }
         target.draw_material_previews(self.editor.take_previews());
-        if let Some(physics) = &mut self.editor.physics {
-            physics.advance(self.editor.time);
+        if let Some(physics) = &self.editor.physics {
             // Nothing may move in a picture while it gets clearer.
             if !target.is_tracing_still() {
                 physics.place(&mut target.renderer.scene, self.editor.time);
@@ -348,8 +356,8 @@ impl App {
         }
         let size = self.editor.viewport.rect.size() * picture.pixels_per_point;
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
-        // The nodes of a material can be in the viewport's place.
-        let size = (!self.editor.is_material_open()).then_some(size);
+        // The nodes of a material or code can be in the viewport's place.
+        let size = (!self.editor.is_tab_open()).then_some(size);
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
@@ -416,6 +424,9 @@ impl App {
         let mut request = None;
         let mut events = input.take_egui_input(&window);
         editor.take_tab(&context, &mut events);
+        if editor.gives_keys_to_game() && !context.text_edit_focused() {
+            events.events.retain(is_for_editor);
+        }
         // Esc ends typing before the frame starts, and should do nothing else then.
         let was_typing = context.text_edit_focused();
         let output = context.run_ui(events, |ui| {
@@ -447,8 +458,8 @@ impl App {
         if !busy {
             editor.remember();
         }
-        let flying = editor.flying;
-        self.set_mouse_captured(flying);
+        let captured = editor.flying || editor.grabbed;
+        self.set_mouse_captured(captured);
         let pixels_per_point = output.pixels_per_point;
         let root = output.viewport_output.get(&egui::ViewportId::ROOT);
         let repaints_in = root.map_or(Duration::ZERO, |root| root.repaint_delay);
@@ -458,6 +469,17 @@ impl App {
             pixels_per_point,
         };
         Some((picture, repaints_in))
+    }
+
+    /// A key or a button of the mouse for the scripts of the game. Letting go always counts, or it
+    /// would be held forever.
+    fn game_button(&mut self, button: Button, pressed: bool) {
+        let is_free = self.editor.gives_keys_to_game() && !self.interface.text_edit_focused();
+        if let Some(game) = &mut self.editor.game
+            && (is_free || !pressed)
+        {
+            game.input.set(button, pressed);
+        }
     }
 
     /// A key while flying. All other keys belong to the editor.
@@ -480,6 +502,18 @@ impl App {
         } else {
             self.keys.insert(key);
         }
+    }
+}
+
+/// While a game has the keyboard, the editor only gets what stops it and what no game uses.
+fn is_for_editor(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Key { key, modifiers, .. } => {
+            let is_function = (egui::Key::F1..=egui::Key::F20).contains(key);
+            *key == egui::Key::Escape || is_function || modifiers.command
+        }
+        egui::Event::Text(_) => false,
+        _ => true,
     }
 }
 
@@ -553,7 +587,7 @@ impl ApplicationHandler for App {
                 }
         );
         if let (Some(input), Some(window)) = (&mut self.input, &self.window)
-            && (always || !self.editor.flying)
+            && (always || !(self.editor.flying || self.editor.grabbed))
         {
             let _ = input.on_window_event(window, &event);
         }
@@ -570,6 +604,8 @@ impl ApplicationHandler for App {
                     Command::OpenFile(path)
                 } else if is_hdri(&path) {
                     Command::SetHdri(path)
+                } else if path.extension().is_some_and(|ending| ending == "rs") {
+                    Command::Code(CodeAct::ImportFile(path))
                 } else if is_image(&path) {
                     Command::Material(Act::ImportFile(path))
                 } else {
@@ -579,6 +615,10 @@ impl ApplicationHandler for App {
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => {
                 self.stop_flying();
+                self.editor.let_go_of_mouse();
+                if let Some(game) = &mut self.editor.game {
+                    game.input.held.clear();
+                }
                 // A forgotten text field would keep AI tools waiting.
                 if self.server.is_some() {
                     self.interface.memory_mut(|memory| {
@@ -600,6 +640,35 @@ impl ApplicationHandler for App {
                     self.flying_key(key, event.state == ElementState::Pressed);
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(key) = event.physical_key
+                    && !event.repeat
+                {
+                    let pressed = event.state == ElementState::Pressed;
+                    match key {
+                        KeyCode::Escape if self.editor.grabbed && pressed => {
+                            self.editor.let_go_of_mouse();
+                        }
+                        KeyCode::F9 if self.editor.grabbed && pressed => {
+                            self.editor.commands.push(Command::Screenshot(1));
+                        }
+                        _ => self.game_button(Button::Key(key), pressed),
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                let button = match button {
+                    MouseButton::Left => Button::Mouse(0),
+                    MouseButton::Right => Button::Mouse(1),
+                    MouseButton::Middle => Button::Mouse(2),
+                    _ => return,
+                };
+                // Otherwise the interface says if it was for the game.
+                if self.editor.grabbed || !pressed {
+                    self.game_button(button, pressed);
+                }
+            }
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }
@@ -610,7 +679,7 @@ impl ApplicationHandler for App {
             && self.mouse_captured
         {
             self.sleeps_until = None;
-            self.editor.look(x as f32, y as f32);
+            self.editor.move_mouse(x as f32, y as f32);
         }
     }
 

@@ -62,7 +62,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model or an image, or open a project",
+                "Import a 3D model, an image or a code file, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -126,7 +126,18 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F5", "Play"),
             ("⇧ F5", "Play in the full window"),
-            ("Esc", "Stop"),
+            (
+                "Click the viewport",
+                "Play with the mouse, if the scripts use it",
+            ),
+            (
+                "Esc",
+                "Give the mouse back, then stop. In the full window, stop at once",
+            ),
+            (
+                "Other keys",
+                "For the scripts of the scene, if it has any. Without any:",
+            ),
             ("P in the full window", "Next quality"),
             (
                 "1 to 9 and 0 in the full window",
@@ -136,6 +147,23 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "M in the full window",
                 "Next of Realtime, Path Traced and Static",
             ),
+        ],
+    ),
+    (
+        "Player",
+        &[
+            ("W A S D, or the arrow keys", "Walk"),
+            ("Shift", "Run"),
+            ("Space", "Jump"),
+            ("Mouse", "Look around"),
+        ],
+    ),
+    (
+        "Code",
+        &[
+            ("Double click a file in Assets", "Open it"),
+            ("⌘ Z / ⇧ ⌘ Z", "Undo / redo what was typed"),
+            ("Tab", "Move to the right"),
         ],
     ),
     (
@@ -621,9 +649,9 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, make materials, play it, import models and images, take pictures, render from \
+                 objects, make materials, write and run its code, play it, import models and images, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
-                 changes, and can undo its changes to the objects and materials of a scene. Only programs on this computer that \
+                 changes, and can undo its changes to the objects, materials and code of a scene. Only programs on this computer that \
                  have the key can connect.",
             ));
             ui.add_space(14.0);

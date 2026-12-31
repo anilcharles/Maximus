@@ -4,6 +4,7 @@
 
 You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
+The tests of scripts, and scenes with scripts, also need `rustup target add wasm32-unknown-unknown`.
 On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or `xdg-desktop-portal`.
 
 ```sh
@@ -32,6 +33,9 @@ python3 docs/last_light_game.py
 cargo run --release -- --last-light          # W A S D or arrows to walk, Space throws a flare
                                              # Enter plays again, Esc quits
 ```
+
+`src/script_api.rs` and `src/player_script.rs` are no part of the engine, so `cargo fmt` skips them:
+`rustfmt --edition 2024 src/script_api.rs src/player_script.rs`.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
@@ -70,6 +74,13 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/volumes.rs` | Post process volumes: places with their own fog, exposure and look |
 | `src/scenery_ui.rs` | How both look in the inspector |
 | `src/scenery_tools.rs` | What AI tools can do with them |
+| `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
+| `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
+| `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
+| `src/game.rs` | Running the compiled scripts while a scene plays |
+| `src/code_editor.rs` | What the editor does with code files, and how it plays them |
+| `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
+| `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
@@ -136,6 +147,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
