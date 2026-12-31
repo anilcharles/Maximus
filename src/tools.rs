@@ -16,6 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
+    demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     folders::{FolderAct, Kind as FolderKind},
@@ -2997,7 +2998,11 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         .recent
         .iter()
         .filter(|path| path.exists());
-    let examples = SCENES.map(|(name, about, _)| json!({ "name": name, "about": about }));
+    let mut examples = SCENES
+        .map(|(name, about, _)| json!({ "name": name, "about": about }))
+        .to_vec();
+    let is_here = editor.demos.scene().is_some();
+    examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
         "files": named(&["json"]),
@@ -3032,11 +3037,23 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
                 editor.say(Level::Warning, problem.clone());
             }
         }
+        (None, Some(example)) if example == V8.id => {
+            if editor.demos.scene().is_none() {
+                return Err(
+                    "This example has to be downloaded first. The person can do that: a \
+                            click on V8 in Assets, under Examples."
+                        .into(),
+                );
+            }
+            may_close(editor, given.discard_changes)?;
+            // It always opens as a copy.
+            editor.run_for_tool(Command::OpenDemo);
+        }
         (None, Some(example)) => {
             let mut names = SCENES.iter().map(|(name, ..)| *name);
             let name = names.find(|name| *name == example).ok_or_else(|| {
                 let names = SCENES.map(|(name, ..)| name).join(", ");
-                format!("There is no example {example:?}, only {names}.")
+                format!("There is no example {example:?}, only {}, {names}.", V8.id)
             })?;
             may_close(editor, given.discard_changes)?;
             editor.run_for_tool(Command::OpenExample(name));
@@ -3122,6 +3139,9 @@ pub mod tests {
     commands! {
         Command::New => "new_scene",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
+        Command::OpenDemo => "open_scene",
+        // Only a person decides about a download.
+        Command::StopDemo => "",
         Command::EditCopy => "open_scene",
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",

@@ -11,6 +11,8 @@ use egui::{
 use crate::{
     animation::Property,
     camera_ui::note_at,
+    demo_ui::{demo_command, demo_hint, demo_state},
+    demos::V8,
     document::{Body, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
@@ -1879,7 +1881,7 @@ impl Editor {
                 let file =
                     sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
                 let skies = usize::from(file.is_some() && self.example.is_none());
-                let (shapes, scenes) = (SHAPES.len(), SCENES.len());
+                let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
                 let all = shapes + materials + images + scenes + skies;
                 let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
@@ -1962,6 +1964,16 @@ impl Editor {
                     self.material_tiles(ui, &found);
                     if matches!(self.folder, 0 | 5) {
                         self.sky_tiles(ui, &found, editable);
+                    }
+                    let name = scenes::title(V8.id);
+                    if matches!(self.folder, 0 | 4) && found(&name) {
+                        let response = tile(ui, &name, None, true);
+                        let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
+                        example_picture(ui, V8.id, picture);
+                        demo_state(ui, &self.demos, picture);
+                        if response.on_hover_text(demo_hint(&self.demos)).clicked() {
+                            self.commands.push(demo_command(&self.demos));
+                        }
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
