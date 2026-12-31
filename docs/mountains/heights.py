@@ -55,9 +55,15 @@ def fill(size,step,cx,cy):
 def save(a,name):
     v=np.round((a.astype('f8')+32768)*256).astype('u4')
     rgb=np.stack([v>>16,(v>>8)&255,v&255],-1).astype('u1'); Image.fromarray(rgb).save(OUT/name,compress_level=6); print(name,a.shape,a.min(),a.max())
+def dig(a,cx,cy,level=1851.5):
+    # The laser saw only the surface of the lake, so its ground is made up: deeper away from the shore.
+    row,column=(np.array(a.shape)-1)//2+np.array([cy,cx])
+    flat,_=nd.label(np.abs(a-level)<0.3); lake=flat==flat[row,column]; assert flat[row,column] and lake.sum()<60000
+    lake=nd.binary_fill_holes(nd.binary_opening(lake,iterations=2)); far=nd.distance_transform_edt(lake)
+    return np.where(lake,level-0.05-np.minimum(far*0.3,9),a).astype("f4"),lake
 OUT=Path(__file__).resolve().parents[2]/"target"/"mountains"/"heights"; OUT.mkdir(parents=True,exist_ok=True)
 far=ten(WX,WY,131072,32); save(far,"far.png")
 wide=ten(WX,WY,65536,16); save(wide,"wide.png")
 mid=fill(24576,4,WX,WY); save(mid,"mid.png")
 LX,LY=WX+37*128,WY+42*128; print("lake offset",LX-WX,-(LY-WY),LX,LY)
-near=fill(4096,1,LX,LY); save(near,"near.png")
+near=fill(4096,1,LX,LY); near,_=dig(near,3879-(LX-WX),-5229+(LY-WY)); save(near,"near.png")

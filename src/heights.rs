@@ -34,8 +34,9 @@ const MOST_POINTS: u32 = 16_385;
 const PATCH: usize = 256;
 /// The most parts. Beyond that the ground gets less detailed.
 const MOST_PATCHES: usize = 4096;
-/// How far left out points can be from the ground, in distances between points.
-const LEFT_OUT: f32 = 0.15;
+/// How far left out points can be from the ground, in distances between points: in the most detailed
+/// parts, and in all others.
+const LEFT_OUT: [f32; 2] = [0.15, 0.3];
 /// Which part of a map, along its edge, turns into the map below it.
 const BLEND: f32 = 0.05;
 
@@ -361,7 +362,7 @@ impl Ground {
             &indices,
             &adapter.expect("points are their position"),
             0,
-            spacing * LEFT_OUT,
+            spacing * LEFT_OUT[usize::from(step > 1)],
             options,
             None,
         );

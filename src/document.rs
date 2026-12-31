@@ -3,7 +3,11 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf, absolute},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
     time::SystemTime,
 };
 
@@ -1268,6 +1272,45 @@ pub struct Library {
     pub made: procedural::Cache,
 }
 
+/// How many models are read at the same time. More would need a lot of memory.
+const READERS: usize = 4;
+
+/// Reads a model and makes its simpler versions.
+fn read_model(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> {
+    let mut model = Model::open(path, cache)?;
+    for piece in &mut model.pieces {
+        let parts = std::mem::take(&mut piece.parts).into_iter();
+        piece.parts = parts
+            .map(|(mesh, material)| (mesh.with_lods(), material))
+            .collect();
+    }
+    Ok(model)
+}
+
+/// Reads several models at the same time. The results have the order of the paths.
+fn read_models(paths: &[&PathBuf], cache: Option<&TextureCache>) -> Vec<Result<Model, String>> {
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut done = Vec::new();
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = paths.get(number) else {
+                return done;
+            };
+            done.push((number, read_model(path, cache)));
+        }
+    };
+    let mut done: Vec<_> = thread::scope(|scope| {
+        let readers = (0..READERS.min(paths.len())).map(|_| scope.spawn(read));
+        let readers: Vec<_> = readers.collect();
+        let done = readers.into_iter().map(|reader| reader.join());
+        done.flat_map(|done| done.expect("reading a model doesn't panic"))
+            .collect()
+    });
+    done.sort_by_key(|(number, _)| *number);
+    done.into_iter().map(|(_, model)| model).collect()
+}
+
 impl Library {
     pub fn new() -> Self {
         let random = &mut Random::new(7);
@@ -1349,7 +1392,13 @@ impl Library {
         {
             return Ok(known.notes.clone());
         }
-        let model = Model::open(path, self.cache.as_ref())?;
+        self.add(path, read_model(path, self.cache.as_ref())?)
+    }
+
+    /// Adds a model that was read, or replaces an older version of it.
+    fn add(&mut self, path: &Path, model: Model) -> Result<Vec<&'static str>, String> {
+        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let known = self.models.iter().position(|model| model.path == path);
         let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
         if first_image + self.pictures.len() + model.images.len() > MOST_IMAGES {
             return Err(format!(
@@ -1363,7 +1412,7 @@ impl Library {
             for (mesh, mut material) in piece.parts {
                 material.images = material.images.moved(first_image);
                 meshes.push((self.meshes.len(), Some(material)));
-                self.meshes.push(Arc::new(mesh.with_lods()));
+                self.meshes.push(Arc::new(mesh));
             }
             let look = Look::new(meshes, &self.meshes);
             pieces.push(LoadedPiece {
@@ -1483,7 +1532,9 @@ impl Library {
         paths.sort();
         paths.dedup();
         self.pictures.clear();
-        let results = paths.into_iter().map(|path| self.load(path).map(|_| ()));
+        let models = read_models(&paths, self.cache.as_ref());
+        let results = paths.into_iter().zip(models);
+        let results = results.map(|(path, model)| self.add(path, model?).map(|_| ()));
         let mut errors: Vec<_> = results.filter_map(Result::err).collect();
         for image in &document.images {
             errors.extend(self.load_image(&image.file).err());
