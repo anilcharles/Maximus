@@ -202,7 +202,7 @@ impl Shape {
 pub enum Body {
     /// Others go through it.
     None,
-    /// It stays where it is, or follows its own motion.
+    /// It stays where it is, or follows its own motion or a script.
     Fixed,
     /// It falls, and others push it.
     Moving,

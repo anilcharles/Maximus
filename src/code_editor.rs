@@ -285,9 +285,14 @@ impl Editor {
     /// Gives the scripts that the scene needs to play, if it has any. An error means that it can't
     /// play now: it waits for the compiler, or the person was told what is wrong.
     pub fn prepare_game(&mut self, full_window: bool) -> Result<Option<Game>, ()> {
-        self.waits_to_play = None;
+        let has_waited = self.waits_to_play.take().is_some();
         if self.example.is_some() || !self.document.has_running_scripts() {
             return Ok(None);
+        }
+        let last = self.builds.outcome(&self.document.scripts);
+        if !has_waited && last.is_some_and(Outcome::may_be_over) {
+            // Rust may have been installed since.
+            self.builds.forget();
         }
         let scripts = &self.document.scripts;
         let game = match self.builds.outcome(scripts) {
@@ -321,7 +326,8 @@ impl Editor {
             None => {}
         }
         if let Some(full_window) = self.waits_to_play
-            && self.builds.outcome(&self.document.scripts).is_some()
+            && (self.builds.outcome(&self.document.scripts).is_some()
+                || !self.document.has_running_scripts())
         {
             self.start(full_window);
         }

@@ -27,7 +27,7 @@ const FUEL: u64 = if cfg!(test) { 20_000_000 } else { 400_000_000 };
 const FUEL_AT_START: u64 = 5 * FUEL;
 const MOST_MEMORY: usize = 256 << 20;
 /// Copies are never used again, so a script that makes them without end has to stop at some point.
-const MOST_OBJECTS: usize = 20_000;
+const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
 /// Lines in the console for each step, and letters in each.
 const MOST_LINES: usize = 20;
 const MOST_LETTERS: usize = 2000;
@@ -118,12 +118,14 @@ struct Host {
     placed_camera: bool,
     following: Option<Following>,
     said: Vec<(Level, String)>,
-    /// Lines that weren't kept in this step.
+    /// Lines of this step, and those that weren't kept.
+    lines: usize,
     unsaid: usize,
     shown: String,
     time: f32,
     seed: u64,
     restarts: bool,
+    has_warned: bool,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
 }
@@ -160,11 +162,13 @@ impl Module {
             placed_camera: false,
             following: None,
             said: Vec::new(),
+            lines: 0,
             unsaid: 0,
             shown: String::new(),
             time: 0.0,
             seed: 0x9E37_79B9_7F4A_7C15,
             restarts: false,
+            has_warned: false,
             runs: 0,
         };
         let mut store = Store::new(&self.engine, host);
@@ -362,7 +366,12 @@ impl Game {
         };
         let host = self.host_mut();
         host.input = input;
-        host.unsaid = 0;
+        host.lines = 0;
+        let unsaid = std::mem::take(&mut host.unsaid);
+        if unsaid > 0 {
+            let text = format!("{unsaid} more lines in the same moment");
+            host.said.push((Level::Warning, text));
+        }
         let fuel = if host.time == 0.0 {
             FUEL_AT_START
         } else {
@@ -389,11 +398,6 @@ impl Game {
             }
             Ok(())
         });
-        let unsaid = self.host().unsaid;
-        if unsaid > 0 {
-            let text = format!("{unsaid} more lines in the same moment");
-            self.host_mut().said.push((Level::Warning, text));
-        }
     }
 
     /// Tells the scripts where the camera is, which the mouse may have turned. One that a script put
@@ -436,6 +440,22 @@ impl Host {
     /// The scene draws some shapes only as they are in the document.
     fn is_in_scene(shape: Shape) -> bool {
         shape.is_far() || matches!(shape, Shape::Generator | Shape::Volume)
+    }
+
+    /// An object that a script can change. What a generator places is made before the game starts.
+    fn changeable(&mut self, object: u32) -> Option<usize> {
+        let index = self.object(object)?;
+        let object = &self.document.objects[index];
+        if object.shape != Shape::Generator {
+            return Some(index);
+        }
+        if !self.has_warned {
+            self.has_warned = true;
+            let name = &object.name;
+            let text = format!("Scripts can't change {name}. Turn it into objects first.");
+            self.say(Level::Warning, &text);
+        }
+        None
     }
 
     fn put(&mut self, index: usize, place: (Vec3, Quat)) {
@@ -483,7 +503,7 @@ impl Host {
     }
 
     fn set(&mut self, object: u32, what: u32, value: Vec3) {
-        let Some(index) = self.object(object) else {
+        let Some(index) = self.changeable(object) else {
             return;
         };
         if !value.is_finite() {
@@ -567,11 +587,12 @@ impl Host {
     }
 
     fn say(&mut self, level: Level, text: &str) {
-        if self.said.len() >= MOST_LINES && level != Level::Error {
+        if self.lines >= MOST_LINES && level != Level::Error {
             self.unsaid += 1;
             return;
         }
         let text: String = text.chars().take(MOST_LETTERS).collect();
+        self.lines += 1;
         self.said.push((level, text));
     }
 
@@ -659,7 +680,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         |mut caller: Of, object: u32, x: f32, y: f32, z: f32| {
             let host = caller.data_mut();
             let velocity = vec3(x, y, z);
-            let index = host.object(object).filter(|_| velocity.is_finite());
+            let index = host.changeable(object).filter(|_| velocity.is_finite());
             let walked = (index.zip(host.physics.as_mut()))
                 .and_then(|(index, physics)| physics.walk(index, velocity));
             let (on_floor, is_new) = walked.unwrap_or_default();
@@ -669,13 +690,13 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     )?;
     linker.func_wrap(M, "hide", |mut caller: Of, object: u32, hidden: u32| {
         let host = caller.data_mut();
-        if let Some(index) = host.object(object) {
+        if let Some(index) = host.changeable(object) {
             host.hide(index, hidden != 0);
         }
     })?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
-        if let Some(index) = host.object(object) {
+        if let Some(index) = host.changeable(object) {
             host.hide(index, true);
             host.removed.insert(index);
             if let Some(physics) = &mut host.physics {
@@ -685,7 +706,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     })?;
     linker.func_wrap(M, "copy", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
-        match host.object(object) {
+        match host.changeable(object) {
             Some(index) => host.copy(index),
             None => Ok(NOTHING),
         }
@@ -988,6 +1009,50 @@ impl Script for Test {{
         assert_eq!(objects[2].color, [1.0, 0.0, 1.0]);
         assert!(objects[3].hidden && !objects[2].hidden);
         assert_eq!(test.at(3), vec3(4.0, 3.0, 0.0));
+    }
+
+    #[test]
+    fn every_moment_has_its_own_lines() {
+        let update =
+            "self.count += 1; for _ in 0..if self.count == 2 { 30 } else { 1 } { log(1); }";
+        let mut test = Test::new(
+            vec![object("A", Body::None, Vec3::Y)],
+            &script("", update, ""),
+        );
+        test.play(1.0);
+        let said = test.said();
+        assert!(said.len() > 70, "{}", said.len());
+        assert_eq!(
+            said[1 + MOST_LINES],
+            format!("{} more lines in the same moment", 30 - MOST_LINES)
+        );
+    }
+
+    #[test]
+    fn copies_go_on_moving_and_generators_stay() {
+        let start = "me.copy(); Object::find(\"Gen\").unwrap().remove();";
+        let one = Object {
+            circling: 90.0,
+            circle: [2.0, 0.0],
+            ..object("One", Body::Fixed, Vec3::Y * 3.0)
+        };
+        let gen_ = Object {
+            name: "Gen".into(),
+            ..Object::new(Shape::Generator)
+        };
+        let mut test = Test::new(
+            vec![one, gen_],
+            &script("if Object::find_all(\"One\").len() > 1 { return; }", "", "")
+                .replace("{ return; }", &format!("{{ return; }} {start}")),
+        );
+        test.play(1.0);
+        let (one, copy) = (test.at(1), test.at(3));
+        assert!(
+            one.distance(copy) < 0.05 && one.distance(Vec3::Y * 3.0) > 0.5,
+            "{one} {copy}"
+        );
+        assert!(!test.game().document().objects[2].hidden);
+        assert!(test.said()[0].contains("Turn it into objects"));
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //!
 //! The Rust compiler of the person's own computer turns all files of a scene into one WebAssembly
 //! module, together with script_api.rs, which is what scripts can use of the engine. game.rs runs
-//! it. A module can only call what the engine gives it, so a scene from someone else can't touch
-//! the computer.
+//! it. A module can only call what the engine gives it, and `not_allowed` keeps the compiler from
+//! reading other files, so a scene from someone else can't touch the computer.
 
 use std::{
     collections::BTreeMap,
@@ -211,6 +211,11 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    /// It isn't about the code, so the same code can work next time.
+    pub fn may_be_over(&self) -> bool {
+        !matches!(self, Self::Ready(_) | Self::Broken(_))
+    }
+
     /// What is wrong, in one or a few lines.
     pub fn error(&self, scripts: &[Arc<ScriptAsset>]) -> Option<String> {
         Some(match self {
@@ -318,7 +323,7 @@ impl Builds {
 
     /// Compiles at once if it has to, for AI tools.
     pub fn wait(&mut self, scripts: &[Arc<ScriptAsset>]) -> Outcome {
-        if self.outcome(scripts).is_none() {
+        if self.outcome(scripts).is_none_or(Outcome::may_be_over) {
             self.work = None;
             self.end(scripts.to_vec(), build(scripts));
         }
@@ -401,12 +406,14 @@ fn program(name: &str) -> Option<PathBuf> {
     files.find(|file| file.is_absolute() && file.is_file())
 }
 
+const FOLDER: &str = "maximus-code-";
+
 /// A folder of this program alone, for what the compiler reads and writes.
 fn own_folder() -> std::io::Result<PathBuf> {
     static NUMBER: AtomicU32 = AtomicU32::new(0);
     loop {
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-        let name = format!("maximus-code-{}-{number}", std::process::id());
+        let name = format!("{FOLDER}{}-{number}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         match std::fs::create_dir(&folder) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -461,17 +468,148 @@ fn compile(rustc: &Path, folder: &Path, options: &[&str]) -> Result<(bool, Strin
     Ok((status.success(), text))
 }
 
+/// The words and signs of code with where they start, without comments. A text or a letter is only
+/// its first quotation mark.
+fn tokens(code: &str) -> Vec<(usize, &str)> {
+    let is_name = |letter: char| letter.is_alphanumeric() || letter == '_';
+    let until = |text: &str, end: &str| text.find(end).map_or(text.len(), |at| at + end.len());
+    // The end of a text in which a backslash can be before its last sign.
+    let quoted = |text: &str, end: char| {
+        let mut is_escaped = false;
+        let last = text.char_indices().skip(1).find(|(_, letter)| {
+            let ends = *letter == end && !is_escaped;
+            is_escaped = *letter == '\\' && !is_escaped;
+            ends
+        });
+        last.map_or(text.len(), |(at, _)| at + 1)
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(first) = code[at..].chars().next() {
+        let rest = &code[at..];
+        let mut token = first.len_utf8();
+        let mut length = token;
+        if rest.starts_with("//") {
+            (token, length) = (0, until(rest, "\n"));
+        } else if rest.starts_with("/*") {
+            // They can be inside each other.
+            let mut depth = 0;
+            let mut end = 0;
+            loop {
+                let inside = &rest[end..];
+                if inside.starts_with("/*") {
+                    depth += 1;
+                    end += 2;
+                } else if inside.starts_with("*/") {
+                    depth -= 1;
+                    end += 2;
+                } else {
+                    end += inside.chars().next().map_or(0, char::len_utf8);
+                }
+                if depth == 0 || end >= rest.len() {
+                    break;
+                }
+            }
+            (token, length) = (0, end);
+        } else if first == '"' {
+            length = quoted(rest, '"');
+        } else if first == '\'' {
+            // A letter, or the name of a lifetime.
+            let mut letters = rest.chars().skip(1);
+            let next = letters.next();
+            if next == Some('\\') || letters.next() == Some('\'') {
+                length = quoted(rest, '\'');
+            }
+        } else if is_name(first) {
+            token = rest.find(|letter| !is_name(letter)).unwrap_or(rest.len());
+            length = token;
+            let after = &rest[token..];
+            let signs = after.len() - after.trim_start_matches('#').len();
+            if ["r", "br", "cr"].contains(&&rest[..token]) && after[signs..].starts_with('"') {
+                let end = format!("\"{}", "#".repeat(signs));
+                length = token + signs + 1 + until(&after[signs + 1..], &end);
+            }
+        } else if first.is_whitespace() {
+            token = 0;
+        }
+        if token > 0 {
+            found.push((at, &code[at..at + token]));
+        }
+        at += length;
+    }
+    found
+}
+
+/// Code that would make the compiler read other files or the settings of the computer. It could come
+/// with a scene from someone else, and is compiled as soon as that is open.
+fn not_allowed(script: &ScriptAsset) -> Option<Problem> {
+    let tokens = tokens(&script.code);
+    let words = [
+        "include",
+        "include_str",
+        "include_bytes",
+        "env",
+        "option_env",
+    ];
+    let sign = |place: usize| tokens.get(place).map(|(_, token)| *token);
+    let wrong = tokens.iter().enumerate().find_map(|(place, (at, token))| {
+        // `mod other;` would be another file.
+        let is_file = *token == "mod" && sign(place + 2) != Some("{");
+        // `std::env` is also the macro, and there is nothing in the module.
+        let reads = words.contains(token);
+        let text = match () {
+            () if is_file => "Other code files are there already: use crate::name::*",
+            () if reads => "Code can't read files or settings of the computer",
+            () => return None,
+        };
+        Some((*at, text))
+    });
+    let (at, text) = wrong?;
+    let before = &script.code[..at];
+    let line = before.rfind('\n').map_or(0, |line| line + 1);
+    Some(Problem {
+        script: Some(script.id),
+        line: before.matches('\n').count() + 1,
+        column: before[line..].chars().count() + 1,
+        text: text.into(),
+    })
+}
+
+/// Which compiler it is. An update of Rust doesn't change where it is.
+fn version(rustc: &Path) -> String {
+    let output = quiet(rustc).arg("-vV").output();
+    output.map_or(String::new(), |output| {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    })
+}
+
+/// Deletes what was left of earlier starts of Maximus.
+fn tidy_up() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let files = std::fs::read_dir(std::env::temp_dir());
+    for file in files.into_iter().flatten().flatten() {
+        let is_own = file.file_name().to_string_lossy().starts_with(FOLDER);
+        let changed = file.metadata().and_then(|about| about.modified()).ok();
+        let age = changed.and_then(|changed| changed.elapsed().ok());
+        if is_own && age.is_some_and(|age| age > DAY) {
+            let _ = std::fs::remove_dir_all(file.path());
+        }
+    }
+}
+
 /// The part that is the same for all scenes, made once for each compiler.
 fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
-    static KNOWN: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+    static KNOWN: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
+    let version = version(rustc);
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((compiler, file)) = &*known
-        && compiler == rustc
+        && *compiler == version
         && file.is_file()
     {
         return Ok(file.clone());
     }
     let failed = |error: std::io::Error| Outcome::Failed(format!("Could not build code: {error}"));
+    tidy_up();
     let folder = own_folder().map_err(failed)?;
     std::fs::write(folder.join("maximus.rs"), API).map_err(failed)?;
     let options = [
@@ -495,7 +633,7 @@ fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
         return Err(Outcome::Failed(text));
     }
     let file = folder.join("libmaximus.rlib");
-    *known = Some((rustc.into(), file.clone()));
+    *known = Some((version, file.clone()));
     Ok(file)
 }
 
@@ -504,6 +642,13 @@ pub fn build(scripts: &[Arc<ScriptAsset>]) -> Outcome {
     let Some(rustc) = program("rustc") else {
         return Outcome::NoRust;
     };
+    let wrong: Vec<_> = scripts
+        .iter()
+        .filter_map(|file| not_allowed(file))
+        .collect();
+    if !wrong.is_empty() {
+        return Outcome::Broken(wrong);
+    }
     let start = Instant::now();
     let api = match api(&rustc) {
         Ok(api) => api,
@@ -531,7 +676,13 @@ fn build_in(
     for script in scripts {
         let name = &script.name;
         // After the person's code, so that its lines keep their numbers.
-        let code = format!("{}\npub use maximus::no_script::*;\n", script.code);
+        let tokens = tokens(&script.code);
+        let has_script = (tokens.windows(2)).any(|two| two[0].1 == "script" && two[1].1 == "!");
+        let end = match has_script {
+            true => "",
+            false => "pub use maximus::no_script::__script;",
+        };
+        let code = format!("{}\n{end}\n", script.code);
         std::fs::write(folder.join(format!("{name}.rs")), code).map_err(failed)?;
         all += &format!("pub mod {name};\n");
         kinds += &format!("{name}::__script, ");
@@ -876,6 +1027,70 @@ pub mod tests {
             assert_eq!(problems[0].script, Some(7), "{problems:?}");
             assert_eq!(problems[0].line, line, "{problems:?}");
         }
+    }
+
+    #[test]
+    fn code_reads_nothing_from_the_computer() {
+        for (code, line) in [
+            (
+                "fn a() {}\nconst A: &str = include_str!(\"/etc/hostname\");",
+                2,
+            ),
+            ("use core::include_bytes as b;", 1),
+            ("#[doc = r#include_str!(\"a\")] fn a() {}", 1),
+            ("\n\n#[path = \"/etc/hostname\"] mod a;", 3),
+            (
+                "macro_rules! m { ($a:item) => { $a } } m!(mod /* { */ a /* { */ ;);",
+                1,
+            ),
+            ("const A: &str = r#\"\"include\"#; include!(\"a\");", 1),
+            (
+                "const A: char = '\"'; const B: &str = env!(\"HOME\"); // \"",
+                1,
+            ),
+            ("fn a<'a>(b: &'a str) { std::env!(\"A\"); }", 1),
+        ] {
+            let Outcome::Broken(problems) = build(&[asset(3, "reads", code)]) else {
+                panic!("{code} was built");
+            };
+            let place = (problems[0].script, problems[0].line);
+            assert_eq!(place, (Some(3), line), "{code}: {problems:?}");
+            assert!(!problems[0].text.contains("expected"), "{problems:?}");
+        }
+        let code = "// include_str! mod a;\nmod b { pub fn include_all() {} }
+            const A: &str = \"env! \\\" include\"; const B: &[u8] = br\"mod\";
+            /* /* mod */ include!() */ fn c<'a>(_: &'a str) -> char { 'm' }";
+        built(&[asset(3, "fine", code)]);
+        assert_eq!(tokens("a'").len(), 2);
+        for odd in [
+            "\"",
+            "'",
+            "'\\",
+            "r#\"",
+            "/*",
+            "/* /*",
+            "//",
+            "r#",
+            "ü'ü'\"ü",
+        ] {
+            tokens(odd);
+        }
+    }
+
+    #[test]
+    fn the_example_game_can_be_built() {
+        let text = include_str!("../docs/coins.json");
+        let mut document = Document::parse(text).unwrap();
+        document.check_scripts().unwrap();
+        assert_eq!(built(&document.scripts).described.len(), 3);
+    }
+
+    #[test]
+    fn files_without_a_script_can_use_others() {
+        let mut document = Document::default();
+        document.add_script("lift", None);
+        document.add_script("helper", Some("use crate::lift::*;\npub fn a(_: &Lift) {}"));
+        assert_eq!(built(&document.scripts).described[1], None);
     }
 
     #[test]

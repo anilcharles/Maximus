@@ -876,10 +876,11 @@ fn setting_row(ui: &mut Ui, script: u32, setting: &Setting, value: &mut Value) {
             number_field(ui, None, ui.available_width(), drag);
         }
         Value::Number(number) => {
-            let speed = (number.abs() as f64 * 0.01).max(0.01);
+            let speed = (number.abs() as f64 * 0.01).clamp(0.01, 1e4);
             let drag = egui::DragValue::new(number)
                 .speed(speed)
                 .range(-1e6..=1e6)
+                .clamp_existing_to_range(false)
                 .custom_formatter(|number, _| short_number(number));
             number_field(ui, None, ui.available_width(), drag);
         }
@@ -890,6 +891,7 @@ fn setting_row(ui: &mut Ui, script: u32, setting: &Setting, value: &mut Value) {
                 let drag = egui::DragValue::new(&mut vector[axis])
                     .speed(0.02)
                     .range(-1e6..=1e6)
+                    .clamp_existing_to_range(false)
                     .custom_formatter(|number, _| short_number(number));
                 number_field(ui, Some(axis), width, drag);
             }
@@ -1088,5 +1090,13 @@ mod tests {
         editor.finish_frame(false);
         editor.run_now(Command::Undo);
         assert!(editor.document.objects[1].scripts.is_empty());
+        // Looking at a large number leaves it as it is.
+        let code = editor.document.scripts[0].code.replace("90.0", "1e9");
+        editor.document.script_mut(id).unwrap().code = code;
+        editor.builds.wait(&editor.document.scripts);
+        editor.run_now(Command::Select(Some(0)));
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, Vec::new());
+        assert!(editor.document.objects[0].scripts[0].values.is_empty());
     }
 }

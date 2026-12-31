@@ -13,7 +13,7 @@ use crate::{
     game::{Button, Game, KEYS},
     material_editor::Asset,
     physics::{self, Physics, STEP},
-    scripts::{Outcome as Build, Value as Setting},
+    scripts::{Outcome as Build, Value as Setting, module_name},
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
 
@@ -150,7 +150,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
 }
 
 fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
-    let wanted = name.strip_suffix(".rs").unwrap_or(name);
+    let wanted = module_name(name.strip_suffix(".rs").unwrap_or(name));
     let mut scripts = editor.document.scripts.iter();
     let known = scripts.find(|script| script.name == wanted);
     known
@@ -310,9 +310,8 @@ pub fn change_scripts(editor: &mut Editor, given: ChangeScripts) -> Result<Outco
             }
         }
     }
-    for &place in &places {
-        document.objects[place].check()?;
-    }
+    // Numbers that are too large would be lost in the file.
+    document.check_scripts()?;
     editor.document = document;
     let what = format!("Gave {} to {named}", given.file);
     Ok(Outcome::Done(what, Value::Null))
@@ -445,6 +444,17 @@ impl Script for Lift {
             )
             .is_err()
         );
+        assert!(
+            call(
+                &mut editor,
+                "change_scripts",
+                give(json!({ "speed": 1e39 }))
+            )
+            .is_err()
+        );
+        let same = json!({ "file": "Lift.rs", "code": LIFT });
+        call(&mut editor, "change_code", same).unwrap();
+        assert_eq!(editor.document.scripts.len(), 1);
         assert!(editor.document.objects.last().unwrap().scripts.is_empty());
         call(&mut editor, "change_scripts", give(json!({ "speed": 2 }))).unwrap();
         let object = call(&mut editor, "get_objects", json!({ "objects": ["Lift"] })).unwrap();

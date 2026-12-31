@@ -57,16 +57,16 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials and images: change_folders. A Material Instance looks like its parent, with other values for the parameters.
+in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
 that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in three ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in four ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
@@ -315,7 +315,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials and images, into folders: adds, renames and deletes \
+        "Sorts the hierarchy, or the materials, images and code files, into folders: adds, renames and deletes \
          folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
     ),
@@ -986,7 +986,7 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "bounce",
 ];
 
-/// What does nothing for a terrain, which only moves with keys.
+/// What does nothing for a terrain, which only moves with keys and scripts.
 const NOT_FOR_TERRAIN: [&str; 12] = [
     "turning",
     "tumbling",
@@ -1528,7 +1528,7 @@ struct TakePicture {
     /// The point in the middle of the picture. Needs a position.
     target: Option<[f32; 3]>,
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
-    /// the editor shows now if left out. Up to 60 for the game if something falls.
+    /// the editor shows now if left out. Up to 60 for the game if something falls or has a script.
     time: Option<f32>,
     /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
     #[serde(default)]
@@ -1606,7 +1606,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials and images.
+    /// For move: names of objects, or of materials, images and code files such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }

@@ -130,7 +130,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Click the viewport",
                 "Play with the mouse, if the scripts use it",
             ),
-            ("Esc", "Give the mouse back, then stop"),
+            (
+                "Esc",
+                "Give the mouse back, then stop. In the full window, stop at once",
+            ),
             (
                 "Other keys",
                 "For the scripts of the scene, if it has any. Without any:",
@@ -646,9 +649,9 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, make materials, play it, import models and images, take pictures, render from \
+                 objects, make materials, write and run its code, play it, import models and images, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
-                 changes, and can undo its changes to the objects and materials of a scene. Only programs on this computer that \
+                 changes, and can undo its changes to the objects, materials and code of a scene. Only programs on this computer that \
                  have the key can connect.",
             ));
             ui.add_space(14.0);

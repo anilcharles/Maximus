@@ -147,6 +147,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |

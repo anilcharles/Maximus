@@ -215,7 +215,7 @@ impl Editor {
         });
     }
 
-    /// The same for a material or an image.
+    /// The same for a material, an image or a code file.
     pub fn asset_folder_menu(&mut self, ui: &mut Ui, asset: Asset, editable: bool) {
         let folders = self.document.asset_folders.clone();
         ui.add_enabled_ui(editable && !folders.is_empty(), |ui| {

@@ -49,6 +49,7 @@ struct Falling {
 }
 
 /// Something fixed that turns or goes in a circle, and pushes others away.
+#[derive(Clone)]
 struct Pushing {
     handle: RigidBodyHandle,
     object: Object,
@@ -145,7 +146,7 @@ impl Physics {
             if collider.is_none() && !is_scripted {
                 continue;
             }
-            // A terrain never falls. It only moves with keys.
+            // A terrain never falls. It only moves with keys and scripts.
             let moves =
                 object.body == Body::Moving && object.shape != Shape::Terrain && collider.is_some();
             let animated = Animated::new(document, object, Moves::Game)
@@ -544,6 +545,10 @@ impl Physics {
             scale,
             before: place,
         });
+        let pushing = self.pushing.iter().find(|pushing| pushing.handle == from);
+        if let Some(pushing) = pushing.cloned() {
+            self.pushing.push(Pushing { handle, ..pushing });
+        }
         // What generators place comes after the objects of the document.
         self.falling.insert(new, falling);
         Some(())
