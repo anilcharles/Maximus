@@ -503,7 +503,7 @@ impl App {
         let frame = settings().map(|settings| self.game.frame(settings));
         if let (Some((_, target)), Ok(frame)) = (&mut self.shown, frame) {
             self.game.place(&mut target.renderer.scene);
-            if !target.show(&frame, picture, Some(size), None) {
+            if !target.show(&frame, picture, Some(size), None, false) {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }

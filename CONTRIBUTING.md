@@ -14,7 +14,7 @@ cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```
 
-Static pictures are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
+Path-traced pictures that stand still are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
 large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Windows from Git Bash.
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.

@@ -5,6 +5,7 @@ use std::{
     error::Error,
     sync::{Arc, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 
 use glam::UVec2;
@@ -45,6 +46,41 @@ pub struct WindowTarget {
     still: Option<Job>,
     /// Something else is where the viewport is, so the scene is not drawn.
     scene_is_hidden: bool,
+    rest: Rest,
+    /// The last frame didn't draw the scene, because it would look the same.
+    pub is_resting: bool,
+}
+
+/// Tells when a picture that stands still needs no more frames.
+#[derive(Default)]
+struct Rest {
+    /// What the last frame showed, or nothing if the scene changed.
+    shown: Option<Frame>,
+    frames: u32,
+    since: Option<Instant>,
+}
+
+impl Rest {
+    /// Upscaling, bounced light, automatic exposure and what is loaded in the background need a
+    /// while. A slow graphics card needs longer for as many frames.
+    const FRAMES: u32 = 120;
+    const TIME: Duration = Duration::from_secs(3);
+
+    fn needs(&self, frame: &Frame) -> bool {
+        let is_early = self.since.is_none_or(|since| since.elapsed() < Self::TIME);
+        self.shown != Some(*frame) || self.frames < Self::FRAMES || is_early
+    }
+
+    fn drawn(&mut self, frame: &Frame) {
+        if self.shown != Some(*frame) {
+            *self = Self {
+                shown: Some(*frame),
+                frames: 0,
+                since: Some(Instant::now()),
+            };
+        }
+        self.frames += 1;
+    }
 }
 
 /// A small picture next to the main one.
@@ -125,6 +161,8 @@ impl WindowTarget {
             previews: Vec::new(),
             still: None,
             scene_is_hidden: false,
+            rest: Rest::default(),
+            is_resting: false,
             path_tracer: None,
             painter,
             is_hidden: false,
@@ -163,6 +201,7 @@ impl WindowTarget {
 
     /// Changes to another scene, or an edited version of this one.
     pub fn set_scene(&mut self, scene: Scene, time: f32) {
+        self.rest = Rest::default();
         match self.renderer.edit(scene, time) {
             Ok(edit) => {
                 if edit != Edit::Kept {
@@ -189,6 +228,7 @@ impl WindowTarget {
 
     fn stream(&mut self, on: bool) {
         if self.renderer.stream(on) {
+            self.rest = Rest::default();
             self.path_tracer = None;
             self.previews.clear();
         }
@@ -469,14 +509,17 @@ impl WindowTarget {
 
     /// Shows one frame, with a viewport of `size` pixels. Returns false if there was nothing to
     /// draw to. With `path_trace`, light is followed through the scene. Without a `size`, something
-    /// else is where the viewport is: the scene is not drawn, and stays as it was.
+    /// else is where the viewport is: the scene is not drawn, and stays as it was. With `rests`, it is
+    /// only drawn until it looks finished, and again when something changes.
     pub fn show(
         &mut self,
         frame: &Frame,
         mut interface: Picture,
         size: Option<UVec2>,
         path_trace: Option<PathSettings>,
+        rests: bool,
     ) -> bool {
+        self.is_resting = false;
         self.scene_is_hidden = size.is_none();
         let size = size.map_or_else(
             || self.viewport_size(),
@@ -488,6 +531,10 @@ impl WindowTarget {
             self.viewport =
                 create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
             self.renderer.resize(size);
+            self.rest = Rest::default();
+        }
+        if !rests {
+            self.rest = Rest::default();
         }
         let traces = path_trace.is_some() && self.can_path_trace();
         if !tracing && !self.scene_is_hidden {
@@ -549,7 +596,9 @@ impl WindowTarget {
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
+            None if !self.rest.needs(frame) => self.is_resting = true,
             None => {
+                self.rest.drawn(frame);
                 self.renderer.takes_time = true;
                 self.renderer.draw(&self.viewport, frame, None);
                 self.renderer.takes_time = false;
@@ -609,4 +658,33 @@ pub fn create_shown(
     });
     painter.show_texture(device, id, &shown);
     texture.create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Camera;
+    use glam::Vec3;
+
+    #[test]
+    fn a_static_picture_is_drawn_until_it_is_finished() {
+        let mut frame = Frame {
+            camera: Camera::new(Vec3::ONE, Vec3::ZERO),
+            time: 0.0,
+            settings: Settings::default(),
+            grid: false,
+        };
+        let mut rest = Rest::default();
+        for _ in 0..Rest::FRAMES {
+            assert!(rest.needs(&frame));
+            rest.drawn(&frame);
+        }
+        assert!(rest.needs(&frame), "it was too quick for what takes time");
+        rest.since = Instant::now().checked_sub(Rest::TIME);
+        assert!(!rest.needs(&frame));
+        frame.settings.switch("gtao", false);
+        assert!(rest.needs(&frame));
+        rest.drawn(&frame);
+        assert!(rest.needs(&frame), "it starts from the beginning");
+    }
 }

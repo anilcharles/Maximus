@@ -1,9 +1,9 @@
 //! The Render tab: how the picture is made, and the techniques in groups, with what they cost.
 
-use egui::{Align, Color32, Frame, Margin, Popup, Rect, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::{
-    editor::{Command, Editor, Mode, Page, Tab},
+    editor::{Command, Editor, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
     settings::{PRESETS, Settings, TECHNIQUES},
     widgets::*,
@@ -52,6 +52,8 @@ const NEEDS: [(&str, &str); 2] = [
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
 ];
+/// What to say about everything else while there is a path-traced picture.
+pub const REALTIME_ONLY: &str = "Only does something in Realtime.";
 /// What a path-traced picture has too.
 const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
@@ -175,9 +177,12 @@ impl Editor {
             property(ui, "Mode", false, |ui| self.mode_menu(ui));
             let base = capitalized(self.base_preset);
             let is_custom = self.settings.preset().is_none();
-            let reset = property(ui, "Quality", is_custom, |ui| {
+            // A path-traced picture looks the same with every preset and size.
+            let used = !self.is_path_tracing();
+            let reset = property_if(ui, used, "Quality", is_custom, |ui| {
                 let name = preset_name(self.settings);
-                Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
+                Popup::menu(&drop_button(ui, &name))
+                    .show(|ui| presets(ui, &mut self.settings, used));
                 if is_custom {
                     let note = soft(format!("from {base}")).size(SMALL);
                     let note = ui.add(egui::Label::new(note).truncate());
@@ -188,9 +193,8 @@ impl Editor {
                 self.settings = self.base();
             }
             let usual = self.base().scale;
-            let reset = property(ui, "Drawn at", self.settings.scale != usual, |ui| {
-                self.scale(ui);
-            });
+            let is_changed = self.settings.scale != usual;
+            let reset = property_if(ui, used, "Drawn at", is_changed, |ui| self.scale(ui));
             if reset {
                 self.settings.scale = usual;
             }
@@ -201,6 +205,7 @@ impl Editor {
         for (group, names) in GROUPS {
             let count = names.iter().filter(|name| self.is_working(name)).count();
             let summary = match count {
+                _ if !names.iter().any(|name| self.is_used(name)) => "Only in Realtime".into(),
                 0 => "All off".into(),
                 _ => format!("{count} of {} on", names.len()),
             };
@@ -220,9 +225,11 @@ impl Editor {
                     if *name == LAMPS {
                         searched += &words_of(technique(EVERY_LAMP));
                     }
-                    in_found_row(ui, name, &searched, |ui, words| match *name {
-                        LAMPS => self.lamp_row(ui, words),
-                        name => self.technique_row(ui, name, words),
+                    in_found_row(ui, name, &searched, |ui, words| {
+                        ui.add_enabled_ui(self.is_used(name), |ui| match *name {
+                            LAMPS => self.lamp_row(ui, words),
+                            name => self.technique_row(ui, name, words),
+                        });
                     });
                 }
             });
@@ -234,7 +241,7 @@ impl Editor {
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 if self.is_path_tracing() {
-                    let text = "A path-traced or static picture only follows Sun, Lamps, Sky, \
+                    let text = "A path-traced picture only follows Sun, Lamps, Sky, \
                                 Automatic exposure and Film look.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
@@ -245,10 +252,15 @@ impl Editor {
             });
     }
 
+    /// True if a technique changes the picture in this mode.
+    pub fn is_used(&self, name: &str) -> bool {
+        !self.is_path_tracing() || PATH_TRACED.contains(&name)
+    }
+
     /// True if a row of the Render tab is on and does something.
     fn is_working(&self, name: &str) -> bool {
         let is_on = self.has(name) || name == LAMPS && self.has(EVERY_LAMP);
-        is_on && needed_by(name).is_none_or(|needed| self.has(needed))
+        is_on && self.is_used(name) && needed_by(name).is_none_or(|needed| self.has(needed))
     }
 
     /// Marks a row for a moment if it is the one to be seen.
@@ -299,11 +311,12 @@ impl Editor {
             self.set_technique(name, !self.settings.has(name));
         }
         let on = self.has(name);
-        let is_seen = self.mode() == Mode::Realtime || PATH_TRACED.contains(&name);
-        let color = if enabled && is_seen { TEXT } else { DIM };
+        let is_used = self.is_used(name);
+        let color = if enabled && is_used { TEXT } else { DIM };
         let square =
             Rect::from_center_size(inner.left_center() + vec2(7.5, 0.0), Vec2::splat(15.0));
-        paint_check(ui, id, square, on && enabled, enabled, response.hovered());
+        let is_lit = enabled && is_used;
+        paint_check(ui, id, square, on && enabled, is_lit, response.hovered());
         let title = technique(name).title;
         let title_width = {
             let painter = ui.painter();
@@ -316,6 +329,7 @@ impl Editor {
         marked_text(ui, place, title, words, font(NORMAL), color);
         show_focus(ui, &response);
         let tag = match needed.filter(|_| is_missing) {
+            _ if !is_used => None,
             Some(needed) => Some((format!("Needs {}", technique(needed).title), DIM)),
             // It can be switched off there, to draw at another size without it.
             None if !can || name == "upscaling" && !self.can_upscale => {
@@ -324,7 +338,6 @@ impl Editor {
             None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
         };
         if let Some((tag, color)) = tag {
-            let color = if is_seen { color } else { DIM };
             let place = place.with_min_x(place.left() + title_width + 8.0);
             if place.width() > 20.0 {
                 text_in(ui, place, Align::Max, &tag, font(SMALL), color);
@@ -337,8 +350,11 @@ impl Editor {
                 self.set_technique(name, usual);
             }
         }
-        about.union(response).on_hover_ui(|ui| {
+        explain_row(&about.union(response), |ui| {
             explain(ui, name);
+            if !is_used {
+                ui.label(REALTIME_ONLY);
+            }
             if !can || name == "upscaling" && !self.can_upscale {
                 ui.label(why_not(name));
             }
@@ -350,13 +366,15 @@ impl Editor {
         let size = vec2(ui.available_width(), 26.0);
         let (rect, about) = ui.allocate_exact_size(size, Sense::hover());
         self.point_at(ui, rect, &[LAMPS, EVERY_LAMP]);
+        let is_used = self.is_used(LAMPS);
         let shown = if self.has(EVERY_LAMP) {
             2
         } else {
             usize::from(self.has(LAMPS))
         };
         let label = rect.with_max_x(rect.left() + 94.0);
-        marked_text(ui, label, "Lamp shadows", words, font(NORMAL), TEXT);
+        let color = if is_used { TEXT } else { DIM };
+        marked_text(ui, label, "Lamp shadows", words, font(NORMAL), color);
         let place = rect
             .with_min_x(label.right())
             .with_max_x(rect.right() - 20.0);
@@ -378,7 +396,7 @@ impl Editor {
             None => {}
         }
         let name = if shown == 2 { EVERY_LAMP } else { LAMPS };
-        if let Some((tag, color, _)) = cost(name) {
+        if let Some((tag, color, _)) = cost(name).filter(|_| is_used) {
             let place = Rect::from_min_max(pos2(end + 6.0, rect.top()), place.max);
             if place.width() > 20.0 {
                 text_in(ui, place, Align::Max, tag, font(SMALL), color);
@@ -394,12 +412,23 @@ impl Editor {
                 self.set_technique(name, base.has(name));
             }
         }
-        about.on_hover_ui(|ui| {
+        explain_row(&about, |ui| {
             explain(ui, LAMPS);
             ui.add_space(6.0);
             explain(ui, EVERY_LAMP);
+            if !is_used {
+                ui.label(REALTIME_ONLY);
+            }
         });
     }
+}
+
+/// Shows more about a row while the mouse is over it, also if it is grayed out.
+fn explain_row(row: &Response, content: impl FnOnce(&mut Ui)) {
+    match row.enabled() {
+        true => row.clone().on_hover_ui(content),
+        false => row.clone().on_disabled_hover_ui(content),
+    };
 }
 
 /// What a search finds a technique by.
@@ -410,6 +439,7 @@ fn words_of(technique: &Technique) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Mode;
 
     #[test]
     fn every_technique_is_in_one_group() {
@@ -420,6 +450,22 @@ mod tests {
             assert_eq!(count, 1, "{name}");
         }
         assert_eq!(grouped.len(), TECHNIQUES.len());
+    }
+
+    #[test]
+    fn what_path_tracing_does_not_use_is_grayed_out() {
+        let mut editor = Editor::new(None, None);
+        assert!(editor.is_working("gtao") && editor.is_used("gtao"));
+        editor.can_path_trace = true;
+        editor.set_mode(Mode::PathTraced);
+        for (name, _) in TECHNIQUES {
+            assert_eq!(editor.is_used(name), PATH_TRACED.contains(name), "{name}");
+        }
+        assert!(editor.is_working("sun") && !editor.is_working("gtao"));
+        // It is only gray, and still on in Realtime and Static.
+        assert!(editor.settings.has("gtao"));
+        editor.set_mode(Mode::Static);
+        assert!(editor.is_working("gtao"));
     }
 
     #[test]

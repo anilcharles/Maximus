@@ -1087,8 +1087,8 @@ const PATHS: &[Field] = &[
     field(
         "denoise_static",
         Kind::Flag,
-        "Removes noise in the mode static, with Open Image Denoise if that is installed. Pictures of \
-         take_picture never use it.",
+        "Removes noise in the mode path_traced while nothing plays or moves, with Open Image Denoise \
+         if that is installed. Pictures of take_picture never use it.",
     ),
     field(
         "seed",
@@ -1673,7 +1673,7 @@ struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.
+    /// moves. static looks like realtime, but pauses the game and draws nothing until something changes.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]
@@ -2889,7 +2889,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
     let settings = given.quality.as_deref().map(Settings::parse).transpose()?;
     let mode = given.mode.map(Drawing::mode);
-    if mode.is_some_and(|mode| mode != Mode::Realtime) && !editor.can_path_trace {
+    if mode == Some(Mode::PathTraced) && !editor.can_path_trace {
         return Err("This computer can't trace paths of light.".into());
     }
     let paths = changed(&editor.path_settings, PATHS, &given.path_tracing)?;
@@ -3319,9 +3319,10 @@ pub mod tests {
         }
         let wrong = json!({ "path_tracing": { "bounces": 1.5 } });
         assert!(call(&mut editor, "change_view_settings", wrong).is_err());
-        let still = json!({ "mode": "static" });
-        assert!(call(&mut editor, "change_view_settings", still.clone()).is_err());
+        let traced = json!({ "mode": "path_traced" });
+        assert!(call(&mut editor, "change_view_settings", traced).is_err());
         editor.can_path_trace = true;
+        let still = json!({ "mode": "static" });
         call(&mut editor, "change_view_settings", still).unwrap();
         let scene = call(&mut editor, "get_scene", json!({})).unwrap();
         assert_eq!(scene["drawn"]["mode"], "static");

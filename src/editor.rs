@@ -182,7 +182,7 @@ pub enum Mode {
     Realtime,
     /// By following light, also while the scene moves.
     PathTraced,
-    /// By following light, for one moment that stands still.
+    /// Like `Realtime`, but nothing is drawn again until something changes.
     Static,
 }
 
@@ -1256,15 +1256,15 @@ impl Editor {
 
     /// How the scene is drawn now.
     pub fn mode(&self) -> Mode {
-        match self.can_path_trace {
-            true if self.still => Mode::Static,
-            true if self.path_tracing => Mode::PathTraced,
-            _ => Mode::Realtime,
+        match self.path_tracing && self.can_path_trace {
+            _ if self.still => Mode::Static,
+            true => Mode::PathTraced,
+            false => Mode::Realtime,
         }
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        if mode != Mode::Realtime && !self.can_path_trace {
+        if mode == Mode::PathTraced && !self.can_path_trace {
             let text = "Path tracing needs a graphics card with ray queries and timers.";
             self.alert = Some(text.into());
             return;
@@ -1282,14 +1282,20 @@ impl Editor {
         }
     }
 
+    /// The next mode that this computer can do.
+    pub fn mode_after(&self) -> Mode {
+        match self.mode().next() {
+            Mode::PathTraced if !self.can_path_trace => Mode::PathTraced.next(),
+            next => next,
+        }
+    }
+
     /// Changes to the mode after this one, in the full window. There is no other way to go on
     /// playing there.
     pub fn next_mode(&mut self) {
-        if self.can_path_trace {
-            self.set_mode(self.mode().next());
-            if !self.still {
-                self.play = Play::Playing;
-            }
+        self.set_mode(self.mode_after());
+        if !self.still {
+            self.play = Play::Playing;
         }
     }
 
@@ -2257,8 +2263,12 @@ mod tests {
     #[test]
     fn nothing_moves_in_a_static_picture() {
         let mut editor = editor();
-        editor.set_mode(Mode::Static);
+        editor.set_mode(Mode::PathTraced);
         assert_eq!(editor.mode(), Mode::Realtime, "it can't trace rays");
+        assert_eq!(editor.mode_after(), Mode::Static);
+        editor.set_mode(Mode::Static);
+        assert!(editor.mode() == Mode::Static && !editor.is_path_tracing());
+        assert_eq!(editor.mode_after(), Mode::Realtime);
         editor.can_path_trace = true;
         editor.set_mode(Mode::PathTraced);
         run(&mut editor, Command::Play);

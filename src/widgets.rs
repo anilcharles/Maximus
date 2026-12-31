@@ -917,6 +917,23 @@ pub fn property(ui: &mut Ui, name: &str, changed: bool, content: impl FnOnce(&mu
     wide_property(ui, name, 70.0, changed, content)
 }
 
+/// The same, but grayed out if it does nothing now.
+pub fn property_if(
+    ui: &mut Ui,
+    enabled: bool,
+    name: &str,
+    changed: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    let reset = in_found_row(ui, name, name, |ui, words| {
+        ui.add_enabled_ui(enabled, |ui| {
+            property_row(ui, name, words, 70.0, changed, content)
+        })
+        .inner
+    });
+    reset.unwrap_or(false)
+}
+
 /// The same, with this much room for the name.
 pub fn wide_property(
     ui: &mut Ui,
@@ -1349,8 +1366,9 @@ pub fn paint_check(ui: &Ui, id: egui::Id, square: Rect, on: bool, enabled: bool,
         (true, false) => Color32::from_rgb(107, 112, 118),
     };
     let shown = ui.ctx().animate_bool_with_time(id.with("on"), on, 0.12);
-    let line = Stroke::new(1.0, edge.lerp_to_gamma(ACCENT, shown));
-    let fill = FIELD.lerp_to_gamma(ACCENT, shown);
+    let ticked = if enabled { ACCENT } else { EDGE };
+    let line = Stroke::new(1.0, edge.lerp_to_gamma(ticked, shown));
+    let fill = FIELD.lerp_to_gamma(ticked, shown);
     ui.painter()
         .rect(square, 3.0, fill, line, StrokeKind::Inside);
     if shown > 0.0 {
@@ -1373,7 +1391,8 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
         response.mark_changed();
     }
     let square = Rect::from_center_size(rect.left_center() + vec2(7.5, 0.0), Vec2::splat(15.0));
-    paint_check(ui, response.id, square, *on, true, response.hovered());
+    let enabled = ui.is_enabled();
+    paint_check(ui, response.id, square, *on, enabled, response.hovered());
     let place = pos2(
         square.right() + 8.0,
         rect.center().y - galley.size().y / 2.0,

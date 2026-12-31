@@ -23,11 +23,12 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{DENOISE, DENOISE_STATIC, GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{DENOISE_STILL, GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
     sky::LOOKS,
     still_denoiser,
+    technique_ui::REALTIME_ONLY,
     timeline::{Action, key_button},
     widgets::*,
     window_target::VIEWPORT,
@@ -116,12 +117,8 @@ impl Editor {
 
     /// What can't be clicked in the full window, because the mouse turns the camera there.
     fn full_window_notes(&self, ui: &Ui, rect: Rect) {
-        let mode = self.mode();
-        let mut text = mode.name().to_string();
-        if self.can_path_trace {
-            text += &format!("     M for {}", mode.next().name());
-        }
-        text += "     Esc to stop";
+        let (mode, next) = (self.mode().name(), self.mode_after().name());
+        let text = format!("{mode}     M for {next}     Esc to stop");
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
         self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
@@ -141,16 +138,10 @@ impl Editor {
     fn path_progress(&self) -> Option<String> {
         let (samples, enough) = self.path_samples?;
         Some(match samples >= enough {
-            true if self.is_cleaning => "Static picture, denoising".into(),
-            true if self.still => "Static picture, done".into(),
+            true if self.is_cleaning => "Path traced, denoising".into(),
             true => format!("Path traced, {}", count(samples as usize, "sample")),
             false => format!(
-                "{}: {} of {} samples",
-                if self.still {
-                    "Static picture"
-                } else {
-                    "Path tracing"
-                },
+                "Path tracing: {} of {} samples",
                 grouped(samples),
                 grouped(enough)
             ),
@@ -315,7 +306,8 @@ impl Editor {
             self.item(ui, "High Resolution Screenshot…", "", true, window);
             self.item(ui, "Take Screenshot", "F9", true, Command::Screenshot(1));
             menu_line(ui);
-            presets(ui, &mut self.settings);
+            let used = !self.is_path_tracing();
+            presets(ui, &mut self.settings, used);
             menu_line(ui);
             let command = Command::ShowSettings(Page::Render);
             self.item(ui, "Render Settings…", "", true, command);
@@ -422,7 +414,7 @@ impl Editor {
     /// The choice of how the scene is drawn, in a menu.
     fn modes(&mut self, ui: &mut Ui) {
         for mode in Mode::ALL {
-            let enabled = mode == Mode::Realtime || self.can_path_trace;
+            let enabled = mode != Mode::PathTraced || self.can_path_trace;
             if menu_item(ui, mode.name(), "", self.mode() == mode, enabled) {
                 self.set_mode(mode);
             }
@@ -443,9 +435,8 @@ impl Editor {
         Popup::menu(&drop_button(ui, name)).show(|ui| self.modes(ui));
     }
 
-    /// Also for a static picture.
     pub fn is_path_tracing(&self) -> bool {
-        self.mode() != Mode::Realtime
+        self.mode() == Mode::PathTraced
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -490,9 +481,16 @@ impl Editor {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let name = preset_name(self.settings);
-                Popup::menu(&drop_button(ui, &name)).show(|ui| presets(ui, &mut self.settings));
-                ui.add_space(6.0);
-                ui.label(soft("Quality"));
+                let used = !self.is_path_tracing();
+                let quality = ui.add_enabled_ui(used, |ui| {
+                    Popup::menu(&drop_button(ui, &name))
+                        .show(|ui| presets(ui, &mut self.settings, used));
+                    ui.add_space(6.0);
+                    ui.label(soft("Quality"));
+                });
+                if !used {
+                    quality.response.on_hover_text(REALTIME_ONLY);
+                }
                 ui.add_space(10.0);
                 let about = "Render pictures from the cameras in the scene";
                 let queue = wide_button(ui, icons::PICTURE, "Render Queue", false, 128.0);
@@ -1724,23 +1722,13 @@ impl Editor {
 
     /// How the path-traced picture is made.
     pub fn path_sections(&mut self, ui: &mut Ui) {
-        // Each mode has a denoiser of its own. The settings show both.
-        let other = match self.mode() {
-            Mode::Static => DENOISE,
-            _ => DENOISE_STATIC,
-        };
-        let options = || OPTIONS.iter().filter(|option| option.name != other);
         for group in GROUPS {
             section(ui, group, |ui| {
-                for option in options().filter(|option| option.group == group) {
+                for option in OPTIONS.iter().filter(|option| option.group == group) {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        let name = match option.name {
-                            DENOISE_STATIC => DENOISE,
-                            name => name,
-                        };
-                        property(ui, name, changed, |ui| path_value(ui, option, paths))
+                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -2275,7 +2263,7 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
             value_bar(ui, value, limits, true, "", None);
         }
         Value::Switch(on) => {
-            let is_missing = option.name == DENOISE_STATIC && still_denoiser::library().is_none();
+            let is_missing = option.name == DENOISE_STILL && still_denoiser::library().is_none();
             ui.add_enabled_ui(!is_missing, |ui| {
                 let mut shown = *on && !is_missing;
                 if check(ui, &mut shown, "").changed() {
@@ -2295,7 +2283,7 @@ pub fn preset_name(settings: Settings) -> String {
     settings.preset().map_or("Custom".into(), capitalized)
 }
 
-pub fn presets(ui: &mut Ui, settings: &mut Settings) {
+pub fn presets(ui: &mut Ui, settings: &mut Settings, enabled: bool) {
     let current = settings.preset();
     for (name, _) in PRESETS {
         let preset = Settings::parse(name).expect("presets are known");
@@ -2305,7 +2293,7 @@ pub fn presets(ui: &mut Ui, settings: &mut Settings) {
             // Only in the menu is it clear what they are about.
             shown = format!("Quality: {shown}");
         }
-        if menu_item(ui, &shown, &scale, current == Some(*name), true) {
+        if menu_item(ui, &shown, &scale, current == Some(*name), enabled) {
             *settings = preset;
         }
     }

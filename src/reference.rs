@@ -609,7 +609,7 @@ impl Live {
         }
     }
 
-    /// Turns the denoiser for static pictures on or off, and shows what it has done.
+    /// Turns the denoiser for pictures that stand still on or off, and shows what it has done.
     fn update_still(
         &mut self,
         gpu: &Gpu,
@@ -820,7 +820,7 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(320, 180);
 
-    /// Without the denoiser for static pictures, as the editor does it outside of Static.
+    /// Without the denoiser for pictures that stand still, as the editor does it while playing.
     fn usual() -> PathSettings {
         PathSettings {
             denoise_static: false,
