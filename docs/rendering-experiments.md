@@ -181,6 +181,8 @@ error that can be seen is still not allowed, so near trees look as before. Not t
 `docs/valley.py` makes a scene to look at all of this: a square kilometer with a river, a wood and
 mountains.
 
+![The valley, path traced, with images of 1024 pixels. The river is dry, because path tracing shows no water.](images/valley.jpg)
+
 ### Upscaling
 
 **Quick runs only:** shorter, and with one picture for each scene. Full runs of the drawing sizes are
