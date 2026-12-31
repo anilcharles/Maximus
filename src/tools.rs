@@ -498,7 +498,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ViewSettings,
         change_view_settings,
-        "Changes how the editor draws the scene, and its grid, snapping and frame rate. The person's choices \
+        "Changes how the editor draws the scene, and its grid, snapping, frame rate and VSync. The person's choices \
          are remembered, so only change them when asked to."
     ),
     tool!(

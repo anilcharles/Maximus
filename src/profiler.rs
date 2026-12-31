@@ -220,7 +220,7 @@ impl FrameTimer {
 /// times that make no sense, which don't count.
 fn whole_time(ticks: &[u64]) -> Option<u64> {
     let passes = ticks.as_chunks::<2>().0;
-    let is_known = |&&[start, end]: &&[u64; 2]| start > 0 && end >= start;
+    let is_known = |&&[start, end]: &&[u64; 2]| start > 0 && end >= start && end < u64::MAX;
     let start = passes.iter().filter(is_known).map(|pass| pass[0]).min()?;
     let end = passes.iter().filter(is_known).map(|pass| pass[1]).max()?;
     Some(end - start).filter(|time| *time > 0)
@@ -232,8 +232,11 @@ mod tests {
 
     #[test]
     fn a_frame_lasts_from_its_first_pass_to_its_last() {
-        // Passes can overlap, and one has no valid time.
-        assert_eq!(whole_time(&[100, 140, 120, 190, 0, 900]), Some(90));
+        // Passes can overlap, and two have no valid time.
+        assert_eq!(
+            whole_time(&[100, 140, 120, 190, 0, 900, 110, u64::MAX]),
+            Some(90)
+        );
         assert_eq!(whole_time(&[]), None);
         assert_eq!(whole_time(&[50, 20]), None);
     }

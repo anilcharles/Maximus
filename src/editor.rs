@@ -338,7 +338,10 @@ impl FrameRate {
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
             let (seconds, frames) = std::mem::take(&mut self.timed);
-            self.work = seconds / frames.max(1) as f32;
+            // A slow frame can take longer than this until its time is known.
+            if frames > 0 {
+                self.work = seconds / frames as f32;
+            }
             (self.frames, self.seconds) = (0, 0.0);
         }
     }
@@ -347,6 +350,11 @@ impl FrameRate {
     pub fn worked(&mut self, seconds: f32) {
         self.timed.0 += seconds;
         self.timed.1 += 1;
+    }
+
+    /// Nothing times the frames any more.
+    pub fn forget_work(&mut self) {
+        (self.timed, self.work) = ((0.0, 0), 0.0);
     }
 
     /// The frame rate alone says little about a setting: it stops at what the screen can show.

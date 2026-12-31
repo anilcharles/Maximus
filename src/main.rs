@@ -395,7 +395,9 @@ impl App {
             self.editor.frame_rate.rest(passed);
         } else if shown {
             self.editor.frame_rate.count(passed);
-            if let Some(seconds) = target.work_time() {
+            if path_trace.is_some() {
+                self.editor.frame_rate.forget_work();
+            } else if let Some(seconds) = target.work_time() {
                 self.editor.frame_rate.worked(seconds);
             }
         } else {
