@@ -338,6 +338,9 @@ fn create_blases(
     let known = known.iter().map(|known| (known.key(), &known.blas));
     let resting = resting.iter().map(|resting| (resting.key(), &resting.blas));
     let known: HashMap<_, _> = known.chain(resting).collect();
+    // The vertices have to be on the graphics card before anything is built from them.
+    queue.submit([]);
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut triangles = 0;
     // Without this wait, the first picture of a large scene came out empty on Metal. A lost device is
