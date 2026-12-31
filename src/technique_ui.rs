@@ -13,7 +13,15 @@ use crate::{
 const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Light",
-        &["sun", "lights", "sky", "gi", "reflections", "subsurface"],
+        &[
+            "sun",
+            "lights",
+            "sky",
+            "gi",
+            "demandprobes",
+            "reflections",
+            "subsurface",
+        ],
     ),
     (
         "Shadows",
@@ -48,7 +56,8 @@ const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 2] = [
+const NEEDS: [(&str, &str); 3] = [
+    ("demandprobes", "gi"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
 ];
@@ -58,7 +67,7 @@ pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
 /// What is known about the speed of a technique, from docs/rendering-experiments.md,
-/// docs/virtualized-geometry.md and docs/virtual-texturing.md.
+/// docs/virtualized-geometry.md, docs/virtual-texturing.md and docs/research.
 fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
     Some(match name {
         // Without them there is nothing to see, or nothing to measure.
@@ -84,6 +93,11 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
             GO,
             "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Drawn \
              at is below 100%.",
+        ),
+        "demandprobes" => (
+            "Same speed",
+            DIM,
+            "A prototype, measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
         ),
         "virtualizedgeometry" => (
             "More memory",

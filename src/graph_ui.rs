@@ -694,7 +694,7 @@ impl Editor {
                 Target::Node(id) => graph.node(id),
                 _ => None,
             };
-            match node.filter(|node| node.kind == Kind::TextureSample) {
+            match node.filter(|node| node.kind.has_image()) {
                 Some(node) => self.edit_nodes(self.image_edit(node.id, image)),
                 None => self.edit_nodes(self.image_node(image, at.into())),
             }
@@ -966,7 +966,9 @@ impl Editor {
         let wanted = self.materials.searches[0].trim().to_lowercase();
         for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
             let picture = match node.kind {
-                Kind::TextureSample => self.picture_of(ui.ctx(), node.get("image").number() as u32),
+                kind if kind.has_image() => {
+                    self.picture_of(ui.ctx(), node.get("image").number() as u32)
+                }
                 _ => None,
             };
             let found = wanted.is_empty()
@@ -1499,7 +1501,7 @@ impl NodeLook<'_> {
                 paint_color(painter, swatch, node.get("value").color());
                 return;
             }
-            Kind::TextureSample => {
+            kind if kind.has_image() => {
                 let top = y + ROW / 2.0 + 3.0;
                 let area = Rect::from_min_max(at(10.0, top), at(10.0 + PICTURE, top + PICTURE));
                 painter.rect_filled(area, 2.0, FIELD);

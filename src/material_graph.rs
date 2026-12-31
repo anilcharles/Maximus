@@ -11,8 +11,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 /// What the graphics card can tell apart in one material without getting slow.
-const MOST_IMAGES: usize = 8;
-const MOST_VALUES: usize = 64;
+pub const MOST_IMAGES: usize = 16;
+const MOST_VALUES: usize = 128;
 
 /// A setting of a node.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -151,22 +151,27 @@ pub struct Info {
 pub enum Kind {
     Material,
     TextureSample,
+    WorldAlignedTexture,
     Constant,
     Constant3Vector,
     ScalarParameter,
     VectorParameter,
     TextureCoordinate,
     Panner,
+    WorldPosition,
     Multiply,
     Add,
     Lerp,
     OneMinus,
     Power,
     Clamp,
+    SmoothStep,
+    HeightBlend,
     ComponentMask,
     Append,
     Noise,
     Fresnel,
+    Slope,
     Time,
     Comment,
 }
@@ -222,7 +227,7 @@ const SAME: Width = Width::Same;
 const ANY: &[Output] = &[gives("out", "", SAME, "")];
 const NUMBER: &[Output] = &[gives("out", "", ONE, "")];
 
-pub const KINDS: [Info; 20] = [
+pub const KINDS: [Info; 25] = [
     Info {
         kind: Kind::Material,
         name: "Material",
@@ -266,6 +271,30 @@ pub const KINDS: [Info; 20] = [
             // The id of an image of the scene. 0 is none.
             setting("image", "Image", Usual::Number(0.0)),
             setting("read_as", "Read as", Usual::Text("Color")),
+        ],
+    },
+    Info {
+        kind: Kind::WorldAlignedTexture,
+        name: "World Aligned Texture",
+        group: "Texture",
+        key: "W",
+        words: "triplanar landscape terrain image picture",
+        about: "Lays an image over the scene from the top and the sides, so that it is stretched \
+                nowhere. For terrain and rocks. Vary hides that it repeats.",
+        inputs: &[knows("position", "Position", 3, Free::Position)],
+        outputs: &[
+            gives("rgb", "RGB", THREE, "xyz"),
+            gives("r", "R", ONE, "x"),
+            gives("g", "G", ONE, "y"),
+            gives("b", "B", ONE, "z"),
+            gives("a", "A", ONE, "w"),
+        ],
+        settings: &[
+            // As in Texture Sample.
+            setting("image", "Image", Usual::Number(0.0)),
+            setting("read_as", "Read as", Usual::Text("Color")),
+            setting("size", "Size in meters", Usual::Number(2.0)),
+            setting("vary", "Vary", Usual::Flag(true)),
         ],
     },
     Info {
@@ -352,6 +381,22 @@ pub const KINDS: [Info; 20] = [
             setting("speed_x", "Speed X", Usual::Number(0.1)),
             setting("speed_y", "Speed Y", Usual::Number(0.0)),
         ],
+    },
+    Info {
+        kind: Kind::WorldPosition,
+        name: "World Position",
+        group: "Coordinates",
+        key: "",
+        words: "absolute height altitude place",
+        about: "Where each point is in the scene, in meters. Y is how high it is.",
+        inputs: &[],
+        outputs: &[
+            gives("xyz", "XYZ", THREE, "xyz"),
+            gives("x", "X", ONE, "x"),
+            gives("y", "Y", ONE, "y"),
+            gives("z", "Z", ONE, "z"),
+        ],
+        settings: &[],
     },
     Info {
         kind: Kind::Multiply,
@@ -441,6 +486,46 @@ pub const KINDS: [Info; 20] = [
         ],
     },
     Info {
+        kind: Kind::SmoothStep,
+        name: "Smooth Step",
+        group: "Math",
+        key: "",
+        words: "smoothstep edge range mask",
+        about: "0 below Min, 1 above Max, and a soft change in between.",
+        inputs: &[
+            takes("min", "Min", ONE),
+            takes("max", "Max", ONE),
+            takes("value", "Value", ONE),
+        ],
+        outputs: NUMBER,
+        settings: &[
+            setting("min", "Min", Usual::Number(0.0)),
+            setting("max", "Max", Usual::Number(1.0)),
+            setting("value", "Value", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::HeightBlend,
+        name: "Height Blend",
+        group: "Math",
+        key: "",
+        words: "landscape layer heightlerp terrain",
+        about: "The alpha for a Lerp in which B first fills the gaps of A, as sand between stones. \
+                Heights are from 0 to 1.",
+        inputs: &[
+            takes("alpha", "Alpha", ONE),
+            takes("height_a", "Height A", ONE),
+            takes("height_b", "Height B", ONE),
+        ],
+        outputs: NUMBER,
+        settings: &[
+            setting("alpha", "Alpha", Usual::Number(0.5)),
+            setting("height_a", "Height A", Usual::Number(0.5)),
+            setting("height_b", "Height B", Usual::Number(0.5)),
+            setting("sharpness", "Sharpness", Usual::Number(0.8)),
+        ],
+    },
+    Info {
         kind: Kind::ComponentMask,
         name: "Component Mask",
         group: "Vectors",
@@ -501,6 +586,17 @@ pub const KINDS: [Info; 20] = [
         ],
     },
     Info {
+        kind: Kind::Slope,
+        name: "Slope",
+        group: "Patterns",
+        key: "",
+        words: "steep angle normal cliff",
+        about: "How steep the surface is: 0 is level, 0.5 is 45 degrees and 1 is upright.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
         kind: Kind::Time,
         name: "Time",
         group: "Patterns",
@@ -537,6 +633,10 @@ impl Kind {
     pub fn info(self) -> &'static Info {
         let known = KINDS.iter().find(|info| info.kind == self);
         known.expect("every kind is described")
+    }
+
+    pub fn has_image(self) -> bool {
+        matches!(self, Self::TextureSample | Self::WorldAlignedTexture)
     }
 
     pub fn is_parameter(self) -> bool {
@@ -900,7 +1000,7 @@ impl Graph {
     /// The ids of the images that it reads, some more than once.
     pub fn images(&self) -> impl Iterator<Item = u32> {
         let nodes = self.nodes.iter();
-        let nodes = nodes.filter(|node| node.kind == Kind::TextureSample);
+        let nodes = nodes.filter(|node| node.kind.has_image());
         let images = nodes.map(|node| node.get("image").number() as u32);
         images.filter(|image| *image != 0)
     }
@@ -1392,8 +1492,7 @@ impl<'a> Builder<'a> {
             }
             inputs = inputs.into_iter().map(|part| part.cast(most)).collect();
         }
-        let has_image =
-            node.kind == Kind::TextureSample || inputs.iter().any(|part| part.has_image);
+        let has_image = node.kind.has_image() || inputs.iter().any(|part| part.has_image);
         let part = self.formula(node, &inputs)?;
         let name = format!("n{}", node.id);
         self.lines.push(format!("let {name} = {};", part.code));
@@ -1414,6 +1513,23 @@ impl<'a> Builder<'a> {
             | Kind::ScalarParameter
             | Kind::VectorParameter => self.slot(node, "value"),
             Kind::TextureSample => return self.image(node, &inputs[0]),
+            Kind::WorldAlignedTexture => return self.world_image(node, &inputs[0]),
+            Kind::WorldPosition => Part::new(3, "p.position"),
+            Kind::Slope => {
+                let text = "acos(saturate(abs(p.normal.y))) * (2.0 / PI)";
+                Part::new(1, text)
+            }
+            Kind::SmoothStep => {
+                // Also if both ends are the same.
+                let (low, high) = (code(0), code(1));
+                let text = format!("graph_smooth_step({low}, {high}, {})", code(2));
+                Part::new(1, text)
+            }
+            Kind::HeightBlend => {
+                let sharp = self.slot(node, "sharpness").code;
+                let inputs = [0, 1, 2].map(code).join(", ");
+                Part::new(1, format!("graph_height_blend({inputs}, {sharp})"))
+            }
             Kind::TextureCoordinate => {
                 let (u, v) = (self.slot(node, "u_tiling"), self.slot(node, "v_tiling"));
                 Part::new(2, format!("p.uv * vec2f({}, {})", u.code, v.code))
@@ -1494,10 +1610,12 @@ impl<'a> Builder<'a> {
         })
     }
 
-    fn image(&mut self, node: &'a Node, uv: &Part) -> Option<Part> {
+    /// Counts the image of a node. Nothing if it has none, or there are too many.
+    fn count_image(&mut self, node: &Node) -> Option<()> {
         let image = node.get("image").number() as u32;
         if image == 0 {
-            self.error(node, "Texture Sample: no image is chosen.".into());
+            let text = format!("{}: no image is chosen.", node.kind.info().name);
+            self.error(node, text);
             return None;
         }
         if !self.images.contains(&image) {
@@ -1508,6 +1626,31 @@ impl<'a> Builder<'a> {
             self.error(node, text);
             return None;
         }
+        Some(())
+    }
+
+    /// The number of what `read_as` says.
+    fn reading(node: &Node) -> usize {
+        let reading = node.get("read_as");
+        let mut readings = READINGS.iter();
+        let known = readings.position(|known| *known == reading.text());
+        known.unwrap_or(0)
+    }
+
+    fn world_image(&mut self, node: &'a Node, position: &Part) -> Option<Part> {
+        self.count_image(node)?;
+        let (image, size) = (self.slot(node, "image").code, self.slot(node, "size").code);
+        let varies = node.get("vary") == Value::Flag(true);
+        let text = format!(
+            "graph_world_image({}u, u32({image}), {}, {size}, {varies}, p)",
+            Self::reading(node),
+            position.code
+        );
+        Some(Part::new(4, text))
+    }
+
+    fn image(&mut self, node: &'a Node, uv: &Part) -> Option<Part> {
+        self.count_image(node)?;
         // How far the place on the image moves within a pixel decides which size is read.
         let sizes = if uv.code == "p.uv" || uv.has_image {
             "p.uv_x, p.uv_y".into()
@@ -1528,16 +1671,13 @@ impl<'a> Builder<'a> {
             let at = |side| format!("{name}(graph_beside_{side}(p), v) - {}", uv.code);
             format!("{}, {}", at("x"), at("y"))
         };
-        let reading = node.get("read_as");
-        let mut readings = READINGS.iter();
-        let reading = readings.position(|known| *known == reading.text());
+        let reading = Self::reading(node);
         let number = self.slot(node, "image").code;
         Some(Part::new(
             4,
             format!(
                 "graph_image({}u, u32({number}), {}, {sizes})",
-                reading.unwrap_or(0),
-                uv.code
+                reading, uv.code
             ),
         ))
     }
@@ -1627,6 +1767,12 @@ pub mod tests {
             pair,
             note,
             bumps,
+            world,
+            place,
+            steep,
+            step,
+            blend,
+            noise_sum,
         ] = [
             Kind::Lerp,
             Kind::Constant,
@@ -1639,10 +1785,16 @@ pub mod tests {
             Kind::Append,
             Kind::Comment,
             Kind::TextureSample,
+            Kind::WorldAlignedTexture,
+            Kind::WorldPosition,
+            Kind::Slope,
+            Kind::SmoothStep,
+            Kind::HeightBlend,
+            Kind::Add,
         ]
         .map(&mut add);
         let mut set = |node, setting: &str, value| graph.set(node, setting, value).unwrap();
-        for texture in [texture, bumps] {
+        for texture in [texture, bumps, world] {
             set(texture, "image", Value::Number(image as f32));
         }
         set(bumps, "read_as", Value::Text("Normal".into()));
@@ -1653,7 +1805,13 @@ pub mod tests {
             (panner, "out", texture, "uvs"),
             (texture, "rgb", times, "a"),
             (tint, "out", times, "b"),
-            (noise, "out", sum, "a"),
+            (place, "xyz", world, "position"),
+            (steep, "out", step, "value"),
+            (step, "out", blend, "alpha"),
+            (world, "a", blend, "height_a"),
+            (blend, "out", noise_sum, "b"),
+            (noise, "out", noise_sum, "a"),
+            (noise_sum, "out", sum, "a"),
             (amount, "out", sum, "b"),
             (sum, "out", clamp, "input"),
             (clamp, "out", power, "base"),
@@ -1701,7 +1859,7 @@ pub mod tests {
         let used = graph.compile(None);
         assert!(used.changes && used.glows && used.masked);
         // All but the comment, and the main node itself.
-        assert_eq!(used.used.len(), KINDS.len() - 2 + 2);
+        assert_eq!(used.used.len(), KINDS.len() - 2 + 3);
         for shader in [
             include_str!("shaders/gbuffer.wgsl"),
             include_str!("shaders/shadow.wgsl"),

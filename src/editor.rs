@@ -27,6 +27,7 @@ use crate::{
     folders::{FolderAct, Kind as FolderKind},
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
+    materials::Source,
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
@@ -38,6 +39,7 @@ use crate::{
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     technique_ui::Pointed,
+    terrain::Terrain,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
@@ -1101,6 +1103,9 @@ impl Editor {
                     object.lie_on(normal);
                 }
                 object.position = self.free_place(&object, point);
+                if shape == Shape::Terrain {
+                    object.material = Some(self.landscape_material());
+                }
                 self.add(vec![object]);
             }
             Command::TurnIntoObjects(index) => {
@@ -1218,8 +1223,10 @@ impl Editor {
         let all = || {
             let objects = self.document.objects.iter().enumerate();
             objects.filter(|(_, object)| {
-                !matches!(object.shape, Shape::Plane | Shape::Water | Shape::Camera)
-                    && !object.shape.is_far()
+                !matches!(
+                    object.shape,
+                    Shape::Plane | Shape::Water | Shape::Camera | Shape::Terrain | Shape::Volume
+                ) && !object.shape.is_far()
             })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
@@ -1347,7 +1354,7 @@ impl Editor {
         let above = match shape {
             Shape::Lamp => 2.0,
             // Around the floor, which can go up and down.
-            Shape::Generator => 0.0,
+            Shape::Generator | Shape::Terrain => 0.0,
             // Its middle is on the surface.
             Shape::Decal => 0.0,
             // The floor would hide it.
@@ -1381,7 +1388,9 @@ impl Editor {
                     | Shape::Camera
                     | Shape::Sun
                     | Shape::Sky
-                    | Shape::Generator => {
+                    | Shape::Generator
+                    | Shape::Terrain
+                    | Shape::Volume => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
@@ -1437,6 +1446,20 @@ impl Editor {
             self.say(Level::Warning, *note);
         }
         Ok((objects, notes))
+    }
+
+    /// The material that a new terrain has. The scene keeps it, for others to come.
+    pub fn landscape_material(&mut self) -> u32 {
+        const NAME: &str = "Landscape";
+        let mut known = self.document.materials.iter();
+        if let Some(known) = known.find(|material| material.name == NAME) {
+            return known.id;
+        }
+        let source = Source::Nodes {
+            graph: Terrain::material(),
+            draft: None,
+        };
+        self.document.add_material(NAME, source)
     }
 
     /// Adds objects to the scene and selects them.

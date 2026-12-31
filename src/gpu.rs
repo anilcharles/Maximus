@@ -134,7 +134,7 @@ impl Gpu {
                 required_limits: wgpu::Limits {
                     // Following rays for bounced light, to lamps and with the methods of path tracing
                     // that remember light reads this many.
-                    max_storage_buffers_per_shader_stage: 10,
+                    max_storage_buffers_per_shader_stage: 12,
                     ..limits
                         .clone()
                         .using_acceleration_structure_values(adapter.limits())

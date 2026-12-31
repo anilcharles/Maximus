@@ -96,8 +96,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let gray = dot(color, vec3f(0.2126, 0.7152, 0.0722));
         color = max(mix(vec3f(gray), color, look[0].z), vec3f(0.0));
     }
-    if look[2].x > 0.0 {
+    // Between two volumes it is in between.
+    if look[2].x >= 1.0 {
         color = film_tones(color);
+    } else if look[2].x > 0.0 {
+        color = mix(tone_map(color), film_tones(color), look[2].x);
     } else {
         color = tone_map(color);
     }

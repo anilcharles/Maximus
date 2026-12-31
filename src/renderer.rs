@@ -172,6 +172,8 @@ struct Targets {
     gtao: wgpu::BindGroup,
     blur: wgpu::BindGroup,
     lighting: wgpu::BindGroup,
+    /// What asks the probes for light. Only once it is needed.
+    demand: Option<wgpu::BindGroup>,
     /// Only while they are on.
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
@@ -263,6 +265,8 @@ struct Shared {
     linear_sampler: wgpu::Sampler,
     /// Made when they are first needed.
     probes: Option<Probes>,
+    /// Only once it is needed.
+    demand_pipeline: Option<wgpu::ComputePipeline>,
     no_probes: probes::Textures,
     /// The same.
     reflections: Option<reflections::Pipelines>,
@@ -423,6 +427,7 @@ impl Renderer {
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
+            demand_pipeline: None,
             reflections: None,
             many_lights: None,
             world: None,
@@ -741,6 +746,21 @@ impl Renderer {
             let probes = Probes::new(&self.device, &self.scene, inputs);
             self.shared.probes = Some(probes);
         }
+        let by_demand = bounces && settings.has("demandprobes");
+        if by_demand && self.shared.demand_pipeline.is_none() {
+            let shared = &mut self.shared;
+            shared.demand_pipeline = Some(probes::demand_pipeline(&self.device));
+            if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
+                let inputs = probes::Inputs {
+                    data: &shared.data,
+                    world,
+                    frame_buffer: &shared.frame_buffer,
+                    sampler: &shared.linear_sampler,
+                    panorama: &shared.panorama,
+                };
+                probes.prepare_demand(&self.device, inputs);
+            }
+        }
         if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
             let shared = &mut self.shared;
             let (caster, data) = (&shared.shadows.caster, &shared.data);
@@ -797,6 +817,9 @@ impl Renderer {
                 glow,
             );
             self.previous = None;
+        }
+        if by_demand && self.targets.demand.is_none() {
+            self.targets.bind_demand(&self.device, &self.shared);
         }
         let targets = &mut self.targets;
         match &self.shared.data.virtual_textures {
@@ -976,7 +999,8 @@ impl Renderer {
             .update(&self.queue, &self.scene, frame.time, previous.time);
         let environment = self.scene.environment.as_ref();
         self.shared.panorama.show(&self.queue, environment);
-        let sky = (self.scene.sky)(frame.time);
+        let place = frame.camera.position;
+        let (sky, film_tone) = self.scene.sky_around(frame.time, place);
         let lamps: Vec<_> = (self.scene.lights.iter())
             .map(|light| light.at(frame.time))
             .collect();
@@ -1055,7 +1079,7 @@ impl Renderer {
                 0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
-            look: self.look(&sky, frame),
+            look: self.look(&sky, film_tone, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1131,16 +1155,16 @@ impl Renderer {
     }
 
     /// See `Frame::look` in common.wgsl.
-    fn look(&self, sky: &Sky, frame: &Frame) -> [Vec4; 3] {
-        let look = if frame.settings.has("film") {
-            sky.look
+    fn look(&self, sky: &Sky, film_tone: f32, frame: &Frame) -> [Vec4; 3] {
+        let (look, film_tone) = if frame.settings.has("film") {
+            (sky.look, film_tone)
         } else {
-            Look::default()
+            (Look::default(), 0.0)
         };
         [
             Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
             look.balance().extend(look.grain),
-            Vec4::new(f32::from(look.film_tone), 0.0, 0.0, 0.0),
+            Vec4::new(film_tone, 0.0, 0.0, 0.0),
         ]
     }
 
@@ -1367,6 +1391,21 @@ impl Renderer {
                 let size = size.into();
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
+        }
+        if let Some((demand, pipeline)) = (self.targets.demand.as_ref())
+            .zip(shared.demand_pipeline.as_ref())
+            .filter(|_| bounce && frame.settings.has("demandprobes"))
+        {
+            // One pixel of every 8 x 8.
+            let size = self.targets.size.map(|side| side.div_ceil(8)).into();
+            gfx::compute(
+                encoder,
+                &mut profiler,
+                "probe demand",
+                pipeline,
+                demand,
+                size,
+            );
         }
         let mirrors = self
             .targets
@@ -1620,7 +1659,11 @@ impl Renderer {
             self.queue.submit([encoder.finish()]);
         }
         uniform.number = number;
-        uniform.probe_turn = probes.next_turn(still);
+        uniform.probe_turn = if frame.settings.has("demandprobes") {
+            probes.next_choice(still)
+        } else {
+            probes.next_turn(still)
+        };
         write(&uniform);
     }
 
@@ -1916,6 +1959,7 @@ impl Targets {
             gtao,
             blur,
             lighting,
+            demand: None,
             reflections,
             many_lights,
             pyramid,
@@ -1949,6 +1993,25 @@ impl Targets {
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
             &self.matte,
         )
+    }
+
+    fn bind_demand(&mut self, device: &wgpu::Device, shared: &Shared) {
+        let known = shared.probes.as_ref().zip(shared.demand_pipeline.as_ref());
+        self.demand = known.map(|(probes, pipeline)| {
+            let probes = &probes.textures;
+            let resources = [
+                (0, shared.frame_buffer.as_entire_binding()),
+                (1, view(&self.gbuffer[0])),
+                (2, view(&self.gbuffer[1])),
+                (3, view(&self.depth)),
+                (4, view(&self.hdr)),
+                (14, view(&probes.distance)),
+                (15, probes.states.as_entire_binding()),
+                (16, wgpu::BindingResource::Sampler(&shared.linear_sampler)),
+                (28, probes.demand.as_entire_binding()),
+            ];
+            gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
+        });
     }
 
     fn bind_many_lights(&mut self, device: &wgpu::Device, shared: &Shared) {
@@ -2677,6 +2740,51 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn probes_lit_by_demand_end_at_the_same_light() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let size = UVec2::new(320, 180);
+        let library = Library::new();
+        let new = |document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let lit = |renderer: &mut Renderer, by_demand: bool, frames: u32| {
+            let canvas = Canvas::new(&gpu, size);
+            let mut frame = frame(renderer, 0.0);
+            frame.settings.switch("demandprobes", by_demand);
+            for _ in 0..frames {
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let document = Document::default();
+        let mut other = document.clone();
+        other.objects[0].color = [0.9, 0.1, 0.05];
+        let mut renderer = new(&document);
+        let before = lit(&mut renderer, true, 100);
+        let expected = lit(&mut new(&document), false, 100);
+        let difference = before.difference(&expected);
+        println!("the same scene: {difference}");
+        assert!(difference < 1.0, "{difference}");
+        // Follows an edit, and forgets what was there before.
+        let edit = renderer.edit(library.scene(&other, Moves::Game), 0.0);
+        assert!(edit.is_ok());
+        let expected = lit(&mut new(&other), false, 100);
+        assert!(before.difference(&expected) > 2.0);
+        for (by_demand, frames) in [(true, 60), (false, 30), (true, 30)] {
+            // The others go on with what the probes know.
+            let difference = lit(&mut renderer, by_demand, frames).difference(&expected);
+            println!("after an edit, by demand {by_demand}: {difference}");
+            assert!(difference < 1.0, "{difference}");
+        }
+    }
+
     fn trace(gpu: &Gpu, renderer: &mut Renderer, live: &mut Live, time: f32) -> Picture {
         let paths = PathSettings {
             samples: 2,
@@ -2744,6 +2852,10 @@ mod tests {
             for (index, (_, shape)) in SHAPES.into_iter().enumerate() {
                 let mut object = Object::new(shape);
                 object.position = Vec3::new(index as f32 * 0.5 - 2.0, 0.5, -1.0);
+                if shape == Shape::Terrain {
+                    // Otherwise it would hide the others.
+                    object.position.y = -300.0;
+                }
                 document.objects.push(object);
             }
         });
@@ -2766,9 +2878,22 @@ mod tests {
             edit(&|document| document.objects[1].mesh = Some(longer.clone()));
         }
         edit(&|document| document.objects[1].mesh = None);
-        edit(&|document| document.objects.truncate(1));
+        // The ground still has light, so that it can be seen to go.
+        edit(&|document| {
+            let mut index = 0;
+            document.objects.retain(|object| {
+                index += 1;
+                index == 1 || matches!(object.shape, Shape::Sun | Shape::Sky)
+            });
+        });
         edit(&|document| document.objects.clear());
-        edit(&|document| document.objects.push(Object::new(Shape::Cube)));
+        // Without a light, only what glows can be seen.
+        edit(&|document| {
+            document.objects.push(Object {
+                glow: 1.0,
+                ..Object::new(Shape::Cube)
+            });
+        });
         documents
     }
 
@@ -4363,6 +4488,92 @@ mod tests {
             assert!(cloudy.difference(&before) > 5.0, "{name}");
             before = cloudy;
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_volume_does_what_the_world_tab_does() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE * 2);
+        let library = Library::new();
+        let camera = Camera::new(Vec3::new(0.0, 1.8, 6.0), Vec3::new(0.0, 1.0, -5.0));
+        let draw = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE * 2);
+            let frame = Frame {
+                camera,
+                settings: Settings::parse("none+sun+sky+film").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let plain = long_shadows();
+        let look = crate::sky::LOOKS[2].1;
+        let mut world = plain.clone();
+        (world.world.fog, world.world.exposure, world.world.look) = (0.05, 0.6, look);
+        let mut volume = Object::new(Shape::Volume);
+        volume.position = camera.position;
+        let settings = volume.volume.as_mut().unwrap();
+        (settings.fog, settings.exposure, settings.look) = (Some(0.05), Some(0.6), Some(look));
+        let mut inside = plain.clone();
+        inside.objects.push(volume.clone());
+        // Far enough away that not even its soft edge reaches the camera.
+        volume.position.x += 50.0;
+        let mut outside = plain.clone();
+        outside.objects.push(volume);
+        let [plain, world, inside, outside] = [&plain, &world, &inside, &outside].map(draw);
+        assert!(world.difference(&plain) > 5.0);
+        assert!(inside.difference(&world) < 0.1);
+        assert!(outside.difference(&plain) < 0.1);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_terrain_looks_the_same_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut document = Document::default();
+        document
+            .objects
+            .retain(|object| object.shape != Shape::Cube);
+        let mut terrain = Object::new(Shape::Terrain);
+        terrain.terrain = Some(crate::terrain::Terrain::default().into());
+        document.objects.push(terrain);
+        let last = document.objects.len() - 1;
+        document
+            .materials
+            .push(Arc::new(crate::materials::MaterialAsset {
+                id: 1,
+                name: "Landscape".into(),
+                source: crate::materials::Source::Nodes {
+                    graph: crate::terrain::Terrain::material(),
+                    draft: None,
+                },
+                folder: None,
+            }));
+        document.objects[last].material = Some(1);
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let camera = Camera::new(Vec3::new(0.0, 30.0, 200.0), Vec3::new(-60.0, 20.0, 0.0));
+        let frame = Frame {
+            camera,
+            settings: Settings::parse("none+sun+shadows+culling+lod").unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        renderer.draw_settled(&canvas.view, &frame);
+        let drawn = canvas.read(&gpu).unwrap();
+        save_for_a_look(&drawn, "terrain");
+        let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+        reference
+            .draw(&gpu, &mut renderer, &canvas.view, &frame, 64)
+            .unwrap();
+        let traced = canvas.read(&gpu).unwrap();
+        save_for_a_look(&traced, "terrain-traced");
+        let difference = drawn.difference(&traced);
+        println!("terrain in path tracer: {difference}");
+        assert!(difference < 4.0, "{difference}");
     }
 
     /// Posts and trees up to 300 m away, and a spinning cube.

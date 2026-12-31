@@ -186,6 +186,13 @@ mod tests {
                 "graph.wgsl",
                 "rays.wgsl",
                 "probes.wgsl",
+                "probe_asking.wgsl",
+                "probe_bounces.wgsl",
+                "probe_choice.wgsl",
+                "probe_demand.wgsl",
+                "probe_trace.wgsl",
+                "probe_turns.wgsl",
+                "probe_update.wgsl",
                 "virtual_shadow.wgsl",
             ]
             .map(|part| path.ends_with(part))

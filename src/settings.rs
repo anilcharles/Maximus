@@ -79,6 +79,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "show dark places brighter and bright ones darker, like an eye that gets used to the light",
     ),
     ("film", "the look of the World tab: glow, tones and colors"),
+    (
+        "demandprobes",
+        "with gi, light the probes that the picture depends on most, with a quarter of the rays",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -98,6 +102,10 @@ pub const PRESETS: &[(&str, &str)] = &[
     (
         "ultra",
         "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
+    ),
+    (
+        "cinematic",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+scale80",
     ),
 ];
 
@@ -335,7 +343,7 @@ mod tests {
     fn presets_follow_each_other() {
         let mut settings = Settings::default();
         let names: Vec<_> = (0..5).map(|_| settings.next_preset()).collect();
-        assert_eq!(names, ["ultra", "low", "medium", "high", "ultra"]);
+        assert_eq!(names, ["ultra", "cinematic", "low", "medium", "high"]);
         // A choice that is no preset starts from the first.
         settings.toggle(0);
         assert_eq!(settings.next_preset(), "low");
