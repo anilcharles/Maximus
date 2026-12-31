@@ -17,21 +17,34 @@
 
 </div>
 
-## See more
+Maximus is a tool for making 3D games. Build a scene in its editor, light it, write the game in Rust and press Play.
+It is at an early stage: games run inside Maximus and can't be exported as programs of their own yet, and there is no sound.
+
+## See more on the website
 
 <table>
 <tr>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="docs/images/outdoor.jpg" alt="Trees under a blue sky"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Website</a></b><br>See what Maximus can do</td>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/"><img src="assets/screenshot.png" alt="The Maximus editor"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/">Docs</a></b><br>Get started with the editor</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="site/src/assets/editor-forest.jpg" alt="The Maximus editor with a misty forest in the viewport"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Website</a></b><br>See what Maximus can do</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/#code"><img src="site/src/assets/editor-code.jpg" alt="The script of a coin, open in the editor"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/#code">Make a game</a></b><br>Write it in Rust, step by step</td>
 </tr>
 <tr>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="docs/images/night.jpg" alt="A scene at night"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Lighting</a></b><br>Sun, sky and lamps</td>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/"><img src="assets/material-editor.png" alt="The Material Editor"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/">Materials</a></b><br>Build them from nodes</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/"><img src="assets/screenshot.png" alt="The Maximus editor with a courtyard"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/">Docs</a></b><br>Get started with the editor</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="assets/material-editor.png" alt="The Material Editor: a ball with bricks and moss, and its nodes"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Materials</a></b><br>Build them from nodes</td>
 </tr>
 </table>
 
+**[3D models](https://anilcharles.github.io/Maximus/assets/)**: turn them around in your browser and download them for your own scenes.
+
 ## Get it
 
-[Download](https://github.com/anilcharles/Maximus/releases) for macOS, Windows or Linux, or [build it yourself](https://anilcharles.github.io/Maximus/docs/#build).
+You need Git, [Rust](https://rustup.rs) and a C++ compiler. The first build takes a few minutes.
+
+```sh
+git clone https://github.com/anilcharles/Maximus.git
+cd Maximus
+cargo run --release
+```
+
+[More about building and starting it](https://anilcharles.github.io/Maximus/docs/#build). Ready-made downloads will be on the [releases page](https://github.com/anilcharles/Maximus/releases), starting with version 0.1.0.
 
 [Contributing](CONTRIBUTING.md) · [Research: demand-driven light probes](docs/research/demand-driven-light-probes.pdf) · The forest uses free models from [Poly Haven](https://polyhaven.com) (CC0).
