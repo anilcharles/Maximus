@@ -3188,6 +3188,78 @@ pub mod tests {
     }
 
     #[test]
+    fn every_technique_is_switched_by_its_row() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        (editor.can_bounce_light, editor.can_page_shadows) = (true, true);
+        editor.tab = Tab::Render;
+        let context = egui::Context::default();
+        apply_style(&context);
+        let size = vec2(1280.0, 2000.0);
+        let find = |editor: &mut Editor, name: &str| {
+            draw_in(editor, &context, Vec::new(), size);
+            let texts = draw_in(editor, &context, Vec::new(), size);
+            // The assets below have a sun and a sky too.
+            let is_row = |at: Pos2| at.x > 900.0 && at.y < size.y - 260.0;
+            let found = texts.iter().rfind(|(text, at)| text == name && is_row(*at));
+            found
+                .unwrap_or_else(|| panic!("{name} is not in the tab"))
+                .1
+        };
+        let click = |editor: &mut Editor, at: Pos2| {
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let events = vec![egui::Event::PointerMoved(at), event];
+                draw_in(editor, &context, events, size);
+            }
+        };
+        for (name, _) in TECHNIQUES {
+            // Those have three buttons, see `lamp_row`.
+            if ["lampshadows", "manylights"].contains(name) {
+                continue;
+            }
+            // Everything on, so that no row waits for another one.
+            for (other, _) in TECHNIQUES {
+                editor.settings.switch(other, true);
+            }
+            let before = editor.settings;
+            let at = find(&mut editor, technique(name).title);
+            for turn in 1..=10 {
+                click(&mut editor, at);
+                let mut expected = before;
+                expected.switch(name, turn % 2 == 0);
+                assert_eq!(editor.settings, expected, "{name}, click {turn}");
+            }
+        }
+        for (button, one, all) in [
+            ("Off", false, false),
+            ("Two", true, false),
+            ("All", false, true),
+        ] {
+            let at = find(&mut editor, button);
+            click(&mut editor, at);
+            let has = |name| editor.settings.has(name);
+            assert_eq!(has("manylights"), all, "{button}");
+            assert!(all || has("lampshadows") == one, "{button}");
+        }
+        // The size only counts with upscaling, and is kept while that is off.
+        editor.settings = Settings::parse("high+scale60").unwrap();
+        let at = find(&mut editor, "Upscaling");
+        click(&mut editor, at);
+        assert_eq!(
+            (editor.settings.drawn_at(), editor.settings.scale),
+            (100, 60)
+        );
+        click(&mut editor, at);
+        assert_eq!(editor.settings.drawn_at(), 60);
+    }
+
+    #[test]
     fn arrow_keys_change_whole_numbers_by_one() {
         let context = egui::Context::default();
         let option = OPTIONS.iter().find(|option| option.name == "Bounces");

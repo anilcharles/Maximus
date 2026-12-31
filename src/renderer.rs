@@ -4028,6 +4028,109 @@ mod tests {
         assert!(errors[3][1] < errors[0][1] * 0.5);
     }
 
+    /// Switches each technique in a scene that has something for all of them.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn every_technique_does_something_and_goes_away_again() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        let mut add = |shape: Shape, at: [f32; 3], change: &dyn Fn(&mut Object)| {
+            let mut object = Object::new(shape);
+            object.position = at.into();
+            change(&mut object);
+            document.objects.push(object);
+        };
+        // Wax, a mirror, a wall that hides a hundred balls, trees near and far, and lamps.
+        add(Shape::Sphere, [1.2, 0.5, 2.0], &|ball| {
+            ball.subsurface = 60.0
+        });
+        add(Shape::Sphere, [-1.4, 0.5, 2.0], &|ball| {
+            (ball.metallic, ball.roughness) = (true, 0.05);
+        });
+        add(Shape::Cube, [0.0, 1.0, -3.0], &|wall| {
+            wall.scale = Vec3::new(9.0, 2.5, 0.2)
+        });
+        for index in 0..100 {
+            let at = [index as f32 * 0.08 - 4.0, 0.4, -5.0 - (index % 7) as f32];
+            add(Shape::Sphere, at, &|ball| ball.scale = Vec3::splat(0.4));
+        }
+        for index in 0..12 {
+            let at = [index as f32 * 5.0 - 27.0, 0.0, -14.0 - index as f32 * 9.0];
+            add(Shape::Tree, at, &|tree| tree.sway = 1.0);
+        }
+        for index in 0..5 {
+            let at = [index as f32 * 1.1 - 2.2, 1.6, 1.0];
+            add(Shape::Lamp, at, &|lamp| lamp.power = 1.5);
+        }
+        document.world.look.contrast = 1.3;
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let view = Camera::new(Vec3::new(0.0, 1.4, 6.5), Vec3::new(0.0, 0.8, 0.0));
+        let camera = view.with_lens(0.05, 2.0);
+        let mut look = |settings: Settings| {
+            // From the start, or what earlier frames leave behind would count too.
+            (renderer.number, renderer.previous) = (0, None);
+            for step in 0..6 {
+                let mut frame = Frame {
+                    camera,
+                    settings,
+                    ..frame(&renderer, 1.0 + step as f32 * 0.03)
+                };
+                frame.camera.position.x += step as f32 * 0.02;
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            let triangles = match (settings.has("virtualizedgeometry"), renderer.clusters_fit()) {
+                (true, true) => renderer
+                    .shared
+                    .virtualized
+                    .as_ref()
+                    .map(|it| it.counts(&gpu).1),
+                _ => None,
+            };
+            let triangles =
+                triangles.map_or_else(|| renderer.shared.visibility.counts(&gpu)[1], u64::from);
+            (canvas.read(&gpu).unwrap(), triangles)
+        };
+        let base = "none+sun+lights+sky+shadows+gtao+lod+culling+film+scale50";
+        let mut idle = Vec::new();
+        for (name, _) in crate::settings::TECHNIQUES {
+            let needed = match *name {
+                "demandprobes" => "+gi",
+                "showclusters" => "+virtualizedgeometry",
+                _ => "",
+            };
+            let [mut off, mut on] =
+                [(); 2].map(|()| Settings::parse(&format!("{base}{needed}")).unwrap());
+            off.switch(name, false);
+            on.switch(name, true);
+            let (without, fewer) = look(off);
+            let (with, more) = look(on);
+            for _ in 0..4 {
+                look(off);
+                look(on);
+            }
+            let again = look(off).0.difference(&without);
+            let change = with.difference(&without);
+            println!(
+                "{name}: picture {change:.2}, triangles {fewer} to {more}, off again {again:.2}"
+            );
+            // What light bounced before is still known for a while.
+            let kept = if needed == "+gi" { 2.0 } else { 0.7 };
+            assert!(again < kept, "{name} leaves something behind: {again}");
+            if change < 0.02 && fewer == more {
+                idle.push(*name);
+            }
+        }
+        // They only change what it takes to draw the same picture.
+        // Nothing here has an image.
+        let quiet = ["clusters", "streaming", "virtualtexturing"];
+        idle.retain(|name| !quiet.contains(name));
+        assert!(idle.is_empty(), "these did nothing: {idle:?}");
+    }
+
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn a_shutter_blurs_what_moves() {
