@@ -411,7 +411,10 @@ impl App {
         let output = context.run_ui(events, |ui| {
             // The same goes for a menu.
             let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
-            let busy = leaves || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            let busy = leaves
+                || ui.ctx().text_edit_focused()
+                || egui::Popup::is_any_open(ui.ctx())
+                || editor.shown_graph().is_some() && editor.materials.menu.is_some();
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
