@@ -885,6 +885,7 @@ impl Editor {
         }
         self.check_editing();
         self.follow_pilot();
+        self.changed |= self.library.displaced.hurry(busy);
         let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
         self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
         if self.document == self.last {

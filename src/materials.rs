@@ -21,14 +21,27 @@ pub struct ImageAsset {
     pub folder: Option<String>,
 }
 
+/// What files are called that say how high a surface is.
+const HEIGHTS: [&str; 5] = ["height", "heightmap", "disp", "displacement", "bump"];
+
 impl ImageAsset {
+    /// Whether it says how high a surface is, going by its name.
+    pub fn is_height(&self) -> bool {
+        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
+        let name = format!("{} {file}", self.name).to_lowercase();
+        let mut words = name.split(|letter: char| !letter.is_alphanumeric());
+        words.any(|word| HEIGHTS.contains(&word))
+    }
+
     /// How it is most likely meant, going by its name.
     pub fn reading(&self) -> &'static str {
         let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
         let name = format!("{} {file}", self.name).to_lowercase();
         let words = name.split(|letter: char| !letter.is_alphanumeric());
         let has = |known: &[&str]| words.clone().any(|word| known.contains(&word));
-        if has(&["normal", "normals", "nor", "nrm", "norm"]) {
+        if has(&HEIGHTS) {
+            "Linear"
+        } else if has(&["normal", "normals", "nor", "nrm", "norm"]) {
             "Normal"
         } else if has(&[
             "rough",
@@ -39,9 +52,6 @@ impl ImageAsset {
             "ao",
             "arm",
             "orm",
-            "height",
-            "disp",
-            "displacement",
             "mask",
             "opacity",
             "alpha",
@@ -281,13 +291,13 @@ impl<'a> Maker<'a> {
         for slot in &compiled.slots {
             let node = graph.node(slot.node).expect("slots are of known nodes");
             let own = node.get(slot.setting);
-            let changed = (slot.setting == "value" && node.kind.is_parameter())
+            let changed = (node.kind.parameter() == Some(slot.setting))
                 .then(|| values.get(node.title().as_str()).copied())
                 .flatten();
             let value = changed.unwrap_or(&own);
             self.graphs.parameters.push(match &own {
                 _ if slot.setting == "image" => {
-                    let image = (self.images)(own.number() as u32);
+                    let image = (self.images)(value.number() as u32);
                     [image.map_or(0.0, |image| image as f32 + 1.0), 0.0, 0.0, 0.0]
                 }
                 Value::Color(_) => {

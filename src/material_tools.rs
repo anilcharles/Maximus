@@ -10,7 +10,7 @@ use crate::{
     document::Document,
     editor::Editor,
     material_editor::{Act, Edit, is_image},
-    material_graph::{Graph, KINDS, Kind, Node, Pin, READINGS, Value as Setting},
+    material_graph::{Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Value as Setting},
     materials::Source,
     tools::{
         Nothing, Outcome, all_or_nothing, find_all, folder, named, needs_editing, needs_list, shown,
@@ -60,13 +60,27 @@ pub struct ChangeMaterial {
     /// How far light gets inside, from 0 to 20 millimeters. Skin has about 4. Only seen with the
     /// technique subsurface. With it, nothing shines through.
     subsurface: Option<f32>,
+    /// How the Displacement of its Material node moves the surface.
+    displacement: Option<ChangeDisplacement>,
     /// For an instance: the material that it follows.
     parent: Option<String>,
-    /// For an instance: values of parameters by their names, a number or a list of three. null
-    /// follows the parent again.
+    /// For an instance: values of parameters by their names: a number, a list of three, true or
+    /// false, or the name of an image. null follows the parent again.
     #[serde(default)]
     #[schemars(schema_with = "values_schema")]
     values: Map<String, Value>,
+}
+
+/// What is left out stays as it is.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ChangeDisplacement {
+    /// How far it is from the lowest to the highest place, in meters, up to 10.
+    height: Option<f32>,
+    /// The value that stays where it is, from 0 to 1. Less goes in, and more comes out.
+    center: Option<f32>,
+    /// About how many thousands of triangles each object gets, from 1 to 1000.
+    detail: Option<f32>,
 }
 
 fn values_schema(_: &mut SchemaGenerator) -> Schema {
@@ -123,7 +137,26 @@ enum Step {
     Remove { nodes: Vec<NodeName> },
     /// Moves a node in the graph.
     Move { node: NodeName, place: [f32; 2] },
-    /// Makes a constant into a parameter, which instances can change.
+    /// Gives a node a name that the person sees. Without one, it is called what it is.
+    Rename {
+        node: NodeName,
+        #[serde(default)]
+        name: String,
+    },
+    /// Writes a note above a node, or removes it.
+    Note {
+        node: NodeName,
+        #[serde(default)]
+        text: String,
+    },
+    /// Lets the wire to an input go through a new point, a Reroute node.
+    Reroute {
+        node: NodeName,
+        input: String,
+        /// Where the point is in the graph.
+        place: [f32; 2],
+    },
+    /// Makes a constant, a color or a TextureSample into a parameter, which instances can change.
     MakeParameter { node: NodeName, name: String },
     /// Removes all nodes that don't reach the Material node.
     Clean,
@@ -248,7 +281,10 @@ pub fn get_material(editor: &mut Editor, given: GetMaterial) -> Result<Outcome, 
     let parameters = document.parameters(id).into_iter().map(|parameter| {
         let mut value = json!({
             "name": parameter.name,
-            "value": shown(&parameter.value),
+            "value": match parameter.node.kind.has_image() {
+                true => image_name(document, &parameter.value),
+                false => shown(&parameter.value),
+            },
             "group": shown(&parameter.node.get("group")),
         });
         if material.is_instance() {
@@ -277,25 +313,33 @@ pub fn get_material(editor: &mut Editor, given: GetMaterial) -> Result<Outcome, 
     Ok(Outcome::Tell(answer))
 }
 
+fn image_name(document: &Document, id: &Setting) -> Value {
+    let image = document.image(id.number() as u32);
+    image.map_or(Value::Null, |image| image.name.clone().into())
+}
+
 /// Adds what a tool can know about nodes.
 fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     let nodes = graph.nodes.iter().map(|node| {
         let settings = node.kind.info().settings.iter().map(|setting| {
             let value = match (node.kind, setting.id) {
-                (kind, "image") if kind.has_image() => {
-                    let image = document.image(node.get("image").number() as u32);
-                    image.map_or(Value::Null, |image| image.name.clone().into())
-                }
+                (kind, "image") if kind.has_image() => image_name(document, &node.get("image")),
                 _ => shown(&node.get(setting.id)),
             };
             (setting.id.to_string(), value)
         });
-        json!({
+        let mut answer = json!({
             "id": node.id,
             "kind": node.kind,
             "place": shown(&node.place),
             "settings": settings.collect::<Map<_, _>>(),
-        })
+        });
+        for (id, text) in [("name", &node.label), ("note", &node.note)] {
+            if !text.is_empty() {
+                answer[id] = text.as_str().into();
+            }
+        }
+        answer
     });
     answer["nodes"] = nodes.collect();
     answer["wires"] = shown(&graph.wires);
@@ -303,6 +347,7 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     answer["clip"] = shown(&graph.clip);
     answer["translucent"] = shown(&graph.translucent);
     answer["subsurface"] = shown(&graph.subsurface);
+    answer["displacement"] = shown(&graph.displacement);
     let problems = graph.compile(None).problems.into_iter();
     let problems = problems.map(|problem| json!({ "node": problem.node, "text": problem.text }));
     answer["problems"] = problems.collect();
@@ -373,6 +418,9 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
     for (name, value) in given.values {
         let value = match value {
             Value::Null => None,
+            Value::String(image) => {
+                Some(Setting::Number(find_image(&editor.document, &image)? as f32))
+            }
             value => Some(setting(value)?),
         };
         acts.push(Act::SetValue(id, name, value));
@@ -383,19 +431,20 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
     }
-    if acts.is_empty() && !blend && !inside {
+    if acts.is_empty() && !blend && !inside && given.displacement.is_none() {
         return Err("Say what to change.".into());
     }
     all_or_nothing(editor, |editor| {
         for act in acts {
             editor.act_quietly(act)?;
         }
-        if blend || inside {
+        if blend || inside || given.displacement.is_some() {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
             let graph = material
                 .draft()
-                .ok_or("Only its parent can be masked or let light in.")?;
+                .ok_or("Only its parent can be masked, let light in or be displaced.")?;
+            let known = graph.displacement;
             let masked = given.masked.unwrap_or(graph.masked);
             let clip = given.clip.unwrap_or(graph.clip);
             let translucent = given.translucent.unwrap_or(graph.translucent);
@@ -405,6 +454,14 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
             }
             if inside {
                 editor.act_quietly(Act::Edit(id, Edit::Inside(translucent, subsurface)))?;
+            }
+            if let Some(given) = given.displacement {
+                let displacement = Displacement {
+                    height: given.height.unwrap_or(known.height),
+                    center: given.center.unwrap_or(known.center),
+                    detail: given.detail.unwrap_or(known.detail),
+                };
+                editor.act_quietly(Act::Edit(id, Edit::Displace(displacement)))?;
             }
             if !was_waiting {
                 editor.act_quietly(Act::Apply(id))?;
@@ -581,6 +638,17 @@ fn do_step(
             }
             Edit::Place(vec![(find(&node)?.id, place)])
         }
+        Step::Rename { node, name } => Edit::Rename(find(&node)?.id, name),
+        Step::Note { node, text } => Edit::Note(find(&node)?.id, text),
+        Step::Reroute { node, input, place } => {
+            if place.iter().any(|x| x.abs() > 1e5 || !x.is_finite()) {
+                return Err("That place is too far away.".into());
+            }
+            if graph.nodes.len() >= MOST {
+                return Err(format!("A material can have at most {MOST} nodes."));
+            }
+            Edit::Reroute(Pin::input(find(&node)?.id, &input), place)
+        }
         Step::MakeParameter { node, name } => {
             let node = find(&node)?.id;
             editor.act_quietly(Act::Edit(id, Edit::MakeParameter(node)))?;
@@ -713,6 +781,46 @@ pub fn show_material(editor: &mut Editor, given: ShowMaterial) -> Result<Outcome
 mod tests {
     use super::*;
     use crate::tools::tests::{call, editor};
+
+    #[test]
+    fn nodes_get_names_and_the_surface_moves() {
+        let mut editor = editor();
+        let given = json!({ "name": "Rock", "objects": ["Cube"] });
+        call(&mut editor, "add_material", given).unwrap();
+        let steps = json!([
+            { "do": "add", "kind": "Noise", "as": "bumps" },
+            { "do": "rename", "node": "bumps", "name": "Rock Bumps" },
+            { "do": "note", "node": "bumps", "text": "Large and soft" },
+            { "do": "add", "kind": "SwitchParameter", "as": "switch" },
+            { "do": "connect", "from": "bumps", "output": "out", "to": "switch", "input": "on" },
+            { "do": "connect", "from": "switch", "output": "out", "to": "material", "input": "displacement" },
+            { "do": "reroute", "node": "material", "input": "displacement", "place": [-60, 40] },
+        ]);
+        let given = json!({ "material": "Rock", "steps": steps });
+        let done = call(&mut editor, "change_material_nodes", given).unwrap();
+        assert_eq!(done["problems"], json!([]));
+        let given = json!({ "material": "Rock", "displacement": { "height": 0.2, "detail": 2 } });
+        call(&mut editor, "change_material", given).unwrap();
+        let known = call(&mut editor, "get_material", json!({ "material": "Rock" })).unwrap();
+        assert_eq!(known["displacement"]["center"], 0.5);
+        assert!(known["nodes"].to_string().contains("Rock Bumps"));
+        assert!(known["nodes"].to_string().contains("Large and soft"));
+        let highest = |editor: &Editor| {
+            let scene = editor.scene();
+            let meshes = scene
+                .objects
+                .iter()
+                .map(|object| &scene.meshes[object.mesh]);
+            meshes.map(|mesh| mesh.indices.len()).max().unwrap()
+        };
+        assert!(highest(&editor) > 3000, "the cube has many triangles now");
+        let given = json!({ "instance_of": "Rock", "name": "Flat", "objects": ["Cube"] });
+        call(&mut editor, "add_material", given).unwrap();
+        let given = json!({ "material": "Flat", "values": { "Switch": false } });
+        call(&mut editor, "change_material", given).unwrap();
+        let known = call(&mut editor, "get_material", json!({ "material": "Flat" })).unwrap();
+        assert_eq!(known["parameters"][0]["value"], false);
+    }
 
     #[test]
     fn a_material_can_be_made_of_nodes() {

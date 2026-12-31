@@ -80,6 +80,8 @@ enum MenuKind {
     /// A field in a node to type a number, with its size.
     Number(u32, &'static str, Vec2),
     Color(u32, &'static str, Hsva),
+    /// A field over the heading of a node to type its name, with its size.
+    Name(u32, Vec2),
 }
 
 const WIDTH: f32 = 190.0;
@@ -91,6 +93,10 @@ const PICTURE_ROW: f32 = 95.0;
 /// The field of a value, at the right end of its row.
 const FIELD_SIZE: Vec2 = vec2(62.0, 18.0);
 const STEP: f32 = 8.0;
+/// A point that a wire goes through.
+pub const REROUTE: Vec2 = vec2(48.0, 16.0);
+/// The parts of a color, each with its own bar.
+const PARTS: [(&str, &str); 3] = [("red", "R"), ("green", "G"), ("blue", "B")];
 const NODE: Color32 = Color32::from_rgb(45, 48, 51);
 const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
 /// The colors of wires with one to four values.
@@ -140,17 +146,26 @@ enum Part {
     Picture,
     /// Which of the four values go through.
     Channels,
+    /// One of the `PARTS` of a color.
+    Shade(usize),
 }
 
 /// The settings that are seen in a node, besides those of its inputs. The others are in the details.
-const SEEN: [&str; 9] = [
-    "value", "u_tiling", "v_tiling", "speed_x", "speed_y", "size", "vary", "scale", "levels",
+const SEEN: [&str; 14] = [
+    "value", "x", "y", "z", "u_tiling", "v_tiling", "speed_x", "speed_y", "size", "vary", "scale",
+    "levels", "radius", "period",
 ];
 
 /// The rows of a node with the middle of each, and how high the node is. The first output is in the
 /// heading.
 fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
     let info = kind.info();
+    if kind == Kind::Reroute {
+        return (
+            vec![(Part::Input(&info.inputs[0]), REROUTE.y / 2.0)],
+            REROUTE.y,
+        );
+    }
     let mut parts = Vec::new();
     if kind.has_image() {
         parts.push(Part::Picture);
@@ -166,6 +181,9 @@ fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
             && (SEEN.contains(&setting.id) || setting.id == "sharpness")
     };
     parts.extend(info.settings.iter().filter(is_seen).map(Part::Setting));
+    if has_color(kind) {
+        parts.extend((0..PARTS.len()).map(Part::Shade));
+    }
     let mut top = HEAD + 5.0;
     let rows = parts.into_iter().map(|part| {
         let height = if part == Part::Picture {
@@ -185,12 +203,55 @@ fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
     (rows, height)
 }
 
+/// Whether it is a node for a color, with a bar for each part of it.
+fn has_color(kind: Kind) -> bool {
+    matches!(kind, Kind::Constant3Vector | Kind::VectorParameter)
+}
+
+/// Which setting a field of a node changes, and which part of it, if that is a color.
+fn field_setting(id: &'static str) -> (&'static str, Option<usize>) {
+    match PARTS.iter().position(|(part, _)| *part == id) {
+        Some(part) => ("value", Some(part)),
+        None => (id, None),
+    }
+}
+
+/// The number in a field of a node.
+fn number_in(node: &Node, id: &'static str) -> f32 {
+    match field_setting(id) {
+        (setting, Some(part)) => node.get(setting).color()[part],
+        (setting, None) => node.get(setting).number(),
+    }
+}
+
+/// Puts a number into a field of a node.
+fn number_edit(node: &Node, id: &'static str, number: f32) -> Edit {
+    let (setting, part) = field_setting(id);
+    let value = match part {
+        Some(part) => {
+            let mut color = node.get(setting).color();
+            color[part] = number;
+            Value::Color(color)
+        }
+        None => Value::Number(number),
+    };
+    Edit::Set(node.id, setting.into(), value)
+}
+
+pub fn width_of(kind: Kind) -> f32 {
+    if kind == Kind::Reroute {
+        REROUTE.x
+    } else {
+        WIDTH
+    }
+}
+
 pub fn size_of(node: &Node) -> Vec2 {
     if node.kind == Kind::Comment {
         let [width, height] = ["width", "height"].map(|id| node.get(id).number());
         return vec2(width.max(80.0), height.max(40.0));
     }
-    vec2(WIDTH, rows_of(node.kind).1)
+    vec2(width_of(node.kind), rows_of(node.kind).1)
 }
 
 fn rect_of(node: &Node) -> Rect {
@@ -253,7 +314,14 @@ pub fn give_room(graph: &mut Graph) {
 fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
     let info = node.kind.info();
     let own = Pos2::from(node.place);
-    let x = if pin.is_output { WIDTH } else { 0.0 };
+    let x = if pin.is_output {
+        width_of(node.kind)
+    } else {
+        0.0
+    };
+    if node.kind == Kind::Reroute {
+        return Some(own + vec2(x, REROUTE.y / 2.0));
+    }
     if pin.is_output {
         let index = info.outputs.iter().position(|output| output.id == pin.id)?;
         if index == 0 {
@@ -282,6 +350,13 @@ fn fields_of(graph: &Graph, node: &Node) -> Vec<(&'static str, Rect)> {
         let id = match part {
             Part::Input(input) if graph.wire_to(node.id, input.id).is_none() => input.id,
             Part::Setting(setting) => setting.id,
+            Part::Shade(part) => {
+                // Longer than the others, because colors are found by dragging.
+                let at = own + vec2(34.0, y - FIELD_SIZE.y / 2.0);
+                let size = vec2(WIDTH - 44.0, FIELD_SIZE.y);
+                fields.push((PARTS[part].0, Rect::from_min_size(at, size)));
+                continue;
+            }
             Part::Channels => {
                 for (index, id) in ["r", "g", "b", "a"].into_iter().enumerate() {
                     let at = own + vec2(14.0 + 42.0 * index as f32, y - 10.0);
@@ -300,14 +375,16 @@ fn fields_of(graph: &Graph, node: &Node) -> Vec<(&'static str, Rect)> {
 }
 
 /// Between which numbers a value lies, if that is known. Then it is seen as a bar.
-fn limits_of(node: &Node, id: &str) -> Option<[f32; 2]> {
+fn limits_of(node: &Node, id: &'static str) -> Option<[f32; 2]> {
     let limits = match (node.kind, id) {
         (Kind::ScalarParameter, "value") => ["least", "most"].map(|id| node.get(id).number()),
+        (_, "red" | "green" | "blue") => [0.0, 1.0],
+        (_, "fraction" | "hardness" | "shift") => [0.0, 1.0],
         (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
         (_, "base_reflect") => [0.0, 1.0],
         _ => return None,
     };
-    let value = node.get(id).number();
+    let value = number_in(node, id);
     (limits[0] < limits[1] && (limits[0]..=limits[1]).contains(&value)).then_some(limits)
 }
 
@@ -324,7 +401,9 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
     match id {
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
-        "scale" | "exponent" => [0.0, 1e4],
+        "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
+        "period" => [1e-3, 1e4],
+        "fraction" | "hardness" => [0.0, 1.0],
         _ => [-1e4, 1e4],
     }
 }
@@ -337,16 +416,22 @@ pub struct Dragged {
     exact: f32,
     limits: Option<[f32; 2]>,
     bounds: [f32; 2],
+    /// How wide the bar is, in the graph.
+    width: f32,
 }
 
 impl Dragged {
-    fn new(node: &Node, id: &str) -> Self {
-        let known = node.get(id).number();
+    fn new(node: &Node, id: &'static str) -> Self {
+        let known = number_in(node, id);
         let limits = limits_of(node, id);
         Self {
             known,
             exact: known,
             limits,
+            width: match field_setting(id).1 {
+                Some(_) => WIDTH - 44.0,
+                None => FIELD_SIZE.x,
+            },
             // One that is outside already doesn't jump inside.
             bounds: limits.unwrap_or_else(|| {
                 let [least, most] = bounds_of(node, id);
@@ -358,7 +443,7 @@ impl Dragged {
     /// Moves it this far to the right, in the graph.
     fn moved(&mut self, by: f32, small: bool) -> f32 {
         let range = self.limits.map(|[least, most]| most - least);
-        let step = range.map_or(0.01, |range| range / FIELD_SIZE.x);
+        let step = range.map_or(0.01, |range| range / self.width);
         let step = if small { step * 0.1 } else { step };
         let [least, most] = self.bounds;
         self.exact = (self.exact + by * step).clamp(least, most);
@@ -668,7 +753,10 @@ impl Editor {
                 }
                 Target::Node(id) if response.double_clicked() => {
                     self.materials.nodes = vec![id];
-                    self.materials.rename = true;
+                    self.rename_node(graph, id, view);
+                }
+                Target::Wire(pin) if response.double_clicked() => {
+                    self.edit_nodes(Edit::Reroute(pin, at.into()));
                 }
                 Target::Pin(Pin { node: id, .. })
                 | Target::Node(id)
@@ -733,7 +821,12 @@ impl Editor {
             return;
         };
         let place = view.to_window(self.graph_rect, field.min);
-        let (kind, place, text) = match node.get(setting) {
+        let part = field_setting(setting).1;
+        let known = match part {
+            Some(_) => Value::Number(number_in(node, setting)),
+            None => node.get(setting),
+        };
+        let (kind, place, text) = match known {
             Value::Flag(on) => {
                 self.edit_nodes(Edit::Set(id, setting.into(), Value::Flag(!on)));
                 return;
@@ -757,9 +850,9 @@ impl Editor {
     }
 
     /// Takes a number that was typed in a node.
-    fn take_number(&mut self, graph: &Graph, id: u32, setting: &str, text: &str) {
+    fn take_number(&mut self, graph: &Graph, id: u32, setting: &'static str, text: &str) {
         let Some(node) = graph.node(id) else { return };
-        let known = node.get(setting).number();
+        let known = number_in(node, setting);
         // Germans type a comma.
         let text = text.trim().replace(',', ".").replace('\u{2212}', "-");
         if text == short_number(known.into()) {
@@ -769,9 +862,26 @@ impl Editor {
             && number.is_finite()
         {
             let [least, most] = bounds_of(node, setting);
-            let value = Value::Number(number.clamp(least, most));
-            self.edit_nodes(Edit::Set(id, setting.into(), value));
+            self.edit_nodes(number_edit(node, setting, number.clamp(least, most)));
         }
+    }
+
+    /// Lets the person type a name over the heading of a node.
+    fn rename_node(&mut self, graph: &Graph, id: u32, view: View) {
+        let Some(node) = graph.node(id).filter(|node| node.kind != Kind::Material) else {
+            return;
+        };
+        // The heading of these has no room for it, or isn't there.
+        if matches!(node.kind, Kind::Comment | Kind::Reroute) || view.zoom < 0.5 {
+            self.materials.rename = true;
+            return;
+        }
+        let place = Pos2::from(node.place) + vec2(6.0, 4.0);
+        let size = vec2(WIDTH - 20.0, HEAD - 8.0) * view.zoom;
+        let kind = MenuKind::Name(id, size.max(vec2(120.0, 20.0)));
+        let mut menu = Menu::new(view.to_window(self.graph_rect, place), kind);
+        menu.search = node.title();
+        self.materials.menu = Some(menu);
     }
 
     fn select_node(&mut self, id: u32, adds: bool) {
@@ -893,8 +1003,8 @@ impl Editor {
                 && let Some(node) = graph.node(id)
             {
                 let value = dragged.moved(moved / view.zoom, small);
-                if node.get(setting).number() != value {
-                    self.edit_nodes(Edit::Set(id, setting.into(), Value::Number(value)));
+                if number_in(node, setting) != value {
+                    self.edit_nodes(number_edit(node, setting, value));
                 }
             }
             return;
@@ -983,8 +1093,13 @@ impl Editor {
                 dragged,
                 ..
             }) => {
-                let value = Value::Number(dragged.known);
-                self.edit_nodes(Edit::Set(node, setting.into(), value));
+                let edit = self
+                    .shown_graph()
+                    .and_then(|(_, graph)| graph.node(node))
+                    .map(|node| number_edit(node, setting, dragged.known));
+                if let Some(edit) = edit {
+                    self.edit_nodes(edit);
+                }
             }
             Some(Held::Box { before, .. }) => self.materials.nodes = before,
             Some(Held::Wire { .. }) => {}
@@ -1070,12 +1185,7 @@ impl Editor {
         let Some(view) = self.materials.views.get(&material).copied() else {
             return Some(below);
         };
-        let sample = Node {
-            id: 0,
-            kind,
-            place: [0.0; 2],
-            settings: Default::default(),
-        };
+        let sample = Node::new(0, kind, [0.0; 2]);
         let size = size_of(&sample);
         let seen = Rect::from_min_max(
             view.to_graph(rect, rect.min + Vec2::splat(12.0)),
@@ -1317,8 +1427,10 @@ impl Editor {
         match &hovered {
             Some(Target::Pin(pin)) => self.explain_pin(ui, graph, &checked, pin),
             Some(Target::Value(id, setting)) if self.is_in_graph() => {
+                let is_part = field_setting(setting).1.is_some();
                 let value = graph.node(*id).map(|node| node.get(setting));
                 ui.ctx().set_cursor_icon(match value {
+                    _ if is_part => egui::CursorIcon::ResizeHorizontal,
                     Some(Value::Number(_)) => egui::CursorIcon::ResizeHorizontal,
                     _ => egui::CursorIcon::PointingHand,
                 });
@@ -1458,7 +1570,7 @@ impl Editor {
             .constrain(true)
             .show(ui.ctx(), |ui| {
                 let frame = match menu.kind {
-                    MenuKind::Number(..) => Frame::NONE,
+                    MenuKind::Number(..) | MenuKind::Name(..) => Frame::NONE,
                     _ => Frame::menu(ui.style()),
                 };
                 frame
@@ -1480,6 +1592,15 @@ impl Editor {
         {
             self.take_number(graph, id, setting, &menu.search);
         }
+        if done
+            && !gives_up
+            && let MenuKind::Name(id, _) = menu.kind
+            && graph
+                .node(id)
+                .is_some_and(|node| node.title() != menu.search.trim())
+        {
+            self.edit_nodes(Edit::Rename(id, menu.search.clone()));
+        }
         // A click with the other button may have opened the next one already.
         if !done && self.materials.menu.is_none() {
             self.materials.menu = Some(menu);
@@ -1492,12 +1613,17 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (at, from, kinds) = match &menu.kind {
             MenuKind::Add { at, from, kinds } => (*at, from.clone(), kinds),
-            MenuKind::Number(_, _, size) => {
+            MenuKind::Number(_, _, size) | MenuKind::Name(_, size) => {
+                let is_name = matches!(menu.kind, MenuKind::Name(..));
+                let align = match is_name {
+                    true => Align2::LEFT_CENTER,
+                    false => Align2::RIGHT_CENTER,
+                };
                 let field = TextEdit::singleline(&mut menu.search)
                     .margin(egui::Margin::symmetric(5, 0))
-                    .font(font(13.0))
+                    .font(if is_name { bold(14.0) } else { font(13.0) })
                     .text_color(BRIGHT)
-                    .align(Align2::RIGHT_CENTER);
+                    .align(align);
                 let field = ui.add_sized(*size, field);
                 if menu.is_new {
                     let end = egui::text::CCursor::new(menu.search.chars().count());
@@ -1516,6 +1642,11 @@ impl Editor {
                 let alpha = egui::color_picker::Alpha::Opaque;
                 let before = color.to_rgb();
                 egui::color_picker::color_picker_hsva_2d(ui, &mut color, alpha);
+                ui.add_space(6.0);
+                let mut parts = color.to_rgb();
+                if color_parts(ui, &mut parts) {
+                    color = Hsva::from_rgb(parts);
+                }
                 menu.kind = MenuKind::Color(id, setting, color);
                 // Only showing a color already rounds it a little, which must not count as a change.
                 let shown = color.to_rgb();
@@ -1556,7 +1687,14 @@ impl Editor {
                     }
                     menu_line(ui);
                 }
-                if matches!(node.kind, Kind::Constant | Kind::Constant3Vector) {
+                if node.kind != Kind::Material {
+                    if menu_item(ui, "Rename", "F2", false, true) {
+                        self.materials.nodes = vec![*id];
+                        self.materials.rename = true;
+                    }
+                    menu_line(ui);
+                }
+                if node.kind.as_parameter().is_some() {
                     if menu_item(ui, "Convert to Parameter", "", false, true) {
                         self.edit_nodes(Edit::MakeParameter(*id));
                     }
@@ -1583,11 +1721,8 @@ impl Editor {
                 if menu_item(ui, "Break All Links", "", false, any) {
                     self.edit_nodes(Edit::DisconnectNodes(nodes));
                 }
-                if node.kind == Kind::Comment {
-                    if menu_item(ui, "Rename", "F2", false, true) {
-                        self.materials.rename = true;
-                    }
-                } else if menu_item(ui, "Put in a Comment", "C", false, true) {
+                if node.kind != Kind::Comment && menu_item(ui, "Put in a Comment", "C", false, true)
+                {
                     self.comment_nodes();
                 }
                 return false;
@@ -1811,10 +1946,16 @@ impl NodeLook<'_> {
         let own = rect_of(node);
         let at = |x: f32, y: f32| view.to_window(self.rect, own.min + vec2(x, y));
         let area = Rect::from_min_max(at(0.0, 0.0), at(own.width(), own.height()));
-        if !area.expand(12.0).intersects(self.rect) {
+        let above = if node.note.is_empty() { 12.0 } else { 240.0 };
+        if !area.expand(above).intersects(self.rect) {
             return;
         }
         let info = node.kind.info();
+        if node.kind == Kind::Reroute {
+            self.paint_reroute(painter, node, area);
+            return;
+        }
+        self.paint_note(painter, node, area);
         // A little rounder than elsewhere, at any size.
         let round = (8.0 * zoom).round().clamp(2.0, 16.0) as u8;
         let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
@@ -1862,6 +2003,11 @@ impl NodeLook<'_> {
                     let letters = font(letters(13.0, zoom));
                     painter.text(at(16.0, y), Align2::LEFT_CENTER, name, letters, TEXT);
                 }
+                Part::Shade(part) => {
+                    let letters = font(letters(13.0, zoom));
+                    let name = PARTS[part].1;
+                    painter.text(at(16.0, y), Align2::LEFT_CENTER, name, letters, SOFT);
+                }
                 Part::Input(_) | Part::Output(_) | Part::Channels => {}
             }
         }
@@ -1875,6 +2021,55 @@ impl NodeLook<'_> {
         for pin in pins_of(node) {
             self.paint_pin(painter, node, &pin);
         }
+    }
+
+    /// Only a dot on its wire, with its name above it if it has one.
+    fn paint_reroute(&self, painter: &Painter, node: &Node, area: Rect) {
+        let zoom = self.view.zoom;
+        let color = width_color(self.checked.width(node.id, "out"));
+        let edge = match () {
+            () if self.selected => Stroke::new(2.0, FOCUS),
+            () if self.wrong => Stroke::new(2.0, HALT),
+            () if self.previewed => Stroke::new(2.0, WARNING),
+            () => Stroke::new(1.0, NODE_EDGE),
+        };
+        let middle = [area.left_center(), area.right_center()];
+        painter.line_segment(middle, Stroke::new(2.5 * zoom.max(0.6), color));
+        for pin in pins_of(node) {
+            self.paint_pin(painter, node, &pin);
+        }
+        painter.circle(area.center(), 7.0 * zoom, NODE, edge);
+        painter.circle_filled(area.center(), 3.5 * zoom, color);
+        if !node.label.is_empty() {
+            painter.text(
+                area.center_top() - vec2(0.0, 5.0 * zoom),
+                Align2::CENTER_BOTTOM,
+                &node.label,
+                font(letters(13.0, zoom)),
+                TEXT,
+            );
+        }
+    }
+
+    /// What a person wrote about the node, above it.
+    fn paint_note(&self, painter: &Painter, node: &Node, area: Rect) {
+        if node.note.is_empty() {
+            return;
+        }
+        let zoom = self.view.zoom;
+        let room = area.width() - 16.0 * zoom;
+        let text = painter.layout(node.note.clone(), font(letters(12.0, zoom)), TEXT, room);
+        let size = text.size() + vec2(16.0, 8.0) * zoom;
+        let place = area.left_top() - vec2(0.0, size.y + 6.0 * zoom);
+        let bubble = Rect::from_min_size(place, size);
+        painter.rect(
+            bubble,
+            4.0 * zoom,
+            MENU,
+            Stroke::new(1.0, EDGE),
+            StrokeKind::Inside,
+        );
+        painter.galley(place + vec2(8.0, 4.0) * zoom, text, TEXT);
     }
 
     fn paint_picture(&self, painter: &Painter, area: Rect) {
@@ -1891,12 +2086,17 @@ impl NodeLook<'_> {
     }
 
     /// A value that can be changed in the node.
-    fn paint_field(&self, painter: &Painter, node: &Node, id: &str, field: Rect) {
+    fn paint_field(&self, painter: &Painter, node: &Node, id: &'static str, field: Rect) {
         let zoom = self.view.zoom;
         let round = 4.0 * zoom;
         let letters = font(letters(13.0, zoom));
         let faint = self.is_idle(node, id);
-        match node.get(id) {
+        let part = field_setting(id).1;
+        let value = match part {
+            Some(_) => Value::Number(number_in(node, id)),
+            None => node.get(id),
+        };
+        match value {
             Value::Color(color) => paint_color(painter, field, color),
             Value::Flag(on) if node.kind == Kind::ComponentMask => {
                 painter.rect_filled(field, round, if on { ACCENT } else { FIELD });
@@ -1987,6 +2187,23 @@ impl NodeLook<'_> {
         };
         painter.text(place, align, name, letters, faint(text));
     }
+}
+
+/// A bar for each part of a color. Returns true if one was changed.
+pub fn color_parts(ui: &mut Ui, color: &mut [f32; 3]) -> bool {
+    let before = *color;
+    for ((_, name), part) in PARTS.iter().zip(color.iter_mut()) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(16.0, 22.0), Sense::hover());
+            let place = rect.left_center();
+            (ui.painter()).text(place, Align2::LEFT_CENTER, *name, font(13.0), SOFT);
+            // Light can be brighter than white.
+            let most = part.max(1.0);
+            value_bar(ui, part, 0.0..=most, false, "", None);
+        });
+        ui.add_space(3.0);
+    }
+    *color != before
 }
 
 /// A field in a linear color.

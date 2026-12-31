@@ -13,10 +13,12 @@ use crate::{
     editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
-    graph_ui::{TINTS, group_color, is_found, kind_row, paint_color},
+    graph_ui::{TINTS, color_parts, group_color, is_found, kind_row, paint_color},
     icons,
     material_editor::{Act, Asset, Edit},
-    material_graph::{GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Value},
+    material_graph::{
+        Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Value,
+    },
     material_preview::{PREVIEW, ball},
     materials::Source,
     widgets::*,
@@ -77,6 +79,15 @@ fn color_value(ui: &mut Ui, value: &mut [f32; 3]) {
     if ui.color_edit_button_rgb(&mut shown).changed() {
         *value = shown;
     }
+}
+
+/// The same, with a bar for red, green and blue below it.
+fn color_and_parts(ui: &mut Ui, value: &mut [f32; 3]) {
+    ui.vertical(|ui| {
+        color_value(ui, value);
+        ui.add_space(4.0);
+        color_parts(ui, value);
+    });
 }
 
 /// What a list to choose from offers.
@@ -379,6 +390,16 @@ impl Editor {
                 edits.extend(node_value(ui, graph, main, setting.id, setting.name));
             }
         });
+        section(ui, "Displacement", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if graph.wire_to(main.id, "displacement").is_none() {
+                let text = "Connect a height, such as R of a height image or Noise, to \
+                            Displacement. White comes out of the surface, and black goes in.";
+                ui.label(soft(text));
+                return;
+            }
+            edits.extend(displacement_values(ui, graph.displacement));
+        });
         for edit in edits {
             self.edit_nodes(edit);
         }
@@ -428,11 +449,42 @@ impl Editor {
                 ui.add_space(5.0);
                 ui.label(soft(info.about));
             });
-        if info.settings.is_empty() {
-            return;
-        }
         let mut edits = Vec::new();
         let mut focus = rename;
+        let names_itself = node.kind.is_parameter() || node.kind == Kind::Comment;
+        section(ui, "Node", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            if !names_itself {
+                let focus = std::mem::take(&mut focus);
+                let is_named = !node.label.is_empty();
+                let reset = wide_property(ui, "Name", NAMES, is_named, |ui| {
+                    let field = Id::unique(("node name", node.id));
+                    if let Some(name) = text_field(ui, field, &node.title(), focus) {
+                        edits.push(Edit::Rename(node.id, name));
+                    }
+                });
+                if reset {
+                    edits.push(Edit::Rename(node.id, String::new()));
+                }
+            }
+            if !matches!(node.kind, Kind::Comment | Kind::Reroute) {
+                let reset = wide_property(ui, "Note", NAMES, !node.note.is_empty(), |ui| {
+                    let field = Id::unique(("node note", node.id));
+                    if let Some(note) = text_field(ui, field, &node.note, false) {
+                        edits.push(Edit::Note(node.id, note));
+                    }
+                });
+                if reset {
+                    edits.push(Edit::Note(node.id, String::new()));
+                }
+            }
+        });
+        if info.settings.is_empty() {
+            for edit in edits {
+                self.edit_nodes(edit);
+            }
+            return;
+        }
         section(ui, "Values", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for setting in info.settings {
@@ -501,7 +553,7 @@ impl Editor {
                 }
             }
         });
-        if matches!(node.kind, Kind::Constant | Kind::Constant3Vector) {
+        if node.kind.as_parameter().is_some() {
             Frame::new()
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
@@ -984,6 +1036,7 @@ impl Editor {
                     .extend(root.map(|(root, ..)| Command::Material(Act::Open(root.id))));
             }
         });
+        let images = self.image_choices(ui.ctx());
         let parameters = self.document.parameters(id);
         let text = match parameters.is_empty() {
             true => "The parent has no parameters to change.",
@@ -1016,6 +1069,22 @@ impl Editor {
                         .value
                         .clone()
                     {
+                        Value::Flag(known) => {
+                            let mut value = known;
+                            check(ui, &mut value, "");
+                            if value != known {
+                                acts.push(set(Some(Value::Flag(value))));
+                            }
+                        }
+                        Value::Number(known) if parameter.node.kind.has_image() => {
+                            let known = known as u32;
+                            let image = self.document.image(known);
+                            let name = image.map_or("No image", |image| image.name.as_str());
+                            let button = wide_drop(ui, name);
+                            if let Some(image) = pick(ui, &button, &images, Some(known)) {
+                                acts.push(set(Some(Value::Number(image as f32))));
+                            }
+                        }
                         Value::Color(known) => {
                             let mut value = known;
                             color_value(ui, &mut value);
@@ -1336,6 +1405,61 @@ impl Editor {
     }
 }
 
+/// How the displacement moves the surface.
+fn displacement_values(ui: &mut Ui, known: Displacement) -> Option<Edit> {
+    let usual = Displacement::default();
+    let mut next = known;
+    let changed = next.height != usual.height;
+    let reset = wide_property(ui, "Magnitude", NAMES, changed, |ui| {
+        let field = egui::DragValue::new(&mut next.height)
+            .speed(0.002)
+            .range(-Displacement::HIGHEST..=Displacement::HIGHEST)
+            .suffix(" m")
+            .custom_formatter(|number, _| short_number(number));
+        let width = ui.available_width();
+        number_field(ui, None, width, field)
+            .on_hover_text("How far it is from the lowest to the highest place");
+    });
+    if reset {
+        next.height = usual.height;
+    }
+    let changed = next.center != usual.center;
+    let reset = wide_property(ui, "Center", NAMES, changed, |ui| {
+        value_bar(
+            ui,
+            &mut next.center,
+            0.0..=1.0,
+            false,
+            "",
+            Some(usual.center),
+        )
+        .on_hover_text("The value that stays where it is. Less goes in, and more comes out");
+    });
+    if reset {
+        next.center = usual.center;
+    }
+    let changed = next.detail != usual.detail;
+    let reset = wide_property(ui, "Triangles", NAMES, changed, |ui| {
+        let [least, most] = Displacement::DETAILS;
+        let bar = value_bar(
+            ui,
+            &mut next.detail,
+            least..=most,
+            false,
+            " k",
+            Some(usual.detail),
+        );
+        bar.on_hover_text(
+            "About how many thousands of triangles each object gets. More show smaller bumps, and \
+             take more memory",
+        );
+    });
+    if reset {
+        next.detail = usual.detail;
+    }
+    (next != known).then_some(Edit::Displace(next))
+}
+
 /// A value of a node that is a number, a color or a switch.
 fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> Option<Edit> {
     let settings = node.kind.info().settings;
@@ -1354,7 +1478,7 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
         Value::Flag(on) => {
             check(ui, on, "");
         }
-        Value::Color(color) => color_value(ui, color),
+        Value::Color(color) => color_and_parts(ui, color),
         Value::Number(number) if node.kind == Kind::Material => {
             value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
         }

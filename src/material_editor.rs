@@ -17,7 +17,7 @@ use crate::{
     editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
-    material_graph::{Graph, Kind, Pin, Value},
+    material_graph::{Displacement, Graph, Kind, Pin, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
@@ -87,6 +87,14 @@ pub enum Edit {
     /// Removes all wires of some nodes.
     DisconnectNodes(Vec<u32>),
     MakeParameter(u32),
+    /// Gives a node a name. Without one, it is called what it is.
+    Rename(u32, String),
+    /// Writes something above a node.
+    Note(u32, String),
+    /// Lets the wire to an input go through a new point.
+    Reroute(Pin, [f32; 2]),
+    /// How the displacement moves the surface.
+    Displace(Displacement),
     /// Whether there are holes, and from which value of the mask on.
     Blend(bool, f32),
     /// How much light shines through, and how far it gets inside.
@@ -210,8 +218,21 @@ impl Document {
         let materials = self.materials.iter().filter(|material| {
             matches!(&material.source, Source::Nodes { graph, draft }
                 if reads(graph) || draft.as_ref().is_some_and(reads))
+                || self.chosen_images(material).any(|id| id == image)
         });
         materials.map(|material| material.name.as_str()).collect()
+    }
+
+    /// The images that a Material Instance has in place of those of its parent.
+    pub fn chosen_images<'a>(&'a self, material: &'a MaterialAsset) -> impl Iterator<Item = u32> {
+        let values = match &material.source {
+            Source::Instance { values, .. } => Some(values),
+            Source::Nodes { .. } => None,
+        };
+        let resolved = values.and_then(|_| material.resolve(&self.materials));
+        let nodes = resolved.into_iter().flat_map(|(_, graph, _)| &graph.nodes);
+        let nodes = nodes.filter(|node| node.kind == Kind::TextureParameter);
+        nodes.filter_map(move |node| Some(values?.get(&node.title())?.number() as u32))
     }
 
     /// Adds a material under a name that no other has, and returns its id.
@@ -277,7 +298,8 @@ impl Document {
         let parameters = nodes.map(|node| {
             let name = node.title();
             let usual = above.get(name.as_str()).copied().cloned();
-            let usual = usual.unwrap_or_else(|| node.get("value"));
+            let setting = node.kind.parameter().unwrap_or("value");
+            let usual = usual.unwrap_or_else(|| node.get(setting));
             let value = values.get(name.as_str()).copied().cloned();
             Parameter {
                 node,
@@ -451,6 +473,7 @@ impl Editor {
                 graph.set(node, "read_as", Value::Text(reading.into()))?;
                 let (output, input) = match reading {
                     "Normal" => ("rgb", "normal"),
+                    "Linear" if known.is_height() => ("r", "displacement"),
                     "Linear" => ("r", "roughness"),
                     _ => ("rgb", "base_color"),
                 };
@@ -546,8 +569,16 @@ impl Editor {
                 let known = self.document.parameters(id);
                 let known = known.iter().find(|known| known.name == name);
                 let known = known.ok_or_else(|| format!("There is no parameter {name:?}."))?;
+                let is_image = known.node.kind.has_image();
+                if let Some(value) = &value
+                    && is_image
+                    && self.document.image(value.number() as u32).is_none()
+                {
+                    return Err("There is no such image.".into());
+                }
                 let value = match (&known.usual, value) {
                     (_, None) => None,
+                    (Value::Flag(_), Some(value)) => Some(Value::Flag(value.number() > 0.5)),
                     (Value::Color(_), Some(value)) => Some(Value::Color(value.color())),
                     (_, Some(value)) => Some(Value::Number(value.number())),
                 };
@@ -728,6 +759,14 @@ impl Editor {
                 next.make_parameter(node)?;
                 selected = Some(vec![node]);
             }
+            Edit::Rename(node, name) => next.rename(node, &name)?,
+            Edit::Note(node, note) => next.write_note(node, &note)?,
+            Edit::Reroute(pin, at) => {
+                let node = next.reroute(pin.node, &pin.id, at)?;
+                made = Some(node);
+                selected = Some(vec![node]);
+            }
+            Edit::Displace(displacement) => next.displacement = displacement.limited(),
             Edit::Blend(masked, clip) => {
                 if !clip.is_finite() {
                     return Err("That number is too large.".into());

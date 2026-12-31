@@ -14,7 +14,9 @@ use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
+    displacement,
     environment::Environment,
+    material_graph::Graph,
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
@@ -44,7 +46,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 
@@ -1269,6 +1271,8 @@ pub struct Library {
     missing: Look,
     /// What generators placed.
     pub made: procedural::Cache,
+    /// What materials moved.
+    pub displaced: displacement::Cache,
 }
 
 impl Library {
@@ -1326,6 +1330,7 @@ impl Library {
             },
             meshes,
             made: procedural::Cache::default(),
+            displaced: displacement::Cache::default(),
         }
     }
 
@@ -1474,6 +1479,11 @@ impl Library {
         pictures.find(|known| known.path == path)?.image.as_ref()
     }
 
+    fn image_and_file(&self, document: &Document, id: u32) -> Option<(Arc<Image>, PathBuf)> {
+        let file = &document.image(id)?.file;
+        Some((self.image(file)?.clone(), file.clone()))
+    }
+
     /// Reads the models and images of a scene, and forgets all others. Returns what went wrong.
     pub fn load_all(&mut self, document: &Document) -> Vec<String> {
         if !self.models.is_empty() {
@@ -1482,6 +1492,7 @@ impl Library {
             self.meshes.truncate(self.own_meshes);
         }
         self.made.clear();
+        self.displaced.clear();
         let mut paths: Vec<_> = document.objects.iter().flat_map(Object::models).collect();
         paths.sort();
         paths.dedup();
@@ -1627,12 +1638,13 @@ impl Library {
     }
 
     /// Shapes with materials, only to look at those, in even light. `images` are the ids of those
-    /// that the materials need.
+    /// that the materials need. With a shape goes what moves its surface, if anything does, and the
+    /// id of that material.
     pub fn stage(
         &self,
         document: &Document,
         images: impl Iterator<Item = u32>,
-        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4)>,
+        make: impl FnOnce(&mut Maker) -> Vec<(Shape, Material, Mat4, Option<(u32, Graph)>)>,
     ) -> Scene {
         let lighting = Lighting {
             sun_height: 42.0,
@@ -1659,9 +1671,25 @@ impl Library {
         }
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
-        for (shape, material, transform) in make(&mut maker) {
+        self.displaced.start();
+        for (shape, material, transform, moved) in make(&mut maker) {
             let material = scene.material(material);
-            scene.add(shape.meshes()[0], material, transform);
+            let mesh = shape.meshes()[0];
+            let moved = moved.and_then(|(id, graph)| {
+                let made = self.displaced.displace(
+                    &displacement::Order {
+                        meshes: vec![self.meshes[mesh].clone()],
+                        material: id,
+                        graph: &graph,
+                        // As if it were in the middle of the scene, and not turned.
+                        transform: Mat4::from_scale(transform.to_scale_rotation_translation().0),
+                        is_preview: true,
+                    },
+                    &|id| self.image_and_file(document, id),
+                )?;
+                scene_mesh(&mut scene, &made[0])
+            });
+            scene.add(moved.unwrap_or(mesh), material, transform);
         }
         scene.graphs = maker.graphs;
         scene.finish()
@@ -1713,6 +1741,11 @@ impl Library {
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         // After the others, so that those keep their places.
         let made = self.all_made(document);
+        self.displaced.start();
+        let find = |id| self.image_and_file(document, id);
+        // The graphs that move something, with the values of instances in them.
+        let mut displacing: HashMap<u32, Option<Graph>> = HashMap::new();
+        let mut room = self.largest_buffer.saturating_sub(bytes_of(&scene.meshes));
         let made = made.iter().flat_map(|made| &made.objects);
         let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
@@ -1799,6 +1832,47 @@ impl Library {
                 true => own.as_slice(),
                 false => &self.look(object).meshes,
             };
+            let graph = object.material.filter(|_| shared.is_some());
+            let graph = graph.and_then(|id| {
+                let graph = displacing.entry(id).or_insert_with(|| {
+                    let (_, graph, values) = document.material(id)?.resolve(&document.materials)?;
+                    graph.with_values(&values).displacing()
+                });
+                Some((id, graph.as_ref()?))
+            });
+            let displaced = graph.and_then(|(id, graph)| {
+                let made = self.displaced.displace(
+                    &displacement::Order {
+                        meshes: (parts.iter())
+                            .map(|(mesh, _)| scene.meshes[*mesh].clone())
+                            .collect(),
+                        material: id,
+                        graph,
+                        // Thousands of things that were placed share one shape.
+                        transform: match place < document.objects.len() {
+                            true => object.transform(),
+                            false => Mat4::from_scale(
+                                object.transform().to_scale_rotation_translation().0,
+                            ),
+                        },
+                        is_preview: false,
+                    },
+                    &find,
+                )?;
+                let is_new =
+                    |mesh: &&Arc<Mesh>| !scene.meshes.iter().any(|known| Arc::ptr_eq(known, mesh));
+                let bytes = bytes_of(made.iter().filter(is_new));
+                if bytes > room {
+                    log::warn!("{} has no room for its displacement", object.name);
+                    return None;
+                }
+                room -= bytes;
+                let parts = made.iter().zip(parts);
+                let parts = parts
+                    .filter_map(|(mesh, (_, own))| Some((scene_mesh(&mut scene, mesh)?, *own)));
+                Some(parts.collect::<Vec<_>>())
+            });
+            let parts = displaced.as_deref().unwrap_or(parts);
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
@@ -1838,6 +1912,13 @@ impl Library {
         scene.graphs = maker.graphs;
         scene.finish()
     }
+}
+
+/// How much room meshes take on the graphics card, going by what takes more: points or triangles.
+fn bytes_of<'a>(meshes: impl IntoIterator<Item = &'a Arc<Mesh>>) -> u64 {
+    let bytes = meshes.into_iter().map(|mesh| mesh.bytes());
+    let [points, triangles] = bytes.fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+    points.max(triangles)
 }
 
 /// The place of an object's own mesh in the scene. Copies of an object share theirs, so they are

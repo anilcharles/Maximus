@@ -158,7 +158,9 @@ impl Editor {
                     _ => turn,
                 };
                 let plain = Material::plain([0.2; 3], 0.6);
-                vec![(SHAPES[draft.shape], found.unwrap_or(plain), shape)]
+                let moved = Some((material, draft.graph.clone()));
+                let moved = moved.filter(|_| draft.previewed.is_none());
+                vec![(SHAPES[draft.shape], found.unwrap_or(plain), shape, moved)]
             });
         // With an error, the last one that worked stays.
         if is_right || is_other {
@@ -208,14 +210,20 @@ impl Editor {
                 Source::Nodes { graph, .. } => Some(graph),
                 Source::Instance { .. } => None,
             });
-            let images = graphs.flat_map(Graph::images);
+            let chosen = materials
+                .iter()
+                .flat_map(|known| self.document.chosen_images(known));
+            let images = graphs.flat_map(Graph::images).chain(chosen);
             order.places = materials.iter().map(|material| material.id).collect();
             order.balls = Some(self.library.stage(&self.document, images, |maker| {
                 let balls = materials.iter().enumerate().map(|(place, material)| {
                     let found = maker.material(material.id);
+                    let moved = material.resolve(materials);
+                    let moved =
+                        moved.map(|(_, graph, values)| (material.id, graph.with_values(&values)));
                     let material = found.unwrap_or(Material::plain([0.2; 3], 0.6));
                     let transform = Mat4::from_translation(Vec3::X * place as f32 * GAP);
-                    (Shape::Sphere, material, transform)
+                    (Shape::Sphere, material, transform, moved)
                 });
                 balls.collect()
             }));
@@ -445,7 +453,7 @@ mod tests {
         let document = Document::default();
         library.stage(&document, std::iter::empty(), |maker| {
             let material = maker.graph(&graph, None).expect("the graph works");
-            vec![(Shape::Sphere, material, Mat4::IDENTITY)]
+            vec![(Shape::Sphere, material, Mat4::IDENTITY, None)]
         })
     }
 
