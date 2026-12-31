@@ -59,6 +59,12 @@ struct Frame {
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second
     wind: vec4f,
+    // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
+    // glow, y: contrast, z: saturation, w: how much darker the corners are.
+    // Then rgb: how much stronger each color gets, a: grain.
+    // Then x: 1 for the tones of film, y: 1 if the exposure follows the picture, z: the seconds since the
+    // last picture, or less than 0 if there was none.
+    look: array<vec4f, 3>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

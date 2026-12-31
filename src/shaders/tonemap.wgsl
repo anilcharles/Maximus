@@ -2,6 +2,9 @@
 
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
+// From film.wgsl, if they are needed.
+@group(0) @binding(3) var glow: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> own_exposure: f32;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -36,10 +39,74 @@ fn tone_map(input: vec3f) -> vec3f {
     return mix(color * new_peak / peak, vec3f(new_peak), gray);
 }
 
+// AgX by Troy Sobotka, which keeps bright colors from turning into flat patches: they get paler
+// step by step, as on film. This version is from glsl-tone-map by Damien Seguin (MIT license,
+// https://github.com/dmnsgn/glsl-tone-map), with the curve of Benjamin Wrensch.
+fn film_tones(input: vec3f) -> vec3f {
+    let to_wide = mat3x3f(
+        0.6274, 0.0691, 0.0164,
+        0.3293, 0.9195, 0.0880,
+        0.0433, 0.0113, 0.8956);
+    let from_wide = mat3x3f(
+        1.6605, -0.1246, -0.0182,
+        -0.5876, 1.1329, -0.1006,
+        -0.0728, -0.0083, 1.1187);
+    let inset = mat3x3f(
+        0.856627153315983, 0.137318972929847, 0.11189821299995,
+        0.0951212405381588, 0.761241990602591, 0.0767994186031903,
+        0.0482516061458583, 0.101439036467562, 0.811302368396859);
+    let outset = mat3x3f(
+        1.1271005818144368, -0.1413297634984383, -0.14132976349843826,
+        -0.11060664309660323, 1.157823702216272, -0.11060664309660294,
+        -0.016493938717834573, -0.016493938717834257, 1.2519364065950405);
+    let least = -12.47393;
+    let most = 4.026069;
+    let light = log2(max(inset * (to_wide * input), vec3f(1e-10)));
+    let x = saturate((light - least) / (most - least));
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let curve = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
+        + 0.1191 * x - 0.00232;
+    return saturate(from_wide * pow(max(outset * curve, vec3f(0.0)), vec3f(2.2)));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let light = textureSampleLevel(hdr, linear_sampler, in.uv, 0.0);
     // Only pictures of materials have nothing behind them. An upscaler doesn't have to keep alpha.
     let alpha = select(1.0, light.a, frame.jitter.w > 0.0);
-    return vec4f(tone_map(light.rgb * frame.zenith.w), alpha);
+    let look = frame.look;
+    var color = light.rgb;
+    if look[0].x > 0.0 {
+        color = mix(color, textureSampleLevel(glow, linear_sampler, in.uv, 0.0).rgb, look[0].x * 0.2);
+    }
+    color *= frame.zenith.w;
+    if look[2].y > 0.0 {
+        color *= own_exposure;
+    }
+    color *= look[1].rgb;
+    let corner = (in.uv - 0.5) * 2.0;
+    color *= 1.0 - look[0].w * 0.5 * smoothstep(0.2, 2.0, dot(corner, corner));
+    if look[0].y != 1.0 {
+        // Around a medium gray, which stays as it is.
+        color = 0.18 * pow(max(color, vec3f(0.0)) / 0.18, vec3f(look[0].y));
+    }
+    if look[0].z != 1.0 {
+        let gray = dot(color, vec3f(0.2126, 0.7152, 0.0722));
+        color = max(mix(vec3f(gray), color, look[0].z), vec3f(0.0));
+    }
+    if look[2].x > 0.0 {
+        color = film_tones(color);
+    } else {
+        color = tone_map(color);
+    }
+    if look[1].a > 0.0 {
+        // Two random numbers make values in the middle more likely. Least in black and white.
+        seed_random(vec2u(in.clip_position.xy), frame.number);
+        let noise = (random() + random() - 1.0) * look[1].a * 0.12;
+        let shown = sqrt(saturate(color));
+        let gray = dot(shown, vec3f(0.2126, 0.7152, 0.0722));
+        color = pow(saturate(shown + noise * (1.0 - abs(gray * 2.0 - 1.0) * 0.7)), vec3f(2.0));
+    }
+    return vec4f(color, alpha);
 }

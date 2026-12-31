@@ -383,7 +383,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeWorld,
         change_world,
-        "Changes the sun, the sky, the fog, the clouds, the wind and the exposure. What isn't named stays as it is."
+        "Changes the sun, the sky, the fog, the clouds, the wind, the exposure and the look of the picture. What isn't named stays as it is."
     ),
     tool!(
         "add_clip",
@@ -913,6 +913,53 @@ const WORLD: &[Field] = &[
         "exposure",
         Kind::Number(0.05, 10.0),
         "How bright the whole picture is.",
+    ),
+    field(
+        "film_tone",
+        Kind::Flag,
+        "Bright light turns pale slowly, as on film. This and everything below is only seen with the \
+         technique film. A film look: film_tone and auto_exposure on, bloom 0.35, contrast 1.35, \
+         saturation 1.3, vignette 0.3, grain 0.1.",
+    ),
+    field(
+        "auto_exposure",
+        Kind::Flag,
+        "The picture gets used to dark and bright places, as an eye does. exposure still counts.",
+    ),
+    field(
+        "bloom",
+        Kind::Number(0.0, 1.0),
+        "How much bright things glow. 0 is off.",
+    ),
+    field(
+        "contrast",
+        Kind::Number(0.5, 2.0),
+        "How far dark and bright are apart. 1 is as it is.",
+    ),
+    field(
+        "saturation",
+        Kind::Number(0.0, 2.0),
+        "How strong colors are. 0 is black and white, and 1 is as it is.",
+    ),
+    field(
+        "temperature",
+        Kind::Number(-1.0, 1.0),
+        "From -1 for cold and blue to 1 for warm and orange.",
+    ),
+    field(
+        "tint",
+        Kind::Number(-1.0, 1.0),
+        "From -1 for green to 1 for pink.",
+    ),
+    field(
+        "vignette",
+        Kind::Number(0.0, 1.0),
+        "How much darker the corners of the picture are.",
+    ),
+    field(
+        "grain",
+        Kind::Number(0.0, 1.0),
+        "How much grain the picture has, as film does.",
     ),
 ];
 

@@ -117,6 +117,105 @@ impl Weather {
     }
 }
 
+/// What a film camera, its lens and the lab do to a picture. A part of `World`.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Bright light turns pale slowly, as on film. Otherwise colors stay as they are for longer.
+    pub film_tone: bool,
+    /// Gets used to dark and bright places, as an eye does.
+    pub auto_exposure: bool,
+    /// How much bright things glow, from 0 to 1.
+    pub bloom: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// From -1 for cold to 1 for warm.
+    pub temperature: f32,
+    /// From -1 for green to 1 for pink.
+    pub tint: f32,
+    /// How much darker the corners are, from 0 to 1.
+    pub vignette: f32,
+    pub grain: f32,
+}
+
+impl Default for Look {
+    /// Shows the light as it is.
+    fn default() -> Self {
+        Self {
+            film_tone: false,
+            auto_exposure: false,
+            bloom: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+            vignette: 0.0,
+            grain: 0.0,
+        }
+    }
+}
+
+/// Ready-made looks. `Look::default` comes first.
+pub const LOOKS: [(&str, Look); 4] = {
+    let film = Look {
+        film_tone: true,
+        auto_exposure: true,
+        bloom: 0.35,
+        contrast: 1.35,
+        saturation: 1.3,
+        temperature: 0.0,
+        tint: 0.0,
+        vignette: 0.3,
+        grain: 0.1,
+    };
+    let plain = Look {
+        film_tone: false,
+        auto_exposure: false,
+        bloom: 0.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        vignette: 0.0,
+        grain: 0.0,
+        ..film
+    };
+    let warm = Look {
+        bloom: 0.5,
+        saturation: 1.35,
+        temperature: 0.35,
+        tint: 0.05,
+        ..film
+    };
+    let bleak = Look {
+        contrast: 1.45,
+        saturation: 0.8,
+        temperature: -0.25,
+        vignette: 0.4,
+        grain: 0.2,
+        ..film
+    };
+    [
+        ("Plain", plain),
+        ("Film", film),
+        ("Warm", warm),
+        ("Bleak", bleak),
+    ]
+};
+
+impl Look {
+    /// The name of the ready-made look that this is.
+    pub fn name(&self) -> Option<&'static str> {
+        let mut looks = LOOKS.iter();
+        looks.find(|(_, look)| look == self).map(|(name, _)| *name)
+    }
+
+    /// How much stronger red, green and blue get, for the same brightness of gray.
+    pub fn balance(&self) -> Vec3 {
+        let (warm, pink) = (self.temperature * 0.5, self.tint * 0.25);
+        let gains = Vec3::new(warm + pink, -pink, pink - warm).map(f32::exp2);
+        gains / gains.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+    }
+}
+
 /// The sun, the sky, the fog and the exposure as one list of values. AI tools change them like
 /// this, older files have them like this, and so do the examples.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -143,6 +242,8 @@ pub struct Lighting {
     pub exposure: f32,
     #[serde(flatten)]
     pub weather: Weather,
+    #[serde(flatten)]
+    pub look: Look,
 }
 
 impl Default for Lighting {
@@ -166,6 +267,7 @@ impl Default for Lighting {
             fog: world.fog,
             exposure: world.exposure,
             weather: world.weather,
+            look: world.look,
         }
     }
 }
@@ -186,6 +288,7 @@ impl Lighting {
             fog: sky.fog,
             exposure: sky.exposure,
             weather: sky.weather,
+            look: sky.look,
             ..Self::default()
         }
     }
@@ -195,6 +298,7 @@ impl Lighting {
             fog: self.fog,
             exposure: self.exposure,
             weather: self.weather,
+            look: self.look,
         }
     }
 
@@ -233,6 +337,7 @@ impl Document {
             fog: self.world.fog,
             exposure: self.world.exposure,
             weather: self.world.weather,
+            look: self.world.look,
             ..Lighting::default()
         };
         if let Some(sun) = self.objects.iter().find(|o| o.shape == Shape::Sun) {
@@ -340,6 +445,7 @@ pub fn scene_sky(
         exposure: world.exposure,
         map,
         weather: world.weather,
+        look: world.look,
     }
 }
 
@@ -378,12 +484,24 @@ fn clear_sky(sun_height: f32) -> Sky {
         exposure: 1.0,
         map: None,
         weather: Weather::default(),
+        look: Look::default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_have_names_and_keep_gray_as_bright_as_it_is() {
+        assert_eq!(LOOKS[0].1, Look::default());
+        for (name, look) in LOOKS {
+            assert_eq!(look.name(), Some(name));
+            let gray = look.balance().dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            assert!((gray - 1.0).abs() < 1e-5);
+        }
+        assert_eq!(Look::default().balance(), Vec3::ONE);
+    }
 
     #[test]
     fn a_physical_sky_follows_the_sun() {

@@ -13,6 +13,7 @@ mod editor_ui;
 mod editor_windows;
 mod environment;
 mod file_window;
+mod film;
 mod folder_ui;
 mod folders;
 mod foliage;
@@ -582,7 +583,8 @@ Options:
   --open FILE          a saved scene to edit, or to make a picture of with
                        --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
-                       commas
+                       commas. --bench also measures saved ones, such as
+                       forest.json
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas

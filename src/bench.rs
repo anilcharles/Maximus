@@ -13,10 +13,11 @@ use std::{
     time::Instant,
 };
 
-use glam::{UVec2, uvec2};
+use glam::{Quat, UVec2, uvec2};
 
 use crate::{
     animation::Moves,
+    camera::Camera,
     document::{Document, Library},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
@@ -99,6 +100,30 @@ fn renderer(gpu: &Gpu, scene: &str) -> Result<Renderer, Box<dyn Error>> {
     Ok(Renderer::new(gpu, scene, picture::FORMAT, SIZE))
 }
 
+/// Opens a saved scene. Also returns the camera that it was saved with.
+fn open(gpu: &Gpu, file: &Path, moves: Moves) -> Result<(Renderer, Camera), Box<dyn Error>> {
+    let document = Document::open(file)?;
+    let mut library = Library::new();
+    library.largest_buffer = gpu.largest_buffer();
+    library.cache = TextureCache::of_this_computer();
+    if let Some(error) = library.load_all(&document).into_iter().next() {
+        return Err(error.into());
+    }
+    let scene = library.scene(&document, moves);
+    let start = match document.view {
+        Some(view) => view.camera(),
+        None => (scene.path)(0.0),
+    };
+    Ok((Renderer::new(gpu, scene, picture::FORMAT, SIZE), start))
+}
+
+/// The camera in a saved scene: it starts at `start`, looks around and walks a little.
+fn wander(start: &Camera, time: f32) -> Camera {
+    let turn = Quat::from_rotation_y((time * 0.6).sin() * 0.4);
+    let position = start.position + start.forward().with_y(0.0) * (time * 0.4).sin();
+    Camera::new(position, position + turn * start.forward())
+}
+
 /// The times of one run.
 struct Run {
     cpu: Stats,
@@ -124,12 +149,24 @@ fn steady(averages: &[f64]) -> bool {
 
 struct Bench<'a> {
     gpu: &'a Gpu,
+    /// What pictures are named after.
+    name: String,
     renderer: Renderer,
+    /// Where the camera of a saved scene starts.
+    start: Option<Camera>,
     canvas: Canvas,
     profiler: Option<Profiler>,
 }
 
 impl Bench<'_> {
+    fn frame(&self, number: u32, settings: Settings) -> Frame {
+        let mut frame = frame(&self.renderer, number, settings);
+        if let Some(start) = &self.start {
+            frame.camera = wander(start, frame.time);
+        }
+        frame
+    }
+
     /// Draws a frame and waits for it. Returns the processor time it took, in milliseconds.
     fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
@@ -147,10 +184,10 @@ impl Bench<'_> {
         (warm_up, frames): (u32, u32),
     ) -> Result<Run, Box<dyn Error>> {
         for number in 0..warm_up {
-            self.draw(&frame(&self.renderer, number, settings), false)?;
+            self.draw(&self.frame(number, settings), false)?;
         }
         let cpu = (0..frames)
-            .map(|number| self.draw(&frame(&self.renderer, number, settings), true))
+            .map(|number| self.draw(&self.frame(number, settings), true))
             .collect::<Result<_, _>>()?;
         let frames = match &mut self.profiler {
             Some(profiler) => profiler.read(self.gpu)?,
@@ -174,10 +211,10 @@ impl Bench<'_> {
         let mut scores = Vec::new();
         for &number in frames {
             for number in number - LEAD_IN..=number {
-                self.draw(&frame(&self.renderer, number, settings), false)?;
+                self.draw(&self.frame(number, settings), false)?;
             }
             let picture = self.canvas.read(self.gpu)?;
-            let scene = self.renderer.scene.name;
+            let scene = &self.name;
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
             let reference = reference_path(scene, number);
             if let Some((score, map)) = compare(&picture, &reference)? {
@@ -305,8 +342,21 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         SIZE.x, SIZE.y, length.1, length.0
     )?;
     for name in &options.scenes {
+        // One that comes with the engine, or a file.
+        let (renderer, start, name) = if name.ends_with(".json") {
+            let file = Path::new(name);
+            let (renderer, start) = open(&gpu, file, Moves::Game)?;
+            let stem = file.file_stem().unwrap_or_default();
+            (renderer, Some(start), stem.to_string_lossy().into_owned())
+        } else {
+            let renderer = renderer(&gpu, name)?;
+            let name = renderer.scene.name.to_string();
+            (renderer, None, name)
+        };
         let mut bench = Bench {
-            renderer: renderer(&gpu, name)?,
+            name: name.clone(),
+            renderer,
+            start,
             canvas: Canvas::new(&gpu, SIZE),
             profiler: Profiler::new(&gpu, length.1),
             gpu: &gpu,
@@ -368,27 +418,13 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 
 /// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
 pub fn picture_of(file: &Path, settings: Settings, samples: u32) -> Result<(), Box<dyn Error>> {
-    let document = Document::open(file)?;
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-    let mut library = Library::new();
-    library.largest_buffer = gpu.largest_buffer();
-    library.cache = TextureCache::of_this_computer();
-    if let Some(error) = library.load_all(&document).into_iter().next() {
-        return Err(error.into());
-    }
-    let mut renderer = Renderer::new(
-        &gpu,
-        library.scene(&document, Moves::Nothing),
-        picture::FORMAT,
-        SIZE,
-    );
+    let (mut renderer, camera) = open(&gpu, file, Moves::Nothing)?;
     let mut reference = Reference::new(&gpu, &renderer)?;
     let canvas = Canvas::new(&gpu, SIZE);
     let start = Instant::now();
     let frame = Frame {
-        camera: document
-            .view
-            .map_or((renderer.scene.path)(0.0), |view| view.camera()),
+        camera,
         ..frame(&renderer, 0, settings)
     };
     reference.draw(&gpu, &mut renderer, &canvas.view, &frame, samples)?;

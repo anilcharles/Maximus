@@ -20,6 +20,7 @@ use libloading::Library;
 use wgpu::{BufferUsages, TextureUsages};
 
 use crate::{
+    film::Shown,
     gfx,
     gpu::Gpu,
     renderer::{HDR_FORMAT, Renderer},
@@ -69,7 +70,7 @@ pub struct StillDenoiser {
     is_busy: bool,
     /// It doesn't work, so it isn't tried again.
     has_failed: bool,
-    shown: Option<wgpu::BindGroup>,
+    shown: Option<Shown>,
 }
 
 struct Job {
@@ -125,7 +126,7 @@ impl StillDenoiser {
     }
 
     /// The denoised picture for `Renderer::tonemap_from`, once there is one.
-    pub fn shown(&self) -> Option<&wgpu::BindGroup> {
+    pub fn shown(&self) -> Option<&Shown> {
         self.shown.as_ref()
     }
 

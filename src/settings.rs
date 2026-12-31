@@ -60,25 +60,29 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     ("volumetrics", "fog that light shines through, and clouds"),
     ("occlusion", "skips objects that are hidden behind others"),
+    (
+        "film",
+        "the look of the World tab: glow, exposure and colors",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
 pub const PRESETS: &[(&str, &str)] = &[
     (
         "low",
-        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+scale50",
+        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+film+scale50",
     ),
     (
         "medium",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale50",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+film+scale50",
     ),
     (
         "high",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale67",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale67",
     ),
     (
         "ultra",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
     ),
 ];
 
@@ -174,7 +178,12 @@ impl Settings {
     /// Reads what an earlier run saved.
     pub fn remembered(text: &str) -> Option<Self> {
         let old = OLD_PRESETS.iter().find(|(_, list)| *list == text);
-        Self::parse(old.map_or(text, |(name, _)| name)).ok()
+        let mut settings = Self::parse(old.map_or(text, |(name, _)| name)).ok()?;
+        // A list from before this was a technique. Every technique is in the list since then.
+        if text.starts_with("none") && !text.contains("film") {
+            settings.switch("film", true);
+        }
+        Some(settings)
     }
 
     pub fn has(self, name: &str) -> bool {
@@ -200,7 +209,8 @@ impl Settings {
 
     /// Only what changes a path-traced picture, which is always drawn at the final size.
     pub fn path_traced(self) -> Self {
-        let lights = ["sun", "lights", "sky"].map(|name| Self::bit(name).expect("a known name"));
+        let lights =
+            ["sun", "lights", "sky", "film"].map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
             scale: 100,
@@ -271,6 +281,14 @@ mod tests {
             let saved = settings.to_string();
             assert_eq!(Settings::remembered(&saved), Some(settings), "{saved}");
         }
+    }
+
+    #[test]
+    fn older_choices_get_the_film_look() {
+        let old = Settings::remembered("none+sun-sky+scale40").unwrap();
+        assert!(old.has("film") && !old.has("sky"));
+        let off = Settings::parse("none+sun-film+scale40").unwrap();
+        assert_eq!(Settings::remembered(&off.to_string()), Some(off));
     }
 
     #[test]

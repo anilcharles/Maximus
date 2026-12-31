@@ -25,6 +25,7 @@ use crate::{
     path_settings::{DENOISE, DENOISE_STATIC, GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings, TECHNIQUES},
+    sky::LOOKS,
     still_denoiser,
     timeline::{Action, key_button},
     widgets::*,
@@ -1390,6 +1391,54 @@ impl Editor {
                 0.05..=10.0,
                 true,
             );
+            let usual = usual.look;
+            flag(
+                ui,
+                "Auto exposure",
+                &mut world.look.auto_exposure,
+                usual.auto_exposure,
+            );
+        });
+        section(ui, "Look", |ui| {
+            let (look, usual) = (&mut world.look, usual.look);
+            let reset = property(ui, "Look", *look != usual, |ui| {
+                let name = look.name().unwrap_or("Your own");
+                Popup::menu(&drop_button(ui, name)).show(|ui| {
+                    for (name, ready) in LOOKS {
+                        if ui.selectable_label(*look == ready, name).clicked() {
+                            *look = ready;
+                        }
+                    }
+                });
+            });
+            if reset {
+                *look = usual;
+            }
+            flag(ui, "Film tones", &mut look.film_tone, usual.film_tone);
+            for (name, value, usual, limits) in [
+                ("Bloom", &mut look.bloom, usual.bloom, 0.0..=1.0),
+                ("Contrast", &mut look.contrast, usual.contrast, 0.5..=2.0),
+                (
+                    "Saturation",
+                    &mut look.saturation,
+                    usual.saturation,
+                    0.0..=2.0,
+                ),
+                (
+                    "Warmth",
+                    &mut look.temperature,
+                    usual.temperature,
+                    -1.0..=1.0,
+                ),
+                ("Tint", &mut look.tint, usual.tint, -1.0..=1.0),
+                ("Vignette", &mut look.vignette, usual.vignette, 0.0..=1.0),
+                ("Grain", &mut look.grain, usual.grain, 0.0..=1.0),
+            ] {
+                number(ui, name, value, usual, limits, false);
+            }
+            if !self.settings.has("film") {
+                ui.label(soft("Only seen with Film look on in the Render tab."));
+            }
         });
     }
 
@@ -1420,7 +1469,7 @@ impl Editor {
             .inner_margin(Margin::symmetric(8, 8))
             .show(ui, |ui| {
                 if self.is_path_tracing() {
-                    let text = "A path-traced or static picture only follows Sun, Lamps and Sky.";
+                    let text = "A path-traced or static picture only follows Sun, Lamps, Sky and Film look.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
@@ -1964,7 +2013,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 21] = [
+pub const EXPLAINED: [Technique; 22] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2109,6 +2158,14 @@ pub const EXPLAINED: [Technique; 21] = [
         about: "Only keeps detailed models in graphics memory where the camera is close.",
         more: "The simplest version of every model stays, so distant things never disappear. For \
                worlds with many different models. Path tracing always has all of them.",
+        is_light: false,
+    },
+    Technique {
+        name: "film",
+        title: "Film look",
+        about: "The look of the World tab: glow, exposure and colors.",
+        more: "Costs nothing while the look is Plain and the exposure isn't automatic. Path-traced \
+               pictures have it too.",
         is_light: false,
     },
     Technique {

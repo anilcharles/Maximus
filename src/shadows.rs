@@ -13,6 +13,8 @@ use crate::{
 
 /// Must match `CASCADES` in common.wgsl.
 pub const CASCADES: usize = 4;
+/// These are drawn in every frame. The others take turns, see `FarShadows` in renderer.rs.
+pub const NEAR_PARTS: usize = 2;
 const NAMES: [&str; CASCADES] = ["shadow 1", "shadow 2", "shadow 3", "shadow 4"];
 /// The width and height of each part, in texels.
 pub const SIZE: u32 = 2048;
@@ -62,6 +64,13 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
         );
         (projection * from_sun, texel)
     })
+}
+
+/// True if the camera moved so little that a distant part from before still covers what it sees.
+pub fn is_near(before: &Camera, now: &Camera) -> bool {
+    before.position.distance(now.position) < 1.0
+        && before.forward().dot(now.forward()) > 0.995
+        && before.corner_slope(1.0) == now.corner_slope(1.0)
 }
 
 /// Draws how far things are from a light, in one view.
@@ -232,9 +241,13 @@ impl Shadows {
         encoder: &mut wgpu::CommandEncoder,
         data: &SceneData,
         visibility: &Visibility,
+        drawn: [bool; CASCADES],
         profiler: &mut Option<&mut Profiler>,
     ) {
         for (index, name) in NAMES.into_iter().enumerate() {
+            if !drawn[index] {
+                continue;
+            }
             let timer = profiler.as_mut().map(|profiler| profiler.render(name));
             self.caster.draw(
                 encoder,
