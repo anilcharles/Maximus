@@ -1728,7 +1728,10 @@ impl Editor {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                        let used = (option.used)(*paths);
+                        property_if(ui, used, option.name, changed, |ui| {
+                            path_value(ui, option, paths);
+                        })
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -2261,6 +2264,19 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
         }
         Value::Number(value, limits) => {
             value_bar(ui, value, limits, true, "", None);
+        }
+        Value::Choice(value) => {
+            let names = value.names();
+            Popup::menu(&drop_button(ui, names[value.chosen()])).show(|ui| {
+                for (index, name) in names.iter().enumerate() {
+                    if ui
+                        .selectable_label(value.chosen() == index, *name)
+                        .clicked()
+                    {
+                        value.choose(index);
+                    }
+                }
+            });
         }
         Value::Switch(on) => {
             let is_missing = option.name == CLEAN_UP && still_denoiser::library().is_none();

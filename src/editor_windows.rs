@@ -512,7 +512,8 @@ impl Editor {
                         if option.group != group {
                             continue;
                         }
-                        self.option(ui, index, |editor, ui| {
+                        let used = (option.used)(self.path_settings);
+                        self.option_if(ui, used, index, |editor, ui| {
                             setting_name(ui, option.name);
                             ui.allocate_ui(vec2(330.0, 22.0), |ui| {
                                 path_value(ui, option, &mut editor.path_settings);

@@ -75,7 +75,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
-| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for path-traced pictures that stand still. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
+| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for path-traced pictures that stand still. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs. `half` 2.7 (MIT or Apache-2.0) reads its numbers |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
@@ -597,7 +597,9 @@ cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 
 While nothing plays or moves, **Path Traced** uses [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 (Apache 2.0), which has
 learned what pictures look like. It needs no earlier frames, but takes too long to use while playing.
-It runs at 4 samples, whenever they have doubled, and at the end.
+It runs at 4 samples, whenever they have doubled, and at the end. The **Denoising** group of the Render
+tab chooses when it starts, how carefully it works, what it knows besides the light, how much of its
+picture is shown, and whether it runs on the graphics card.
 
 The difference from a path-traced picture with 256 samples, from 0 to 255, at 480×270 on a software
 graphics card:
@@ -609,12 +611,26 @@ graphics card:
 | night | 16 | 8.3 | 5.4 | 3.2 |
 | night | 64 | 5.1 | 5.2 | 2.7 |
 
-These were made from finished pictures, before the library was built in. The picture with 256 samples
+These were made from finished pictures, before the library was built in, and without guides. The picture with 256 samples
 still has noise of its own, which is part of every number.
 
-- It only gets the light. With the color and normals of surfaces from the renderer too, a scene with
-  leaves and grass came out worse (5.3 instead of 4.5, and 5.8 without the denoiser), because their edges
-  are jagged.
+- It also gets the color and the normal of every surface, averaged over the same samples as the light.
+  Those from the renderer made a scene with leaves and grass worse (5.3 instead of 4.5, and 5.8 without
+  the denoiser), because their edges are jagged.
+
+What these guides change, with 16 samples at 320×180, compared with 64 samples of the reference:
+
+| Guides | Prefilter | indoor | night | outdoor |
+|---|---|---|---|---|
+| None | | 13.5 | 5.0 | 7.0 |
+| Albedo | Accurate | 13.6 | 5.0 | 7.6 |
+| Albedo and Normal | None | 13.5 | 4.9 | 6.7 |
+| **Albedo and Normal** | **Fast** | 13.6 | 5.0 | **6.6** |
+| Albedo and Normal | Accurate | 13.6 | 5.0 | 7.4 |
+
+- Fast is the default, because it was best with leaves, and only needs one filter. Accurate cleans the
+  guides first, which blurs leaves when there are few samples. None of these scenes has textures from images.
+- With Accurate, the qualities Balanced and Fast were at most 0.3 worse than High.
 - Fine textures far away get blurry with few samples.
 - The library is about 50 MB. Only its parts for the processor and for Apple's graphics cards come along.
 - **What it costs on the M1 Max is not measured yet.**
