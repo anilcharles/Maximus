@@ -57,6 +57,9 @@ LARGEST_IMAGE = 4096
 
 # The middle of the lake and how high its water is.
 LAKE = [3888.5, 1851.5, -5221.5]
+# Its water, turned by 45 degrees. It covers the whole lake, and nothing of the valley it flows into.
+LAKE_MIDDLE = [LAKE[0] + 3.2, LAKE[1], LAKE[2] - 6.3]
+LAKE_SIZE = [171, 1, 179]
 # Where the camera is and what it looks at: from the northeast shore to Glacier Peak.
 VIEW = [[3951, 1856.2, -5306], [-3716, 2150, 5595]]
 SUN = [19, 242]
@@ -291,7 +294,7 @@ def main():
             {"file": "heights/mid.png", "size": 24576},
             {"file": "heights/near.png", "size": 4096, "x": 4736, "z": -5376},
         ]}},
-        {"name": "Lake", "shape": "water", "position": [x, water, z], "scale": LAKE_SIZE,
+        {"name": "Lake", "shape": "water", "position": LAKE_MIDDLE, "scale": LAKE_SIZE,
          # So that no corner of it sticks out above the valley that the lake flows into.
          "rotation": [0, 45, 0],
          "color": [0.012, 0.05, 0.055], "roughness": 0.04, "sway": 0.25, "reach": 3.5},
@@ -315,6 +318,19 @@ def main():
                       sink=2.5, lean=0.35),
                 layer("Boulders", boulders, density=0.12, spacing=8, clearance=2, size=[0.5, 1.8], slope=[0, 45],
                       height=[shore, 5000], sink=0.35, lean=0.8),
+            ]))
+    # Farther away, fewer and larger trees look the same.
+    far = 4000
+    for row in range(-2, 2):
+        for column in range(-2, 2):
+            if row in (-1, 0) and column in (-1, 0):
+                continue  # Those above.
+            middle = [x - side / 2 + (column + 0.5) * far, 1500, z + side / 2 + (row + 0.5) * far]
+            objects.append(generator(f"Far Woods {row + 3}.{column + 3}", 60 + row * 7 + column, middle, [far, 2600, far], [
+                layer("Low firs", low, density=0.16, spacing=9, size=[1.1, 1.8], slope=[0, 43],
+                      height=[300, water - 11], coverage=0.72, patch=160, sink=0.3),
+                layer("Firs", firs, density=0.16, spacing=9, size=[1.1, 1.8], slope=[0, 43],
+                      height=[water - 11, 1935], coverage=0.7, patch=150, sink=0.3),
             ]))
     objects += [
         generator("Lake Shore", 3, [x, 1880, z], [420, 160, 420], [
@@ -366,9 +382,6 @@ def main():
     (out / "mountains.json").write_text(json.dumps(scene, indent=1) + "\n")
     print("Saved", out / "mountains.json")
 
-
-# How long the sides of the water are.
-LAKE_SIZE = [168, 1, 185]
 
 if __name__ == "__main__":
     main()
