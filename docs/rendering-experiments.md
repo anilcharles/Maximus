@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -261,14 +261,16 @@ is already lit. Rough surfaces mirror a blurred version of it, and very rough on
 the sky, as before. Nothing is random, so it needs no denoiser, and works without MetalFX too.
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
-the picture. There the probes and the sky are shown.
+the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
+What glows is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+first picture is drawn twice, so that saved pictures have reflections too.
 
 A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
 samples of the path tracer, from 0 to 255, on a software graphics card:
 
 | | Without | With |
 |---|---|---|
-| Sun, lamps and sky only | 16.5 | 13.0 |
+| Sun, lamps and sky only | 16.5 | 12.9 |
 
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+reflections`.

@@ -23,6 +23,7 @@ pub struct Pipelines {
     start_depth: wgpu::ComputePipeline,
     shrink_depth: wgpu::ComputePipeline,
     follow_rays: wgpu::ComputePipeline,
+    start_color: wgpu::ComputePipeline,
     shrink_color: wgpu::ComputePipeline,
     /// Also blends between versions of a texture.
     sampler: wgpu::Sampler,
@@ -37,6 +38,7 @@ impl Pipelines {
             start_depth: pipeline("start_depth"),
             shrink_depth: pipeline("shrink_depth"),
             follow_rays: pipeline("follow_rays"),
+            start_color: pipeline("start_color"),
             shrink_color: pipeline("shrink_color"),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("previous picture"),
@@ -110,12 +112,20 @@ impl Reflections {
             .collect();
         let colors = (history.sides.iter().enumerate())
             .map(|(level, (side, size))| {
-                let larger = match level {
-                    0 => inputs.lit,
-                    _ => &history.sides[level - 1].0,
+                let output = (11, view(side));
+                let bindings = match level {
+                    0 => {
+                        let lit = (10, view(inputs.lit));
+                        let normal = (2, view(inputs.normal));
+                        bind(&pipelines.start_color, &[normal, lit, output])
+                    }
+                    _ => {
+                        let larger = (10, view(&history.sides[level - 1].0));
+                        let sampler = (6, sampler.clone());
+                        bind(&pipelines.shrink_color, &[sampler, larger, output])
+                    }
                 };
-                let resources = [(6, sampler.clone()), (10, view(larger)), (11, view(side))];
-                (bind(&pipelines.shrink_color, &resources), *size)
+                (bindings, *size)
             })
             .collect();
         let rays = bind(
@@ -172,8 +182,11 @@ impl Reflections {
         pipelines: &Pipelines,
         profiler: &mut Option<&mut Profiler>,
     ) {
-        for (bindings, size) in &self.colors {
-            let pipeline = &pipelines.shrink_color;
+        for (index, (bindings, size)) in self.colors.iter().enumerate() {
+            let pipeline = match index {
+                0 => &pipelines.start_color,
+                _ => &pipelines.shrink_color,
+            };
             gfx::compute(encoder, profiler, "keep picture", pipeline, bindings, *size);
         }
     }

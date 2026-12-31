@@ -10,7 +10,7 @@
 @group(0) @binding(3) var motion_texture: texture_2d<f32>;
 // The closest depth of 1, 2 x 2, 4 x 4 pixels and so on.
 @group(0) @binding(4) var closest: texture_2d<f32>;
-// The previous picture, and smaller and smaller versions of it.
+// The previous picture, and smaller and smaller versions of it. What glows is left out: a = 0.
 @group(0) @binding(5) var history: texture_2d<f32>;
 @group(0) @binding(6) var linear_sampler: sampler;
 @group(0) @binding(7) var output: texture_storage_2d<rgba16float, write>;
@@ -48,6 +48,18 @@ fn shrink_depth(@builtin(global_invocation_id) id: vec3u) {
     textureStore(smaller_depth, id.xy, vec4f(max(max(a, b), max(c, d))));
 }
 
+// Rays don't see what glows, because it stands for a lamp, and lamps already have a highlight. The
+// path tracer does the same.
+@compute @workgroup_size(8, 8)
+fn start_color(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(smaller_color)) {
+        return;
+    }
+    let color = textureLoad(larger_color, id.xy, 0).rgb;
+    let glows = textureLoad(normal_texture, id.xy, 0).w > 0.0;
+    textureStore(smaller_color, id.xy, select(vec4f(min(color, vec3f(6.0e4)), 1.0), vec4f(0.0), glows));
+}
+
 @compute @workgroup_size(8, 8)
 fn shrink_color(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(smaller_color);
@@ -56,7 +68,7 @@ fn shrink_color(@builtin(global_invocation_id) id: vec3u) {
     }
     let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
     let color = textureSampleLevel(larger_color, linear_sampler, uv, 0.0);
-    textureStore(smaller_color, id.xy, min(color, vec4f(6.0e4)));
+    textureStore(smaller_color, id.xy, color);
 }
 
 // A place in the picture. xy: in pixels, z: the depth.
@@ -147,13 +159,13 @@ fn mirrored(pixel: vec2u) -> vec4f {
         return vec4f(0.0);
     }
     let hit_pixel = vec2u(found.place.xy);
-    let hit_normal = decode_direction(textureLoad(normal_texture, hit_pixel, 0).xy);
-    // It would show the other side.
-    if dot(hit_normal, direction) > 0.0 {
+    let hit = textureLoad(normal_texture, hit_pixel, 0);
+    // It glows, or it would show the other side.
+    if hit.w > 0.0 || dot(decode_direction(hit.xy), direction) > 0.0 {
         return vec4f(0.0);
     }
     let uv = found.place.xy * frame.size.zw;
-    let before = uv - frame.jitter.xy * vec2f(0.5, -0.5)
+    let before = uv + (frame.previous_jitter.xy - frame.jitter.xy) * vec2f(0.5, -0.5)
         - textureLoad(motion_texture, hit_pixel, 0).xy;
     let inside = min(min(uv, 1.0 - uv), min(before, 1.0 - before));
     let edge = saturate(inside / EDGE);
@@ -164,7 +176,8 @@ fn mirrored(pixel: vec2u) -> vec4f {
     // A rough surface mirrors a cone, which is as wide as this many pixels where it hits.
     let across = length(found.place.xy - start.xy) * ggx_alpha(surface.z) * 1.5;
     let level = log2(max(across, 1.0));
-    return vec4f(textureSampleLevel(history, linear_sampler, before, level).rgb, known);
+    let color = textureSampleLevel(history, linear_sampler, before, level);
+    return vec4f(color.rgb / max(color.a, 1e-3), known * color.a);
 }
 
 @compute @workgroup_size(8, 8)

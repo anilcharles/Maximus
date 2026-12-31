@@ -70,6 +70,7 @@ pub struct FrameUniform {
     shadowed_lamps: [u32; lamp_shadows::LAMPS],
     has_history: u32,
     padding: u32,
+    previous_jitter: Vec4,
 }
 
 /// What to draw.
@@ -86,6 +87,8 @@ pub struct Frame {
 #[derive(Clone, Copy)]
 struct Previous {
     view_projection: Mat4,
+    /// As in `FrameUniform`.
+    jitter: Vec2,
     time: f32,
 }
 
@@ -128,6 +131,14 @@ pub struct Side {
     previous: Option<Previous>,
     /// Each picture needs its own, because the places of its samples depend on it.
     number: u32,
+}
+
+impl Side {
+    /// Call when the scene changed, because this picture isn't drawn again and again. Otherwise
+    /// mirrors in it would go on showing what was there before.
+    pub fn forget_history(&mut self) {
+        self.targets.has_history = false;
+    }
 }
 
 /// What stays the same when the size of the picture changes.
@@ -513,6 +524,7 @@ impl Renderer {
         let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
             view_projection: clean,
+            jitter: Vec2::ZERO,
             time: frame.time,
         });
         self.shared
@@ -558,6 +570,7 @@ impl Renderer {
             shadowed_lamps,
             has_history: u32::from(has_history),
             padding: 0,
+            previous_jitter: previous.jitter.extend(0.0).extend(0.0),
         };
         self.write_frame(&uniform);
         // Errors smaller than half a pixel of the finished picture, or than a texel of a
@@ -582,6 +595,7 @@ impl Renderer {
         self.detail = half_pixel;
         self.previous = Some(Previous {
             view_projection: clean,
+            jitter,
             time: frame.time,
         });
         self.number = self.number.wrapping_add(1);
@@ -634,9 +648,22 @@ impl Renderer {
         &mut self,
         output: &wgpu::TextureView,
         frame: &Frame,
-        mut profiler: Option<&mut Profiler>,
+        profiler: Option<&mut Profiler>,
     ) {
         self.fit(frame.settings);
+        if self.targets.reflections.is_some() && !self.targets.has_history {
+            // Mirrors show the frame before, so the first picture needs one too.
+            self.draw_once(output, frame, None);
+        }
+        self.draw_once(output, frame, profiler);
+    }
+
+    fn draw_once(
+        &mut self,
+        output: &wgpu::TextureView,
+        frame: &Frame,
+        mut profiler: Option<&mut Profiler>,
+    ) {
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
@@ -1423,6 +1450,33 @@ mod tests {
             canvas.read(&gpu).unwrap()
         };
         let without = lit(&mut renderer, "none+sun+lights+sky");
+        // A single picture has them too, and follows an edit at once.
+        let single = |document: &Document, edited: Option<&Document>| {
+            let library = Library::new();
+            let scene = library.scene(document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let frame = Frame {
+                settings: Settings::parse("none+sun+lights+sky+reflections").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            let mut side = renderer.side(size, frame.settings);
+            renderer.swap(&mut side);
+            renderer.draw(&canvas.view, &frame, None);
+            if let Some(edited) = edited {
+                let edit = renderer.edit(library.scene(edited, Moves::Game), 0.0);
+                assert!(edit.is_ok_and(|edit| edit == Edit::Kept));
+                renderer.swap(&mut side);
+                side.forget_history();
+                renderer.swap(&mut side);
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        assert!(single(&document, None).difference(&without) > 1.0);
+        let mut green = document.clone();
+        green.objects[1].color = [0.05, 0.9, 0.05];
+        let expected = single(&green, None);
+        assert!(single(&document, Some(&green)).difference(&expected) < 0.1);
         let with = lit(&mut renderer, "none+sun+lights+sky+reflections");
         assert!(with != without);
         if Live::is_possible(&gpu) {
