@@ -132,7 +132,8 @@ impl Gpu {
             let tracing = wgpu::DeviceDescriptor {
                 required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
                 required_limits: wgpu::Limits {
-                    // Following rays for bounced light, and to lamps, reads this many.
+                    // Following rays for bounced light, to lamps and with the methods of path tracing
+                    // that remember light reads this many.
                     max_storage_buffers_per_shader_stage: 12,
                     ..limits
                         .clone()

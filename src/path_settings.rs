@@ -1,5 +1,5 @@
-//! How a path-traced picture is made. The names and what they do follow Cycles, the path tracer
-//! of Blender: https://docs.blender.org/manual/en/latest/render/cycles/render_settings/
+//! How a path-traced picture is made. But for the method, the names and what they do follow Cycles,
+//! the path tracer of Blender: https://docs.blender.org/manual/en/latest/render/cycles/render_settings/
 
 use std::ops::RangeInclusive;
 
@@ -38,6 +38,18 @@ macro_rules! choice {
             }
         }
     };
+}
+
+choice! {
+    /// How light is followed. path_methods.rs has more about each.
+    Method {
+        /// Every path finds its own way, as in Cycles.
+        PathTracing = "Path Tracing",
+        /// Pixels share the light they find.
+        Restir = "ReSTIR GI",
+        /// Paths stop where the light is known.
+        LightCache = "Light Cache",
+    }
 }
 
 choice! {
@@ -83,6 +95,7 @@ pub struct CleanUp {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PathSettings {
+    pub method: Method,
     /// How many paths of light are followed for each pixel.
     pub samples: u32,
     /// A pixel that is less noisy than this gets no more samples. 0 gives every pixel all of them.
@@ -121,6 +134,7 @@ pub struct PathSettings {
 impl Default for PathSettings {
     fn default() -> Self {
         Self {
+            method: Method::PathTracing,
             samples: 1024,
             noise_threshold: 0.0,
             denoise: true,
@@ -173,7 +187,15 @@ fn cleans_up(paths: PathSettings) -> bool {
 }
 
 /// Every option, in the order it is shown.
-pub const OPTIONS: [PathOption; 19] = [
+pub const OPTIONS: [PathOption; 20] = [
+    PathOption {
+        group: GROUPS[0],
+        name: "Method",
+        about: "How light is followed.",
+        more: "Path Tracing works like Cycles, and is exact. ReSTIR GI lets pixels share the bounced light they find, which is calmer with few samples. Light Cache stops paths where the light is known, which is faster, but only about right in corners.",
+        value: |paths| Value::Choice(&mut paths.method),
+        used: |_| true,
+    },
     PathOption {
         group: GROUPS[0],
         name: "Samples",
@@ -189,13 +211,13 @@ pub const OPTIONS: [PathOption; 19] = [
         more: "The time goes to the noisy ones. Lower is cleaner and slower, and 0.01 is a good \
                start. Samples stays the most that a pixel gets.",
         value: |paths| Value::Number(&mut paths.noise_threshold, 0.0..=1.0),
-        used: |_| true,
+        used: |paths| paths.method != Method::Restir,
     },
     PathOption {
         group: GROUPS[0],
         name: "Seed",
         about: "Chooses another pattern of noise.",
-        more: "The same number always gives the same picture.",
+        more: "With Path Tracing, the same number always gives the same picture.",
         value: |paths| Value::Whole(&mut paths.seed, 0..=9999),
         used: |_| true,
     },
@@ -277,7 +299,7 @@ pub const OPTIONS: [PathOption; 19] = [
         group: GROUPS[2],
         name: "Bounces",
         about: "How often light may bounce, in all.",
-        more: "0 is only direct light. Fewer are faster, but rooms get darker.",
+        more: "With Light Cache, known light may have bounced more often. 0 is only direct light. Fewer are faster, but rooms get darker.",
         value: |paths| Value::Whole(&mut paths.bounces, 0..=32),
         used: |_| true,
     },
@@ -424,6 +446,18 @@ impl PathSettings {
         sample ^ self.seed.wrapping_mul(0x9e37_79b9)
     }
 
+    /// The random numbers of a picture that is drawn again and again, if the method would otherwise
+    /// learn from the same paths each time.
+    pub fn reseeded(self, number: u32) -> Self {
+        match self.method {
+            Method::PathTracing => self,
+            _ => Self {
+                seed: self.seed.wrapping_add(number.wrapping_mul(10_000)),
+                ..self
+            },
+        }
+    }
+
     pub fn uniform(self) -> PathUniform {
         PathUniform {
             seed: self.seed,
@@ -434,7 +468,11 @@ impl PathSettings {
             filter: self.filter,
             direct_limit: self.direct_limit,
             indirect_limit: self.indirect_limit,
-            noise_threshold: self.noise_threshold,
+            // Shared light is alike in many samples, which looks as if there were no noise.
+            noise_threshold: match self.method {
+                Method::Restir => 0.0,
+                _ => self.noise_threshold,
+            },
             minimum_samples: self.minimum_samples(),
             padding: [0; 2],
         }

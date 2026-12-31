@@ -479,7 +479,7 @@ impl WindowTarget {
             };
             renderer.fit(frame.settings);
             let mut path_tracer = Reference::new(gpu, &renderer)?;
-            path_tracer.set(gpu, paths);
+            path_tracer.set(gpu, &renderer, paths);
             path_tracer.draw(gpu, &mut renderer, &canvas.view, &frame, paths.samples)?;
         } else {
             renderer.stream(frame.settings.has("streaming"));

@@ -94,6 +94,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
+| `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
 | `src/visibility.rs` | Choosing what to draw, on the graphics card |
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |

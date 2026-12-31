@@ -176,6 +176,10 @@ mod tests {
         let mut count = 0;
         for entry in std::fs::read_dir("src/shaders").unwrap() {
             let path = entry.unwrap().path();
+            // path_methods.rs has a test for those in there.
+            if path.is_dir() {
+                continue;
+            }
             // These are only read as a part of the others.
             if [
                 "common.wgsl",
@@ -198,7 +202,9 @@ mod tests {
             }
             let source = std::fs::read_to_string(&path).unwrap();
             let graphs = Graphs::default().shader_code();
-            let extra = if ["run_graph(", "graph_is_solid(", "//#use rays\n"]
+            let extra = if path.ends_with("path_trace.wgsl") {
+                &(graphs + crate::path_methods::code(crate::path_settings::Method::PathTracing))
+            } else if ["run_graph(", "graph_is_solid(", "//#use rays\n"]
                 .iter()
                 .any(|used| source.contains(used))
             {

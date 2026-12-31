@@ -1116,6 +1116,13 @@ const WORLD: &[Field] = &[
 /// Has to match `OPTIONS` in path_settings.rs.
 const PATHS: &[Field] = &[
     field(
+        "method",
+        Kind::Choice(&["path_tracing", "restir", "light_cache"]),
+        "How light is followed. path_tracing works like Cycles and is exact. restir lets pixels share \
+         bounced light, which is calmer with few samples. \
+         light_cache stops paths where light is known, which is faster but less exact.",
+    ),
+    field(
         "samples",
         Kind::Whole(1, 16384),
         "Paths of light for each pixel in the editor. More give less noise. take_picture has its \
@@ -1126,7 +1133,7 @@ const PATHS: &[Field] = &[
         Kind::Number(0.0, 1.0),
         "A pixel that is less noisy than this gets no more samples, so the time goes to the noisy \
          ones. Lower is cleaner and slower. 0.01 is a good start, and 0 gives every pixel all of \
-         them.",
+         them. Does nothing with the method restir.",
     ),
     field(
         "denoise",
@@ -1765,7 +1772,8 @@ struct ViewSettings {
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
     mode: Option<Drawing>,
-    /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
+    /// How path-traced pictures are made, also those of take_picture. But for the method, it works
+    /// like Cycles in Blender.
     #[serde(default)]
     #[schemars(schema_with = "paths_schema")]
     path_tracing: JsonObject,

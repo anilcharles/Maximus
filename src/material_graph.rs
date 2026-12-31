@@ -1865,7 +1865,12 @@ pub mod tests {
             include_str!("shaders/shadow.wgsl"),
             include_str!("shaders/path_trace.wgsl"),
         ] {
-            let source = crate::gfx::full_source(&graphs.shader_code(), shader);
+            // Only path_trace.wgsl needs it, and the others don't mind.
+            let extra = match shader.contains("//#use rays\n") {
+                true => crate::path_methods::code(crate::path_settings::Method::PathTracing),
+                false => "",
+            };
+            let source = crate::gfx::full_source(&(graphs.shader_code() + extra), shader);
             let module = wgpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
             let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());

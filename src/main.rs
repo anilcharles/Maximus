@@ -46,6 +46,7 @@ mod mesh_ui;
 mod model;
 mod occlusion;
 mod particles;
+mod path_methods;
 mod path_settings;
 mod physics;
 mod picture;

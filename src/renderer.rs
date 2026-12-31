@@ -94,6 +94,11 @@ pub struct FrameUniform {
 }
 
 impl FrameUniform {
+    /// From the world to the screen, and back.
+    pub fn screen(&self) -> [Mat4; 2] {
+        [self.view_projection, self.inverse_view_projection]
+    }
+
     /// Only what drawing surfaces takes, for a square picture.
     pub fn plain(view_projection: Mat4, from: Vec3, size: f32) -> Self {
         Self {

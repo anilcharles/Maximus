@@ -1,6 +1,6 @@
 //#use rays
 // Follows light through the scene, for the reference pictures and for the editor's viewport while
-// it is path tracing. Takes no shortcuts, unless `Paths` asks for them. Far too slow for a game.
+// it is path tracing. Takes no shortcuts, unless `Paths` or the method asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
 // pictures comes from the engine's techniques. Only `volumetrics`, `subsurface`, `wind`, `depthoffield`,
 // `motionblur`, decals, water and particles show something else than it does.
@@ -25,7 +25,18 @@ struct Part {
     first_row: u32,
     // Follows one path for each block of this many pixels on a side.
     block: u32,
+    // For methods that remember: which half of their memory to write.
+    half: u32,
+    // `block` when the other half was written, or 0 if it can't be used.
+    previous_block: u32,
     @align(16) paths: Paths,
+    // From the world to the screen when the other half was written, and back.
+    previous: mat4x4f,
+    previous_inverse: mat4x4f,
+    // The most paths that shared light can stand for. With 0, nothing is shared.
+    reuse: u32,
+    // After how many paths a place starts to forget what it learned.
+    most: u32,
 }
 
 // Must match `PathUniform` in path_settings.rs, which explains them.
@@ -49,6 +60,32 @@ struct Bounce {
     glossy: bool,
 }
 
+// How often `bounce` follows light as if the surface were glossy.
+fn glossy_chance(hit: Hit) -> f32 {
+    let surface = hit.surface;
+    let f = fresnel(surface, max(dot(surface.normal, surface.view), 1e-4));
+    let glossy = max(f.r, max(f.g, f.b));
+    let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
+    return select(clamp(glossy / max(glossy + matte, 1e-6), 0.1, 1.0), 0.0, hit.only_matte);
+}
+
+// How likely `bounce` is to pick a direction.
+fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
+    let surface = hit.surface;
+    let chance = glossy_chance(hit);
+    let n_l = dot(surface.normal, direction);
+    if n_l <= 0.0 {
+        return (1.0 - chance) * surface.translucent * -n_l / PI;
+    }
+    let alpha = ggx_alpha(surface.roughness);
+    let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    let h = normalize(direction + surface.view);
+    let a2 = alpha * alpha;
+    let g1 = 2.0 / (n_v + sqrt(a2 + (1.0 - a2) * n_v * n_v));
+    let glossy_density = g1 * ggx(saturate(dot(surface.normal, h)), alpha) / 4.0;
+    return chance * glossy_density + (1.0 - chance) * (1.0 - surface.translucent) * n_l / PI;
+}
+
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
 fn bounce(hit: Hit) -> Bounce {
     let surface = hit.surface;
@@ -56,10 +93,7 @@ fn bounce(hit: Hit) -> Bounce {
     let alpha = ggx_alpha(surface.roughness);
     let view = surface.view * frame_of_surface;
     let n_v = max(view.z, 1e-4);
-    let f = fresnel(surface, n_v);
-    let glossy = max(f.r, max(f.g, f.b));
-    let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
-    let chance = select(clamp(glossy / max(glossy + matte, 1e-6), 0.1, 1.0), 0.0, hit.only_matte);
+    let chance = glossy_chance(hit);
 
     var out: Bounce;
     out.glossy = random() < chance;
@@ -76,18 +110,14 @@ fn bounce(hit: Hit) -> Bounce {
     }
     let n_l = dot(surface.normal, out.direction);
     if n_l <= 0.0 {
-        let density = (1.0 - chance) * surface.translucent * -n_l / PI;
+        let density = bounce_density(hit, out.direction);
         if density > 0.0 {
             out.density = density;
             out.weight = brdf(surface, out.direction) / density;
         }
         return out;
     }
-    let h = normalize(out.direction + surface.view);
-    let a2 = alpha * alpha;
-    let g1 = 2.0 / (n_v + sqrt(a2 + (1.0 - a2) * n_v * n_v));
-    let glossy_density = g1 * ggx(saturate(dot(surface.normal, h)), alpha) / 4.0;
-    out.density = chance * glossy_density + (1.0 - chance) * (1.0 - surface.translucent) * n_l / PI;
+    out.density = bounce_density(hit, out.direction);
     out.weight = reflected(hit, out.direction) / out.density;
     return out;
 }
@@ -114,6 +144,109 @@ struct Parts {
 }
 var<private> parts: Parts;
 
+// What the methods in path_methods/ need to know of a path.
+struct Step {
+    position: vec3f,
+    normal: vec3f,
+    color: vec3f,
+    // Rough enough to look alike from every side.
+    is_rough: bool,
+    // How much of its light gets to the camera, and all light before any reached it.
+    carried: vec3f,
+    light: vec3f,
+}
+var<private> steps: array<Step, max(KEPT, 1u)>;
+
+// Bounced light on the surface that is seen.
+struct Shared {
+    light: vec3f,
+    direction: vec3f,
+}
+
+// Where the first bounce led.
+var<private> second_place: vec3f;
+var<private> second_normal: vec3f;
+var<private> second_is_sky: bool;
+// The place of this path in the memory of a method.
+var<private> grid_place: vec2u;
+
+fn sky_is_picked() -> bool {
+    return uses(USE_SKY) && frame.map.x > 0.0;
+}
+
+// How much light comes from a part of the HDRI, as `level` of its texture shows it.
+fn sky_share(place: vec2u, level: u32) -> f32 {
+    let height = f32(max(1024u >> level, 1u));
+    let light = textureLoad(environment, place, level).rgb;
+    return (light.r + light.g + light.b + 1e-4) * sin((f32(place.y) + 0.5) / height * PI);
+}
+
+// The levels of the HDRI, from two pixels to 512 x 256.
+const SKY_FIRST = 10u;
+const SKY_LAST = 2u;
+
+// How likely `sunny_place` is to pick a direction.
+fn sky_density(direction: vec3f) -> f32 {
+    let around = atan2(direction.x, direction.z) - frame.map.y;
+    let up = acos(clamp(direction.y, -1.0, 1.0));
+    let uv = vec2f(fract(0.5 - around / (2.0 * PI)), up / PI);
+    let last = min(vec2u(uv * vec2f(512.0, 256.0)), vec2u(511u, 255u));
+    var chance = sky_share(vec2u(last.x >> 8u, 0u), SKY_FIRST);
+    chance /= sky_share(vec2u(0u), SKY_FIRST) + sky_share(vec2u(1u, 0u), SKY_FIRST);
+    for (var level = SKY_FIRST - 1u; level >= SKY_LAST; level--) {
+        let place = last >> vec2u(level - SKY_LAST);
+        let corner = place & vec2u(0xfffffffeu);
+        var sum = 0.0;
+        for (var i = 0u; i < 4u; i++) {
+            sum += sky_share(corner + vec2u(i & 1u, i >> 1u), level);
+        }
+        chance *= sky_share(place, level) / sum;
+    }
+    return chance * 512.0 * 256.0 / (2.0 * PI * PI * max(sin(up), 1e-4));
+}
+
+// Picks a direction in the HDRI, more often where it is bright. The idea is from "Importance
+// Sampling with Hierarchical Sample Warping" (Clarberg et al., 2005).
+fn sunny_place() -> vec3f {
+    let left = sky_share(vec2u(0u), SKY_FIRST);
+    let right = sky_share(vec2u(1u, 0u), SKY_FIRST);
+    var place = vec2u(u32(random() * (left + right) >= left), 0u);
+    for (var level = SKY_FIRST - 1u; level >= SKY_LAST; level--) {
+        let corner = place * 2u;
+        var shares: vec4f;
+        for (var i = 0u; i < 4u; i++) {
+            shares[i] = sky_share(corner + vec2u(i & 1u, i >> 1u), level);
+        }
+        var rest = random() * (shares.x + shares.y + shares.z + shares.w);
+        var quarter = 0u;
+        for (; quarter < 3u; quarter++) {
+            if rest < shares[quarter] {
+                break;
+            }
+            rest -= shares[quarter];
+        }
+        place = corner + vec2u(quarter & 1u, quarter >> 1u);
+    }
+    let uv = (vec2f(place) + random2()) / vec2f(512.0, 256.0);
+    let around = (0.5 - uv.x) * 2.0 * PI + frame.map.y;
+    let up = uv.y * PI;
+    return vec3f(sin(up) * sin(around), cos(up), sin(up) * cos(around));
+}
+
+// Light from the bright parts of an HDRI, which few bounces would find. It shares the work with
+// those that do, as in "Optimally Combining Sampling Techniques for Monte Carlo Rendering" (Veach
+// and Guibas, 1995).
+fn skylight(hit: Hit) -> vec3f {
+    let direction = sunny_place();
+    found_direction = direction;
+    let light = reflected(hit, direction) * panorama(direction, 0.0);
+    if all(light == vec3f(0.0)) || !can_leave(hit, direction)
+        || blocked(leave(hit, direction), direction, 1.0e5) {
+        return vec3f(0.0);
+    }
+    return light / (sky_density(direction) + bounce_density(hit, direction));
+}
+
 fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var origin = start;
     var direction = start_direction;
@@ -129,6 +262,14 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var lowest_density = 1.0e30;
     // After the last bounce, only light straight from the sky and from what glows still counts.
     var is_last = false;
+    // How likely the last bounce was.
+    var density = 0.0;
+    // How many surfaces the path reached.
+    var count = 0u;
+    // With a method that shares light, `light` starts again after the first surface.
+    var direct = vec3f(0.0);
+    var direct_matte = vec3f(0.0);
+    var first_bounce: Bounce;
     var hit: Hit;
     for (var i = 0u; ; i++) {
         // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
@@ -137,14 +278,27 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             if i == 0u {
                 let seen = background(direction);
                 parts.color = saturate(seen);
+                share_nothing();
                 return seen;
             }
+            if i == 1u {
+                second_place = direction;
+                second_is_sky = true;
+            }
             if uses(USE_SKY) {
-                let found = limited(carried * sky(direction), i - 1u);
+                var portion = 1.0;
+                if sky_is_picked() {
+                    portion = density / (density + sky_density(direction));
+                }
+                let found = limited(carried * sky(direction) * portion, i - 1u);
                 light += found;
                 matte += found * share;
             }
             break;
+        }
+        if i == 1u {
+            second_place = hit.surface.position;
+            second_normal = hit.flat_normal;
         }
         // Light from materials that glow. Nothing else looks for it, so it isn't counted twice.
         if i > 0u {
@@ -160,6 +314,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             parts.color = saturate(hit.surface.color);
             parts.normal = hit.surface.normal;
             if hit.emission > 0.0 {
+                share_nothing();
                 return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
             }
             light += hit.glow;
@@ -170,6 +325,23 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             let least = sqrt(1.0 - lowest_density / blur) * 0.5;
             hit.surface.roughness = max(hit.surface.roughness, sqrt(least));
         }
+        prepare(hit, i);
+        let known = known_light(hit, i, lowest_density);
+        if known.a > 0.0 {
+            let found = limited(carried * known.rgb, i);
+            light += found;
+            matte += found * share;
+            break;
+        }
+        if i < KEPT {
+            steps[i].position = hit.surface.position;
+            steps[i].normal = hit.surface.normal;
+            steps[i].color = hit.surface.color;
+            steps[i].is_rough = hit.surface.roughness > 0.3 && hit.surface.translucent == 0.0;
+            steps[i].carried = carried;
+            steps[i].light = light;
+        }
+        count++;
         if uses(USE_SUN) {
             let found = limited(carried * sunlight(hit), i);
             light += found;
@@ -186,8 +358,27 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             }
             matte += found * share;
         }
+        if sky_is_picked() {
+            let found = limited(carried * skylight(hit), i);
+            light += found;
+            if i == 0u && any(found > vec3f(0.0)) {
+                share = matte_share(hit, found_direction);
+            }
+            matte += found * share;
+        }
         let next = bounce(hit);
-        carried *= next.weight;
+        density = next.density;
+        if SHARES && i == 0u {
+            direct = light;
+            direct_matte = matte;
+            light = vec3f(0.0);
+            if all(next.weight == vec3f(0.0)) || !can_leave(hit, next.direction) {
+                break;
+            }
+            first_bounce = next;
+        } else {
+            carried *= next.weight;
+        }
         if all(carried == vec3f(0.0)) || !can_leave(hit, next.direction) {
             break;
         }
@@ -213,6 +404,13 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             }
             carried /= keep;
         }
+    }
+    learn(light, count);
+    if SHARES {
+        let found = shared_light(first, first_bounce, light);
+        let bounced = limited(found.light, 1u);
+        light = direct + bounced;
+        matte = direct_matte + bounced * matte_share(first, found.direction);
     }
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.
@@ -256,6 +454,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     seed_random(pixel, frame.sample ^ (part.paths.seed * 0x9e3779b9u));
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
     let direction = normalize(world_position(uv, 0.5) - frame.camera_position.xyz);
+    grid_place = pixel / part.block;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;
