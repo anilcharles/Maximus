@@ -69,7 +69,7 @@ enum MenuKind {
     Node(u32),
 }
 
-const ROW: f32 = 18.0;
+const ROW: f32 = 24.0;
 const PICTURE: f32 = 66.0;
 const STEP: f32 = 8.0;
 const NODE: Color32 = Color32::from_rgb(38, 40, 43);
@@ -119,7 +119,7 @@ fn output_color(id: &str, width: u8) -> Color32 {
 
 fn width_of(kind: Kind) -> f32 {
     match kind {
-        Kind::Material => 172.0,
+        Kind::Material => 188.0,
         Kind::Fresnel => 176.0,
         Kind::TextureSample
         | Kind::ScalarParameter
@@ -499,8 +499,9 @@ impl Editor {
         }
         if self.materials.held.is_some() {
             let point = pointer.latest_pos().unwrap_or(rect.center());
-            self.move_held(graph, view, point, on_graph(point));
-            if !pointer.primary_down() {
+            let lands = !pointer.primary_down();
+            self.move_held(graph, view, point, on_graph(point), lands);
+            if lands {
                 self.let_go(graph, point, on_graph(point));
             }
         }
@@ -569,7 +570,10 @@ impl Editor {
                         continue;
                     };
                     let inside = graph.nodes.iter();
-                    let inside = inside.filter(|node| around.contains_rect(rect_of(node)));
+                    let inside = inside.filter(|node| match node.kind {
+                        Kind::Comment => around.contains_rect(rect_of(node)),
+                        _ => around.contains(rect_of(node).center()),
+                    });
                     moving.extend(inside.map(|node| node.id));
                 }
                 moving.sort_unstable();
@@ -592,11 +596,14 @@ impl Editor {
         })
     }
 
-    fn move_held(&mut self, graph: &Graph, view: View, point: Pos2, at: Pos2) {
+    fn move_held(&mut self, graph: &Graph, view: View, point: Pos2, at: Pos2, lands: bool) {
         match &self.materials.held {
             Some(Held::Nodes { start, places }) => {
-                let moved = (point - *start) / view.zoom;
-                let moved = vec2(snapped(moved.x), snapped(moved.y));
+                let mut moved = (point - *start) / view.zoom;
+                // They follow the mouse exactly, and only land on the grid.
+                if lands {
+                    moved = vec2(snapped(moved.x), snapped(moved.y));
+                }
                 let places: Vec<_> = (places.iter())
                     .map(|(id, [x, y])| (*id, [x + moved.x, y + moved.y]))
                     .collect();
@@ -610,10 +617,9 @@ impl Editor {
             Some(Held::Corner { node, start, size }) => {
                 let moved = (point - *start) / view.zoom;
                 let (node, size) = (*node, vec2(size[0], size[1]) + moved);
-                for (setting, value) in [
-                    ("width", snapped(size.x).max(120.0)),
-                    ("height", snapped(size.y).max(64.0)),
-                ] {
+                for (setting, value) in [("width", size.x.max(120.0)), ("height", size.y.max(64.0))]
+                {
+                    let value = if lands { snapped(value) } else { value };
                     self.edit_nodes(Edit::Set(node, setting.into(), Value::Number(value)));
                 }
             }
@@ -1593,4 +1599,163 @@ impl NodeLook<'_> {
 pub fn paint_color(painter: &Painter, rect: Rect, [r, g, b]: [f32; 3]) {
     let color: Color32 = egui::Rgba::from_rgb(r, g, b).into();
     painter.rect(rect, 2.0, color, Stroke::new(1.0, GAP), StrokeKind::Inside);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw(editor: &mut Editor, context: &egui::Context, events: Vec<Event>) {
+        let size = vec2(1440.0, 860.0);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            editor.show(ui);
+        });
+        output.textures_delta.clear();
+        editor.run_commands();
+        editor.finish_frame(context.input(|input| input.pointer.any_down()));
+    }
+
+    /// Drags from one point of the graph by some points of the window, and checks that nothing is
+    /// drawn again but the nodes.
+    fn drag(editor: &mut Editor, context: &egui::Context, from: Pos2, moved: Vec2) {
+        let id = editor.materials.shown.expect("it is open");
+        let start = editor.materials.views[&id].to_window(editor.graph_rect, from);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let press = vec![Event::PointerMoved(start), button(start, true)];
+        draw(editor, context, press);
+        for step in 1..=10 {
+            let at = start + moved * step as f32 / 10.0;
+            draw(editor, context, vec![Event::PointerMoved(at)]);
+            assert!(editor.take_changed_scene().is_none(), "the scene is new");
+            assert!(editor.take_previews().draws_nothing_new());
+        }
+        draw(editor, context, vec![button(start + moved, false)]);
+        draw(editor, context, Vec::new());
+    }
+
+    #[test]
+    fn a_comment_takes_along_what_is_mostly_in_it() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        for (kind, place) in [
+            (Kind::Comment, [-400.0, 0.0]),
+            (Kind::TextureSample, [-380.0, 32.0]),
+        ] {
+            let (settings, wire) = (Vec::new(), None);
+            let edit = Edit::Add {
+                kind,
+                place,
+                settings,
+                wire,
+            };
+            editor.run_now(Command::Material(Act::Edit(id, edit)));
+        }
+        let find = |editor: &Editor, kind: Kind| {
+            let (_, graph) = editor.shown_graph().expect("it is open");
+            let mut nodes = graph.nodes.iter();
+            nodes.find(|node| node.kind == kind).unwrap().clone()
+        };
+        let comment = find(&editor, Kind::Comment).id;
+        // The texture sticks out a little at the bottom.
+        for (setting, value) in [("width", 240.0), ("height", 160.0)] {
+            let edit = Edit::Set(comment, setting.into(), Value::Number(value));
+            editor.run_now(Command::Material(Act::Edit(id, edit)));
+        }
+        editor.materials.rename = false;
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        editor.materials.nodes.clear();
+        editor.take_changed_scene();
+        editor.take_previews();
+        let zoom = editor.materials.views[&id].zoom;
+        let corner = rect_of(&find(&editor, Kind::Comment)).max - Vec2::splat(4.0);
+        drag(&mut editor, &context, corner, vec2(32.0, 0.0) * zoom);
+        assert_eq!(size_of(&find(&editor, Kind::Comment)), vec2(272.0, 160.0));
+
+        let title = pos2(-300.0, 10.0);
+        drag(&mut editor, &context, title, vec2(-32.0, 16.0) * zoom);
+        assert_eq!(find(&editor, Kind::Comment).place, [-432.0, 16.0]);
+        assert_eq!(find(&editor, Kind::TextureSample).place, [-412.0, 48.0]);
+    }
+
+    #[test]
+    fn a_dragged_node_stays_at_the_mouse_and_draws_nothing_else() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        let place = [-240.0, 0.0];
+        editor.run_now(Command::Material(Act::Edit(
+            id,
+            Edit::Add {
+                kind: Kind::Power,
+                place,
+                settings: Vec::new(),
+                wire: None,
+            },
+        )));
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        editor.take_changed_scene();
+        editor.take_previews();
+
+        let node = |editor: &Editor| {
+            let (_, graph) = editor.shown_graph().expect("it is open");
+            let mut nodes = graph.nodes.iter();
+            nodes.find(|node| node.kind == Kind::Power).unwrap().clone()
+        };
+        let view = editor.materials.views[&id];
+        let head = rect_of(&node(&editor)).center_top() + vec2(0.0, 10.0);
+        let start = view.to_window(editor.graph_rect, head);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let press = vec![Event::PointerMoved(start), button(start, true)];
+        draw(&mut editor, &context, press);
+        let mut end = start;
+        for step in 1..=30 {
+            end = start + vec2(1.7, 0.9) * step as f32;
+            draw(&mut editor, &context, vec![Event::PointerMoved(end)]);
+            // Before that, it could still be a click.
+            if step > 5 {
+                let moved = (end - start) / view.zoom;
+                let is = Pos2::from(node(&editor).place);
+                let wanted = Pos2::from(place) + moved;
+                assert!(is.distance(wanted) < 0.01, "{is} instead of {wanted}");
+            }
+            assert!(editor.take_changed_scene().is_none(), "the scene is new");
+            assert!(
+                editor.take_previews().draws_nothing_new(),
+                "a preview is new"
+            );
+        }
+        draw(&mut editor, &context, vec![button(end, false)]);
+        draw(&mut editor, &context, Vec::new());
+        assert_eq!(node(&editor).place, [-192.0, 24.0], "it lands on the grid");
+        editor.run_now(Command::Undo);
+        assert_eq!(node(&editor).place, place);
+    }
 }

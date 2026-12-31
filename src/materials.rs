@@ -108,7 +108,10 @@ impl MaterialAsset {
     pub fn looks_like(&self, other: &Self) -> bool {
         self.id == other.id
             && match (&self.source, &other.source) {
-                (Source::Nodes { graph: a, .. }, Source::Nodes { graph: b, .. }) => a == b,
+                // Moving nodes must not make the scene again.
+                (Source::Nodes { graph: a, .. }, Source::Nodes { graph: b, .. }) => {
+                    a.differs_only_in_layout(b)
+                }
                 (a, b) => a == b,
             }
     }

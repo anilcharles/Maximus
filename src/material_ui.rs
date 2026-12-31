@@ -326,6 +326,7 @@ impl Editor {
         let main = graph.main();
         let mut edits = Vec::new();
         section(ui, "Material", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             wide_property(ui, "Blend Mode", NAMES, false, |ui| {
                 let chosen = Some(usize::from(graph.masked));
                 if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
@@ -375,6 +376,7 @@ impl Editor {
             }
         });
         section(ui, "When Nothing Is Connected", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             for setting in main.kind.info().settings {
                 if setting.id == "opacity_mask" && !graph.masked {
                     continue;
@@ -437,6 +439,7 @@ impl Editor {
         let mut edits = Vec::new();
         let mut focus = rename;
         section(ui, "Values", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             for setting in info.settings {
                 match (node.kind, setting.id) {
                     // Its corner changes these.
