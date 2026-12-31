@@ -208,7 +208,6 @@ fn transform_point(rows: array<vec4f, 3>, point: vec3f) -> vec3f {
     return vec3f(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p));
 }
 
-// Correct for any scaling. Not normalized.
 // How far something this high above the ground bends in a wind of 10 meters a second.
 fn bend(height: f32) -> f32 {
     let square = height * height;
@@ -252,6 +251,7 @@ fn sway_reach(object: Object, radius: f32) -> f32 {
     return (bend(2.0 * radius) * 1.5 + 0.05) * strength;
 }
 
+// Correct for any scaling. Not normalized.
 fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
     let x = rows[0].xyz;
     let y = rows[1].xyz;

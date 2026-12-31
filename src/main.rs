@@ -6,6 +6,7 @@ mod bench;
 mod camera;
 mod camera_ui;
 mod cameras;
+mod decals;
 mod denoiser;
 mod document;
 mod editor;

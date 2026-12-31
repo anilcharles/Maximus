@@ -439,6 +439,15 @@ impl Editor {
                     _ => ("rgb", "base_color"),
                 };
                 graph.connect(node, output, 1, input)?;
+                // A decal has the shape of its image.
+                let is_decal = |&object: &usize| {
+                    let object = self.document.objects.get(object);
+                    object.is_some_and(|object| object.shape == Shape::Decal)
+                };
+                if input == "base_color" && !objects.is_empty() && objects.iter().all(is_decal) {
+                    graph.masked = true;
+                    graph.connect(node, "a", 1, "opacity_mask")?;
+                }
                 let source = Source::Nodes { graph, draft: None };
                 let id = self.document.add_material(&name, source);
                 self.give(&objects, id)?;

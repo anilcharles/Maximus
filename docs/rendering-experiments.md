@@ -369,6 +369,18 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Decals
+
+A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
+menu, or drag it onto a wall, and it lies flat on that. An image dropped on a decal keeps its transparent
+parts. Surfaces that face away from the decal's upper side stay as they are, and so does what glows.
+
+Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
+nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
+at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
+path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+measured yet.**
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version

@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use glam::{EulerRot, Mat4, Quat, Vec3, vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -56,6 +56,8 @@ pub enum Shape {
     Tree,
     Grass,
     Lamp,
+    /// Puts its material on what is inside its box, such as dirt or a sign.
+    Decal,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
@@ -69,7 +71,7 @@ pub enum Shape {
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 13] = [
+pub const SHAPES: [(&str, Shape); 14] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -79,6 +81,7 @@ pub const SHAPES: [(&str, Shape); 13] = [
     ("Tree", Shape::Tree),
     ("Grass", Shape::Grass),
     ("Lamp", Shape::Lamp),
+    ("Decal", Shape::Decal),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
@@ -111,6 +114,7 @@ impl Shape {
             Self::Tree
                 | Self::Grass
                 | Self::Lamp
+                | Self::Decal
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
@@ -123,7 +127,8 @@ impl Shape {
     fn meshes(self) -> &'static [usize] {
         match self {
             Self::Plane => &[0],
-            Self::Cube => &[1],
+            // A decal is the box that it is looked for in, for picking it in the editor.
+            Self::Cube | Self::Decal => &[1],
             Self::Sphere | Self::Lamp => &[2],
             Self::Torus => &[3],
             Self::Post => &[4],
@@ -274,6 +279,11 @@ impl Object {
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
+            }
+            Shape::Decal => {
+                object.color = [0.09, 0.065, 0.045];
+                object.roughness = 0.9;
+                object.scale = vec3(1.0, 0.5, 1.0);
             }
             Shape::Sun => {
                 object.position = vec3(-3.0, 3.0, 0.0);
@@ -433,6 +443,26 @@ impl Object {
     pub fn set_turn(&mut self, turn: Quat) {
         let (y, x, z) = turn.to_euler(EulerRot::YXZ);
         self.rotation = vec3(x, y, z).map(f32::to_degrees);
+    }
+
+    /// Turns a decal so that it lies on a surface, and is upright on a wall.
+    pub fn lie_on(&mut self, normal: Vec3) {
+        let up = Vec3::Y - normal * normal.y;
+        self.set_turn(match up.length() {
+            // About a sixth of a right angle from level.
+            ..0.26 => {
+                Quat::from_rotation_arc(Vec3::Y * normal.y.signum(), normal)
+                    * Quat::from_rotation_x(if normal.y < 0.0 {
+                        std::f32::consts::PI
+                    } else {
+                        0.0
+                    })
+            }
+            length => {
+                let down = -up / length;
+                Quat::from_mat3(&Mat3::from_cols(normal.cross(down), normal, down))
+            }
+        });
     }
 
     pub fn transform(&self) -> Mat4 {
@@ -1474,6 +1504,16 @@ impl Library {
                 }))),
                 None => own_motion.clone(),
             };
+            if object.shape == Shape::Decal && object.mesh.is_none() {
+                scene.decals.push(crate::scene::Object {
+                    mesh: 0,
+                    material,
+                    transform: object.transform(),
+                    motion,
+                    sway: 0.0,
+                });
+                continue;
+            }
             let parts = match &object.mesh {
                 Some(solid) => scene_mesh(&mut scene, &solid.drawn().mesh).map(|mesh| (mesh, None)),
                 None => None,
@@ -1605,6 +1645,19 @@ mod tests {
         let kept = document.save(&path).unwrap().unwrap();
         assert!(kept.ends_with("Clearing (old).json"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_decal_lies_on_any_surface() {
+        let slope = vec3(0.3, 0.9, -0.2).normalize();
+        for normal in [Vec3::Y, -Vec3::Y, Vec3::X, -Vec3::Z, slope] {
+            let mut decal = Object::new(Shape::Decal);
+            decal.lie_on(normal);
+            let turn = decal.turn();
+            assert!((turn * Vec3::Y).distance(normal) < 1e-4, "{normal}");
+            // The upper edge of its image is up.
+            assert!(normal.y.abs() > 0.5 || (turn * -Vec3::Z).y > 0.9);
+        }
     }
 
     #[test]
