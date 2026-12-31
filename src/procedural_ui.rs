@@ -9,7 +9,7 @@ use crate::{
     icons,
     procedural::{
         DENSITY, DISTANCE, Generation, HEIGHT, Layer, MOST_LAYERS, MOST_THINGS, Made, PATCH, SINK,
-        SIZE, SLOPE, Thing,
+        SIZE, SLOPE, Thing, can_hold,
     },
     widgets::{
         Look, TEXT, check, drop_button, icon_button, menu_item, menu_line, number, number_field,
@@ -87,7 +87,7 @@ impl Editor {
                             button(icons::CLOSE, "Remove", true, Change::Remove(number));
                             let free = count < MOST_LAYERS;
                             button(icons::PLUS, "Duplicate", free, Change::Copy(number));
-                            let hint = "Move up. Layers keep away from those above them";
+                            let hint = "Move up. The clearance of a layer is to those above it";
                             button(icons::UP, hint, number > 0, Change::Up(number));
                             let width = ui.available_width() - 8.0;
                             ui.add(TextEdit::singleline(&mut layer.name).desired_width(width));
@@ -136,7 +136,7 @@ impl Editor {
             menu_line(ui);
             ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 let objects = self.document.objects.iter();
-                let objects = objects.filter(|object| Thing::can_be(object));
+                let objects = objects.filter(|object| can_hold(object));
                 for object in objects.take(LISTED) {
                     let chosen = generation.surface.as_ref() == Some(&object.name);
                     if menu_item(ui, &object.name, "", chosen, true) {
@@ -263,13 +263,17 @@ fn different(document: &Document) -> Vec<&Object> {
 
 /// How much there is, or why there is nothing.
 fn summary(generation: &Generation, made: &Made, document: &Document) -> String {
-    if let Some(surface) = &generation.surface
-        && !document
-            .objects
-            .iter()
-            .any(|object| object.name == *surface)
-    {
-        return format!("There is no {surface} in the scene to stand on.");
+    if let Some(surface) = &generation.surface {
+        let mut objects = document.objects.iter();
+        match objects.find(|object| object.name == *surface) {
+            None => return format!("There is no {surface} in the scene to stand on."),
+            Some(object) if !can_hold(object) => {
+                return format!(
+                    "Nothing can stand on {surface}. It is hidden, it moves, or it is a plant."
+                );
+            }
+            Some(_) => {}
+        }
     }
     let thinned = made
         .thinned

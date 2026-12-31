@@ -10,7 +10,7 @@ use crate::{
     editor::Editor,
     procedural::{
         DENSITY, DISTANCE, Generation, HEIGHT, Layer, MOST_LAYERS, MOST_THINGS, PATCH, SINK, SIZE,
-        SLOPE, Thing,
+        SLOPE, Thing, can_hold,
     },
     tools::{Outcome, find, needs_editing, shown},
 };
@@ -25,7 +25,7 @@ pub struct ChangeGenerator {
     /// The name of the only object that things stand on, such as the ground. Nothing is placed where
     /// another object covers it. An empty text stands for whatever is highest.
     surface: Option<String>,
-    /// All of its layers, in order. Each keeps away from the ones before it. A layer that has the
+    /// All of its layers, in order. The clearance of each is to the ones before it. A layer that has the
     /// name of one from before keeps what isn't given here. Layers that aren't in the list are removed.
     #[schemars(schema_with = "layers_schema")]
     layers: Option<Vec<JsonObject>>,
@@ -154,8 +154,10 @@ pub fn change_generator(editor: &mut Editor, given: ChangeGenerator) -> Result<O
             true => None,
             false => {
                 let known = &editor.document.objects[find(editor, &surface)?];
-                if !Thing::can_be(known) {
-                    return Err(format!("Nothing can stand on {surface:?}."));
+                if !can_hold(known) {
+                    return Err(format!(
+                        "Nothing can stand on {surface:?}: it is hidden, it moves, or it is a plant."
+                    ));
                 }
                 Some(surface)
             }

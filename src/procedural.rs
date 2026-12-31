@@ -3,7 +3,7 @@
 //! changes, and is the same every time.
 //!
 //! Each layer drops points onto a grid with one point somewhere in every cell, leaves out those that
-//! its rules don't allow, and then those too close to others. A layer keeps away from the ones above
+//! its rules don't allow, and then those too close to others. A layer can keep away from the ones above
 //! it, like the plants in "Realistic Modeling and Rendering of Plant Ecosystems" (Deussen et al.,
 //! 1998). The grid belongs to the world, so points stay where they are when the box grows.
 
@@ -13,6 +13,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    animation::Property,
     document::{Body, Document, Library, Object, Shape},
     random::Random,
 };
@@ -108,7 +109,7 @@ impl Default for Layer {
             things: Vec::new(),
             density: 10.0,
             spacing: 1.0,
-            clearance: 0.0,
+            clearance: 0.5,
             size: [0.8, 1.2],
             slope: [0.0, 35.0],
             height: HEIGHT,
@@ -275,6 +276,29 @@ fn makes_the_same(a: &Object, b: &Object) -> bool {
         && a.generation == b.generation
 }
 
+/// The same for two surfaces. Their colors don't matter.
+fn holds_the_same(a: &Object, b: &Object) -> bool {
+    let place = |o: &Object| (o.position, o.rotation, o.scale, o.shape, o.piece);
+    place(a) == place(b) && a.name == b.name && a.model == b.model && a.mesh == b.mesh
+}
+
+/// Whether things can stand on an object, or be covered by it. They stand between plants, not on
+/// them, and would stay in the air when it moves away.
+pub fn can_hold(object: &Object) -> bool {
+    let moves = |property| {
+        let mut tracks = object.tracks.iter();
+        tracks.any(|track| track.property == property)
+    };
+    object.shape.has_material()
+        && !matches!(object.shape, Shape::Tree | Shape::Grass)
+        && object.body != Body::Moving
+        && !object.hidden
+        && object.motion().is_none()
+        && ![Property::Location, Property::Rotation, Property::Scale]
+            .into_iter()
+            .any(moves)
+}
+
 impl Library {
     /// What a generator of the document places, whether it is hidden or not.
     pub fn made_by(&self, document: &Document, generator: &Object) -> Arc<Made> {
@@ -286,7 +310,11 @@ impl Library {
         let found = known.iter().position(|known| {
             makes_the_same(&known.generator, generator)
                 && known.surfaces.len() == surfaces.len()
-                && known.surfaces.iter().zip(&surfaces).all(|(a, b)| a == *b)
+                && known
+                    .surfaces
+                    .iter()
+                    .zip(&surfaces)
+                    .all(|(a, b)| holds_the_same(a, b))
         });
         if let Some(found) = found {
             let result = known.remove(found);
@@ -320,14 +348,10 @@ impl Library {
     fn surfaces<'a>(&self, document: &'a Document, generator: &Object) -> Vec<&'a Object> {
         let [low, high] = around_box(generator.transform(), HALF_BOX);
         let objects = document.objects.iter().filter(|object| {
-            // Things stand between plants, not on them. What falls would leave them in the air.
-            let holds = object.shape.has_material()
-                && !matches!(object.shape, Shape::Tree | Shape::Grass)
-                && object.body != Body::Moving
-                && !object.hidden;
-            holds && {
+            can_hold(object) && {
                 let [a, b] = around_box(object.transform(), self.corners(object));
-                a.cmple(high).all() && b.cmpge(low).all()
+                // What is higher than the box can still cover the ground.
+                a.with_y(low.y).cmple(high).all() && b.cmpge(low).all()
             }
         });
         objects.collect()
@@ -383,7 +407,7 @@ impl Terrain {
                 let corners = corners.map(|corner| points[corner as usize]);
                 let least = corners.into_iter().fold(Vec3::INFINITY, Vec3::min);
                 let most = corners.into_iter().fold(Vec3::NEG_INFINITY, Vec3::max);
-                let is_inside = least.cmple(high).all() && most.cmpge(low).all();
+                let is_inside = least.with_y(low.y).cmple(high).all() && most.cmpge(low).all();
                 is_inside.then_some((corners, number))
             }));
         }
@@ -419,10 +443,12 @@ impl Terrain {
         cell.to_array().map(|at| (at as usize).min(self.side - 1))
     }
 
-    /// The highest surface at a place, of those whose height counts.
+    /// The highest surface at a place, of those whose height counts. Nothing if that is inside
+    /// something that reaches higher, such as a tower.
     fn highest(&self, place: Vec2, counts: impl Fn(f32) -> bool) -> Option<Ground> {
         let [x, z] = self.cell_at(place);
         let mut best: Option<Ground> = None;
+        let mut higher: Vec<(usize, f32)> = Vec::new();
         for &number in &self.cells[z * self.side + x] {
             let ([a, b, c], surface) = self.triangles[number as usize];
             let (ab, ac) = (b - a, c - a);
@@ -439,7 +465,9 @@ impl Terrain {
                 continue;
             }
             let height = a.y + ab.y * along_b + ac.y * along_c;
-            if best.is_none_or(|best| height > best.height) && counts(height) {
+            if !counts(height) {
+                higher.push((surface, height));
+            } else if best.is_none_or(|best| height > best.height) {
                 let normal = ab.cross(ac).normalize_or(Vec3::Y);
                 best = Some(Ground {
                     height,
@@ -448,7 +476,17 @@ impl Terrain {
                 });
             }
         }
-        best
+        let best = best?;
+        higher.retain(|(_, height)| *height > best.height);
+        higher.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // Where two triangles meet, both are hit.
+        higher.dedup_by(|a, b| a.0 == b.0 && a.1 - b.1 < 1e-3);
+        // Going up from inside a solid leads out once more than in. From inside a room or a cave,
+        // it leads into its ceiling and out again.
+        let is_inside = higher
+            .chunk_by(|a, b| a.0 == b.0)
+            .any(|hits| hits.len() % 2 == 1);
+        (!is_inside).then_some(best)
     }
 }
 
@@ -818,6 +856,17 @@ mod tests {
         for place in on_ground {
             assert!(place.y.abs() < 1e-4 && place.x.abs().max(place.z.abs()) >= 4.0);
         }
+        // The same for a tower that is higher than the box.
+        document.objects[2].scale.y = 30.0;
+        document.objects[2].position.y = 15.0;
+        let around_tower = places(&document);
+        assert!(!around_tower.is_empty());
+        let is_outside = |place: &Vec3| place.x.abs().max(place.z.abs()) >= 4.0;
+        assert!(around_tower.iter().all(is_outside));
+        // What moves away can't hold anything.
+        document.objects[0].turning = 10.0;
+        assert!(places(&document).is_empty());
+        document.objects[0].turning = 0.0;
         let generation = document.objects[1].generation.as_mut().unwrap();
         generation.surface = Some("Sea".into());
         assert!(places(&document).is_empty());

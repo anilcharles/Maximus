@@ -229,7 +229,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models keep their shape. If anything \
+         What isn't named stays as it is. Imported models and generators keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -249,7 +249,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps and imported models."
+         each face looks. Not for trees, grass, lamps, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -652,7 +652,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps and cameras can't have one.",
+         do nothing while it has one. Lamps, cameras and generators can't have one.",
     ),
     field(
         "color",
