@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image};
+use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image, sky::Weather};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -305,6 +305,7 @@ pub struct Sky {
     pub exposure: f32,
     /// Shows `Scene::environment` instead of `zenith` and `horizon`.
     pub map: Option<SkyMap>,
+    pub weather: Weather,
 }
 
 /// How an HDRI is shown.
@@ -473,6 +474,7 @@ mod tests {
             haze: 0.0,
             exposure: 1.0,
             map: None,
+            weather: Weather::default(),
         };
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");

@@ -26,7 +26,8 @@ fn is_drawn(view: u32) -> bool {
         return false;
     }
     if view < FIRST_LAMP_VIEW {
-        return uses(USE_SHADOWS) && !uses(USE_VIRTUALSHADOWS);
+        // The sun shines through fog where no virtual shadow map looks.
+        return uses(USE_SHADOWS) && (!uses(USE_VIRTUALSHADOWS) || uses(USE_VOLUMETRICS));
     }
     let lamp = frame.shadowed_lamps[(view - FIRST_LAMP_VIEW) / 6u];
     return uses(USE_LAMPSHADOWS) && lamp < frame.light_count;

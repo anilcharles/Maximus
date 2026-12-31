@@ -383,7 +383,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeWorld,
         change_world,
-        "Changes the sun, the sky, the fog and the exposure. What isn't named stays as it is."
+        "Changes the sun, the sky, the fog, the clouds, the wind and the exposure. What isn't named stays as it is."
     ),
     tool!(
         "add_clip",
@@ -882,6 +882,32 @@ const WORLD: &[Field] = &[
         "fog",
         Kind::Number(0.0, 0.5),
         "How thick the fog is. 0.005 is usual.",
+    ),
+    field(
+        "fog_height",
+        Kind::Number(0.0, 1000.0),
+        "How many meters up it takes fog to get about a third as thick, for fog that lies low. 0 is the \
+         same everywhere. Only seen with the technique volumetrics.",
+    ),
+    field(
+        "clouds",
+        Kind::Number(0.0, 1.0),
+        "How much of the sky is covered by clouds. Only seen with the technique volumetrics.",
+    ),
+    field(
+        "cloud_height",
+        Kind::Number(200.0, 5000.0),
+        "How high the clouds start, in meters.",
+    ),
+    field(
+        "wind",
+        Kind::Number(0.0, 40.0),
+        "How fast the wind blows, in meters a second. It moves the clouds.",
+    ),
+    field(
+        "wind_direction",
+        Kind::Number(0.0, 360.0),
+        "Where the wind blows to, in degrees: 0 is +z, 90 is +x.",
     ),
     field(
         "exposure",

@@ -10,6 +10,7 @@ use crate::{
     mesh,
     random::Random,
     scene::{Light, Material, Motion, Scene, Sky},
+    sky::Weather,
 };
 
 type Builder = fn() -> Scene;
@@ -105,6 +106,7 @@ fn demo() -> Scene {
         haze: 0.0,
         exposure: 1.0,
         map: None,
+        weather: Weather::default(),
     };
     // One lap every 10 seconds.
     let path = |time: f32| {
@@ -140,6 +142,7 @@ fn indoor() -> Scene {
         haze: 0.0,
         exposure: 1.5,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let (sin, cos) = (time * TAU / 10.0).sin_cos();
@@ -238,6 +241,7 @@ fn outdoor() -> Scene {
             haze: 0.0,
             exposure: 1.0,
             map: None,
+            weather: Weather::default(),
         }
     };
     let path = |time: f32| {
@@ -324,6 +328,7 @@ fn night() -> Scene {
         haze: 0.0,
         exposure: 2.2,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let position = vec3(1.2 * (time * 0.5).sin(), 2.4, 26.0 - 2.2 * time);
@@ -426,6 +431,7 @@ fn stress() -> Scene {
         haze: 0.0,
         exposure: 1.0,
         map: None,
+        weather: Weather::default(),
     };
     let path = |time: f32| {
         let position = vec3(-40.0 + 5.0 * time, 3.0 + 0.5 * (time * 0.7).sin(), 2.0);

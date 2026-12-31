@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -342,6 +342,22 @@ worlds with far more to draw. It only helps the camera's picture, not shadows, a
 it. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab,
 or with `--with high+occlusion`.
 
+### Fog and clouds
+
+The usual fog hides distant things in the color of the sky. With `volumetrics`, light shines through it: the air
+around the camera is cut into 160×90×80 cells up to 400 m away, and each collects light from the sun, the sky
+and the lamps, with their shadow maps. So there are beams of light behind trees and glows around lamps.
+Fog can also lie low, with `Fog height` in the World tab.
+
+Clouds are drawn at half the width and height of the picture, with 40 steps through a layer 700 m thick. They
+shade the ground, and drift with the wind. `Clouds` in the World tab says how much of the sky they cover, and
+it is 0 in every scene until someone changes that.
+
+Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
+above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
+the fog. It takes about 60 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
+preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
@@ -547,7 +563,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
 4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
-6. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
+7. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
