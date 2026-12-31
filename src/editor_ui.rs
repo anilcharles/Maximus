@@ -1988,7 +1988,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 22] = [
+pub const EXPLAINED: [Technique; 23] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2135,6 +2135,15 @@ pub const EXPLAINED: [Technique; 22] = [
         more: "Draws what the last frame showed, then compares everything else with that. The \
                picture stays the same. Virtualized geometry doesn't use it.",
         is_light: false,
+    },
+    Technique {
+        name: "autoexposure",
+        title: "Automatic exposure",
+        about: "Shows dark places brighter and bright ones darker.",
+        more: "Gets used to the light like an eye, faster when it gets brighter. A night still looks \
+               darker than a day. Exposure in the World tab makes everything brighter or darker than \
+               that. Works with path tracing too.",
+        is_light: true,
     },
     Technique {
         name: "streaming",
