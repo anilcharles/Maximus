@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn plants_cover_as_much_with_fewer_triangles() {
         let mesh = crown().with_lods();
-        assert_eq!(mesh.lods.len(), MAX_LODS);
+        assert!((6..=MAX_LODS).contains(&mesh.lods.len()));
         assert_eq!(mesh.uvs.len(), mesh.vertices.len());
         let area = |indices: &[u32]| Piece::new(&mesh, indices.to_vec()).area(&mesh);
         let mut previous = (mesh.indices.len(), 0.0);
@@ -319,7 +319,7 @@ mod tests {
         mesh.uvs.extend([[0.0; 2]; 3]);
         mesh.indices.extend([first, first + 1, first + 2]);
         let mesh = mesh.with_lods();
-        assert_eq!(mesh.lods.len(), MAX_LODS);
+        assert!((6..=MAX_LODS).contains(&mesh.lods.len()));
         assert!(mesh.lods.iter().all(|lod| lod.indices.contains(&first)));
     }
 

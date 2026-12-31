@@ -47,6 +47,8 @@ const SOFTWARE_LENGTH: (u32, u32) = (2, 20);
 const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
 /// Frames drawn before each picture, for techniques that build on earlier frames.
 const LEAD_IN: u32 = 60;
+/// The same without a graphics card, which takes seconds for each.
+const SOFTWARE_LEAD_IN: u32 = 8;
 const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
@@ -215,9 +217,13 @@ impl Bench<'_> {
         settings: Settings,
         frames: &[u32],
     ) -> Result<Vec<f32>, Box<dyn Error>> {
+        let lead_in = match self.gpu.is_software() {
+            true => SOFTWARE_LEAD_IN,
+            false => LEAD_IN,
+        };
         let mut scores = Vec::new();
         for &number in frames {
-            for number in number - LEAD_IN..=number {
+            for number in number - lead_in..=number {
                 self.draw(&self.frame(number, settings), false)?;
             }
             let picture = self.canvas.read(self.gpu)?;

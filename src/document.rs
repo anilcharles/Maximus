@@ -43,7 +43,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 

@@ -1710,7 +1710,7 @@ impl Drawing {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
-    /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
+    /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.

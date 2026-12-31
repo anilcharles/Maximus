@@ -18,8 +18,8 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -165,6 +165,19 @@ measured:** this ran on a software graphics card. The path-traced view always us
 CPU time per frame is 0.3 to 0.8 ms. The stress scene took 2.7 ms until all moving objects were
 sent to the graphics card in one write instead of 600.
 
+### Terrain and more simple versions of plants
+
+A terrain is lifted and carved by the water that runs down it: the stream power law, solved as in Braun and
+Willett (2013) and used for mountains as in Cordonnier et al. (2016). Its parts have simpler versions that
+share their edges, so there are no cracks. A drawing test compares it with the path tracer.
+
+A mesh had at most 5 simpler versions, each with about half the triangles of the one before. A fir with 446,074
+triangles still had 23,374 on the horizon. Since 31 December 2026 there can be 9, and it goes down to 4,694. An
+error that can be seen is still not allowed, so near trees look as before. Not timed on the M1 Max yet.
+
+`docs/valley.py` makes a scene to look at all of this: a square kilometer with a river, a wood and
+mountains.
+
 ### Upscaling
 
 **Quick runs only:** shorter, and with one picture for each scene. Full runs of the drawing sizes are
@@ -198,6 +211,11 @@ occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach 
 | Medium | 50% | yes | no | no |
 | High (default) | 67% | yes | yes | yes |
 | Ultra | 80% | yes | yes | yes |
+| Cinematic | 80% | yes | yes | yes |
+
+Cinematic also has virtual shadow maps, fog that light shines through, clouds, contact shadows, screen-space
+reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
+not in the measurements below.
 
 The rest is on in every preset. Change it with `--with ultra` or in the Render menu. Without
 MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after

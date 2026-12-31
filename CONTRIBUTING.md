@@ -60,6 +60,10 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/procedural.rs` | Procedural generation: rules that place things on surfaces |
 | `src/procedural_ui.rs` | How it looks in the inspector |
 | `src/procedural_tools.rs` | What AI tools can do with it |
+| `src/terrain.rs` | Terrain: hills carved by water, and their material |
+| `src/volumes.rs` | Post process volumes: places with their own fog, exposure and look |
+| `src/scenery_ui.rs` | How both look in the inspector |
+| `src/scenery_tools.rs` | What AI tools can do with them |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |
@@ -122,6 +126,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
 

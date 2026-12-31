@@ -102,7 +102,7 @@ struct MeshInfo {
     object_count: u32,
     lod_count: u32,
     // How far each simpler version is from the full mesh.
-    errors: array<vec4f, 2>,
+    errors: array<vec4f, 3>,
 }
 
 // The sun's shadow with virtual shadow maps: a map for each level, twice as large as the one before

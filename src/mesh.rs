@@ -49,8 +49,8 @@ pub struct Lod {
     pub error: f32,
 }
 
-/// The simpler versions a mesh can have.
-pub const MAX_LODS: usize = 5;
+/// The simpler versions a mesh can have. Must fit in `MeshInfo` of visibility.rs with the mesh itself.
+pub const MAX_LODS: usize = 9;
 /// Simplifying even smaller meshes gains nothing.
 pub const FEWEST_TRIANGLES: usize = 24;
 
