@@ -234,6 +234,12 @@ impl WindowTarget {
         }
     }
 
+    /// True if small pictures still need more frames.
+    pub fn is_catching_up(&self) -> bool {
+        let previews = self.previews.iter().flatten();
+        self.materials.is_waiting() || previews.into_iter().any(|preview| preview.redraws > 0)
+    }
+
     /// Draws what cameras see, each for a place of this many pixels. Nothing is drawn again that
     /// looks the same, except for a while with virtual texturing, until the images are sharp.
     pub fn show_previews(&mut self, wanted: &[(Frame, UVec2)]) {
@@ -492,7 +498,7 @@ impl WindowTarget {
         canvas.read(gpu)
     }
 
-    /// True if a static picture has all of its samples, but will still get cleaner.
+    /// True if a path-traced picture has all of its samples, but will still get cleaner.
     pub fn is_cleaning(&self) -> bool {
         self.path_tracer.as_ref().is_some_and(Live::is_cleaning)
     }
@@ -558,12 +564,19 @@ impl WindowTarget {
         let textures = &mut interface.textures;
         self.painter
             .update_textures(device, &self.gpu.queue, textures);
-        let shown = self.show_picture(frame, &interface, path_trace.unwrap_or_default());
+        let paths = path_trace.unwrap_or_default();
+        let shown = self.show_picture(frame, &interface, paths, rests);
         self.painter.free_textures(&mut interface.textures);
         shown
     }
 
-    fn show_picture(&mut self, frame: &Frame, interface: &Picture, paths: PathSettings) -> bool {
+    fn show_picture(
+        &mut self,
+        frame: &Frame,
+        interface: &Picture,
+        paths: PathSettings,
+        rests: bool,
+    ) -> bool {
         self.is_hidden = false;
         let (output, reconfigure) = match self.surface.get_current_texture() {
             Current::Success(output) => (output, false),
@@ -592,7 +605,7 @@ impl WindowTarget {
         match &mut self.path_tracer {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
-            _ if self.scene_is_hidden => {}
+            _ if self.scene_is_hidden => self.is_resting = rests,
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }

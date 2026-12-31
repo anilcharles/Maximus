@@ -682,7 +682,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
-  until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Denoise Still is on.
+  until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.

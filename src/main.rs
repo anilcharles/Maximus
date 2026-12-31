@@ -109,9 +109,9 @@ use settings::Settings;
 use ui_painter::Picture;
 use window_target::WindowTarget;
 
-/// How long the window stays as it is while nothing happens in a static picture. What goes on in the
-/// background, such as a download, is noticed after this.
-const LONGEST_SLEEP: Duration = Duration::from_millis(250);
+/// How long the window stays as it is while nothing happens in a static picture, so about one frame
+/// per second is left. What goes on in the background, such as a download, is noticed after this.
+const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -351,8 +351,11 @@ impl App {
         let is_static = self.editor.mode() == Mode::Static;
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
-        let is_busy = target.is_making_still() || self.editor.pictures.is_drawing();
-        if target.is_resting && shown && !is_busy && !self.editor.flying {
+        let is_busy = target.is_making_still()
+            || target.is_catching_up()
+            || self.editor.pictures.is_drawing()
+            || self.editor.flying && !self.keys.is_empty();
+        if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
         }
         self.editor.path_samples = target.path_samples();
@@ -365,12 +368,10 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if shown && !is_static {
+        if shown {
             self.editor.frame_rate.count(passed);
         } else {
             self.editor.frame_rate = FrameRate::default();
-        }
-        if !shown {
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -564,6 +565,7 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.mouse_captured
         {
+            self.sleeps_until = None;
             self.editor.look(x as f32, y as f32);
         }
     }

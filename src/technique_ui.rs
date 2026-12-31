@@ -53,7 +53,7 @@ const NEEDS: [(&str, &str); 2] = [
     ("showclusters", "virtualizedgeometry"),
 ];
 /// What to say about everything else while there is a path-traced picture.
-pub const REALTIME_ONLY: &str = "Only does something in Realtime.";
+pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 /// What a path-traced picture has too.
 const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
@@ -205,7 +205,7 @@ impl Editor {
         for (group, names) in GROUPS {
             let count = names.iter().filter(|name| self.is_working(name)).count();
             let summary = match count {
-                _ if !names.iter().any(|name| self.is_used(name)) => "Only in Realtime".into(),
+                _ if !names.iter().any(|name| self.is_used(name)) => "Not in Path Traced".into(),
                 0 => "All off".into(),
                 _ => format!("{count} of {} on", names.len()),
             };
@@ -353,7 +353,7 @@ impl Editor {
         explain_row(&about.union(response), |ui| {
             explain(ui, name);
             if !is_used {
-                ui.label(REALTIME_ONLY);
+                ui.label(NOT_TRACED);
             }
             if !can || name == "upscaling" && !self.can_upscale {
                 ui.label(why_not(name));
@@ -417,7 +417,7 @@ impl Editor {
             ui.add_space(6.0);
             explain(ui, EVERY_LAMP);
             if !is_used {
-                ui.label(REALTIME_ONLY);
+                ui.label(NOT_TRACED);
             }
         });
     }

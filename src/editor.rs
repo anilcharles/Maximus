@@ -393,7 +393,7 @@ pub struct Editor {
     pub settings: Settings,
     /// Follows light through the scene instead of using the techniques. Slow, but exact.
     pub path_tracing: bool,
-    /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
+    /// One moment, only drawn again when something changes.
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
@@ -403,7 +403,7 @@ pub struct Editor {
     pub can_page_shadows: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
-    /// The static picture has all of its samples, but is still being denoised.
+    /// The path-traced picture has all of its samples, but is still being denoised.
     pub is_cleaning: bool,
     pub camera: Camera,
     pub view: View,

@@ -15,7 +15,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
-    technique_ui::REALTIME_ONLY,
+    technique_ui::NOT_TRACED,
     widgets::*,
 };
 
@@ -475,7 +475,7 @@ impl Editor {
                                 let shown = ui
                                     .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
                                 let why = if can {
-                                    REALTIME_ONLY
+                                    NOT_TRACED
                                 } else {
                                     why_not(technique.name)
                                 };
@@ -863,7 +863,7 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
             "Realtime is for working and playing.",
             "Path Traced follows light, and gets better while nothing moves. It only uses Sun, Lamps, \
              Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
-             game and draws nothing until something changes.",
+             game and hardly uses the graphics card until something changes.",
         ),
         2 => (
             "Drawn at",

@@ -23,12 +23,12 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{DENOISE_STILL, GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{CLEAN_UP, GROUPS, OPTIONS, PathOption, PathSettings, Value},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
     sky::LOOKS,
     still_denoiser,
-    technique_ui::REALTIME_ONLY,
+    technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
     widgets::*,
     window_target::VIEWPORT,
@@ -489,7 +489,7 @@ impl Editor {
                     ui.label(soft("Quality"));
                 });
                 if !used {
-                    quality.response.on_hover_text(REALTIME_ONLY);
+                    quality.response.on_hover_text(NOT_TRACED);
                 }
                 ui.add_space(10.0);
                 let about = "Render pictures from the cameras in the scene";
@@ -2263,7 +2263,7 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
             value_bar(ui, value, limits, true, "", None);
         }
         Value::Switch(on) => {
-            let is_missing = option.name == DENOISE_STILL && still_denoiser::library().is_none();
+            let is_missing = option.name == CLEAN_UP && still_denoiser::library().is_none();
             ui.add_enabled_ui(!is_missing, |ui| {
                 let mut shown = *on && !is_missing;
                 if check(ui, &mut shown, "").changed() {

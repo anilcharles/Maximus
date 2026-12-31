@@ -1,8 +1,8 @@
-//! Removes the noise of a static picture with Open Image Denoise, a library by Intel that has
+//! Removes the noise of a path-traced picture that stands still with Open Image Denoise, a library by Intel that has
 //! learned what pictures look like: https://www.openimagedenoise.org
 //!
 //! The library is large and not part of the program. `get-denoiser.sh` fetches it, and releases
-//! come with it. Without it, a static picture stays as it is.
+//! come with it. Without it, the picture stays as it is.
 
 use std::{
     ffi::{CStr, c_char, c_int, c_void},

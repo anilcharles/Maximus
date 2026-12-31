@@ -72,7 +72,7 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 3] = ["Sampling", "Light Paths", "Clamping"];
 
-pub const DENOISE_STILL: &str = "Denoise Still";
+pub const CLEAN_UP: &str = "Clean Up";
 
 /// Every option, in the order it is shown.
 pub const OPTIONS: [PathOption; 12] = [
@@ -101,8 +101,8 @@ pub const OPTIONS: [PathOption; 12] = [
     },
     PathOption {
         group: GROUPS[0],
-        name: DENOISE_STILL,
-        about: "Removes noise while nothing moves, with Open Image Denoise.",
+        name: CLEAN_UP,
+        about: "Removes the last noise while nothing moves, with Open Image Denoise.",
         more: "The picture looks clean after a few samples, but fine details can get lost. Turn \
                it off for the exact picture.",
         value: |paths| Value::Switch(&mut paths.denoise_static),

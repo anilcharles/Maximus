@@ -369,7 +369,7 @@ impl Live {
         (self.samples, self.paths.samples)
     }
 
-    /// True if a static picture has all of its samples, but they are still being denoised.
+    /// True if a picture has all of its samples, but they are still being denoised.
     pub fn is_cleaning(&self) -> bool {
         let is_done = |still: &StillDenoiser| still.is_done(self.samples);
         self.samples >= self.paths.samples && !self.still.as_ref().is_none_or(is_done)
@@ -643,7 +643,7 @@ impl Live {
                 }
             }
             Err(error) => {
-                self.problem = Some(format!("Static pictures can't be denoised: {error}"));
+                self.problem = Some(format!("The picture can't be cleaned up: {error}"));
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
                 renderer.tonemap(&mut encoder, output, &mut None);
                 gpu.queue.submit([encoder.finish()]);
@@ -926,7 +926,7 @@ mod tests {
                 let mut paths = PathSettings { samples, ..usual() };
                 let frame = frame(&renderer, 0);
                 for _ in 0..10_000 {
-                    // Sometimes it is turned off half way, as when changing to Static.
+                    // Sometimes it is turned off half way, as in the settings.
                     paths.denoise = live.samples().0 < denoised;
                     live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
                     (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();

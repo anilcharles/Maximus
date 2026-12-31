@@ -1672,8 +1672,8 @@ impl Drawing {
 struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
-    /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static looks like realtime, but pauses the game and draws nothing until something changes.
+    /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
+    /// moves. static pauses the game, and only draws the scene again when something changes.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]
