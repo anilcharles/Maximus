@@ -1913,7 +1913,6 @@ pub struct Technique {
 }
 
 pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
-/// The techniques that do.
 const PAGED: &str = "virtualshadows";
 /// What to say about a technique that this computer can't do.
 pub fn why_not(technique: &str) -> &'static str {
@@ -1922,6 +1921,7 @@ pub fn why_not(technique: &str) -> &'static str {
         _ => NO_RAYS,
     }
 }
+/// The techniques that need them.
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.

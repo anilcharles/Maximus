@@ -1116,7 +1116,7 @@ impl Renderer {
             && let Some(shadows) = &mut shared.virtual_shadows
         {
             // The holes in them may have other edges now.
-            shadows.outdate_all();
+            shadows.refine_all();
         }
         complete
     }

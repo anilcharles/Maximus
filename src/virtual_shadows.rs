@@ -84,6 +84,8 @@ struct Page {
     drawn: u64,
     /// Something in it is somewhere else now.
     is_old: bool,
+    /// Only the holes in it have finer edges now, so what moves comes first.
+    can_wait: bool,
 }
 
 /// How the sun looks at the world.
@@ -466,7 +468,7 @@ impl VirtualShadows {
                         if let Some(slot) = self.places.get(&(level, IVec2::new(x, y)))
                             && let Some(page) = &mut self.pages[*slot]
                         {
-                            page.is_old = true;
+                            (page.is_old, page.can_wait) = (true, false);
                         }
                     }
                 }
@@ -477,7 +479,14 @@ impl VirtualShadows {
     /// Draws every page again when there is time.
     pub fn outdate_all(&mut self) {
         for page in self.pages.iter_mut().flatten() {
-            page.is_old = true;
+            (page.is_old, page.can_wait) = (true, false);
+        }
+    }
+
+    /// Draws every page again once nothing else is old. For finer images.
+    pub fn refine_all(&mut self) {
+        for page in self.pages.iter_mut().flatten().filter(|page| !page.is_old) {
+            (page.is_old, page.can_wait) = (true, true);
         }
     }
 
@@ -548,6 +557,7 @@ impl VirtualShadows {
             used: self.frame,
             drawn: 0,
             is_old: true,
+            can_wait: false,
         });
         self.places.insert(name, slot);
         Some(slot)
@@ -639,7 +649,7 @@ impl VirtualShadows {
         }
         // Those that show nothing yet before those that show how it was. While something changes in
         // each frame, all get their turn.
-        old.sort_by_key(|(_, page)| page.drawn);
+        old.sort_by_key(|(_, page)| (page.can_wait, page.drawn));
         // After the sun turned, the fine ones can't wait, or they would never come while it goes on.
         let limit = if all || turned {
             usize::MAX
