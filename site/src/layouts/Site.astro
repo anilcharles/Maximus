@@ -5,7 +5,7 @@ import '../styles/site.css';
 import { REPO, url } from '../engine';
 interface Props { title: string; description: string }
 const { title, description } = Astro.props;
-const links = [['#editor', 'The editor'], ['#gallery', 'Gallery'], ['docs/', 'Docs']];
+const links = [['#editor', 'The editor'], ['#gallery', 'Gallery'], ['assets/', 'Assets'], ['docs/', 'Docs']];
 const here = Astro.url.pathname.replace(/\/?$/, '/');
 const picture = new URL(url('img/social.jpg'), Astro.site);
 ---

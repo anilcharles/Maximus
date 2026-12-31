@@ -1,0 +1,127 @@
+---
+import Site from '../layouts/Site.astro';
+import { REPO, url } from '../engine';
+import list from '../models.json';
+const { tag, models } = list;
+const FORMATS = [
+  ['glb', 'GLB', 'One file for Maximus, Blender and the web'],
+  ['fbx', 'FBX', 'For Maximus, Blender and other engines'],
+  ['obj', 'OBJ', 'A zip with the model and its pictures'],
+  ['usdz', 'USDZ', 'For Apple devices and USD programs'],
+] as const;
+const DETAIL = ['Highest', 'High', 'Medium', 'Low'];
+const count = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : `${Math.round(n / 1000)},000`;
+const megabytes = (n: number) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
+const file = (model: (typeof models)[number], lod: number, format: string) => {
+  const f = model.lods[lod].files[format as 'glb'];
+  return { href: `${REPO}/releases/download/${tag}/${f.file}`, size: megabytes(f.size) };
+};
+// The highest is a large download, so the page starts with the next one.
+const START = 1;
+---
+<Site title="Assets: 3D models from Maximus" description="3D models made for Maximus. Turn them around in your browser, and download them in the format and level of detail you need.">
+  <section class="wrap assets-head">
+    <h1>Assets</h1>
+    <p>3D models to use in your own scenes. Drag one to look at it from every side.</p>
+  </section>
+
+  {models.map((model) => (
+    <section class="wrap asset" data-asset={model.id} data-name={model.name}>
+      <div class="stage">
+        <p class="note" role="status">Loading the model</p>
+        <button class="wire" type="button" aria-pressed="false">Wireframe</button>
+      </div>
+      <form>
+        <h2>{model.name}</h2>
+        <p>{model.about}</p>
+        <fieldset>
+          <legend>Level of detail</legend>
+          {model.lods.map((lod, i) => (
+            <label><input type="radio" name="lod" value={i} checked={i === START} />
+              <span><b>LOD {i}</b> {DETAIL[i]}<small>{count(lod.triangles)} triangles, {lod.texture / 1024 >= 1 ? `${lod.texture / 1024}K` : `${lod.texture} px`} textures</small></span></label>
+          ))}
+        </fieldset>
+        <fieldset>
+          <legend>File format</legend>
+          <div class="formats">
+            {FORMATS.map(([id, name, about], i) => <label title={about}><input type="radio" name="format" value={id} data-about={about} checked={i === 0} /><span><b>{name}</b></span></label>)}
+          </div>
+          <p class="about">{FORMATS[0][2]}</p>
+        </fieldset>
+        <a class="button" href={file(model, START, 'glb').href}>Download <span class="size">{file(model, START, 'glb').size}</span></a>
+      </form>
+      <script type="application/json" class="files" set:html={JSON.stringify(model.lods.map((_, i) => Object.fromEntries(FORMATS.map(([id]) => [id, file(model, i, id)]))))} />
+    </section>
+  ))}
+</Site>
+
+<script>
+  import type { Viewer } from '../scripts/viewer';
+
+  const base = import.meta.env.BASE_URL.replace(/\/?$/, '/') + 'models/';
+  const phone = matchMedia('(max-width: 860px), (pointer: coarse)').matches;
+
+  for (const asset of document.querySelectorAll<HTMLElement>('.asset')) {
+    const find = <T extends HTMLElement>(what: string) => asset.querySelector<T>(what)!;
+    const files = JSON.parse(find('.files').textContent!) as Record<string, { href: string; size: string }>[];
+    const form = find<HTMLFormElement>('form');
+    const note = find('.note');
+    const wire = find<HTMLButtonElement>('.wire');
+    const button = find<HTMLAnchorElement>('.button');
+    let viewer: Viewer | undefined;
+    let failed = false;
+
+    const choice = () => {
+      const data = new FormData(form);
+      return { lod: Number(data.get('lod')), format: String(data.get('format')) };
+    };
+    const show = async () => {
+      if (!viewer) return;
+      note.textContent = 'Loading the model';
+      note.hidden = false;
+      failed = false;
+      try {
+        if (await viewer.show(asset.dataset.asset!, asset.dataset.name!, choice().lod)) note.hidden = true;
+      } catch {
+        failed = true;
+        note.textContent = 'The model could not be loaded. Choose a level of detail to try again.';
+      }
+    };
+    const offer = () => {
+      const { lod, format } = choice();
+      const { href, size } = files[lod][format];
+      button.href = href;
+      find('.size').textContent = size;
+      find('.about').textContent = form.querySelector<HTMLInputElement>('[name=format]:checked')!.dataset.about!;
+    };
+    // Choosing the same level again tries again.
+    form.addEventListener('click', (e) => {
+      if (failed && (e.target as HTMLInputElement).name === 'lod') show();
+    });
+    form.addEventListener('change', (e) => {
+      offer();
+      if ((e.target as HTMLInputElement).name === 'lod') show();
+    });
+    wire.addEventListener('click', () => {
+      const on = wire.getAttribute('aria-pressed') !== 'true';
+      wire.setAttribute('aria-pressed', String(on));
+      viewer?.wireframe(on);
+    });
+    if (phone) form.querySelector<HTMLInputElement>('[name=lod][value="2"]')!.checked = true;
+    offer();
+
+    // The viewer is only loaded once the model comes into view.
+    new IntersectionObserver(async ([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      try {
+        const { Viewer } = await import('../scripts/viewer');
+        viewer = new Viewer(find('.stage'), base);
+      } catch {
+        note.textContent = 'This browser can’t show 3D models. You can still download it.';
+        return;
+      }
+      show();
+    }, { rootMargin: '200px' }).observe(asset);
+  }
+</script>
