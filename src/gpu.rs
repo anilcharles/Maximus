@@ -26,7 +26,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::TEXTURE_BINDING_ARRAY,
         "texture arrays (bindless)",
-        "GPU-driven rendering, virtual texturing",
+        "GPU-driven rendering",
     ),
     (
         Features::TEXTURE_COMPRESSION_BC,
@@ -102,6 +102,8 @@ impl Gpu {
         // Screenshots can be much larger than a window.
         let limits = wgpu::Limits {
             max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
+            // Every image of a scene is a layer.
+            max_texture_array_layers: adapter.limits().max_texture_array_layers.min(2048),
             // The clusters of a large scene take more than usual.
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,

@@ -146,8 +146,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             return true;
         }
         // Many samples of the largest images look better than smaller ones.
-        (*hit).surface = add_images(
-            (*hit).surface, material, place, mat2x2f(), colors, values, image_sampler);
+        (*hit).surface = add_images((*hit).surface, material, place, mat2x2f());
     }
     return true;
 }

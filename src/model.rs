@@ -16,7 +16,7 @@ use crate::{
 mod fbx;
 
 /// Larger images are made smaller, or a scene with many of them would fill the graphics card.
-const LARGEST_IMAGE: u32 = 2048;
+const LARGEST_IMAGE: u32 = 4096;
 
 /// Smaller images are compressed about as fast as a file is read.
 const SMALLEST_CACHED: u32 = 256;
@@ -89,6 +89,11 @@ impl Image {
             .decode()
             .map_err(|error| failed(error.to_string()))?;
         Ok(Self::new(image.into_rgba8(), true, 0.0))
+    }
+
+    #[cfg(test)]
+    pub fn of(image: RgbaImage) -> Self {
+        Self::new(image, true, 0.5)
     }
 
     /// Like `new`, but only does the work if no earlier start did. Returns true if it did it now.

@@ -358,40 +358,6 @@ fn bumpy_normal(normal: vec3f, bump: vec2f, place: Place) -> vec3f {
     return normalize((right * b.x - down * b.y) / sqrt(size) + normal * up);
 }
 
-// How rough and metallic something is, its color and its small bumps, all from its images.
-// `sizes` is how far `uv` moves within a pixel, or zero for the largest images.
-fn add_images(
-    plain: Surface,
-    material: Material,
-    place: Place,
-    sizes: mat2x2f,
-    colors: texture_2d_array<f32>,
-    values: texture_2d_array<f32>,
-    image_sampler: sampler,
-) -> Surface {
-    var surface = plain;
-    let color = material.images.x & 0xffffu;
-    if color != 0u {
-        let found = textureSampleGrad(
-            colors, image_sampler, place.uv, color - 1u, sizes[0], sizes[1]);
-        surface.color *= found.rgb;
-    }
-    let bumps = material.images.x >> 16u;
-    if bumps != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, bumps - 1u, sizes[0], sizes[1]);
-        surface.normal = bumpy_normal(surface.normal, found.xy, place);
-    }
-    let rough = material.images.y & 0xffffu;
-    if rough != 0u {
-        let found = textureSampleGrad(
-            values, image_sampler, place.uv, rough - 1u, sizes[0], sizes[1]);
-        surface.roughness *= found.g;
-        surface.metallic *= found.b;
-    }
-    return surface;
-}
-
 // The least alpha that is solid. 0 if nothing is cut out.
 fn cutoff(material: Material) -> f32 {
     return f32((material.images.y >> 16u) & 0xffu) / 255.0;

@@ -64,6 +64,8 @@ pub struct Reference {
     hdr: wgpu::TextureView,
     /// The same, for objects that start or stop to glow.
     glow: wgpu::TextureView,
+    /// The images in `bindings`. They are loaded when a picture is drawn.
+    images: wgpu::TextureView,
     world: World,
 }
 
@@ -98,6 +100,7 @@ impl Reference {
             for_denoiser,
             hdr: renderer.hdr().clone(),
             glow: renderer.glow().clone(),
+            images: renderer.data().colors.clone(),
             pipeline,
             graphs: renderer.scene.graphs.shader_code(),
             part,
@@ -112,6 +115,7 @@ impl Reference {
             self.graphs = graphs.shader_code();
             self.pipeline = create_pipeline(device, graphs);
         }
+        self.images = renderer.data().colors.clone();
         self.bindings = bind(
             device,
             renderer,
@@ -140,6 +144,10 @@ impl Reference {
         frame: &Frame,
         samples: u32,
     ) -> Result<(), Box<dyn Error>> {
+        renderer.load_images(frame.settings.path_traced());
+        if self.images != renderer.data().colors {
+            self.bind(&gpu.device, renderer);
+        }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.world
@@ -393,6 +401,10 @@ impl Live {
             ..*frame
         };
         renderer.fit(frame.settings);
+        if self.reference.images != renderer.data().colors {
+            self.reference.bind(&gpu.device, renderer);
+            self.shown = None;
+        }
         let known = &self.reference;
         // Objects that start or stop to glow change what the denoiser reads.
         let resized = known.hdr != *renderer.hdr() || known.glow != *renderer.glow();

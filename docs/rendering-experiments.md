@@ -100,8 +100,9 @@ Foundations first, then techniques that others depend on, then the most complex.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes.
-10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
-    than the engine can load today.
+10. **Shader precompilation, ECS, world streaming.** These need larger content than the engine can
+    load today. [Virtual texturing](virtual-texturing.md) is built, and off by default until it is
+    timed on a graphics card.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
     [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
@@ -356,7 +357,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   needs extra passes of its own.
 - **Virtualized geometry:** built, off in every preset. Not faster: see
   [virtualized geometry](virtualized-geometry.md#speed).
-- **Reflections, impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
+  yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
+- **Reflections, impostors, many-light sampling, virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
