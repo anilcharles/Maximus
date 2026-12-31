@@ -64,6 +64,8 @@ pub const PLUS: Icon = Icon("M8 3L8 13M3 8L13 8");
 pub const FOLD: Icon = Icon("M5.5 3L10.5 8L5.5 13");
 pub const DOWN: Icon = Icon("M4 6L8 10L12 6");
 pub const UP: Icon = Icon("M4 10L8 6L12 10");
+pub const FOLD_ALL: Icon = Icon("M4.5 7L8 3.5L11.5 7M4.5 12.5L8 9L11.5 12.5");
+pub const UNFOLD_ALL: Icon = Icon("M4.5 3.5L8 7L11.5 3.5M4.5 9L8 12.5L11.5 9");
 pub const CLOSED: Icon = Icon("M6 4L10 8L6 12");
 pub const BACK: Icon = Icon(
     "M3 5.5L9.5 5.5C11.43 5.5 13 7.07 13 9C13 10.93 11.43 12.5 9.5 12.5L5 12.5 \
@@ -106,6 +108,22 @@ pub const GENERATOR: Icon = Icon(
 pub const DECAL: Icon = Icon(
     "M8 2L14 5.2L8 8.4L2 5.2ZM2 5.2L2 7M14 5.2L14 7M8 8.4L8 9.6M5 11.8C5 11 6.3 10.6 8 10.6 \
      C9.7 10.6 11 11 11 11.8C11 12.8 9.7 13.4 8 13.4C6.3 13.4 5 12.8 5 11.8Z",
+);
+pub const WATER: Icon = Icon(
+    "M1.8 5.5C3.3 4 4.9 4 6.4 5.5C7.9 7 9.5 7 11 5.5C12.1 4.4 13.1 4.2 14.2 4.6M1.8 9 \
+     C3.3 7.5 4.9 7.5 6.4 9C7.9 10.5 9.5 10.5 11 9C12.1 7.9 13.1 7.7 14.2 8.1M1.8 12.5 \
+     C3.3 11 4.9 11 6.4 12.5C7.9 14 9.5 14 11 12.5C12.1 11.4 13.1 11.2 14.2 11.6",
+);
+pub const SMOKE: Icon = Icon(
+    "M5 14.2C3 12.4 6.6 11 5 8.6C3.6 6.4 5.4 4.4 7.6 4.6M8.6 14.2C7 12.6 10.6 11 9.2 8.8C8 6.8 \
+     10 5.6 11.8 6.2M7.6 4.6C7.6 1.6 12 1.2 12.4 3.8",
+);
+pub const DUST: Icon = Icon(
+    "M4 4L4.8 4M9 2.8L9.8 2.8M12.4 6.4L13.2 6.4M6.6 7.4L7.4 7.4M2.8 10L3.6 10M10 10.4L10.8 10.4M6 13L6.8 13M13 13.2L13.8 13.2",
+);
+pub const SPARKS: Icon = Icon(
+    "M8 14.2L8 10.4M6.6 9.4L4.4 6.2M9.4 9.4L11.6 6.2M8 7.6L8 3.4M4.8 11L2.2 10M11.2 11L13.8 10M3.4 \
+     4.4L2.8 3.4M12.6 4.4L13.2 3.4",
 );
 pub const LAMP: Icon = Icon(
     "M4.2 6.5C4.2 4.4 5.9 2.7 8 2.7C10.1 2.7 11.8 4.4 11.8 6.5 \

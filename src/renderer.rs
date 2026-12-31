@@ -14,6 +14,7 @@ use crate::{
     decals::{self, Decals},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
+    film,
     gfx::{self, view},
     gpu::Gpu,
     impostors::{self, Impostors},
@@ -23,6 +24,7 @@ use crate::{
     materials::Graphs,
     mesh::Vertex,
     occlusion::{self, Pyramid},
+    particles::{self, Particles},
     probes::{self, Probes},
     profiler::Profiler,
     rays::World,
@@ -31,23 +33,23 @@ use crate::{
     scene_data::{Edit, SceneData},
     settings::Settings,
     shadows::{self, Shadows},
+    sky::Look,
     streaming,
+    subsurface::{self, Subsurface},
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
+    water::{self, Water},
 };
 
-const DEPTH_FORMAT: Format = Format::Depth32Float;
+pub const MOTION_FORMAT: Format = Format::Rg16Float;
+pub const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
-const GBUFFER_FORMATS: [Format; 3] = [
-    Format::Rgba8UnormSrgb,
-    Format::Rgba16Float,
-    Format::Rg16Float,
-];
+const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
 const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
@@ -87,6 +89,7 @@ pub struct FrameUniform {
     previous_jitter: Vec4,
     air: Vec4,
     wind: Vec4,
+    look: [Vec4; 3],
     lens: Vec4,
 }
 
@@ -102,6 +105,20 @@ impl FrameUniform {
             ..Self::zeroed()
         }
     }
+}
+
+/// The distant parts of the sun's shadow map, which take turns: each is drawn in every second frame,
+/// and stays as it was in between.
+#[derive(Clone, Copy)]
+struct FarShadows {
+    /// The view from the sun of every part, and the size of its texels, as it was last drawn.
+    views: [(Mat4, f32); shadows::CASCADES],
+    /// Which parts this frame draws.
+    drawn: [bool; shadows::CASCADES],
+    camera: Camera,
+    time: f32,
+    /// `Renderer::edits` then.
+    edits: u32,
 }
 
 /// What to draw.
@@ -158,6 +175,11 @@ struct Targets {
     air: Option<Air>,
     /// Only if there are some in the scene.
     decals: Option<Decals>,
+    /// The light that `subsurface` spreads.
+    matte: wgpu::TextureView,
+    subsurface: Option<Subsurface>,
+    /// The same as for `decals`.
+    water: Option<Water>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -208,7 +230,7 @@ impl Side {
 
 /// A picture that can be put on the screen.
 pub struct Shown {
-    bindings: wgpu::BindGroup,
+    lit: film::Shown,
     meter: Meter,
 }
 
@@ -227,7 +249,7 @@ struct Shared {
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
     lighting_pipeline: wgpu::ComputePipeline,
-    tonemap_pipeline: wgpu::RenderPipeline,
+    film: film::Pipelines,
     exposure: exposure::Pipelines,
     /// Made when it is first needed.
     lens: Option<lens::Pipelines>,
@@ -264,6 +286,12 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
+    /// Made when there is something that makes some.
+    particles: Option<Particles>,
+    /// Made when it is first wanted.
+    subsurface_pipeline: Option<wgpu::RenderPipeline>,
+    /// Made when there is some water.
+    water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
     /// The picture gets used to other light slowly. For the window, because everything else shows
@@ -280,6 +308,12 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// Whether the picture glows, which takes smaller versions of it.
+    glows: bool,
+    /// How this frame draws the sun's shadow.
+    planned_shadows: Option<FarShadows>,
+    /// What the shadow map holds. `None` if any part of it has to be drawn again.
+    known_shadows: Option<FarShadows>,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
     /// Whether this frame draws impostors.
@@ -363,11 +397,14 @@ impl Renderer {
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
             lens: None,
-            tonemap_pipeline: create_picture_pipeline(
+            film: film::Pipelines::new(
                 device,
-                "tonemap",
-                include_str!("shaders/tonemap.wgsl"),
-                format.into(),
+                create_picture_pipeline(
+                    device,
+                    "tonemap",
+                    include_str!("shaders/tonemap.wgsl"),
+                    format.into(),
+                ),
             ),
             grid_pipeline: create_picture_pipeline(
                 device,
@@ -406,6 +443,9 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            water_pipeline: None,
+            subsurface_pipeline: None,
+            particles: None,
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -417,6 +457,9 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            glows: false,
+            planned_shadows: None,
+            known_shadows: None,
             clustered: false,
             flat: false,
             detail: 0.0,
@@ -476,6 +519,7 @@ impl Renderer {
         }
         if edit != Edit::Kept {
             self.targets.decals = None;
+            self.targets.water = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -636,6 +680,8 @@ impl Renderer {
         std::mem::swap(&mut self.output_size, &mut side.output_size);
         std::mem::swap(&mut self.previous, &mut side.previous);
         std::mem::swap(&mut self.number, &mut side.number);
+        // Both draw to the same shadow map.
+        self.known_shadows = None;
     }
 
     pub fn resize(&mut self, size: UVec2) {
@@ -651,6 +697,7 @@ impl Renderer {
             glow,
         );
         self.previous = None;
+        self.known_shadows = None;
     }
 
     /// Makes new textures if the picture should be drawn at a different size, and probes if they
@@ -729,7 +776,9 @@ impl Renderer {
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || other_lens
+            || self.targets.lens.is_some() != lens::is_wanted(settings)
             || known.scale != settings.scale
+            || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
         {
             let glow = self.scene.graphs.glow;
@@ -757,6 +806,46 @@ impl Renderer {
             let pipeline = pipeline.clone();
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
+        }
+        if self.targets.subsurface.is_none() && settings.has("subsurface") {
+            let device = &self.device;
+            let pipeline = self
+                .subsurface_pipeline
+                .get_or_insert_with(|| subsurface::create_pipeline(device));
+            let targets = &self.targets;
+            let textures = [&targets.gbuffer[0], &targets.depth, &targets.matte];
+            let frame_buffer = &self.shared.frame_buffer;
+            let subsurface = Subsurface::new(device, pipeline, frame_buffer, textures);
+            self.targets.subsurface = Some(subsurface);
+        }
+        if self.particles.is_none() && !self.scene.emitters.is_empty() {
+            self.particles = Some(Particles::new(&self.device));
+        }
+        if self.targets.water.is_none() && !self.scene.waters.is_empty() {
+            let device = &self.device;
+            let pipeline = self
+                .water_pipeline
+                .get_or_insert_with(|| water::create_pipeline(device));
+            let water = Water::new(device, pipeline.clone(), &self.water_inputs());
+            self.targets.water = Some(water);
+        }
+    }
+
+    fn water_inputs(&self) -> water::Inputs<'_> {
+        let (shared, targets) = (&self.shared, &self.targets);
+        water::Inputs {
+            data: &shared.data,
+            frame_buffer: &shared.frame_buffer,
+            views: shared.visibility.views(),
+            shadow_map: &shared.shadows.map,
+            shadow_sampler: &shared.shadows.sampler,
+            linear_sampler: &shared.linear_sampler,
+            environment: &shared.panorama.view,
+            environment_sampler: &shared.panorama.sampler,
+            cloud_noise: &shared.cloud_noise,
+            lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
+            depth: &targets.depth,
+            motion: &targets.gbuffer[2],
         }
     }
 
@@ -902,9 +991,16 @@ impl Renderer {
         if self.targets.pyramid.is_none() {
             settings.switch("occlusion", false);
         }
+        if self.targets.subsurface.is_none() {
+            settings.switch("subsurface", false);
+        }
         self.measures = settings.has("autoexposure");
         let now = std::time::Instant::now();
-        let last = self.shown_at.replace(now).filter(|_| self.takes_time);
+        // Previews in between don't count.
+        let last = match self.takes_time {
+            true => self.shown_at.replace(now),
+            false => None,
+        };
         let seconds = last.map(|last| (now - last).as_secs_f32());
         self.targets.exposure.wait(&self.queue, seconds);
         if let Some(lens) = &self.targets.lens {
@@ -954,16 +1050,24 @@ impl Renderer {
                 0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            look: self.look(&sky, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
-                Vec4::new(blur, frame.camera.focus, 0.0, 0.0)
+                // Fog, water and particles look into the usual shadow map.
+                let has_maps = self.targets.sun.is_none()
+                    || self.targets.air.is_some()
+                    || !self.scene.waters.is_empty()
+                    || !self.scene.emitters.is_empty();
+                Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
         };
+        self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
         let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
-        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(cascades) {
+        let shadows = self.plan_shadows(frame, cascades);
+        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
             *view = (from_sun, [0.0, texel]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
@@ -987,12 +1091,52 @@ impl Renderer {
         uniform
     }
 
+    /// Chooses the parts of the sun's shadow map that this frame draws. `new` is where each would be.
+    fn plan_shadows(&mut self, frame: &Frame, new: [(Mat4, f32); shadows::CASCADES]) -> FarShadows {
+        let mut plan = FarShadows {
+            views: new,
+            drawn: [true; shadows::CASCADES],
+            camera: frame.camera,
+            time: frame.time,
+            edits: self.edits,
+        };
+        // Whatever draws the map says so afterwards.
+        if let Some(known) = self.known_shadows.take() {
+            let step = frame.time - known.time;
+            let goes_on = known.edits == self.edits && (0.0..0.1).contains(&step);
+            // Once everything stands still, all parts have to show the same moment.
+            let stands_still = step == 0.0 && known.camera == frame.camera;
+            if goes_on && !stands_still && shadows::is_near(&known.camera, &frame.camera) {
+                // The one that the last frame drew.
+                let kept = shadows::NEAR_PARTS + usize::from(!known.drawn[shadows::NEAR_PARTS]);
+                plan.views[kept] = known.views[kept];
+                plan.drawn[kept] = false;
+            }
+        }
+        self.planned_shadows = Some(plan);
+        plan
+    }
+
     /// How far to the side the next frame is drawn, in pixels to the right and down.
     fn jitter(&self) -> Vec2 {
         match self.targets.upscaler {
             Some(_) => upscaler::jitter(self.number, self.targets.size, self.output_size),
             None => Vec2::ZERO,
         }
+    }
+
+    /// See `Frame::look` in common.wgsl.
+    fn look(&self, sky: &Sky, frame: &Frame) -> [Vec4; 3] {
+        let look = if frame.settings.has("film") {
+            sky.look
+        } else {
+            Look::default()
+        };
+        [
+            Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
+            look.balance().extend(look.grain),
+            Vec4::new(f32::from(look.film_tone), 0.0, 0.0, 0.0),
+        ]
     }
 
     pub fn write_frame(&self, uniform: &FrameUniform) {
@@ -1069,6 +1213,8 @@ impl Renderer {
             }
             self.draw(output, frame, None);
         }
+        // Every part of the shadow should show this moment.
+        self.known_shadows = None;
         self.draw(output, frame, None);
         self.builds_in_background = later;
     }
@@ -1141,11 +1287,11 @@ impl Renderer {
             };
             virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
         }
-        let has_maps = self.targets.sun.is_none() || self.targets.air.is_some();
-        if frame.settings.has("shadows") && has_maps {
-            shared
-                .shadows
-                .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
+        if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
+            let drawn = (self.planned_shadows).map_or([true; _], |plan| plan.drawn);
+            let (data, visibility) = (&shared.data, &shared.visibility);
+            (shared.shadows).draw(encoder, data, visibility, drawn, &mut profiler);
+            self.known_shadows = self.planned_shadows;
         }
         let shadow_maps = frame.settings.has("lampshadows") && !many_lights;
         if shadow_maps && frame.settings.has("lights") {
@@ -1203,11 +1349,17 @@ impl Renderer {
         }
         if frame.settings.has("gtao") {
             let targets = &self.targets;
-            for (name, pipeline, bindings) in [
-                ("gtao", &shared.gtao_pipeline, &targets.gtao),
-                ("gtao blur", &shared.blur_pipeline, &targets.blur),
+            let half = targets.size.map(|side| side.div_ceil(2));
+            for (name, pipeline, bindings, size) in [
+                ("gtao", &shared.gtao_pipeline, &targets.gtao, half),
+                (
+                    "gtao blur",
+                    &shared.blur_pipeline,
+                    &targets.blur,
+                    targets.size,
+                ),
             ] {
-                let size = targets.size.into();
+                let size = size.into();
                 gfx::compute(encoder, &mut profiler, name, pipeline, bindings, size);
             }
         }
@@ -1227,6 +1379,13 @@ impl Renderer {
             &self.targets.lighting,
             self.targets.size.into(),
         );
+        if let Some(subsurface) = &self.targets.subsurface {
+            let lit = (self.targets.air.as_ref()).map_or(&self.targets.hdr, |air| &air.lit);
+            subsurface.draw(encoder, lit, &mut profiler);
+        }
+        if let Some(water) = &self.targets.water {
+            water.draw(encoder, &self.water_inputs(), &mut profiler);
+        }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
                 frame_buffer: &shared.frame_buffer,
@@ -1256,6 +1415,37 @@ impl Renderer {
         }
         if let Some((reflections, pipelines)) = mirrors {
             reflections.remember(encoder, pipelines, &mut profiler);
+        }
+        // After the fog, because that only knows how far away what is behind them is.
+        if let Some(particles) = &self.particles {
+            let air = self.targets.air.as_ref();
+            let inputs = particles::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                views: shared.visibility.views(),
+                shadow_map: &shared.shadows.map,
+                shadow_sampler: &shared.shadows.sampler,
+                linear_sampler: &shared.linear_sampler,
+                environment: &shared.panorama.view,
+                environment_sampler: &shared.panorama.sampler,
+                depth: &self.targets.depth,
+                cloud_noise: &shared.cloud_noise,
+                fog: air.map_or(&shared.cloud_noise.texture, |air| air.fog()),
+                hdr: &self.targets.hdr,
+            };
+            particles.draw(
+                &self.device,
+                &self.queue,
+                encoder,
+                &inputs,
+                &self.scene,
+                (
+                    frame.time,
+                    Vec2::new(uniform.wind.x, uniform.wind.y),
+                    frame.camera.position,
+                ),
+                &mut profiler,
+            );
         }
         if let Some((upscaler, output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
@@ -1533,6 +1723,8 @@ impl Renderer {
                 .meter
                 .measure(encoder, &self.shared.exposure, profiler);
         }
+        let film = &self.shared.film;
+        let bindings = (picture.lit).prepare(&self.device, film, self.glows, encoder, profiler);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1547,8 +1739,8 @@ impl Renderer {
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("tonemap")),
             ..Default::default()
         });
-        pass.set_pipeline(&self.shared.tonemap_pipeline);
-        pass.set_bind_group(0, &picture.bindings, &[]);
+        pass.set_pipeline(&film.tonemap);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -1600,12 +1792,15 @@ impl Targets {
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
-            // Copied to put decals on.
+            // Copied to put decals and water on.
             GBUFFER_FORMATS.map(|format| texture("gbuffer", format, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC));
-        let depth = texture("depth", DEPTH_FORMAT, Usage::RENDER_ATTACHMENT);
-        let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING);
-        let [raw_occlusion, occlusion] = ["raw occlusion", "occlusion"]
-            .map(|label| texture(label, Format::R32Float, Usage::STORAGE_BINDING));
+        let drawn = Usage::RENDER_ATTACHMENT | Usage::COPY_SRC;
+        let depth = texture("depth", DEPTH_FORMAT, drawn);
+        let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
+        let usage = Usage::STORAGE_BINDING;
+        let half = size.map(|side| side.div_ceil(2)).into();
+        let raw_occlusion = gfx::texture(device, "raw occlusion", half, Format::R32Float, usage);
+        let occlusion = texture("occlusion", Format::R32Float, usage);
         let frame_buffer = &shared.frame_buffer;
         let gtao = gfx::bind(
             device,
@@ -1673,8 +1868,10 @@ impl Targets {
         let air = settings.has("volumetrics").then(|| Air::new(device, size));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
         let lit = air.as_ref().map_or(&hdr, |air| &air.lit);
+        let matte = subsurface::matte_light(device, size, settings.has("subsurface"));
         let lighting = bind_lighting(
             device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
+            &matte,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let lens = (shared.lens.as_ref())
@@ -1719,6 +1916,9 @@ impl Targets {
             pyramid,
             air,
             decals: None,
+            matte,
+            subsurface: None,
+            water: None,
             sun,
             has_history: false,
             nothing_known,
@@ -1742,6 +1942,7 @@ impl Targets {
             (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
             (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
+            &self.matte,
         )
     }
 
@@ -1797,6 +1998,7 @@ fn bind_lighting(
     lamp_part: &wgpu::TextureView,
     sun_part: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
+    matte: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let probes = match &shared.probes {
         Some(probes) => &probes.textures,
@@ -1833,6 +2035,7 @@ fn bind_lighting(
             (23, view(sun_part)),
             (24, view(&shared.cloud_noise.texture)),
             (25, sampler(&shared.cloud_noise.sampler)),
+            (26, view(matte)),
         ],
     )
 }
@@ -2070,17 +2273,16 @@ fn bind_tonemap(
 ) -> Shown {
     let sampler = &shared.linear_sampler;
     let meter = Meter::new(device, &shared.exposure, exposure, hdr, sampler);
-    let bindings = gfx::bind(
-        device,
-        &shared.tonemap_pipeline.get_bind_group_layout(0),
-        &[
-            (0, shared.frame_buffer.as_entire_binding()),
-            (1, view(hdr)),
-            (2, wgpu::BindingResource::Sampler(sampler)),
-            (3, exposure.state.as_entire_binding()),
-        ],
-    );
-    Shown { bindings, meter }
+    let lit = film::Lit {
+        frame_buffer: shared.frame_buffer.clone(),
+        sampler: sampler.clone(),
+        hdr: hdr.clone(),
+        stops: exposure.state.clone(),
+    };
+    Shown {
+        lit: film::Shown::new(device, &shared.film, lit),
+        meter,
+    }
 }
 
 /// Calculates once how glossy surfaces reflect their surroundings.
@@ -2265,6 +2467,66 @@ mod tests {
             );
             let difference = lit(&mut edited).difference(&lit(&mut new(document)));
             assert!(difference < 1.0, "edit {index}: {difference}");
+        }
+    }
+
+    /// The pictures of the shapes in the assets, in assets/shapes. Run it again after a change to
+    /// how a shape looks, with `MAXIMUS_TEST_PICTURES` as the folder for them, and see
+    /// docs/checklists/testing.md for how to make them smaller.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn pictures_of_the_shapes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let size = UVec2::new(1312, 864);
+        for (name, shape) in crate::document::SHAPES {
+            if crate::scenes::shape_picture(shape).is_none() {
+                continue;
+            }
+            let mut document = Document::default();
+            document.objects.retain(|object| object.shape.is_far());
+            let sun = document.objects.iter_mut();
+            for sun in sun.filter(|object| object.shape == Shape::Sun) {
+                sun.set_sun(50.0, -20.0);
+                sun.power *= 1.6;
+            }
+            let mut object = Object::new(shape);
+            if object.color == Object::new(Shape::Cube).color {
+                object.color = [0.5, 0.53, 0.57];
+            }
+            object.position = Vec3::ZERO;
+            if shape == Shape::Lamp {
+                object.power = 4.0;
+            }
+            // How much of it there is around its middle.
+            let [low, high] = library.corners(&object);
+            let (low, high) = (low * object.scale, high * object.scale);
+            let (middle, mut radius) = ((low + high) / 2.0, (high - low).length() / 2.0);
+            if shape == Shape::Lamp {
+                radius = 0.1;
+            }
+            document.objects.push(object);
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::for_previews(&gpu, scene, picture::FORMAT, size);
+            let canvas = Canvas::new(&gpu, size);
+            let toward = Vec3::new(0.55, 0.45, 0.8).normalize();
+            // Closer or further away until it fills the picture. A lamp is only a bright dot.
+            let wanted = if shape == Shape::Lamp { 0.4 } else { 0.8 };
+            let mut distance = radius * 2.3;
+            let mut picture = None;
+            for _ in 0..4 {
+                let frame = Frame {
+                    camera: Camera::new(middle + toward * distance, middle),
+                    settings: Settings::parse("none+sun+sky+lights").unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                let drawn = canvas.read(&gpu).unwrap();
+                distance *= drawn.filled() / wanted;
+                picture = Some(drawn);
+            }
+            let picture = picture.expect("it was drawn");
+            save_for_a_look(&picture, &name.to_lowercase());
         }
     }
 
@@ -2753,6 +3015,63 @@ mod tests {
         }
     }
 
+    /// A box around everything that glows gives the same light as a sky of that color.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn what_glows_lights_a_path_traced_scene() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let mut graph = Graph::default();
+        let settings = [
+            ("base_color", Value::Color([0.0; 3])),
+            ("emissive_color", Value::Color([0.5, 0.4, 0.3])),
+            ("roughness", Value::Number(1.0)),
+        ];
+        for (name, value) in settings {
+            graph.set(1, name, value).unwrap();
+        }
+        let picture = |sky: [f32; 3], boxed: bool, bounces: u32| {
+            let mut document = with_graph(graph.clone());
+            document.world.fog = 0.0;
+            document.objects[1].material = None;
+            for object in &mut document.objects {
+                object.hidden |= matches!(object.shape, Shape::Sun | Shape::Lamp);
+                if let Some(settings) = &mut object.sky {
+                    settings.source = SkySource::Color;
+                    (settings.zenith, settings.horizon) = (sky, sky);
+                }
+            }
+            if boxed {
+                document.objects.push(Object {
+                    scale: Vec3::splat(100.0),
+                    material: Some(1),
+                    ..Object::new(Shape::Cube)
+                });
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                samples: 64,
+                denoise: false,
+                denoise_static: false,
+                bounces,
+                ..PathSettings::default()
+            };
+            trace_with(&gpu, &mut renderer, &mut live, 0.0, paths)
+        };
+        // Also right after the last bounce that is allowed.
+        for bounces in [0, 8] {
+            let expected = picture([0.5, 0.4, 0.3], false, bounces);
+            let found = picture([0.0; 3], true, bounces);
+            let difference = found.difference(&expected);
+            println!("{bounces} bounces: {difference:.2}");
+            assert!(difference < 3.0, "{bounces} bounces: {difference}");
+        }
+    }
+
     #[test]
     #[ignore = "needs a graphics card, like the test above"]
     fn path_tracing_follows_its_settings() {
@@ -3171,6 +3490,100 @@ mod tests {
         }
     }
 
+    /// Draws an example with a look.
+    fn film_picture(gpu: &Gpu, name: &str, look: Look, settings: &str) -> Picture {
+        let size = SIZE * 4;
+        let mut document = {
+            let scene = crate::scenes::by_name(name).unwrap();
+            Document::from_example(&scene, crate::scenes::shapes(name))
+        };
+        document.world.look = look;
+        let view = crate::scenes::by_name(name).unwrap().path;
+        let scene = Library::new().scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(gpu, size);
+        let frame = Frame {
+            camera: view(4.5),
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        renderer.draw_settled(&canvas.view, &frame);
+        canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_look_changes_the_picture_only_when_it_is_on() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        for name in ["outdoor", "night"] {
+            let plain = film_picture(&gpu, name, Look::default(), "high");
+            let off = film_picture(&gpu, name, crate::sky::LOOKS[1].1, "high-film");
+            assert!(plain == off, "{name}");
+            for (look, settings) in crate::sky::LOOKS {
+                let picture = film_picture(&gpu, name, settings, "high");
+                save_for_a_look(&picture, &format!("look-{name}-{look}"));
+                assert_eq!(picture == plain, look == "Plain", "{name} {look}");
+            }
+        }
+        // Each part by itself does what it says.
+        let with = |change: &dyn Fn(&mut Look)| {
+            let mut look = Look::default();
+            change(&mut look);
+            film_picture(&gpu, "night", look, "high").brightness()
+        };
+        let plain = with(&|_| {});
+        assert!(with(&|look| look.film_tone = true) != plain);
+        assert!(with(&|look| look.vignette = 1.0) < plain);
+        assert!((with(&|look| look.temperature = 0.3) - plain).abs() < 5.0);
+        assert!((with(&|look| look.grain = 1.0) - plain).abs() < 3.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn distant_shadows_that_take_turns_look_the_same() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let scene = crate::scenes::by_name("outdoor").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let settings = Settings::parse("none+sun+sky+culling+shadows+lod").unwrap();
+        let mut worst = 0.0_f32;
+        let mut kept = 0;
+        for number in 0..12 {
+            let time = 2.0 + number as f32 / 60.0;
+            let frame = Frame {
+                camera: (renderer.scene.path)(time),
+                time,
+                settings,
+                grid: false,
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            let known = renderer.known_shadows.take().unwrap();
+            kept += known.drawn.iter().filter(|drawn| !**drawn).count();
+            // The same again with every part drawn.
+            renderer.draw(&canvas.view, &frame, None);
+            let expected = canvas.read(&gpu).unwrap();
+            renderer.known_shadows = Some(known);
+            worst = worst.max(picture.difference(&expected));
+        }
+        println!("most difference from drawing all: {worst}");
+        assert_eq!(kept, 11);
+        assert!(worst < 0.5, "{worst}");
+        // Once everything stands still, there is no difference at all.
+        let frame = Frame {
+            settings,
+            ..frame(&renderer, 3.0)
+        };
+        for _ in 0..3 {
+            renderer.draw(&canvas.view, &frame, None);
+        }
+        let still = canvas.read(&gpu).unwrap();
+        renderer.known_shadows = None;
+        renderer.draw(&canvas.view, &frame, None);
+        assert!(still == canvas.read(&gpu).unwrap());
+    }
+
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn plants_sway_in_the_wind() {
@@ -3460,10 +3873,10 @@ mod tests {
         // It takes a while, but not if there is only one picture.
         let mut renderer = new(0.02);
         let settled = draw(&mut renderer, "+autoexposure");
+        renderer.takes_time = true;
         assert!(draw(&mut renderer, "+autoexposure") == settled);
         let bright = new(1.0).scene;
         assert!(renderer.edit(bright, 0.0).is_ok());
-        renderer.takes_time = true;
         let first = average(&draw(&mut renderer, "+autoexposure"));
         std::thread::sleep(std::time::Duration::from_millis(300));
         let later = average(&draw(&mut renderer, "+autoexposure"));
@@ -3471,6 +3884,272 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn smoke_dust_and_sparks_are_seen() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.25, 0.25, 0.25];
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(9.0, 4.0, 0.3);
+        wall.position = Vec3::new(0.0, 2.0, -2.5);
+        wall.color = [0.12, 0.1, 0.1];
+        document.objects.push(wall);
+        let camera = Camera::new(Vec3::new(0.3, 1.8, 6.0), Vec3::new(0.0, 1.5, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str, time: f32| {
+            let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut new(&document), "", 2.0);
+        let mut all = document.clone();
+        for (shape, x) in [
+            (Shape::Smoke, -2.0),
+            (Shape::Dust, 0.0),
+            (Shape::Sparks, 2.0),
+        ] {
+            let mut object = Object::new(shape);
+            object.position = Vec3::new(x, 0.2, 0.0);
+            if shape == Shape::Dust {
+                object.position.y = 1.0;
+                object.scale = Vec3::new(1.4, 2.0, 1.4);
+                object.power = 8.0;
+            }
+            let mut one = document.clone();
+            one.objects.push(object.clone());
+            all.objects.push(object);
+            let mut renderer = new(&one);
+            let picture = draw(&mut renderer, "", 2.0);
+            save_for_a_look(&picture, &format!("particles-{shape:?}"));
+            let change = picture.difference(&clean);
+            let moved = draw(&mut renderer, "", 2.3).difference(&picture);
+            println!("{shape:?} in path tracer: {change}, moves {moved}");
+            assert!(
+                change > 0.01 && moved > 0.01,
+                "{shape:?}: {change}, {moved}"
+            );
+            // Behind the wall, nobody sees it.
+            let hidden = one.objects.last_mut().unwrap();
+            hidden.position = Vec3::new(0.0, 1.2, -4.0);
+            hidden.scale = hidden.scale.min(Vec3::ONE);
+            (hidden.reach, hidden.sway) = (0.5, 0.0);
+            let mut without = document.clone();
+            without.objects.push(Object::new(Shape::Smoke));
+            without.objects.last_mut().unwrap().power = 0.0;
+            assert!(draw(&mut new(&one), "", 2.0) == draw(&mut new(&without), "", 2.0));
+        }
+        let picture = draw(&mut new(&all), "", 2.0);
+        save_for_a_look(&picture, "particles");
+        for extra in ["+virtualshadows", "+volumetrics", "+reflections"] {
+            let other = draw(&mut new(&all), extra, 2.0);
+            save_for_a_look(&other, &format!("particles{extra}"));
+            let difference = other.difference(&picture);
+            println!("particles{extra} in path tracer: {difference}");
+            // Fog changes all of the picture, so there it counts how much they add to that.
+            if extra == "+volumetrics" {
+                let added = other.difference(&draw(&mut new(&document), extra, 2.0));
+                assert!(added > 3.0, "{added}");
+            } else {
+                assert!(difference < 2.0, "{extra}: {difference}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn light_gets_into_skin_and_through_leaves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.2, 0.2, 0.2];
+        // About as large as a head, with thin bars that throw sharp shadows on it.
+        let mut head = Object::new(Shape::Sphere);
+        head.scale = Vec3::splat(0.24);
+        head.position = Vec3::new(0.0, 1.0, 0.0);
+        head.color = [0.75, 0.47, 0.36];
+        head.roughness = 0.5;
+        document.objects.push(head);
+        let place = document.objects.len() - 1;
+        let sun = (library.scene(&document, Moves::Game).sky)(0.0).sun_direction;
+        for number in -2..=2 {
+            let mut bar = Object::new(Shape::Cube);
+            bar.scale = Vec3::new(0.012, 0.012, 0.4);
+            bar.position = Vec3::Y + sun * 0.3 + Vec3::X * (number as f32 * 0.04);
+            document.objects.push(bar);
+        }
+        let hard = document.clone();
+        document.objects[place].subsurface = 8.0;
+        let camera = Camera::new(Vec3::new(0.0, 1.12, 0.42), Vec3::new(0.0, 1.02, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str, camera: Camera| {
+            let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut new(&hard), "", camera);
+        // The technique leaves everything else alone, and nothing happens without it.
+        assert!(draw(&mut new(&hard), "+subsurface", camera) == clean);
+        let mut skin = new(&document);
+        assert!(draw(&mut skin, "", camera).difference(&clean) < 0.01);
+        let soft = draw(&mut skin, "+subsurface", camera);
+        save_for_a_look(&clean, "skin-hard");
+        save_for_a_look(&soft, "skin");
+        let sum = |picture: &Picture| {
+            let mut sum = [0.0f64; 3];
+            for pixel in picture.pixels() {
+                for (sum, value) in sum.iter_mut().zip(pixel) {
+                    *sum += f64::from(*value);
+                }
+            }
+            sum
+        };
+        let change = soft.difference(&clean);
+        let ([red, .., blue], [red_before, .., blue_before]) = (sum(&soft), sum(&clean));
+        let (red, blue) = (red / red_before, blue / blue_before);
+        println!("skin in path tracer: {change}, red {red}, blue {blue}");
+        assert!(change > 0.3, "{change}");
+        // Light only goes somewhere else.
+        assert!((red - 1.0).abs() < 0.04 && (blue - 1.0).abs() < 0.04);
+        let fog = draw(&mut skin, "+subsurface+volumetrics", camera);
+        assert!(fog.difference(&draw(&mut skin, "+volumetrics", camera)) > 0.3);
+        // From far away, nobody sees it.
+        let far = Camera::new(Vec3::new(0.0, 1.0, 40.0), Vec3::new(0.0, 1.0, 0.0));
+        let change = draw(&mut skin, "+subsurface", far).difference(&draw(&mut skin, "", far));
+        assert!(change < 0.05, "{change}");
+
+        // A leaf in front of the light is brighter if light shines through.
+        let mut leaf = Document::default();
+        leaf.objects.remove(1);
+        let mut tree = Object::new(Shape::Tree);
+        tree.scale = Vec3::splat(0.5);
+        leaf.objects.push(tree);
+        let sun = Camera::new(Vec3::new(0.0, 0.6, 3.0), Vec3::new(0.0, 1.4, 0.0));
+        let green = draw(&mut new(&leaf), "", sun);
+        leaf.objects.last_mut().unwrap().translucent = 0.0;
+        let dark = draw(&mut new(&leaf), "", sun);
+        save_for_a_look(&green, "leaves-through");
+        save_for_a_look(&dark, "leaves-dark");
+        println!("leaves in path tracer: {}", green.difference(&dark));
+        assert!(green.difference(&dark) > 0.5);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn water_mirrors_and_shows_what_is_below() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.6, 0.5, 0.35];
+        // A beach that goes down into it, a post that stands in it and a red wall behind it.
+        document.objects[0].position.y = -3.0;
+        let mut beach = Object::new(Shape::Cube);
+        beach.scale = Vec3::new(14.0, 1.0, 9.0);
+        beach.position = Vec3::new(0.0, -1.0, -1.5);
+        beach.rotation.x = -12.0;
+        beach.color = [0.6, 0.5, 0.35];
+        let mut post = Object::new(Shape::Cube);
+        post.scale = Vec3::new(0.3, 4.0, 0.3);
+        post.position = Vec3::new(-1.2, 0.0, -0.5);
+        post.color = [0.8, 0.8, 0.8];
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(5.0, 6.0, 0.4);
+        wall.position = Vec3::new(2.0, -0.5, -6.0);
+        wall.color = [0.7, 0.05, 0.03];
+        document.objects.extend([beach, post, wall]);
+        let without = document.clone();
+        let mut water = Object::new(Shape::Water);
+        water.scale = Vec3::new(30.0, 1.0, 30.0);
+        water.position = Vec3::ZERO;
+        document.objects.push(water);
+        let last = document.objects.len() - 1;
+
+        let camera = Camera::new(Vec3::new(0.0, 1.6, 7.0), Vec3::new(0.0, 0.2, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw_at = |renderer: &mut Renderer, extra: &str, time: f32, camera: Camera| {
+            let settings = format!("none+sun+sky+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let draw = |renderer: &mut Renderer, extra: &str| draw_at(renderer, extra, 0.0, camera);
+        let clean = draw(&mut new(&without), "");
+        let mut waves = new(&document);
+        let picture = draw(&mut waves, "");
+        let later = draw_at(&mut waves, "", 0.7, camera);
+        save_for_a_look(&clean, "water-without");
+        save_for_a_look(&picture, "water");
+        let mut calm = document.clone();
+        calm.objects[last].sway = 0.0;
+        let mut calm = new(&calm);
+        let mirror = draw(&mut calm, "");
+        let mirror_later = draw_at(&mut calm, "", 0.7, camera);
+        save_for_a_look(&mirror, "water-calm");
+        let change = picture.difference(&clean);
+        let moved = later.difference(&picture);
+        println!("water in path tracer: {change}, waves {moved}");
+        assert!(change > 5.0, "{change}");
+        assert!(moved > 0.5, "{moved}");
+        assert!(mirror_later.difference(&mirror) < 0.1);
+        let air = draw(&mut new(&document), "+volumetrics");
+        save_for_a_look(&air, "water-in-fog");
+        for extra in [
+            "+occlusion",
+            "+virtualizedgeometry",
+            "+virtualshadows",
+            "+reflections",
+        ] {
+            let other = draw(&mut new(&document), extra);
+            save_for_a_look(&other, &format!("water{extra}"));
+            let difference = other.difference(&picture);
+            println!("water with{extra} in path tracer: {difference}");
+            assert!(difference < 2.0, "{extra}: {difference}");
+        }
+        let low = Camera::new(Vec3::new(0.0, -0.4, -2.0), Vec3::new(0.0, 0.3, -6.0));
+        save_for_a_look(&draw_at(&mut waves, "", 0.0, low), "water-from-below");
+
+        // Adding, changing and removing it.
+        let mut edited = new(&without);
+        draw(&mut edited, "");
+        for (document, wanted) in [(&document, &picture), (&without, &clean)] {
+            let _ = edited.edit(library.scene(document, Moves::Game), 0.0);
+            assert!(draw(&mut edited, "").difference(wanted) < 0.5);
+        }
     }
 
     #[test]

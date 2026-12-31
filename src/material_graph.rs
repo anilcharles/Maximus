@@ -302,8 +302,8 @@ pub const KINDS: [Info; 20] = [
         settings: &[
             setting("name", "Name", Usual::Text("Value")),
             setting("value", "Default", Usual::Number(0.5)),
-            setting("least", "Slider Min", Usual::Number(0.0)),
-            setting("most", "Slider Max", Usual::Number(1.0)),
+            setting("least", "Minimum", Usual::Number(0.0)),
+            setting("most", "Maximum", Usual::Number(1.0)),
             setting("group", "Group", Usual::Text("")),
         ],
     },
@@ -640,6 +640,10 @@ pub struct Graph {
     /// There is nothing where the opacity mask is less than `clip`.
     pub masked: bool,
     pub clip: f32,
+    /// How much of the light shines through to the other side, and how far it gets inside, in
+    /// millimeters. As in `Object`.
+    pub translucent: f32,
+    pub subsurface: f32,
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
 }
@@ -650,6 +654,8 @@ impl Default for Graph {
         Self {
             masked: false,
             clip: 0.333,
+            translucent: 0.0,
+            subsurface: 0.0,
             nodes: vec![Node {
                 id: 1,
                 kind: Kind::Material,
@@ -930,12 +936,13 @@ impl Graph {
                 slots.collect::<Vec<_>>(),
                 parameters.collect::<Vec<_>>(),
                 (graph.masked, graph.clip),
+                (graph.translucent, graph.subsurface),
                 compiled.code,
             )
         };
         let (own, others) = (look(self), look(other));
         // Without code there is an error, which may be another one.
-        own == others && !own.3.is_empty()
+        own == others && !own.4.is_empty()
     }
 
     /// As text for the clipboard, to put nodes into another material.

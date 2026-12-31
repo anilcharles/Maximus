@@ -212,6 +212,11 @@ pub struct Previews {
 }
 
 impl Previews {
+    /// True if some still have to be drawn.
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     pub fn draw(
         &mut self,
         gpu: &Gpu,

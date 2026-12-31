@@ -22,6 +22,30 @@ pub struct Picture {
 
 #[cfg(test)]
 impl Picture {
+    /// How far from the middle something is drawn on black, where 1 is an edge of the picture.
+    pub fn filled(&self) -> f32 {
+        let size = self.size.as_vec2();
+        let colors = self.rgb.chunks(3).enumerate();
+        let drawn = colors.filter(|(_, color)| *color != [0; 3]);
+        let places = drawn.map(|(index, _)| {
+            let index = index as u32;
+            UVec2::new(index % self.size.x, index / self.size.x).as_vec2()
+        });
+        let parts = places.map(|place| (place / size * 2.0 - 1.0).abs().max_element());
+        parts.fold(0.0, f32::max)
+    }
+
+    /// The average of all colors, from 0 to 255.
+    pub fn brightness(&self) -> f32 {
+        let sum: u64 = self.rgb.iter().map(|&value| u64::from(value)).sum();
+        sum as f32 / self.rgb.len() as f32
+    }
+
+    /// Red, green and blue of each.
+    pub fn pixels(&self) -> &[[u8; 3]] {
+        self.rgb.as_chunks::<3>().0
+    }
+
     /// All of its light, to tell if a picture is darker than another.
     pub fn sum(&self) -> u64 {
         self.rgb.iter().map(|part| u64::from(*part)).sum()

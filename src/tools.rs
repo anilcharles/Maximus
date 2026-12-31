@@ -32,6 +32,7 @@ use crate::{
     scenes::SCENES,
     settings::Settings,
     sky::Lighting,
+    subsurface::FURTHEST,
     timeline::{Action, set_key, take_key},
 };
 
@@ -144,7 +145,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetScene,
         get_scene,
-        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind), the camera, what is selected, \
+        "Gives the open scene: its file, the world (sun, sky, fog, clouds, wind, look), the camera, what is selected, \
          how it is drawn, and a list of objects with their shape and position. Long lists come in \
          parts, and each folder with the first 200 things in it."
     ),
@@ -249,7 +250,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -383,7 +384,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeWorld,
         change_world,
-        "Changes the sun, the sky, the fog, the clouds, the wind and the exposure. What isn't named stays as it is."
+        "Changes the sun, the sky, the fog, the clouds, the wind, the exposure and the look of the picture. What isn't named stays as it is."
     ),
     tool!(
         "add_clip",
@@ -469,7 +470,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ViewSettings,
         change_view_settings,
-        "Changes how the editor draws the scene, and its grid and snapping. The person's choices \
+        "Changes how the editor draws the scene, and its grid, snapping and frame rate. The person's choices \
          are remembered, so only change them when asked to."
     ),
     tool!(
@@ -606,6 +607,8 @@ struct Field {
 enum Kind {
     Text,
     Flag,
+    /// One of these names.
+    Choice(&'static [&'static str]),
     /// A file, or nothing.
     Path,
     Shape,
@@ -636,7 +639,8 @@ const OBJECT: &[Field] = &[
         Kind::Shape,
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
-         changes. Without an image it is a round stain. Path tracing doesn't show it.",
+         changes. Without an image it is a round stain. Water is a level surface with waves. Smoke and sparks \
+         come out of the object's box, and dust fills it. Path tracing shows none of these.",
     ),
     field(
         "position",
@@ -658,7 +662,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, cameras and generators can't have one.",
+         do nothing while it has one. Lamps, water, particles, cameras and generators can't have one.",
     ),
     field(
         "color",
@@ -672,9 +676,22 @@ const OBJECT: &[Field] = &[
     ),
     field("metallic", Kind::Flag, "Is made of metal."),
     field(
+        "translucent",
+        Kind::Number(0.0, 1.0),
+        "How much light shines through to the other side. 0.4 is usual for leaves. What glows has neither \
+         this nor subsurface.",
+    ),
+    field(
+        "subsurface",
+        Kind::Number(0.0, FURTHEST),
+        "How far light gets inside, in millimeters, as in skin, which has about 4. Then nothing shines \
+         through. Only seen with the technique subsurface.",
+    ),
+    field(
         "glow",
         Kind::Number(0.0, 50.0),
-        "How brightly it glows. Only a lamp lights other things.",
+        "How brightly it glows. This lights nothing else: that takes a lamp, or a material with an \
+         emissive color.",
     ),
     field(
         "turning",
@@ -690,7 +707,8 @@ const OBJECT: &[Field] = &[
         "sway",
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
-         with the technique wind.",
+         with the technique wind. For water, how high its waves are, which the wind of the world makes, \
+         also without that technique. For smoke, dust and sparks, how much the wind takes them along.",
     ),
     field(
         "circling",
@@ -728,12 +746,13 @@ const OBJECT: &[Field] = &[
     field(
         "power",
         Kind::Number(0.0, 1000.0),
-        "How strong a lamp is. 8 is usual.",
+        "How strong a lamp is, where 8 is usual, or how much smoke, dust or sparks there are, where 1 is.",
     ),
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, in meters.",
+        "How far a lamp's light goes, how high smoke and sparks get (dust stays in its box), or how far one can see into water, in \
+         meters.",
     ),
     field(
         "filmback",
@@ -760,7 +779,9 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 7] = [
+const NOT_FOR_MODELS: [&str; 9] = [
+    "translucent",
+    "subsurface",
     "shape",
     "color",
     "roughness",
@@ -779,7 +800,9 @@ const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 8] = [
+const NOT_FOR_SUNS: [&str; 10] = [
+    "translucent",
+    "subsurface",
     "sway",
     "scale",
     "material",
@@ -790,7 +813,9 @@ const NOT_FOR_SUNS: [&str; 8] = [
     "body",
 ];
 const FOR_GENERATORS: [&str; 5] = ["name", "position", "rotation", "scale", "hidden"];
-const NOT_FOR_SKIES: [&str; 11] = [
+const NOT_FOR_SKIES: [&str; 13] = [
+    "translucent",
+    "subsurface",
     "sway",
     "position",
     "rotation",
@@ -826,19 +851,63 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 6] = ["metallic", "glow", "sway", "body", "mass", "bounce"];
+const NOT_FOR_DECALS: [&str; 8] = [
+    "translucent",
+    "subsurface",
+    "metallic",
+    "glow",
+    "sway",
+    "body",
+    "mass",
+    "bounce",
+];
 
-/// Refuses what does nothing for a decal.
+/// What does nothing for water.
+const NOT_FOR_WATER: [&str; 8] = [
+    "translucent",
+    "subsurface",
+    "material",
+    "metallic",
+    "glow",
+    "body",
+    "mass",
+    "bounce",
+];
+
+/// What does nothing for smoke, dust and sparks.
+const NOT_FOR_PARTICLES: [&str; 9] = [
+    "translucent",
+    "subsurface",
+    "material",
+    "roughness",
+    "metallic",
+    "glow",
+    "body",
+    "mass",
+    "bounce",
+];
+
+/// Refuses what does nothing for a decal, water or particles.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
-    let mut names = NOT_FOR_DECALS.iter();
-    match names.find(|name| shape == Shape::Decal && set.contains_key(**name)) {
+    let useless: &[&str] = match shape {
+        Shape::Decal => &NOT_FOR_DECALS,
+        Shape::Water => &NOT_FOR_WATER,
+        _ if shape.is_particles() => &NOT_FOR_PARTICLES,
+        _ => return Ok(()),
+    };
+    match useless.iter().find(|name| set.contains_key(**name)) {
         None => Ok(()),
-        Some(name) => Err(format!("{name} does nothing for a decal")),
+        Some(name) => Err(format!(
+            "{name} does nothing for this kind of object: {}",
+            shape.name().to_lowercase()
+        )),
     }
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 18] = [
+const NOT_FOR_CAMERAS: [&str; 20] = [
+    "translucent",
+    "subsurface",
     "shape",
     "material",
     "scale",
@@ -941,8 +1010,8 @@ const WORLD: &[Field] = &[
     field(
         "wind",
         Kind::Number(0.0, 40.0),
-        "How fast the wind blows, in meters a second. It moves the clouds, and plants with the technique \
-         wind.",
+        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
+         and moves plants with the technique wind.",
     ),
     field(
         "wind_direction",
@@ -953,6 +1022,48 @@ const WORLD: &[Field] = &[
         "exposure",
         Kind::Number(0.05, 10.0),
         "How bright the whole picture is.",
+    ),
+    field(
+        "film_tone",
+        Kind::Flag,
+        "Bright light turns pale slowly, as on film. This and everything below is only seen with the \
+         technique film. A film look: film_tone on, bloom 0.35, contrast 1.2, \
+         saturation 1.3, vignette 0.3, grain 0.1.",
+    ),
+    field(
+        "bloom",
+        Kind::Number(0.0, 1.0),
+        "How much bright things glow. 0 is off.",
+    ),
+    field(
+        "contrast",
+        Kind::Number(0.5, 2.0),
+        "How far dark and bright are apart. 1 is as it is.",
+    ),
+    field(
+        "saturation",
+        Kind::Number(0.0, 2.0),
+        "How strong colors are. 0 is black and white, and 1 is as it is.",
+    ),
+    field(
+        "temperature",
+        Kind::Number(-1.0, 1.0),
+        "From -1 for cold and blue to 1 for warm and orange.",
+    ),
+    field(
+        "tint",
+        Kind::Number(-1.0, 1.0),
+        "From -1 for green to 1 for pink.",
+    ),
+    field(
+        "vignette",
+        Kind::Number(0.0, 1.0),
+        "How much darker the corners of the picture are.",
+    ),
+    field(
+        "grain",
+        Kind::Number(0.0, 1.0),
+        "How much grain the picture has, as film does.",
     ),
 ];
 
@@ -979,8 +1090,44 @@ const PATHS: &[Field] = &[
     field(
         "denoise_static",
         Kind::Flag,
-        "Removes noise in the mode static, with Open Image Denoise if that is installed. Pictures of \
-         take_picture never use it.",
+        "Removes noise in the mode path_traced while nothing plays or moves, with Open Image Denoise \
+         if that is installed. Pictures of take_picture never use it.",
+    ),
+    field(
+        "denoise_history",
+        Kind::Whole(1, 32),
+        "How many frames denoise mixes while something moves. More are calmer, but leave trails.",
+    ),
+    field(
+        "denoise_start",
+        Kind::Whole(1, 1024),
+        "After how many samples denoise_static starts.",
+    ),
+    field(
+        "denoise_quality",
+        Kind::Choice(&["high", "balanced", "fast"]),
+        "How carefully denoise_static works.",
+    ),
+    field(
+        "denoise_guides",
+        Kind::Choice(&["none", "albedo", "albedo_and_normal"]),
+        "What denoise_static knows besides the light. It keeps textures and edges sharp.",
+    ),
+    field(
+        "denoise_prefilter",
+        Kind::Choice(&["none", "fast", "accurate"]),
+        "How denoise_static treats noise in the guides: takes them as they are, cleans them with the \
+         light, or cleans them first.",
+    ),
+    field(
+        "denoise_strength",
+        Kind::Number(0.0, 1.0),
+        "How much of the picture of denoise_static is shown. 0 is the exact picture.",
+    ),
+    field(
+        "denoise_on_gpu",
+        Kind::Flag,
+        "Whether denoise_static uses the graphics card, if it can, instead of the processor.",
     ),
     field(
         "seed",
@@ -1029,6 +1176,7 @@ impl Kind {
         match self {
             Self::Text => json!({ "type": "string" }),
             Self::Flag => json!({ "type": "boolean" }),
+            Self::Choice(names) => json!({ "type": "string", "enum": names }),
             Self::Path => json!({ "type": ["string", "null"] }),
             Self::Shape => {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
@@ -1068,6 +1216,10 @@ impl Kind {
                 (filled, "some text".into())
             }
             Self::Flag => (value.is_boolean(), "true or false".into()),
+            Self::Choice(names) => {
+                let known = value.as_str().is_some_and(|name| names.contains(&name));
+                (known, format!("one of {}", names.join(", ")))
+            }
             Self::Path => (
                 value.is_string() || value.is_null(),
                 "a file or null".into(),
@@ -1564,8 +1716,8 @@ impl Drawing {
 struct ViewSettings {
     /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
-    /// realtime uses the techniques. path_traced follows light as it bounces, also while the scene
-    /// moves. static does that for one moment and pauses the game. It is only exact without denoise_static.
+    /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
+    /// moves. static pauses the game, and only draws the scene again when something changes.
     mode: Option<Drawing>,
     /// How path-traced pictures are made, also those of take_picture. Works like Cycles in Blender.
     #[serde(default)]
@@ -1575,6 +1727,8 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
+    /// Whether the frame rate is shown over the scene.
+    show_frame_rate: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1778,6 +1932,8 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "path_tracing": shown(&editor.path_settings),
             "grid": editor.show_grid,
             "snapping": editor.snapping,
+            "frame_rate": editor.frame_rate.text(),
+            "shows_frame_rate": editor.show_frame_rate,
         },
     });
     if let Err(note) = editable {
@@ -1942,6 +2098,8 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                 Shape::Model => &NOT_FOR_MODELS,
                 Shape::Camera => &NOT_FOR_CAMERAS,
                 Shape::Decal => &NOT_FOR_DECALS,
+                Shape::Water => &NOT_FOR_WATER,
+                shape if shape.is_particles() => &NOT_FOR_PARTICLES,
                 Shape::Sun => &NOT_FOR_SUNS,
                 Shape::Sky => &NOT_FOR_SKIES,
                 _ => &[],
@@ -2216,7 +2374,10 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
                 continue;
             }
             object.position = editor.free_place(&object, None);
-            if !matches!(object.shape, Shape::Lamp | Shape::Decal | Shape::Generator) {
+            if !matches!(
+                object.shape,
+                Shape::Lamp | Shape::Decal | Shape::Water | Shape::Generator
+            ) {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
             }
@@ -2249,7 +2410,7 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
-        return Err("lamps, cameras and generators have no material".into());
+        return Err("lamps, water, particles, cameras and generators have no material".into());
     }
     Ok(())
 }
@@ -2339,6 +2500,22 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| can_have_its_material(&object).map(|()| object));
         let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        if object.shape != old.shape {
+            // What is usual for the new shape, such as waves for water.
+            let usual = Object::new(object.shape);
+            if !change.set.contains_key("translucent") {
+                object.translucent = usual.translucent;
+            }
+            if !change.set.contains_key("sway") {
+                object.sway = usual.sway;
+            }
+            if !change.set.contains_key("power") {
+                object.power = usual.power;
+            }
+            if !change.set.contains_key("reach") {
+                object.reach = usual.reach;
+            }
+        }
         // An edited mesh stays the same one, until another shape takes its place.
         object.mesh = match change.set.contains_key("shape") {
             true => None,
@@ -2756,7 +2933,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
     let settings = given.quality.as_deref().map(Settings::parse).transpose()?;
     let mode = given.mode.map(Drawing::mode);
-    if mode.is_some_and(|mode| mode != Mode::Realtime) && !editor.can_path_trace {
+    if mode == Some(Mode::PathTraced) && !editor.can_path_trace {
         return Err("This computer can't trace paths of light.".into());
     }
     let paths = changed(&editor.path_settings, PATHS, &given.path_tracing)?;
@@ -2772,6 +2949,7 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     }
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
+    editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,
@@ -3013,6 +3191,7 @@ pub mod tests {
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
+        Command::Find | Command::FoldBelow => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::FromImage(..) | Act::Instance(..)) => "add_material",
@@ -3094,6 +3273,8 @@ pub mod tests {
             turning: _,
             tumbling: _,
             sway: _,
+            translucent: _,
+            subsurface: _,
             circling: _,
             circle: _,
             circle_start: _,
@@ -3148,6 +3329,7 @@ pub mod tests {
                 let value = match field.kind {
                     Kind::Whole(low, high) => json!(if largest { high } else { low }),
                     Kind::Number(low, high) => json!(if largest { high } else { low }),
+                    Kind::Choice(names) => json!(names[if largest { names.len() - 1 } else { 0 }]),
                     _ => json!(largest),
                 };
                 (field.name.to_string(), value)
@@ -3176,15 +3358,20 @@ pub mod tests {
                             }
                     }
                     path_settings::Value::Switch(value) => *value == largest,
+                    path_settings::Value::Choice(value) => {
+                        let last = value.names().len() - 1;
+                        value.chosen() == if largest { last } else { 0 }
+                    }
                 };
                 assert!(at_end, "{}", option.name);
             }
         }
         let wrong = json!({ "path_tracing": { "bounces": 1.5 } });
         assert!(call(&mut editor, "change_view_settings", wrong).is_err());
-        let still = json!({ "mode": "static" });
-        assert!(call(&mut editor, "change_view_settings", still.clone()).is_err());
+        let traced = json!({ "mode": "path_traced" });
+        assert!(call(&mut editor, "change_view_settings", traced).is_err());
         editor.can_path_trace = true;
+        let still = json!({ "mode": "static" });
         call(&mut editor, "change_view_settings", still).unwrap();
         let scene = call(&mut editor, "get_scene", json!({})).unwrap();
         assert_eq!(scene["drawn"]["mode"], "static");

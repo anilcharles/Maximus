@@ -62,6 +62,9 @@ impl Editor {
         ) {
             self.commands.push(Command::PreviewCameras);
         }
+        if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
+            self.show_frame_rate = !self.show_frame_rate;
+        }
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);
@@ -155,9 +158,11 @@ impl Editor {
         Popup::menu(response)
             .open_memory(opens)
             .at_pointer_fixed()
-            .show(|ui| match self.selected_object() {
-                Some(_) => self.object_menu(ui, self.can_edit()),
-                None => self.camera_menu(ui),
+            .show(|ui| {
+                tall_menu(ui, |ui| match self.selected_object() {
+                    Some(_) => self.object_menu(ui, self.can_edit()),
+                    None => self.camera_menu(ui),
+                })
             });
     }
 
@@ -328,7 +333,7 @@ impl Editor {
             let changed = camera.focal_length != usual.focal_length;
             let lens = &mut camera.focal_length;
             let reset = wide_property(ui, "Current Focal Length", NAMES, changed, |ui| {
-                slider(ui, lens, LENSES, true, " mm")
+                value_bar(ui, lens, LENSES, true, " mm", Some(usual.focal_length))
                     .on_hover_text("Small numbers are wide, large numbers zoom in.");
             });
             if reset {
@@ -349,7 +354,15 @@ impl Editor {
             });
             let changed = camera.f_stop != usual.f_stop;
             let reset = wide_property(ui, "Aperture", NAMES, changed, |ui| {
-                slider(ui, &mut camera.f_stop, F_STOPS, true, "").on_hover_text(
+                value_bar(
+                    ui,
+                    &mut camera.f_stop,
+                    F_STOPS,
+                    true,
+                    "",
+                    Some(usual.f_stop),
+                )
+                .on_hover_text(
                     "The f-stop. Small numbers blur more of what is out of focus. Needs Depth of \
                      field in the Render tab.",
                 );
@@ -359,7 +372,15 @@ impl Editor {
             }
             let changed = camera.focus != usual.focus;
             let reset = wide_property(ui, "Focus Distance", NAMES, changed, |ui| {
-                slider(ui, &mut camera.focus, 0.0..=100.0, true, " m").on_hover_text(
+                value_bar(
+                    ui,
+                    &mut camera.focus,
+                    0.0..=100.0,
+                    true,
+                    " m",
+                    Some(usual.focus),
+                )
+                .on_hover_text(
                     "How far away the picture is sharp. 0 is as far as what is in its middle.",
                 );
             });
@@ -389,14 +410,22 @@ impl Editor {
         });
     }
 
+    fn view_button_text(&self) -> String {
+        let name = match self.piloted() {
+            Some(index) => &self.document.objects[index].name,
+            None => self.view.name(),
+        };
+        shortened(name, 24)
+    }
+
+    pub fn view_button_width(&self, ui: &Ui) -> f32 {
+        drop_button_width(ui, &self.view_button_text())
+    }
+
     /// The button above the viewport that opens its menu.
     pub fn view_button(&mut self, ui: &mut Ui) {
-        let name = match self.piloted() {
-            Some(index) => self.document.objects[index].name.clone(),
-            None => self.view.name().into(),
-        };
-        let button = drop_button(ui, &shortened(&name, 24));
-        Popup::menu(&button).show(|ui| self.camera_menu(ui));
+        let button = drop_button(ui, &self.view_button_text());
+        Popup::menu(&button).show(|ui| tall_menu(ui, |ui| self.camera_menu(ui)));
         button.on_hover_text("Views and cameras");
     }
 

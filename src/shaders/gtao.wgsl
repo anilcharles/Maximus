@@ -1,4 +1,5 @@
-// How much of its surroundings each point can see, from the depth of the pixels around it.
+// How much of its surroundings each point can see, from the depth of the pixels around it. For every
+// second pixel in each direction, and blur.wgsl fills in the others.
 //
 // From "Practical Realtime Strategies for Accurate Indirect Occlusion" (Jimenez et al., 2016).
 // It looks along a few lines across the picture, and finds how high the horizon is on each side.
@@ -24,12 +25,12 @@ fn view_position(pixel: vec2i) -> vec3f {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= vec2u(frame.size.xy)) {
+    let pixel = vec2i(id.xy * 2u);
+    if any(pixel >= vec2i(frame.size.xy)) {
         return;
     }
-    let pixel = vec2i(id.xy);
     if textureLoad(depth_texture, pixel, 0) == 0.0 {
-        textureStore(output, pixel, vec4f(1.0));
+        textureStore(output, id.xy, vec4f(1.0));
         return;
     }
     let center = view_position(pixel);
@@ -77,5 +78,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         visible += length_n * arcs;
     }
-    textureStore(output, pixel, vec4f(saturate(visible / f32(LINES))));
+    textureStore(output, id.xy, vec4f(saturate(visible / f32(LINES))));
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetches Open Image Denoise, which cleans up static pictures, into target/oidn.
+# Fetches Open Image Denoise, which cleans up path-traced pictures, into target/oidn.
 # Maximus also works without it. Give a Rust target to get the files for another computer:
 #   ./get-denoiser.sh aarch64-apple-darwin
 set -eu

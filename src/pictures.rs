@@ -301,7 +301,7 @@ impl Editor {
         self.pictures.waiting.push_back((String::new(), still));
     }
 
-    /// Light is followed as in the viewport. A picture with all of its samples needs no denoiser.
+    /// Light is followed as in the viewport. Only the denoiser for pictures that stand still is used.
     fn still_paths(&self, samples: u32) -> Source {
         Source::PathTraced(
             PathSettings {

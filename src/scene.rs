@@ -5,7 +5,13 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::{camera::Camera, materials::Graphs, mesh::Mesh, model::Image, sky::Weather};
+use crate::{
+    camera::Camera,
+    materials::Graphs,
+    mesh::Mesh,
+    model::Image,
+    sky::{Look, Weather},
+};
 
 /// The places of a material's images in `Scene::images`. Each is multiplied with the plain value.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -56,6 +62,8 @@ pub struct Material {
     pub translucent: f32,
     /// How much weaker it mirrors than most things, if it isn't metal. From 0 to 1.
     pub dull: f32,
+    /// How far light gets inside of it, in meters, as in skin. Then nothing shines through.
+    pub scatter: f32,
     pub images: Images,
     /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
     /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
@@ -73,6 +81,7 @@ impl Material {
             emission: 0.0,
             translucent: 0.0,
             dull: 0.0,
+            scatter: 0.0,
             images: Images::NONE,
             graph: 0,
             parameters: 0,
@@ -226,6 +235,8 @@ pub struct Object {
     pub motion: Option<Motion>,
     /// How much it gives way to the wind. 1 is usual for plants.
     pub sway: f32,
+    /// How many meters one can see into it, if it is water.
+    pub clear: f32,
 }
 
 impl Object {
@@ -308,6 +319,7 @@ pub struct Sky {
     /// Shows `Scene::environment` instead of `zenith` and `horizon`.
     pub map: Option<SkyMap>,
     pub weather: Weather,
+    pub look: Look,
 }
 
 /// How an HDRI is shown.
@@ -365,6 +377,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Boxes that put their material on what is inside. They have no meaningful mesh.
     pub decals: Vec<Object>,
+    /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
+    pub waters: Vec<Object>,
+    pub emitters: Vec<crate::particles::Emitter>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
@@ -392,6 +407,7 @@ impl Scene {
         a == b
             || self.objects.iter().all(same_object)
                 && self.decals.iter().all(same_object)
+                && self.waters.iter().all(same_object)
                 && self.lights.iter().all(same_light)
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
@@ -421,6 +437,8 @@ impl Scene {
             changing_materials: Vec::new(),
             objects: Vec::new(),
             decals: Vec::new(),
+            waters: Vec::new(),
+            emitters: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
             environment: None,
@@ -445,6 +463,7 @@ impl Scene {
             transform,
             motion: None,
             sway: 0.0,
+            clear: 0.0,
         });
         self.objects.last_mut().expect("just added")
     }
@@ -482,6 +501,7 @@ mod tests {
             exposure: 1.0,
             map: None,
             weather: Weather::default(),
+            look: Look::default(),
         };
         for light in sky.irradiance() {
             assert!((light.x - PI).abs() < 0.02, "{light}");
@@ -509,6 +529,7 @@ mod tests {
     fn a_circle_moves_and_a_spin_does_not() {
         let object = |motion| Object {
             sway: 0.0,
+            clear: 0.0,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),

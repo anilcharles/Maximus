@@ -15,6 +15,8 @@ mod editor_windows;
 mod environment;
 mod exposure;
 mod file_window;
+mod film;
+mod find_ui;
 mod folder_ui;
 mod folders;
 mod foliage;
@@ -41,6 +43,7 @@ mod mesh_tools;
 mod mesh_ui;
 mod model;
 mod occlusion;
+mod particles;
 mod path_settings;
 mod physics;
 mod picture;
@@ -67,6 +70,8 @@ mod sky_ui;
 mod solid;
 mod still_denoiser;
 mod streaming;
+mod subsurface;
+mod technique_ui;
 mod texture_cache;
 mod timeline;
 mod tools;
@@ -78,6 +83,7 @@ mod virtual_shadows;
 mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
+mod water;
 mod widgets;
 mod window_target;
 
@@ -88,12 +94,12 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Fullscreen, Window, WindowId},
 };
 
-use editor::{Command, Editor, Level, Mode, Play, Request};
+use editor::{Command, Editor, FrameRate, Level, Mode, Play, Request};
 use gpu::Gpu;
 use material_editor::{Act, is_image};
 use path_settings::PathSettings;
@@ -102,6 +108,10 @@ use renderer::Frame;
 use settings::Settings;
 use ui_painter::Picture;
 use window_target::WindowTarget;
+
+/// How long the window stays as it is while nothing happens in a static picture, so about one frame
+/// per second is left. What goes on in the background, such as a download, is noticed after this.
+const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -117,6 +127,8 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// Until when nothing has to be drawn, unless something happens.
+    sleeps_until: Option<Instant>,
     /// Takes the calls of AI tools, while they may connect.
     server: Option<mcp::Server>,
     /// What the last server was started for, whether that worked or not.
@@ -141,6 +153,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            sleeps_until: None,
             server: None,
             server_for: None,
             waker,
@@ -192,6 +205,7 @@ impl App {
         // One event can stand for several calls, so none may be left without a new one.
         let start = Instant::now();
         while let Some(call) = server.next_call() {
+            self.sleeps_until = None;
             let editor = &mut self.editor;
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
@@ -257,8 +271,10 @@ impl App {
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         // Cap the step so a long pause does not fling the camera away.
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        let passed = (now - self.last_frame).as_secs_f32();
+        let dt = passed.min(0.1);
         self.last_frame = now;
+        self.sleeps_until = None;
         self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
@@ -273,7 +289,7 @@ impl App {
             self.editor.flew |= input != Vec3::ZERO;
         }
 
-        let Some(picture) = self.draw_interface(event_loop) else {
+        let Some((picture, repaints_in)) = self.draw_interface(event_loop) else {
             return;
         };
         let title = self.editor.title();
@@ -326,14 +342,22 @@ impl App {
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
-        // Each has a denoiser of its own.
-        let is_static = self.editor.mode() == Mode::Static;
+        // This denoiser takes too long to use while the scene plays.
+        let is_playing = self.editor.play == Play::Playing;
         let path_trace = path_trace.then_some(PathSettings {
-            denoise: self.editor.path_settings.denoise && !is_static,
-            denoise_static: self.editor.path_settings.denoise_static && is_static,
+            denoise_static: self.editor.path_settings.denoise_static && !is_playing,
             ..self.editor.path_settings
         });
-        let shown = target.show(&frame, picture, size, path_trace);
+        let is_static = self.editor.mode() == Mode::Static;
+        let shown = target.show(&frame, picture, size, path_trace, is_static);
+        // Nothing has to be shown again until the person or an AI tool does something.
+        let is_busy = target.is_making_still()
+            || target.is_catching_up()
+            || self.editor.pictures.is_drawing()
+            || self.editor.flying && !self.keys.is_empty();
+        if target.is_resting && shown && !is_busy {
+            self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
+        }
         self.editor.path_samples = target.path_samples();
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
@@ -344,23 +368,30 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if !shown {
+        if shown {
+            self.editor.frame_rate.count(passed);
+        } else {
+            self.editor.frame_rate = FrameRate::default();
             // Nothing was shown (e.g. minimized), so avoid spinning the CPU.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// Lets the editor react to what happened, and returns how it looks.
-    fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<Picture> {
+    /// Lets the editor react to what happened, and returns how it looks, and when it will look
+    /// different by itself.
+    fn draw_interface(&mut self, event_loop: &ActiveEventLoop) -> Option<(Picture, Duration)> {
         let (window, input) = (self.window.clone()?, self.input.as_mut()?);
         let editor = &mut self.editor;
         let context = self.interface.clone();
         let mut request = None;
         let mut events = input.take_egui_input(&window);
         editor.take_tab(&context, &mut events);
+        // Esc ends typing before the frame starts, and should do nothing else then.
+        let was_typing = context.text_edit_focused();
         let output = context.run_ui(events, |ui| {
-            // A menu closes with Esc, which should do nothing else then.
-            let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            // The same goes for a menu.
+            let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let busy = leaves || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
@@ -386,11 +417,14 @@ impl App {
         let flying = editor.flying;
         self.set_mouse_captured(flying);
         let pixels_per_point = output.pixels_per_point;
-        Some(Picture {
+        let root = output.viewport_output.get(&egui::ViewportId::ROOT);
+        let repaints_in = root.map_or(Duration::ZERO, |root| root.repaint_delay);
+        let picture = Picture {
             primitives: context.tessellate(output.shapes, pixels_per_point),
             textures: output.textures_delta,
             pixels_per_point,
-        })
+        };
+        Some((picture, repaints_in))
     }
 
     /// A key while flying. All other keys belong to the editor.
@@ -464,6 +498,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.sleeps_until = None;
         let always = matches!(
             event,
             WindowEvent::ModifiersChanged(_)
@@ -530,13 +565,19 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && self.mouse_captured
         {
+            self.sleeps_until = None;
             self.editor.look(x as f32, y as f32);
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
+        if let Some(until) = self.sleeps_until.filter(|until| *until > Instant::now()) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -585,7 +626,8 @@ Options:
   --open FILE          a saved scene to edit, or to make a picture of with
                        --reference
   --scene NAMES        an example to look at, or scenes to measure, separated by
-                       commas
+                       commas. --bench also measures saved ones, such as
+                       forest.json
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
@@ -646,7 +688,12 @@ impl Arguments {
                 _ => return Err(format!("unknown option: {arg}")),
             }
         }
-        if let Some(name) = parsed.scenes.iter().find(|name| !scenes::exists(name)) {
+        let is_bench = parsed.command.as_deref() == Some("--bench");
+        let is_known = |name: &String| {
+            scenes::exists(name)
+                || is_bench && name.ends_with(".json") && std::path::Path::new(name).is_file()
+        };
+        if let Some(name) = parsed.scenes.iter().find(|name| !is_known(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
             return Err(format!("unknown scene: {name:?} (known: {known})"));
         }

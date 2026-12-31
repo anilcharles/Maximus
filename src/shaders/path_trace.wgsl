@@ -2,9 +2,11 @@
 // Follows light through the scene, for the reference pictures and for the editor's viewport while
 // it is path tracing. Takes no shortcuts, unless `Paths` asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
-// pictures comes from the engine's techniques. Only `volumetrics`, `wind` and decals show something
-// else than it does.
+// pictures comes from the engine's techniques. Only `volumetrics`, `subsurface`, `wind`, `depthoffield`,
+// `motionblur`, decals, water and particles show something else than it does.
 
+// The light of every pixel. If Open Image Denoise wants them, then come the colors of all surfaces,
+// and then their normals, one picture after the other.
 @group(0) @binding(8) var<storage, read_write> total: array<vec4f>;
 @group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> part: Part;
@@ -106,6 +108,9 @@ struct Parts {
     matte: vec3f,
     glossy: vec3f,
     distance: f32,
+    // For Open Image Denoise: the color without light, and the direction or 0 if there is none.
+    color: vec3f,
+    normal: vec3f,
 }
 var<private> parts: Parts;
 
@@ -122,14 +127,17 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var glossy = 0u;
     // How little is known about where the path went, from its most blurred bounce.
     var lowest_density = 1.0e30;
-    // After the last bounce, only light straight from the sky still counts.
-    var only_sky = false;
+    // After the last bounce, only light straight from the sky and from what glows still counts.
+    var is_last = false;
     var hit: Hit;
     for (var i = 0u; ; i++) {
-        // Glowing things are only seen by the camera. Their lamps are counted by `lamplight`.
+        // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
+        // `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
             if i == 0u {
-                return background(direction);
+                let seen = background(direction);
+                parts.color = saturate(seen);
+                return seen;
             }
             if uses(USE_SKY) {
                 let found = limited(carried * sky(direction), i - 1u);
@@ -138,11 +146,19 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             }
             break;
         }
-        if only_sky {
+        // Light from materials that glow. Nothing else looks for it, so it isn't counted twice.
+        if i > 0u {
+            let found = limited(carried * hit.glow, i - 1u);
+            light += found;
+            matte += found * share;
+        }
+        if is_last {
             break;
         }
         if i == 0u {
             first = hit;
+            parts.color = saturate(hit.surface.color);
+            parts.normal = hit.surface.normal;
             if hit.emission > 0.0 {
                 return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
             }
@@ -181,12 +197,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             share = matte_share(hit, direction);
         }
         lowest_density = min(lowest_density, next.density);
-        only_sky = i >= part.paths.bounces;
+        is_last = i >= part.paths.bounces;
         if next.glossy {
-            only_sky = only_sky || glossy >= part.paths.glossy;
+            is_last = is_last || glossy >= part.paths.glossy;
             glossy++;
         } else {
-            only_sky = only_sky || diffuse >= part.paths.diffuse;
+            is_last = is_last || diffuse >= part.paths.diffuse;
             diffuse++;
         }
         // Stop some of the paths that no longer matter, and count the rest for more.
@@ -270,5 +286,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(spread, pixel, vec4f(differences));
     }
     total[index] = sum;
+    let pixels = size.x * size.y;
+    if arrayLength(&total) >= 3u * pixels {
+        var color = vec4f(parts.color, 1.0);
+        var normal = vec4f(parts.normal, 1.0);
+        if frame.sample > 0u {
+            color += total[pixels + index];
+            normal += total[2u * pixels + index];
+        }
+        total[pixels + index] = color;
+        total[2u * pixels + index] = normal;
+    }
     textureStore(output, pixel, vec4f(sum.rgb / sum.w, 1.0));
 }

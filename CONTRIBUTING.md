@@ -14,7 +14,7 @@ cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```
 
-Static pictures are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
+Path-traced pictures that stand still are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
 large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Windows from Git Bash.
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.
@@ -38,6 +38,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/main.rs` | Window, input and main loop |
 | `src/editor.rs` | What the editor does: commands, undo, selecting and moving |
 | `src/editor_ui.rs` | The editor's menus and panels |
+| `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
@@ -99,8 +100,12 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/decals.rs` | Pictures on the surfaces of other objects |
 | `src/exposure.rs` | Automatic exposure |
 | `src/lens.rs` | Depth of field and motion blur |
+| `src/subsurface.rs` | Light that gets into skin and wax |
+| `src/particles.rs` | Smoke, dust and sparks |
+| `src/water.rs` | Water with waves |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
+| `src/film.rs` | The film look: glow around bright things |
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
@@ -112,7 +117,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
-| `src/still_denoiser.rs` | Cleaning up static pictures with Open Image Denoise |
+| `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |

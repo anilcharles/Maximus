@@ -15,6 +15,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
+    technique_ui::NOT_TRACED,
     widgets::*,
 };
 
@@ -60,6 +61,9 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Import a 3D model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
+            ("Drag a value, or click it", "Change it, or type a number"),
+            ("Shift while dragging a value", "Small steps"),
+            ("↑ / ↓ in a value", "A step more / less"),
         ],
     ),
     (
@@ -175,6 +179,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ N / ⌘ O", "New / open"),
             ("⌘ S / ⇧ ⌘ S", "Save / save as"),
             ("⌘ ,", "Settings"),
+            ("⌘ K", "Find an object, a command or a technique"),
+            ("⌘ B", "Fold the panel at the bottom, or open it"),
             ("F11", "Fullscreen"),
             ("⌘ + / ⌘ - / ⌘ 0", "Larger / smaller / normal text"),
             ("⌘ Q", "Quit"),
@@ -295,11 +301,9 @@ impl Editor {
 
     fn examples(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 10.0;
-        // As many side by side as there is room for.
+        // Three side by side, or fewer in a small window.
         let room = ui.available_width();
-        let columns = ((room + 10.0) / 170.0)
-            .floor()
-            .clamp(1.0, SCENES.len() as f32);
+        let columns = ((room + 10.0) / 230.0).floor().clamp(1.0, 3.0);
         let width = ((room - 10.0 * (columns - 1.0)) / columns).floor();
         let height = (width * 10.0 / 16.0).round();
         ui.horizontal_wrapped(|ui| {
@@ -327,6 +331,8 @@ impl Editor {
                     self.commands.push(Command::OpenExample(id));
                 }
             }
+            // In the place that is left in the last row.
+            first_keys(ui, vec2(width, height + 42.0));
         });
     }
 
@@ -429,7 +435,8 @@ impl Editor {
             |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    self.option(ui, 0, |editor, ui| {
+                    let used = !self.is_path_tracing();
+                    self.option_if(ui, used, 0, |editor, ui| {
                         setting_name(ui, "Preset");
                         let names: Vec<_> =
                             PRESETS.iter().map(|(name, _)| capitalized(name)).collect();
@@ -449,7 +456,7 @@ impl Editor {
                         setting_name(ui, "Rendering");
                         editor.mode_buttons(ui);
                     });
-                    self.option(ui, 2, |editor, ui| {
+                    self.option_if(ui, used, 2, |editor, ui| {
                         setting_name(ui, "Drawn at");
                         ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
                     });
@@ -460,14 +467,19 @@ impl Editor {
                             if technique.is_light != is_light {
                                 continue;
                             }
-                            self.option(ui, index + 3, |editor, ui| {
+                            let used = self.is_used(technique.name);
+                            self.option_if(ui, used, index + 3, |editor, ui| {
                                 let mut on = editor.has(technique.name);
                                 let start = ui.cursor().left();
                                 let can = editor.can(technique.name);
                                 let shown = ui
                                     .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
-                                let response =
-                                    shown.inner.on_disabled_hover_text(why_not(technique.name));
+                                let why = if can {
+                                    NOT_TRACED
+                                } else {
+                                    why_not(technique.name)
+                                };
+                                let response = shown.inner.on_disabled_hover_text(why);
                                 if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }
@@ -500,7 +512,8 @@ impl Editor {
                         if option.group != group {
                             continue;
                         }
-                        self.option(ui, index, |editor, ui| {
+                        let used = (option.used)(self.path_settings);
+                        self.option_if(ui, used, index, |editor, ui| {
                             setting_name(ui, option.name);
                             ui.allocate_ui(vec2(330.0, 22.0), |ui| {
                                 path_value(ui, option, &mut editor.path_settings);
@@ -522,9 +535,7 @@ impl Editor {
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
-                    true => {
-                        "These change the picture while Rendering is set to Path Traced or Static."
-                    }
+                    true => "These change the picture while Rendering is set to Path Traced.",
                     false => "Path tracing needs a graphics card with ray queries and timers.",
                 }));
             });
@@ -607,6 +618,22 @@ impl Editor {
         }
         inside(ui, rect.shrink2(vec2(8.0, 0.0)), |ui| {
             ui.horizontal_centered(|ui| content(self, ui));
+        });
+    }
+
+    /// The same, but grayed out if it does nothing in this mode.
+    fn option_if(
+        &mut self,
+        ui: &mut Ui,
+        used: bool,
+        index: usize,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        self.option(ui, index, |editor, ui| {
+            if !used {
+                ui.disable();
+            }
+            content(editor, ui);
         });
     }
 
@@ -708,6 +735,40 @@ impl Editor {
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
             || self.pictures.screen.is_some()
+            || self.finder.is_some()
+    }
+}
+
+/// The keys and mouse buttons to start with, on the start screen.
+fn first_keys(ui: &mut Ui, size: Vec2) {
+    let find = format!("{COMMAND}K");
+    let keys = [
+        ("Fly", "Right mouse, W A S D"),
+        ("Move, rotate, scale", "W  E  R"),
+        ("Look at selected", "F"),
+        ("Find anything", &find),
+        ("Play and stop", "F5, Esc"),
+    ];
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    // As high as the pictures next to it, if it all fits.
+    let rect = rect.with_max_y(rect.bottom() - 42.0);
+    let rect = rect.with_max_y(rect.bottom().max(rect.top() + 150.0));
+    let (line, inside) = (Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, 3.0, STRIP, line, inside);
+    let inner = rect.shrink2(vec2(14.0, 8.0));
+    let height = (inner.height() / 6.0).min(26.0);
+    let row = |number: usize| {
+        let top = inner.top() + height * number as f32;
+        Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), height))
+    };
+    let title = "Keys in the editor";
+    text_in(ui, row(0), Align::Min, title, bold(NORMAL), BRIGHT);
+    for (number, (about, keys)) in keys.into_iter().enumerate() {
+        let row = row(number + 1);
+        text_in(ui, row, Align::Max, keys, font(SMALL), TEXT);
+        let room = ui.painter().layout_no_wrap(keys.into(), font(SMALL), TEXT);
+        let row = row.with_max_x(row.right() - room.size().x - 8.0);
+        text_in(ui, row, Align::Min, about, font(SMALL), SOFT);
     }
 }
 
@@ -801,8 +862,9 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         1 => (
             "Rendering",
             "Realtime is for working and playing.",
-            "Path Traced follows light, and gets better while nothing moves. Static does that for \
-             one moment and pauses the game. Below, only Sun, Lamps and Sky change them.",
+            "Path Traced follows light, and gets better while nothing moves. It only uses Sun, Lamps, \
+             Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
+             game and hardly uses the graphics card until something changes.",
         ),
         2 => (
             "Drawn at",

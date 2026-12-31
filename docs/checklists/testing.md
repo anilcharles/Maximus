@@ -4,20 +4,20 @@ Every pull request is checked automatically: formatting, clippy, tests, a secret
 audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
-screen too. The denoiser for static pictures cleans up a small pattern on Linux and Windows, without a
+screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
 graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
 one that has the same values, and path-traced pictures with
-different settings, and check that lamps cast shadows (with maps and with rays), mirrors show
+different settings, and check that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
 what the path tracer shows and bounced light follows edits. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
-ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
+ends at the exact picture, and that its blotches stay calm while a scene plays. The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that automatic exposure gets used to the light, one that decals are put on surfaces, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -33,9 +33,13 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off, or on in Static. Choose Static while playing: the game should pause, and
-   Play should go on in the mode from before. After `./get-denoiser.sh`, the static picture should get
-   clean at 4 samples, and turning Denoise off should show the exact one at once. Try M in the full window.
+   path tracing setting starts it again, except those in Denoising. Of those, only turning Denoise on, and choosing Guides for the first time, may do it. After `./get-denoiser.sh`, the
+   picture should get clean at 4 samples while nothing plays, and turning both off should show the exact one at once.
+   With Start at 200 and Denoise off, it should stay noisy until then. Changing Quality, Guides, Prefilter, Strength or
+   Use GPU should change the picture soon, without starting it again.
+   What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
+   Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
+   seconds, also in the full window (View > Frame Rate). Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
@@ -61,9 +65,14 @@ Do these by hand:
    once. Click one of its trees: the box gets selected. Look at it Path Traced. Turn it into objects,
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
-   smaller, and look through a camera: the decal stays. In the Render tab, switch on Fog and clouds and
+   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and clouds and
    Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
-   shadows sway.
+   shadows sway. Switch on Depth of field, Motion blur, Contact shadows and Automatic exposure, one at a
+   time, and play: the first blurs what is far from the middle of the picture, the second what moves.
+   Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
+   on, look from a dark place to a bright one: it gets used to it within a second or so.
+   Drag a value by its bar, also with Shift, type one with a comma, and leave one with Esc. Search the Inspector,
+   the World tab and the Render tab. Find an object, a command and a technique with Cmd K or Ctrl K, and fold the bottom panel.
 13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
 14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
@@ -85,8 +94,11 @@ Do these by hand:
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
-   - `assets/examples`: frame 270 of `high`, 480×300 with a palette of 128 colors and no
+   - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
      transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+   - `assets/shapes`: with `MAXIMUS_TEST_PICTURES` set to a folder, run
+     `cargo test pictures_of_the_shapes -- --ignored`, then
+     `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,

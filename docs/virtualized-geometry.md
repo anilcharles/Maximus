@@ -4,7 +4,7 @@ Draws each part of a mesh only as detailed as can be seen, after
 [A Deep Dive into Nanite Virtualized Geometry](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
 (Karis et al., 2021).
 
-It is off in every preset. Switch it on in the **Render** tab under **Techniques**, or start with
+It is off in every preset. Switch it on in the **Render** tab under **Large Scenes**, or start with
 `--with high+virtualizedgeometry`. **Show clusters** gives each cluster a color of its own.
 
 ## How it works

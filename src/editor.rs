@@ -21,6 +21,7 @@ use crate::{
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
+    find_ui::Finder,
     folder_ui::Renaming,
     folders::{FolderAct, Kind as FolderKind},
     install::Plan,
@@ -33,8 +34,9 @@ use crate::{
     preferences::Preferences,
     scene::Scene,
     scenes,
-    settings::Settings,
+    settings::{PRESETS, Settings},
     solid::MOST_POINTS,
+    technique_ui::Pointed,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
@@ -118,6 +120,10 @@ pub enum Command {
     InstallUpdate,
     /// The same with the version before this one.
     GoBack,
+    /// Opens the window that finds objects, commands and techniques, or closes it.
+    Find,
+    /// Folds the panel at the bottom up to its tabs, or opens it.
+    FoldBelow,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
@@ -176,7 +182,7 @@ pub enum Mode {
     Realtime,
     /// By following light, also while the scene moves.
     PathTraced,
-    /// By following light, for one moment that stands still.
+    /// Like `Realtime`, but nothing is drawn again until something changes.
     Static,
 }
 
@@ -275,6 +281,37 @@ pub struct Drag {
     pub held: Option<Held>,
 }
 
+/// How many frames are drawn each second, worked out twice a second so that it can be read.
+#[derive(Default)]
+pub struct FrameRate {
+    frames: u32,
+    seconds: f32,
+    /// How long a frame took, in seconds. 0 until it is known.
+    each: f32,
+}
+
+impl FrameRate {
+    /// Counts a frame that came `seconds` after the one before.
+    pub fn count(&mut self, seconds: f32) {
+        // The window was minimized or the computer asleep.
+        if seconds > 2.0 {
+            *self = Self::default();
+            return;
+        }
+        self.frames += 1;
+        self.seconds += seconds;
+        if self.seconds >= 0.5 {
+            self.each = self.seconds / self.frames as f32;
+            (self.frames, self.seconds) = (0, 0.0);
+        }
+    }
+
+    pub fn text(&self) -> Option<String> {
+        let each = self.each;
+        (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))
+    }
+}
+
 /// The steps of snapping: meters, degrees, and parts of the size.
 pub const STEPS: [f32; 3] = [0.25, 15.0, 0.1];
 /// The length of an arrow and the radius of a ring, in points of the window.
@@ -356,7 +393,7 @@ pub struct Editor {
     pub settings: Settings,
     /// Follows light through the scene instead of using the techniques. Slow, but exact.
     pub path_tracing: bool,
-    /// One path-traced picture of a moment, in which nothing moves. Goes back to the choice above.
+    /// One moment, only drawn again when something changes.
     pub still: bool,
     pub path_settings: PathSettings,
     pub can_path_trace: bool,
@@ -366,7 +403,7 @@ pub struct Editor {
     pub can_page_shadows: bool,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
-    /// The static picture has all of its samples, but is still being denoised.
+    /// The path-traced picture has all of its samples, but is still being denoised.
     pub is_cleaning: bool,
     pub camera: Camera,
     pub view: View,
@@ -401,9 +438,18 @@ pub struct Editor {
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
     pub show_grid: bool,
+    pub show_frame_rate: bool,
+    pub frame_rate: FrameRate,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
     pub below: Below,
+    pub is_below_folded: bool,
+    /// Finds anything by its name, while it is open.
+    pub finder: Option<Finder>,
+    /// A technique to show in the Render tab.
+    pub pointed: Option<Pointed>,
+    /// The preset that the settings are, or were before one of them was changed.
+    pub base_preset: &'static str,
     pub timeline: Timeline,
     pub materials: MaterialTabs,
     /// Where the nodes of a material are in the window.
@@ -414,6 +460,8 @@ pub struct Editor {
     pub rename: bool,
     /// What the hierarchy, the assets and the console are searched for.
     pub searches: [String; 3],
+    /// What the inspector, the world and the techniques are searched for.
+    pub side_searches: [String; 3],
     /// Which folder of the assets is open.
     pub folder: usize,
     /// The folders of the hierarchy that are shut.
@@ -460,7 +508,15 @@ impl Editor {
         let document = Document::default();
         let library = Library::new();
         let camera = (library.scene(&document, Moves::Game).path)(0.0);
+        let settings_now = settings.or(known).unwrap_or_default();
+        let base = preferences
+            .base_preset
+            .as_deref()
+            .filter(|_| settings.is_none());
+        let base = PRESETS.iter().find(|(name, _)| Some(*name) == base);
+        let base_preset = base.map_or(settings_now.nearest_preset(), |(name, _)| *name);
         let mut editor = Self {
+            base_preset,
             saved: document.clone(),
             last: document.clone(),
             sent: document.clone(),
@@ -476,7 +532,7 @@ impl Editor {
             path_tracing: preferences.path_tracing && settings.is_none(),
             still: preferences.still && settings.is_none(),
             path_settings: preferences.path_settings.checked(),
-            settings: settings.or(known).unwrap_or_default(),
+            settings: settings_now,
             can_path_trace: false,
             can_upscale: false,
             can_bounce_light: false,
@@ -509,8 +565,14 @@ impl Editor {
             camera_before_play: None,
             time: 0.0,
             show_grid: true,
+            show_frame_rate: preferences.frame_rate,
+            frame_rate: FrameRate::default(),
             show_start: false,
             below: Below::Assets,
+            is_below_folded: preferences.folded_below,
+            finder: None,
+            pointed: None,
+            side_searches: Default::default(),
             timeline: Timeline::default(),
             materials: MaterialTabs::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
@@ -583,6 +645,8 @@ impl Editor {
         };
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
+        known.frame_rate = self.show_frame_rate;
+        known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;
@@ -591,6 +655,7 @@ impl Editor {
         known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
+            known.base_preset = Some(self.base_preset.into());
             known.path_tracing = self.path_tracing;
             known.still = self.still;
             known.path_settings = self.path_settings;
@@ -859,6 +924,13 @@ impl Editor {
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
             }
             Command::EditCopy => self.edit_copy(),
+            Command::Find => {
+                self.finder = match self.finder {
+                    Some(_) => None,
+                    None => Some(Finder::default()),
+                };
+            }
+            Command::FoldBelow => self.is_below_folded = !self.is_below_folded,
             Command::ShowStart => {
                 self.show_document(Document::default(), None);
                 self.show_start = true;
@@ -1134,7 +1206,8 @@ impl Editor {
         let all = || {
             let objects = self.document.objects.iter().enumerate();
             objects.filter(|(_, object)| {
-                !matches!(object.shape, Shape::Plane | Shape::Camera) && !object.shape.is_far()
+                !matches!(object.shape, Shape::Plane | Shape::Water | Shape::Camera)
+                    && !object.shape.is_far()
             })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
@@ -1183,15 +1256,15 @@ impl Editor {
 
     /// How the scene is drawn now.
     pub fn mode(&self) -> Mode {
-        match self.can_path_trace {
-            true if self.still => Mode::Static,
-            true if self.path_tracing => Mode::PathTraced,
-            _ => Mode::Realtime,
+        match self.path_tracing && self.can_path_trace {
+            _ if self.still => Mode::Static,
+            true => Mode::PathTraced,
+            false => Mode::Realtime,
         }
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        if mode != Mode::Realtime && !self.can_path_trace {
+        if mode == Mode::PathTraced && !self.can_path_trace {
             let text = "Path tracing needs a graphics card with ray queries and timers.";
             self.alert = Some(text.into());
             return;
@@ -1209,14 +1282,20 @@ impl Editor {
         }
     }
 
+    /// The next mode that this computer can do.
+    pub fn mode_after(&self) -> Mode {
+        match self.mode().next() {
+            Mode::PathTraced if !self.can_path_trace => Mode::PathTraced.next(),
+            next => next,
+        }
+    }
+
     /// Changes to the mode after this one, in the full window. There is no other way to go on
     /// playing there.
     pub fn next_mode(&mut self) {
-        if self.can_path_trace {
-            self.set_mode(self.mode().next());
-            if !self.still {
-                self.play = Play::Playing;
-            }
+        self.set_mode(self.mode_after());
+        if !self.still {
+            self.play = Play::Playing;
         }
     }
 
@@ -1259,13 +1338,15 @@ impl Editor {
             Shape::Generator => 0.0,
             // Its middle is on the surface.
             Shape::Decal => 0.0,
+            // The floor would hide it.
+            Shape::Water => 0.3,
             _ => (-low.y * object.scale.y).max(0.0),
         };
         if let Some(point) = point {
             let from = self.camera.position;
             let along = self.viewport.ray(point);
             let floor = Some(-from.y / along.y).filter(|&far| far > 0.0 && far < 200.0);
-            let hit = self.hit_along(along, |other| other.shape != Shape::Decal);
+            let hit = self.hit_along(along, is_solid);
             let hit = hit.map(|(_, far)| far);
             let far = hit.into_iter().chain(floor).fold(f32::INFINITY, f32::min);
             let far = if far.is_finite() { far } else { self.distance };
@@ -1283,11 +1364,16 @@ impl Editor {
         let others: Vec<_> = others
             .filter_map(|other| {
                 let room = match other.shape {
-                    Shape::Plane | Shape::Camera | Shape::Sun | Shape::Sky | Shape::Generator => {
+                    Shape::Plane
+                    | Shape::Water
+                    | Shape::Camera
+                    | Shape::Sun
+                    | Shape::Sky
+                    | Shape::Generator => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
-                    Shape::Grass | Shape::Decal => 0.1,
+                    Shape::Grass | Shape::Decal | Shape::Dust => 0.1,
                     _ => 0.9,
                 };
                 let place = self.shown(other).transform_at(self.time).w_axis.truncate();
@@ -1298,7 +1384,7 @@ impl Editor {
             let mut others = others.iter();
             others.any(|(other, room)| (other - place).with_y(0.0).length() < *room)
         };
-        while shape != Shape::Plane && taken(place) {
+        while !matches!(shape, Shape::Plane | Shape::Water) && taken(place) {
             place.x += 1.5;
         }
         place
@@ -1594,14 +1680,17 @@ impl Editor {
 
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
-        self.hit_along(self.viewport.ray(point), |_| true)
+        let along = self.viewport.ray(point);
+        // The box of dust can have everything else in it.
+        self.hit_along(along, |object| object.shape != Shape::Dust)
+            .or_else(|| self.hit_along(along, |_| true))
     }
 
     /// Which way what is seen at a point in the window faces, without decals.
     fn surface_at(&self, point: Pos2) -> Option<Vec3> {
         let place = |x: f32, y: f32| {
             let along = self.viewport.ray(point + egui::vec2(x, y));
-            let (index, far) = self.hit_along(along, |other| other.shape != Shape::Decal)?;
+            let (index, far) = self.hit_along(along, is_solid)?;
             Some((index, self.camera.position + along * far))
         };
         let (index, middle) = place(0.0, 0.0)?;
@@ -1947,6 +2036,8 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::Z) => Command::Undo,
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
+        (true, false, Key::K) => Command::Find,
+        (true, false, Key::B) => Command::FoldBelow,
         (true, false, Key::A) => Command::SelectAll,
         (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
@@ -1997,6 +2088,11 @@ fn around(mut points: Vec<Pos2>) -> Vec<Pos2> {
 /// The nearest place on a grid.
 fn snapped(place: Vec3, step: f32) -> Vec3 {
     (place / step).round() * step
+}
+
+/// False for what other things aren't put on.
+fn is_solid(object: &Object) -> bool {
+    object.shape != Shape::Decal && !object.shape.is_particles()
 }
 
 /// How far a ray goes until it is in a box, in lengths of `along`.
@@ -2167,8 +2263,12 @@ mod tests {
     #[test]
     fn nothing_moves_in_a_static_picture() {
         let mut editor = editor();
-        editor.set_mode(Mode::Static);
+        editor.set_mode(Mode::PathTraced);
         assert_eq!(editor.mode(), Mode::Realtime, "it can't trace rays");
+        assert_eq!(editor.mode_after(), Mode::Static);
+        editor.set_mode(Mode::Static);
+        assert!(editor.mode() == Mode::Static && !editor.is_path_tracing());
+        assert_eq!(editor.mode_after(), Mode::Realtime);
         editor.can_path_trace = true;
         editor.set_mode(Mode::PathTraced);
         run(&mut editor, Command::Play);

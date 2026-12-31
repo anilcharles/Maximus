@@ -61,7 +61,7 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 4.0;
             property(ui, "Multiplier", false, |ui| {
                 let mut times = self.pictures.output.times as f32;
-                slider(ui, &mut times, 1.0..=MOST_TIMES as f32, false, "");
+                value_bar(ui, &mut times, 1.0..=MOST_TIMES as f32, false, "", None);
                 self.pictures.output.times = (times.round() as u32).clamp(1, MOST_TIMES);
             });
             let times = self.pictures.output.times;

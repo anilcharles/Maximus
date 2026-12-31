@@ -66,6 +66,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "fine shadows where things touch, from what the picture shows",
     ),
     (
+        "subsurface",
+        "light gets into skin and wax, and comes out next to where it went in",
+    ),
+    (
         "depthoffield",
         "blur what is out of focus, as the lens of each camera does",
     ),
@@ -74,25 +78,26 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "autoexposure",
         "show dark places brighter and bright ones darker, like an eye that gets used to the light",
     ),
+    ("film", "the look of the World tab: glow, tones and colors"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
 pub const PRESETS: &[(&str, &str)] = &[
     (
         "low",
-        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+scale50",
+        "sun+lights+sky+culling+shadows+lod+clusters+upscaling+film+scale50",
     ),
     (
         "medium",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+scale50",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+film+scale50",
     ),
     (
         "high",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale67",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale67",
     ),
     (
         "ultra",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
     ),
 ];
 
@@ -188,7 +193,12 @@ impl Settings {
     /// Reads what an earlier run saved.
     pub fn remembered(text: &str) -> Option<Self> {
         let old = OLD_PRESETS.iter().find(|(_, list)| *list == text);
-        Self::parse(old.map_or(text, |(name, _)| name)).ok()
+        let mut settings = Self::parse(old.map_or(text, |(name, _)| name)).ok()?;
+        // A list from before this was a technique. Every technique is in the list since then.
+        if text.starts_with("none") && !text.contains("film") {
+            settings.switch("film", true);
+        }
+        Some(settings)
     }
 
     pub fn has(self, name: &str) -> bool {
@@ -214,7 +224,7 @@ impl Settings {
 
     /// Only what changes a path-traced picture, which is always drawn at the final size.
     pub fn path_traced(self) -> Self {
-        let lights = ["sun", "lights", "sky", "autoexposure"]
+        let lights = ["sun", "lights", "sky", "autoexposure", "film"]
             .map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
@@ -226,6 +236,18 @@ impl Settings {
     pub fn preset(self) -> Option<&'static str> {
         let mut names = PRESETS.iter().map(|(name, _)| *name);
         names.find(|name| Self::parse(name) == Ok(self))
+    }
+
+    /// The preset with the fewest differences.
+    pub fn nearest_preset(self) -> &'static str {
+        let differences = |name: &str| {
+            let preset = Self::parse(name).expect("presets name known techniques");
+            let techniques = (preset.techniques ^ self.techniques).count_ones();
+            (techniques, preset.scale.abs_diff(self.scale))
+        };
+        let names = PRESETS.iter().map(|(name, _)| *name);
+        let nearest = names.min_by_key(|name| differences(name));
+        nearest.expect("there are presets")
     }
 
     /// Changes to the preset after the current one, or to the first, and returns its name.
@@ -286,6 +308,14 @@ mod tests {
             let saved = settings.to_string();
             assert_eq!(Settings::remembered(&saved), Some(settings), "{saved}");
         }
+    }
+
+    #[test]
+    fn older_choices_get_the_film_look() {
+        let old = Settings::remembered("none+sun-sky+scale40").unwrap();
+        assert!(old.has("film") && !old.has("sky"));
+        let off = Settings::parse("none+sun-film+scale40").unwrap();
+        assert_eq!(Settings::remembered(&off.to_string()), Some(off));
     }
 
     #[test]

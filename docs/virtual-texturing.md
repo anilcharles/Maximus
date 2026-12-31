@@ -3,7 +3,7 @@
 Keeps only the parts of images that can be seen on the graphics card, as detailed as they are seen.
 The idea is from "Software Virtual Textures" (Barrett, 2008).
 
-It is off in every preset. Switch it on in the **Render** tab under **Techniques**, or start with
+It is off in every preset. Switch it on in the **Render** tab under **Large Scenes**, or start with
 `--with high+virtualtexturing`.
 
 ## What changes
@@ -74,8 +74,8 @@ On an M1 Max at 2560 x 1440 and High, each number the middle one of three or fou
 
 So **a frame takes 8 to 12% longer**, nearly all of it in the G-buffer, and no frame stood out while
 tiles loaded in a slow move. No seams or missing tiles were seen, also on slanted surfaces. In a fast turn the
-ground was slightly softer. `docs/forest.py` makes the forest. `--bench` can't time this, because its scenes
-have no images.
+ground was slightly softer. `docs/forest.py` makes the forest. The test scenes have no images, so to time
+this with `--bench`, name a saved one: `--scene target/forest/forest.json`.
 
 Images with more than 2048 pixels cost more than before, **also with virtual texturing off**: about 21
 MiB of main memory each instead of 5, and about four times as long to compress. Images of models are
