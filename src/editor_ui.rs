@@ -38,6 +38,7 @@ use crate::{
     technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
     update_ui::open_outside,
+    walk::speed_text,
     widgets::*,
     window_target::VIEWPORT,
 };
@@ -317,6 +318,7 @@ impl Editor {
             if menu_item(ui, "VSync", "", self.vsync, true) {
                 self.vsync = !self.vsync;
             }
+            self.camera_speeds(ui);
         });
         menu(ui, "Object", |ui| {
             self.shapes(ui, editable);
@@ -883,7 +885,10 @@ impl Editor {
         }
         let (samples, enough) = self.pictures.progress;
         let note = if self.flying {
-            Some("W A S D to move, Q and E for down and up, Shift to go faster".into())
+            let speed = speed_text(self.walk.speed);
+            Some(format!(
+                "W A S D to move, Q and E for down and up, Shift to go faster. Mouse wheel: {speed}"
+            ))
         } else if let Some(note) = self.game_note() {
             Some(note.into())
         } else if enough > 0 && self.pictures.screen.is_none() {
@@ -942,10 +947,10 @@ impl Editor {
                     // A trackpad. Only a mouse wheel moves in whole lines.
                     MouseWheelUnit::Point if modifiers.shift => self.pan(delta),
                     MouseWheelUnit::Point if modifiers.command || modifiers.ctrl => {
-                        self.zoom((delta.y * 0.01).exp());
+                        self.walk.zoom(delta.y * 0.01);
                     }
-                    MouseWheelUnit::Point => self.orbit(delta),
-                    _ => self.zoom((delta.y * 0.12).exp()),
+                    MouseWheelUnit::Point => self.walk.turn(delta),
+                    _ => self.walk.zoom(delta.y * 0.12),
                 },
                 _ => {}
             }

@@ -59,7 +59,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   the viewport. Screenshots and the Render Queue save PNG files.
 - **Playing** happens inside the editor. Stop puts everything back as it was.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
-  the right mouse button and use W A S D to fly; drag to turn around.
+  W A S D to move, also with the right mouse button to fly (a short tap on W is the Move tool, and the
+  wheel sets the speed while flying); drag to turn around.
 - **Look:** a professional tool. Neutral dark grays, blue for what is selected in lists, orange
   only for the logo and the outline in the viewport. No gold, no ornaments, no game-menu effects.
 - Render choices and recent projects are remembered.
