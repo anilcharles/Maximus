@@ -157,7 +157,7 @@ pub const LOOKS: [(&str, Look); 4] = {
     let film = Look {
         film_tone: true,
         bloom: 0.35,
-        contrast: 1.35,
+        contrast: 1.2,
         saturation: 1.3,
         temperature: 0.0,
         tint: 0.0,
@@ -181,7 +181,7 @@ pub const LOOKS: [(&str, Look); 4] = {
         ..film
     };
     let bleak = Look {
-        contrast: 1.45,
+        contrast: 1.3,
         saturation: 0.8,
         temperature: -0.25,
         vignette: 0.4,

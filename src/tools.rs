@@ -946,7 +946,7 @@ const WORLD: &[Field] = &[
         "film_tone",
         Kind::Flag,
         "Bright light turns pale slowly, as on film. This and everything below is only seen with the \
-         technique film. A film look: film_tone on, bloom 0.35, contrast 1.35, \
+         technique film. A film look: film_tone on, bloom 0.35, contrast 1.2, \
          saturation 1.3, vignette 0.3, grain 0.1.",
     ),
     field(
