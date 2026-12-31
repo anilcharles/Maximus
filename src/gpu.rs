@@ -58,7 +58,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::EXPERIMENTAL_RAY_QUERY,
         "ray queries (may run in software)",
-        "bounced light, path tracing",
+        "bounced light, shadows for every lamp, path tracing",
     ),
 ];
 
@@ -73,9 +73,9 @@ pub struct Gpu {
 impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
     ///
-    /// `trace_rays` also turns on ray queries, if there are any. Only bounced light and path tracing
-    /// need them, and wgpu calls them experimental, so measurements of everything else leave them
-    /// off.
+    /// `trace_rays` also turns on ray queries, if there are any. Only bounced light, shadows
+    /// for every lamp and path tracing need them, and wgpu calls them experimental, so measurements
+    /// of everything else leave them off.
     pub async fn new(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
@@ -124,14 +124,14 @@ impl Gpu {
             let tracing = wgpu::DeviceDescriptor {
                 required_features: plain.required_features | Features::EXPERIMENTAL_RAY_QUERY,
                 required_limits: wgpu::Limits {
-                    // Following rays for bounced light reads this many.
+                    // Following rays for bounced light, and to lamps, reads this many.
                     max_storage_buffers_per_shader_stage: 10,
                     ..limits
                         .clone()
                         .using_acceleration_structure_values(adapter.limits())
                 },
                 // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
-                // Without "gi" and path tracing, nothing uses them.
+                // Without "gi", "manylights" and path tracing, nothing uses them.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };

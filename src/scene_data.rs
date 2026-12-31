@@ -10,14 +10,14 @@ use crate::{
     gfx,
     mesh::Mesh,
     model::{Image, decompress},
-    scene::{Light, Material, Object, Scene},
+    scene::{Images, Light, Material, Object, Scene},
     virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ObjectData {
+pub struct ObjectData {
     model: [Vec4; 3],
     previous_model: [Vec4; 3],
     material: u32,
@@ -97,6 +97,8 @@ pub struct SceneData {
     /// The most pixels on each side of `colors` and `values`.
     largest_image: u32,
     pub objects: wgpu::Buffer,
+    /// For each object, which of `Impostors` can be drawn instead, counted from 1. 0 is none.
+    pub stand_ins: wgpu::Buffer,
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
     pub parameters: wgpu::Buffer,
@@ -120,6 +122,20 @@ pub struct SceneData {
 /// The first three rows of a transform. The fourth is always 0, 0, 0, 1.
 pub fn rows(transform: Mat4) -> [Vec4; 3] {
     [transform.row(0), transform.row(1), transform.row(2)]
+}
+
+impl ObjectData {
+    /// Something that isn't in the scene.
+    pub fn new(place: Mat4, material: usize) -> Self {
+        Self {
+            model: rows(place),
+            previous_model: rows(place),
+            material: material as u32,
+            mesh: 0,
+            batch: 0,
+            tiled: 0,
+        }
+    }
 }
 
 fn object_data(
@@ -163,6 +179,23 @@ fn image_numbers(material: &Material) -> [u32; 2] {
         number(images.color) | number(images.normal) << 16,
         number(images.surface) | cutoff << 16 | translucent << 24,
     ]
+}
+
+/// A material that is only its images: they are multiplied with 1.
+pub fn plain_images(device: &wgpu::Device, images: Images) -> wgpu::Buffer {
+    let material = Material {
+        metallic: 1.0,
+        images,
+        ..Material::plain([1.0; 3], 1.0)
+    };
+    let data = MaterialData {
+        color: [1.0; 3],
+        roughness: 1.0,
+        metallic: 1.0,
+        images: image_numbers(&material),
+        ..MaterialData::zeroed()
+    };
+    gfx::buffer(device, "plain images", &[data], Usage::STORAGE)
 }
 
 fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
@@ -209,6 +242,7 @@ fn batches(scene: &Scene) -> Vec<Batch> {
 /// The buffers that depend on how much is in the scene.
 struct Changing {
     objects: wgpu::Buffer,
+    stand_ins: wgpu::Buffer,
     materials: wgpu::Buffer,
     parameters: wgpu::Buffer,
     lights: wgpu::Buffer,
@@ -223,6 +257,7 @@ impl Changing {
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
+            stand_ins: gfx::buffer(device, "stand-ins", &vec![0u32; object_copy.len()], usage),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
@@ -296,6 +331,7 @@ impl SceneData {
         let batches = batches(scene);
         let Changing {
             objects,
+            stand_ins,
             materials,
             parameters,
             lights,
@@ -309,6 +345,7 @@ impl SceneData {
             values,
             virtual_textures: None,
             largest_image,
+            stand_ins,
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("images"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -386,6 +423,10 @@ impl SceneData {
         changed
     }
 
+    pub fn has_tiles(&self) -> bool {
+        self.virtual_textures.is_some()
+    }
+
     /// What shaders need to read images, at these places. The rest is at the same one everywhere.
     pub fn image_bindings(
         &self,
@@ -443,6 +484,7 @@ impl SceneData {
         {
             let new = Changing::new(device, scene, &batches, time);
             self.objects = new.objects;
+            self.stand_ins = new.stand_ins;
             self.materials = new.materials;
             self.parameters = new.parameters;
             self.lights = new.lights;

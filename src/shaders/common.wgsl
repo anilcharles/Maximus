@@ -12,7 +12,8 @@ struct Frame {
     // From the world to the camera. x: right, y: up, z: towards the viewer.
     view: mat4x4f,
     // xy: how far the edges of the picture are from its center, at a distance of 1.
-    // z: the closest distance that is drawn.
+    // z: the closest distance that is drawn. w: half a pixel of the finished picture, at a distance
+    // of 1.
     slopes: vec4f,
     // xy: how far the whole picture is moved to the side, for temporal upscaling. z: the time in
     // seconds. w: 1 if nothing is drawn where the sky would be.
@@ -142,6 +143,43 @@ fn transform_normal(rows: array<vec4f, 3>, normal: vec3f) -> vec3f {
     let y = rows[1].xyz;
     let z = rows[2].xyz;
     return vec3f(dot(cross(y, z), normal), dot(cross(z, x), normal), dot(cross(x, y), normal));
+}
+
+fn largest_scale(model: array<vec4f, 3>) -> f32 {
+    let axes = transpose(mat3x3f(model[0].xyz, model[1].xyz, model[2].xyz));
+    return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
+}
+
+// True if the camera sees flat pictures of an object instead of its mesh, because it is this small.
+// `stand_in` is what `SceneData::stand_ins` has for it.
+fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
+    if !uses(USE_IMPOSTORS) || stand_in == 0u {
+        return false;
+    }
+    // Every pixel of the pictures then covers at most one of the finished picture.
+    let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
+    return pixels < 0.5 * f32(IMPOSTOR_TILE);
+}
+
+// The pictures of an impostor: how many there are in each direction, and how many pixels wide they
+// are. Must match the constants in impostors.rs.
+const IMPOSTOR_SIDES = 11u;
+const IMPOSTOR_TILE = 48u;
+
+// The direction that one of the pictures was taken from. Must match `direction` in impostors.rs.
+fn impostor_direction(number: u32) -> vec3f {
+    let p = vec2f(vec2u(number % IMPOSTOR_SIDES, number / IMPOSTOR_SIDES)) / f32(IMPOSTOR_SIDES - 1u) * 2.0 - 1.0;
+    let y = 1.0 - abs(p.x) - abs(p.y);
+    let fold = max(-y, 0.0);
+    return normalize(vec3f(
+        p.x - select(-fold, fold, p.x >= 0.0), y, p.y - select(-fold, fold, p.y >= 0.0)));
+}
+
+// Right and up in that picture. Must match `axes` in impostors.rs.
+fn impostor_axes(direction: vec3f) -> mat2x3f {
+    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(direction.y) > 0.99);
+    let right = normalize(cross(up, direction));
+    return mat2x3f(right, cross(direction, right));
 }
 
 fn world_position(uv: vec2f, depth: f32) -> vec3f {

@@ -46,6 +46,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "manylights",
         "shadows for every lamp, with one ray for each pixel",
     ),
+    (
+        "impostors",
+        "draw small, distant objects as flat pictures of them",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

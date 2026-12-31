@@ -112,6 +112,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if uses(USE_LOD) || uses(USE_VIRTUALIZEDGEOMETRY) {
         above += 2.0 * views[0].detail.x * distance;
     }
+    // Flat pictures can be wrong by a few pixels.
+    if uses(USE_IMPOSTORS) {
+        above += 6.0 * views[0].detail.x * distance;
+    }
     let side = select(-1.0, 1.0, dot(surface.normal, direction) > 0.0);
     let start = surface.position + surface.normal * (side * min(above, 0.25 * far));
     // From there to the lamp, or things close to the lamp would seem to be somewhere else.
@@ -121,6 +125,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if !blocked(start, way / length_of_way, length_of_way) {
         let share = chosen.brightness / chosen.sum;
         arrives = chosen.light / share / max(chosen.all, vec3f(1e-9));
+        // A lamp that is seldom chosen counts a lot then. Its square still has to fit in 16 bits.
+        arrives = min(arrives, vec3f(100.0));
     }
     textureStore(output, pixel, vec4f(arrives, 1.0));
 }

@@ -78,7 +78,9 @@ struct MeshData {
     bounds: [f32; 4],
     first_cluster: u32,
     cluster_count: u32,
-    padding: [u32; 2],
+    /// Of the mesh itself. Clusters can reach out of it.
+    radius: f32,
+    padding: u32,
 }
 
 /// Must match `Params` in shared.wgsl.
@@ -337,7 +339,7 @@ pub struct VirtualizedGeometry {
 
 /// The bindings of each entry of cull.wgsl.
 const CULL_BINDINGS: [(&str, &[u32]); 4] = [
-    ("cull_objects", &[1, 2, 3, 4, 5, 9]),
+    ("cull_objects", &[0, 1, 2, 3, 4, 5, 9, 12]),
     ("count_chunks", &[4, 5, 8]),
     ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
     ("clamp_draws", &[5, 11]),
@@ -491,7 +493,8 @@ impl VirtualizedGeometry {
                 bounds: [x, y, z, reach.fold(mesh.radius, f32::max)],
                 first_cluster: clusters.len() as u32,
                 cluster_count: own.clusters.len() as u32,
-                padding: [0; 2],
+                radius: mesh.radius,
+                padding: 0,
             });
             let first = numbers.len() as u32;
             clusters.extend(own.clusters.iter().map(|cluster| ClusterData {
@@ -618,6 +621,7 @@ impl VirtualizedGeometry {
             (9, kinds.as_entire_binding()),
             (10, numbers.as_entire_binding()),
             (11, indices.as_entire_binding()),
+            (12, data.stand_ins.as_entire_binding()),
         ];
         let cull = std::array::from_fn(|entry| {
             let used: Vec<_> = (cull_resources.iter())

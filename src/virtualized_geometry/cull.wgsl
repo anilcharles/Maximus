@@ -17,6 +17,8 @@
 // The corners of the chosen triangles: the place in `visible` times 256, plus the number of the
 // vertex in its cluster. So a vertex that several triangles share is only moved once.
 @group(0) @binding(11) var<storage, read_write> indices: array<u32>;
+// Which impostor can be drawn instead of each object, counted from 1. 0 is none.
+@group(0) @binding(12) var<storage, read> stand_ins: array<u32>;
 
 fn in_view(center: vec3f, radius: f32) -> bool {
     for (var i = 0u; i < 6u; i++) {
@@ -27,11 +29,6 @@ fn in_view(center: vec3f, radius: f32) -> bool {
     return true;
 }
 
-fn largest_scale(model: array<vec4f, 3>) -> f32 {
-    let axes = transpose(mat3x3f(model[0].xyz, model[1].xyz, model[2].xyz));
-    return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
-}
-
 @compute @workgroup_size(64)
 fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= arrayLength(&objects) {
@@ -40,7 +37,9 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
     let object = objects[id.x];
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
-    if !in_view(center, mesh.bounds.w * largest_scale(object.model)) {
+    let scale = largest_scale(object.model);
+    if !in_view(center, mesh.bounds.w * scale)
+        || is_impostor(stand_ins[id.x], center, mesh.radius * scale) {
         return;
     }
     let count = (mesh.cluster_count + CHUNK - 1u) / CHUNK;
