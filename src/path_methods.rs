@@ -45,7 +45,7 @@ pub struct Memory {
 /// The shader's code for a method.
 pub fn code(method: Method) -> &'static str {
     match method {
-        Method::PathTracing => include_str!("shaders/path_methods/plain.wgsl"),
+        Method::BruteForce => include_str!("shaders/path_methods/plain.wgsl"),
         Method::Restir => include_str!("shaders/path_methods/restir.wgsl"),
         Method::LightCache => concat!(
             include_str!("shaders/path_methods/light_cache.wgsl"),
@@ -59,7 +59,7 @@ impl Memory {
         let limits = device.limits();
         let largest = (limits.max_buffer_size).min(limits.max_storage_buffer_binding_size);
         let bytes = match method {
-            Method::PathTracing => None,
+            Method::BruteForce => None,
             // Two times two rows of four numbers for each pixel.
             Method::Restir => Some(u64::from(size.element_product()) * 64),
             // `CELLS` and `CELL_WORDS` in the shaders.
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn every_method_has_a_shader() {
-        let mut method = Method::PathTracing;
+        let mut method = Method::BruteForce;
         for (index, name) in method.names().iter().enumerate() {
             method.choose(index);
             let extra = Graphs::default().shader_code() + code(method);
