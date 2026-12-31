@@ -21,7 +21,7 @@ use crate::{
     gpu::Gpu,
     path_settings::PathSettings,
     picture::Picture,
-    reference::Live,
+    reference::{self, Live},
     renderer::{Frame, Renderer},
     scene::{Motion, Scene},
 };
@@ -258,6 +258,8 @@ fn work(
         live: None,
         canvas: None,
         wanted: None,
+        refused: None,
+        problem: None,
     };
     let mut said = State::default();
     let mut shown = None;
@@ -282,13 +284,15 @@ fn work(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        let Some(state) = worker.draw()? else {
+        let state = worker.draw()?;
+        let problem = worker.live.as_mut().and_then(|live| live.problem.take());
+        if let Some(problem) = worker.problem.take().or(problem) {
+            with(shared, |results| results.problem = Some(problem));
+        }
+        let Some(state) = state else {
             waits = true;
             continue;
         };
-        if let Some(problem) = worker.live.as_mut().and_then(|live| live.problem.take()) {
-            with(shared, |results| results.problem = Some(problem));
-        }
         let (samples, enough) = state.samples;
         let is_done = samples >= enough && !state.is_cleaning;
         let is_new = shown != worker.wanted || is_done && said != state;
@@ -313,6 +317,9 @@ struct Worker {
     live: Option<Live>,
     canvas: Option<wgpu::TextureView>,
     wanted: Option<Wanted>,
+    /// A size that was too large, which is said only once.
+    refused: Option<UVec2>,
+    problem: Option<String>,
 }
 
 impl Worker {
@@ -358,8 +365,18 @@ impl Worker {
             || wanted.size.max_element() > gpu.device.limits().max_texture_dimension_2d
         {
             let reason = "is too large for the processor. Choose a smaller size, or GPU Compute";
-            return Err(format!("A picture of {x} x {y} pixels {reason}.").into());
+            let problem = format!("A picture of {x} x {y} pixels {reason}.");
+            if wanted.is_still {
+                return Err(problem.into());
+            }
+            // The viewport can get smaller again.
+            self.wanted = None;
+            if self.refused.replace(wanted.size) != Some(wanted.size) {
+                self.problem = Some(problem);
+            }
+            return Ok(None);
         }
+        self.refused = None;
         let canvas = (self.canvas.take())
             .filter(|canvas| size(canvas) == wanted.size)
             .unwrap_or_else(|| {
@@ -372,6 +389,7 @@ impl Worker {
             Some(live) => live,
             None => {
                 let mut live = Live::new(gpu, &self.renderer)?;
+                live.patience = reference::PATIENCE;
                 if wanted.is_still {
                     live.start_still();
                 }

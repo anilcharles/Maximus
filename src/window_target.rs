@@ -450,7 +450,9 @@ impl WindowTarget {
                     processor.draw(&self.gpu, scene, view, &still.frame, *paths);
                     if processor.has_failed {
                         let why = processor.take_problem();
-                        processor.end_still();
+                        // The viewport starts a new one.
+                        self.ending
+                            .extend(self.processor.take().map(ProcessorTracer::end));
                         return Some(Err(why.unwrap_or("the processor stopped".into())));
                     }
                 } else {

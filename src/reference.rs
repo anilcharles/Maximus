@@ -302,7 +302,7 @@ const MOVING_BUDGET: f32 = 12.0;
 /// The same while a picture is made to be saved, which should not take longer than needed.
 const STILL_BUDGET: f32 = 45.0;
 /// How many times as long everything may take on the processor. More frames would be too coarse.
-const PATIENCE: f32 = 4.0;
+pub const PATIENCE: f32 = 4.0;
 /// How long a path is expected to take before any have been timed. Rather too long.
 const FIRST_COST: f32 = 0.0005;
 /// The parts of the picture, from top to bottom, whose speed is known separately.
@@ -368,9 +368,8 @@ pub struct Live {
     samples: u32,
     /// How long one frame may take the graphics card, in milliseconds.
     budget: f32,
-    /// How many times as long as usual a frame may take. More on the processor, where nothing else
-    /// waits for it.
-    patience: f32,
+    /// How many times as long as usual a frame may take. More where nothing else waits for it.
+    pub patience: f32,
 }
 
 impl Live {
@@ -403,7 +402,7 @@ impl Live {
             part: Part::everything(PathSettings::default()),
             samples: 0,
             budget: BUDGET,
-            patience: if gpu.is_software() { PATIENCE } else { 1.0 },
+            patience: 1.0,
         })
     }
 

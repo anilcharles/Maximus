@@ -437,9 +437,9 @@ impl Device {
                 "This needs lavapipe. Many systems have it in the package mesa-vulkan-drivers."
             }
             Self::Cpu if cfg!(windows) => {
-                "This needs a newer version of Windows, and a shader compiler that releases of Maximus \
-                 come with. If you build Maximus yourself, run ./get-cpu-renderer.sh in Git Bash and \
-                 start it again."
+                "This needs a newer version of Windows, and the folder cpu-renderer from the download \
+                 of Maximus next to the program. If you build Maximus yourself, run \
+                 ./get-cpu-renderer.sh in Git Bash and start it again."
             }
             Self::Cpu => {
                 "Releases of Maximus come with lavapipe for this, which needs macOS 15. If you \

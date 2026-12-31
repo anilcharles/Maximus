@@ -22,10 +22,14 @@ pub fn is_there() -> bool {
 
 /// What the maker calls the processor.
 pub fn name() -> String {
-    let found = brand().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "));
-    found
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "Processor".into())
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let find = || {
+        let found = brand().map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "));
+        found
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Processor".into())
+    };
+    NAME.get_or_init(find).clone()
 }
 
 #[cfg(target_arch = "x86_64")]

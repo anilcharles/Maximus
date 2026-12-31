@@ -478,6 +478,8 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         self.editor.keep_before_exit();
         self.editor.updates.install_if_chosen();
+        // Waits for the threads that path trace.
+        self.target = None;
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
