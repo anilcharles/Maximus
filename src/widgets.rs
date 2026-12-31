@@ -488,7 +488,12 @@ pub fn search_for(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Res
 
 /// A part of the inspector that can be folded. It slides open and closed.
 pub fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
-    let id = ui.scope_id().with(("folded", name));
+    section_named(ui, name, name, content);
+}
+
+/// The same for a name that can change. It stays folded by its `id`.
+pub fn section_named(ui: &mut Ui, id: &str, name: &str, content: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with(("folded", id));
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let size = vec2(ui.available_width(), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());

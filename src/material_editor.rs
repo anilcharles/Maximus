@@ -187,7 +187,7 @@ impl Document {
     /// How many objects have a material.
     pub fn users(&self, id: u32) -> usize {
         let objects = self.objects.iter();
-        objects.filter(|object| object.material == Some(id)).count()
+        objects.filter(|object| object.uses(id)).count()
     }
 
     /// The instances that follow a material directly.

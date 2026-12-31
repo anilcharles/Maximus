@@ -252,7 +252,7 @@ pub fn get_material(editor: &mut Editor, given: GetMaterial) -> Result<Outcome, 
         value
     });
     let users = document.objects.iter();
-    let users = users.filter(|object| object.material == Some(id));
+    let users = users.filter(|object| object.uses(id));
     let mut answer = json!({
         "name": material.name,
         "parameters": parameters.collect::<Vec<_>>(),

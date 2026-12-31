@@ -63,6 +63,7 @@ pub const SHUT: Icon = Icon(
 pub const PLUS: Icon = Icon("M8 3L8 13M3 8L13 8");
 pub const FOLD: Icon = Icon("M5.5 3L10.5 8L5.5 13");
 pub const DOWN: Icon = Icon("M4 6L8 10L12 6");
+pub const UP: Icon = Icon("M4 10L8 6L12 10");
 pub const CLOSED: Icon = Icon("M6 4L10 8L6 12");
 pub const BACK: Icon = Icon(
     "M3 5.5L9.5 5.5C11.43 5.5 13 7.07 13 9C13 10.93 11.43 12.5 9.5 12.5L5 12.5 \
@@ -97,6 +98,11 @@ pub const TREE: Icon = Icon(
 );
 pub const GRASS: Icon =
     Icon("M8 13.5C8 9 7.5 6 6 3M5 13.5C5 11 4 8.5 2 7M11 13.5C11 10 11.8 7.5 14 5.5");
+/// Things that rules placed inside a box.
+pub const GENERATOR: Icon = Icon(
+    "M2 5L2 2L5 2M11 2L14 2L14 5M14 11L14 14L11 14M5 14L2 14L2 11M5.5 4.5L7.2 7.5L3.8 7.5Z \
+     M10.8 5.5L12.5 8.5L9.1 8.5ZM7.5 9L9.2 12L5.8 12Z",
+);
 pub const LAMP: Icon = Icon(
     "M4.2 6.5C4.2 4.4 5.9 2.7 8 2.7C10.1 2.7 11.8 4.4 11.8 6.5 \
      C11.8 8.6 10.1 10.3 8 10.3C5.9 10.3 4.2 8.6 4.2 6.5ZM6.5 10L6.5 12.5L9.5 12.5 \

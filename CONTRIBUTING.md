@@ -56,6 +56,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/graph_ui.rs` | The nodes in the Material Editor |
 | `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
 | `src/material_tools.rs` | What AI tools can do with materials |
+| `src/procedural.rs` | Procedural generation: rules that place things on surfaces |
+| `src/procedural_ui.rs` | How it looks in the inspector |
+| `src/procedural_tools.rs` | What AI tools can do with it |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/mcp.rs` | The server that AI tools connect to |

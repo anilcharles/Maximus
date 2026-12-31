@@ -19,6 +19,7 @@ use crate::{
     mesh::{self, Mesh, Vertex},
     model::{Image, Model},
     physics::Physics,
+    procedural::{self, Generation},
     random::Random,
     scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
     sky::{Lighting, SkySettings, SkySource, scene_sky},
@@ -39,7 +40,9 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
+/// The first one whose files have the sun and the sky as objects.
+const WITH_SKY: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,12 +62,14 @@ pub enum Shape {
     Sun,
     /// What is seen far away, which also lights the scene. See `Object::sky`.
     Sky,
+    /// A box in which rules place things. See `Object::generation`.
+    Generator,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 12] = [
+pub const SHAPES: [(&str, Shape); 13] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -77,12 +82,13 @@ pub const SHAPES: [(&str, Shape); 12] = [
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
+    ("Procedural Generation", Shape::Generator),
 ];
 
 impl Shape {
     /// Lamps have a color, and cameras can't be seen.
     pub fn has_material(self) -> bool {
-        !matches!(self, Self::Lamp | Self::Camera) && !self.is_far()
+        !matches!(self, Self::Lamp | Self::Camera | Self::Generator) && !self.is_far()
     }
 
     /// True for the sun and the sky, which are not at any place. A scene has at most one of each.
@@ -109,6 +115,7 @@ impl Shape {
                 | Self::Camera
                 | Self::Sun
                 | Self::Sky
+                | Self::Generator
         )
     }
 
@@ -127,7 +134,7 @@ impl Shape {
             // Only the editor shows it.
             Self::Camera => &[9, 10],
             // It has its own: see `Library::look`.
-            Self::Model | Self::Sun | Self::Sky => &[],
+            Self::Model | Self::Sun | Self::Sky | Self::Generator => &[],
         }
     }
 }
@@ -191,6 +198,9 @@ pub struct Object {
     /// What a `Shape::Sky` looks like.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<SkySettings>,
+    /// The rules of a `Shape::Generator`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
     /// What a camera takes its picture with.
     pub filmback: Filmback,
     /// In millimeters.
@@ -235,6 +245,7 @@ impl Default for Object {
             power: 8.0,
             reach: 15.0,
             sky: None,
+            generation: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             tracks: Vec::new(),
@@ -268,6 +279,10 @@ impl Object {
                 object.set_sun(45.0, 40.0);
             }
             Shape::Sky => object.sky = Some(SkySettings::default()),
+            Shape::Generator => {
+                object.scale = vec3(20.0, 10.0, 20.0);
+                object.generation = Some(Generation::default());
+            }
         }
         object
     }
@@ -276,8 +291,29 @@ impl Object {
     pub fn kind(&self) -> &'static str {
         match self.mesh {
             Some(_) => "Mesh",
+            // Its name is too long for a column.
+            None if self.shape == Shape::Generator => "Generator",
             None => self.shape.name(),
         }
+    }
+
+    /// The files of its model, or of those that it places.
+    fn models(&self) -> Vec<&PathBuf> {
+        let placed = self.generation.iter().flat_map(Generation::objects);
+        let placed = placed.filter_map(|object| object.model.as_ref());
+        self.model.iter().chain(placed).collect()
+    }
+
+    fn models_mut(&mut self) -> Vec<&mut PathBuf> {
+        let placed = self.generation.iter_mut().flat_map(Generation::objects_mut);
+        let placed = placed.filter_map(|object| object.model.as_mut());
+        self.model.iter_mut().chain(placed).collect()
+    }
+
+    /// Whether it has a material, or places something that does.
+    pub fn uses(&self, material: u32) -> bool {
+        let mut placed = self.generation.iter().flat_map(Generation::objects);
+        self.material == Some(material) || placed.any(|object| object.material == Some(material))
     }
 
     pub fn can_be_modelled(&self) -> bool {
@@ -298,6 +334,11 @@ impl Object {
         }
         if let Some(sky) = &self.sky {
             sky.check()
+                .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
+        if let Some(generation) = &self.generation {
+            generation
+                .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
         }
         if !cameras::LENSES.contains(&self.focal_length) {
@@ -349,8 +390,11 @@ impl Object {
         if before.sky != after.sky {
             self.sky.clone_from(&after.sky);
         }
-        if self.shape == Shape::Camera {
-            // It stays a camera, and has no material or motion.
+        if self.shape == Shape::Generator && before.generation != after.generation {
+            self.generation.clone_from(&after.generation);
+        }
+        if matches!(self.shape, Shape::Camera | Shape::Generator) {
+            // It stays what it is, and has no material or motion.
             return;
         }
         take!(material, color, roughness, metallic, glow, power, reach);
@@ -634,8 +678,7 @@ impl Document {
             .map_err(|error| format!("Could not open {name}: {error}"))?;
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
-        let models = document.objects.iter_mut();
-        for model in models.filter_map(|object| object.model.as_mut()) {
+        for model in document.objects.iter_mut().flat_map(Object::models_mut) {
             *model = folder_of(path).join(&model);
         }
         for image in &mut document.images {
@@ -656,7 +699,7 @@ impl Document {
             return Err(NEWER.into());
         }
         // Older files have the sun and the sky in the world.
-        if document.version < VERSION {
+        if document.version < WITH_SKY {
             #[derive(Deserialize)]
             struct Old {
                 #[serde(default)]
@@ -825,9 +868,7 @@ impl Document {
             }
         };
         for object in &mut document.objects {
-            if let Some(model) = &mut object.model {
-                make_near(model);
-            }
+            object.models_mut().into_iter().for_each(make_near);
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 make_near(file);
             }
@@ -981,6 +1022,8 @@ pub struct Library {
     pub cache: Option<TextureCache>,
     /// Stands for a model whose file can't be read: an empty box.
     missing: Look,
+    /// What generators placed.
+    pub made: procedural::Cache,
 }
 
 impl Library {
@@ -1016,6 +1059,10 @@ impl Library {
                     if shape.is_far() {
                         look.corners = [Vec3::splat(-0.3), Vec3::splat(0.3)];
                     }
+                    if *shape == Shape::Generator {
+                        look.corners = procedural::HALF_BOX;
+                        look.outer_points = outer_points(mesh::cube().vertices.iter());
+                    }
                     look
                 })
                 .collect(),
@@ -1033,6 +1080,7 @@ impl Library {
                 outer_points: outer_points(mesh::cube().vertices.iter()),
             },
             meshes,
+            made: procedural::Cache::default(),
         }
     }
 
@@ -1102,6 +1150,7 @@ impl Library {
             ));
         }
         self.images.extend(model.images);
+        self.made.clear();
         if let Some(known) = known {
             self.models.remove(known);
         }
@@ -1187,11 +1236,8 @@ impl Library {
             self.images.clear();
             self.meshes.truncate(self.own_meshes);
         }
-        let mut paths: Vec<_> = document
-            .objects
-            .iter()
-            .filter_map(|o| o.model.as_ref())
-            .collect();
+        self.made.clear();
+        let mut paths: Vec<_> = document.objects.iter().flat_map(Object::models).collect();
         paths.sort();
         paths.dedup();
         self.pictures.clear();
@@ -1387,9 +1433,14 @@ impl Library {
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
-        let objects = document.objects.iter().enumerate();
+        // After the others, so that those keep their places.
+        let made = self.all_made(document);
+        let made = made.iter().flat_map(|made| &made.objects);
+        let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
-            !object.hidden && object.shape != Shape::Camera && !object.shape.is_far()
+            !object.hidden
+                && !matches!(object.shape, Shape::Camera | Shape::Generator)
+                && !object.shape.is_far()
         }) {
             // Physics decides where something is that falls, whatever its keys say.
             let falls = physics.and_then(|physics| physics.placed(place));
