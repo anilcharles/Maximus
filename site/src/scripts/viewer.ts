@@ -16,7 +16,6 @@ export class Viewer {
   private wanted = '';
   private wire = false;
   private queued = false;
-  private light: Promise<void>;
 
   constructor(private box: HTMLElement, private base: string) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -40,18 +39,22 @@ export class Viewer {
     this.controls.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(box);
 
+  }
+
+  /** Loads the studio light, once. */
+  private async light() {
+    if (this.scene.environment) return;
+    const picture = await new HDRLoader().loadAsync(this.base + 'studio.hdr');
     const maker = new THREE.PMREMGenerator(this.renderer);
-    this.light = new HDRLoader().loadAsync(base + 'studio.hdr').then((picture) => {
-      this.scene.environment = maker.fromEquirectangular(picture).texture;
-      picture.dispose();
-      maker.dispose();
-    });
+    this.scene.environment = maker.fromEquirectangular(picture).texture;
+    picture.dispose();
+    maker.dispose();
   }
 
   /** Shows a level of detail of a model. Resolves to false if something else was chosen meanwhile. */
   async show(id: string, name: string, lod: number): Promise<boolean> {
     const wanted = this.wanted = `${id}/lod${lod}`;
-    const [{ scene }] = await Promise.all([this.loader.loadAsync(`${this.base}${wanted}.gltf`), this.light]);
+    const [{ scene }] = await Promise.all([this.loader.loadAsync(`${this.base}${wanted}.gltf`), this.light()]);
     if (wanted !== this.wanted) {
       this.free(scene);
       return false;
@@ -96,6 +99,7 @@ export class Viewer {
   }
 
   private key(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const turn = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     const closer = { '+': 0.85, '=': 0.85, '-': 1.18 }[e.key];
     if (!turn && !closer) return;

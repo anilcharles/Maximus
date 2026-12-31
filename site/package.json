@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node models/fetch.mjs && astro dev",
+    "dev": "node models/fetch.mjs || echo 'The Assets page has no models.'; astro dev",
     "build": "node models/fetch.mjs && astro build",
     "preview": "astro preview",
     "test": "node models/fetch.mjs && astro build && node --test test/*.test.mjs"

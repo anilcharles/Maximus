@@ -127,7 +127,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 ## The website
 
-The website is in `site`, made with [Astro](https://astro.build). You need Node.js 22.
+The website is in `site`, made with [Astro](https://astro.build). You need Node.js 22,
+and the internet the first time: the models of its Assets page come from a GitHub release.
 
 ```sh
 cd site

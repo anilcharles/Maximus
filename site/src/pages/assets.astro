@@ -69,6 +69,7 @@ const START = 1;
     const wire = find<HTMLButtonElement>('.wire');
     const button = find<HTMLAnchorElement>('.button');
     let viewer: Viewer | undefined;
+    let failed = false;
 
     const choice = () => {
       const data = new FormData(form);
@@ -78,10 +79,12 @@ const START = 1;
       if (!viewer) return;
       note.textContent = 'Loading the model';
       note.hidden = false;
+      failed = false;
       try {
         if (await viewer.show(asset.dataset.asset!, asset.dataset.name!, choice().lod)) note.hidden = true;
       } catch {
-        note.textContent = 'The model could not be loaded.';
+        failed = true;
+        note.textContent = 'The model could not be loaded. Choose a level of detail to try again.';
       }
     };
     const offer = () => {
@@ -91,6 +94,10 @@ const START = 1;
       find('.size').textContent = size;
       find('.about').textContent = form.querySelector<HTMLInputElement>('[name=format]:checked')!.dataset.about!;
     };
+    // Choosing the same level again tries again.
+    form.addEventListener('click', (e) => {
+      if (failed && (e.target as HTMLInputElement).name === 'lod') show();
+    });
     form.addEventListener('change', (e) => {
       offer();
       if ((e.target as HTMLInputElement).name === 'lod') show();

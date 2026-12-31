@@ -5,7 +5,7 @@
   {
    "id": "v8-engine",
    "name": "V8 engine",
-   "about": "A V8 on an engine stand, with its belts, wiring and exhaust. Every part is an object of its own.",
+   "about": "A V8 on an engine stand, with its belts, wiring and exhaust. Its parts are separate objects.",
    "lods": [
     {
      "triangles": 2257574,
