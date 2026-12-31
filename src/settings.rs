@@ -42,6 +42,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "virtualtexturing",
         "only keep the parts of images that can be seen in graphics memory",
     ),
+    (
+        "manylights",
+        "shadows for every lamp, with one ray for each pixel",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

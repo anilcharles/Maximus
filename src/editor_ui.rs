@@ -1371,7 +1371,7 @@ impl Editor {
                 let mut on = self.has(name);
                 let text = technique(name).title;
                 let shown = ui.add_enabled_ui(self.can(name), |ui| check(ui, &mut on, text));
-                let response = shown.inner.on_disabled_hover_text(NO_BOUNCES);
+                let response = shown.inner.on_disabled_hover_text(NO_RAYS);
                 if response.on_hover_text(*about).changed() {
                     self.settings.toggle(index);
                 }
@@ -1393,7 +1393,7 @@ impl Editor {
 
     /// False if this computer can't do a technique.
     pub fn can(&self, technique: &str) -> bool {
-        technique != "gi" || self.can_bounce_light
+        !NEEDS_RAYS.contains(&technique) || self.can_bounce_light
     }
 
     /// True if a technique is on and this computer can do it.
@@ -1909,10 +1909,12 @@ pub struct Technique {
     pub is_light: bool,
 }
 
-pub const NO_BOUNCES: &str = "Bounced light needs a graphics card with ray queries.";
+pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
+/// The techniques that do.
+pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 15] = [
+pub const EXPLAINED: [Technique; 16] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -1947,6 +1949,14 @@ pub const EXPLAINED: [Technique; 15] = [
         title: "Lamp shadows",
         about: "Shadows cast by the two lamps that light most of what is around the camera.",
         more: "Each of the two lamps draws the scene in six directions.",
+        is_light: true,
+    },
+    Technique {
+        name: "manylights",
+        title: "Shadows for every lamp",
+        about: "Every lamp casts shadows, however many there are.",
+        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
+               smooth the result. Replaces Lamp shadows. Needs a graphics card with ray queries.",
         is_light: true,
     },
     Technique {

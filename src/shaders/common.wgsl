@@ -49,7 +49,8 @@ struct Frame {
     shadowed_lamps: vec2u,
     // 1 if the lit picture of the previous frame is known.
     has_history: u32,
-    padding: u32,
+    // The most earlier frames that shadows of lamps are kept for.
+    longest: u32,
     // xy: `jitter` in the previous frame
     previous_jitter: vec4f,
 }

@@ -220,7 +220,7 @@ impl WindowTarget {
             if known.shown != Some(frame) || known.redraws > 0 {
                 known.redraws = known.redraws.saturating_sub(1);
                 self.renderer.swap(&mut known.side);
-                self.renderer.draw(&known.view, &frame, None);
+                self.renderer.draw_settled(&known.view, &frame);
                 self.renderer.swap(&mut known.side);
                 known.shown = Some(frame);
             }
@@ -267,7 +267,7 @@ impl WindowTarget {
             self.renderer.restart_light();
             // It is only drawn once, so everything has to be there.
             self.renderer.loads_in_background = false;
-            self.renderer.draw(&view, &frame, None);
+            self.renderer.draw_settled(&view, &frame);
             self.renderer.loads_in_background = true;
             self.renderer.swap(&mut side);
             self.renderer.restart_light();
@@ -418,9 +418,14 @@ impl WindowTarget {
         } else {
             // Upscaling gets sharper with every frame.
             let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
-            for _ in 0..if upscales { 32 } else { 1 } {
+            for _ in 1..if upscales { 32 } else { 1 } {
                 renderer.draw(&canvas.view, frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            }
+            if upscales {
+                renderer.draw(&canvas.view, frame, None);
+            } else {
+                renderer.draw_settled(&canvas.view, frame);
             }
         }
         canvas.read(gpu)

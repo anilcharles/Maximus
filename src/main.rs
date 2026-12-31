@@ -22,6 +22,7 @@ mod icons;
 mod install;
 mod lamp_shadows;
 mod last_light;
+mod many_lights;
 mod material_editor;
 mod material_graph;
 mod material_preview;

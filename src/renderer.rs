@@ -14,6 +14,7 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     lamp_shadows::{self, FACES, LampShadows},
+    many_lights::{self, ManyLights},
     materials::Graphs,
     mesh::Vertex,
     probes::{self, Probes},
@@ -74,7 +75,7 @@ pub struct FrameUniform {
     pub sample: u32,
     shadowed_lamps: [u32; lamp_shadows::LAMPS],
     has_history: u32,
-    padding: u32,
+    longest: u32,
     previous_jitter: Vec4,
 }
 
@@ -103,6 +104,8 @@ struct Targets {
     size: UVec2,
     /// The settings that these were made for.
     settings: Settings,
+    /// Which images some of these read.
+    images: wgpu::TextureView,
     /// Whether `lighting` reads the probes, or what stands in for them.
     has_probes: bool,
     /// The same for the shadows of lamps.
@@ -122,10 +125,12 @@ struct Targets {
     lighting: wgpu::BindGroup,
     /// Only while they are on.
     reflections: Option<Reflections>,
-    /// Whether `reflections` knows the previous picture.
+    /// Only while they are on, and possible.
+    many_lights: Option<ManyLights>,
+    /// Whether `reflections` and `many_lights` know the previous picture.
     has_history: bool,
-    /// Stands in for `reflections`.
-    nothing_mirrored: wgpu::TextureView,
+    /// Stands in for `reflections` and `many_lights`.
+    nothing_known: wgpu::TextureView,
     tonemap: wgpu::BindGroup,
     grid: wgpu::BindGroup,
 }
@@ -172,6 +177,9 @@ struct Shared {
     no_probes: probes::Textures,
     /// The same.
     reflections: Option<reflections::Pipelines>,
+    many_lights: Option<many_lights::Pipelines>,
+    /// What rays can hit, for the probes and `many_lights`.
+    world: Option<World>,
     /// Made when it is first switched on.
     virtualized: Option<VirtualizedGeometry>,
 }
@@ -193,6 +201,8 @@ pub struct Renderer {
     number: u32,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
+    /// The scene was edited since the last frame.
+    edited: bool,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
     /// The half a pixel of the last frame, as a length for each meter from the camera.
@@ -291,6 +301,8 @@ impl Renderer {
             linear_sampler,
             probes: None,
             reflections: None,
+            many_lights: None,
+            world: None,
             virtualized: None,
             no_probes: probes::Textures::empty(device),
             data,
@@ -314,6 +326,7 @@ impl Renderer {
             previous: None,
             number: 0,
             hides_sky: false,
+            edited: false,
             clustered: false,
             detail: 0.0,
             builds_in_background: false,
@@ -349,14 +362,22 @@ impl Renderer {
         if old.glow != graphs.glow {
             self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
         }
-        if let Some(probes) = &mut shared.probes {
+        if let Some(world) = &mut shared.world {
+            world.edit(device, &self.queue, &self.scene, &shared.data, edit);
+        }
+        if let Some(pipelines) = &mut shared.many_lights {
+            pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
+        }
+        self.edited = true;
+        if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
                 data: &shared.data,
+                world,
                 frame_buffer: &shared.frame_buffer,
                 sampler: &shared.linear_sampler,
                 panorama: &shared.panorama,
             };
-            probes.scene_changed(device, &self.queue, &self.scene, inputs, edit);
+            probes.scene_changed(device, &self.scene, inputs, edit);
         }
         if edit != Edit::Kept {
             if let Some(virtualized) = &mut shared.virtualized {
@@ -377,6 +398,7 @@ impl Renderer {
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
             self.targets.lighting = self.targets.bind_lighting(device, shared);
+            self.targets.bind_many_lights(device, shared);
             // Earlier frames don't show what was added, and still show what was removed.
             self.previous = None;
         }
@@ -397,15 +419,16 @@ impl Renderer {
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
         }
         self.bind_images();
-        if let Some(probes) = &mut self.shared.probes {
+        let shared = &mut self.shared;
+        if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
-                data: &self.shared.data,
-                frame_buffer: &self.shared.frame_buffer,
-                sampler: &self.shared.linear_sampler,
-                panorama: &self.shared.panorama,
+                data: &shared.data,
+                world,
+                frame_buffer: &shared.frame_buffer,
+                sampler: &shared.linear_sampler,
+                panorama: &shared.panorama,
             };
-            let scene = &self.scene;
-            probes.scene_changed(&self.device, &self.queue, scene, inputs, Edit::Replaced);
+            probes.scene_changed(&self.device, &self.scene, inputs, Edit::Replaced);
         }
         // Waits for the tiles of the next picture.
         self.previous = None;
@@ -470,16 +493,34 @@ impl Renderer {
     /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         self.load_images(settings);
+        let images = self.shared.data.colors.clone();
+        if self.targets.images != images {
+            // It may have been away as a `Side` while the images were replaced.
+            self.targets.images = images;
+            self.targets.bind_many_lights(&self.device, &self.shared);
+        }
         let known = self.targets.settings;
-        if settings.has("gi") && self.shared.probes.is_none() && self.can_bounce_light() {
+        let [bounces, many_lights] =
+            ["gi", "manylights"].map(|name| settings.has(name) && self.can_bounce_light());
+        if (bounces || many_lights) && self.shared.world.is_none() {
+            let world = World::new(&self.device, &self.queue, &self.scene, &self.shared.data);
+            self.shared.world = Some(world);
+        }
+        if many_lights && self.shared.many_lights.is_none() {
+            let graphs = self.scene.graphs.shader_code();
+            self.shared.many_lights = Some(many_lights::Pipelines::new(&self.device, graphs));
+        }
+        let world = self.shared.world.as_ref().filter(|_| bounces);
+        if let (None, Some(world)) = (&self.shared.probes, world) {
             let shared = &self.shared;
             let inputs = probes::Inputs {
                 data: &shared.data,
+                world,
                 frame_buffer: &shared.frame_buffer,
                 sampler: &shared.linear_sampler,
                 panorama: &shared.panorama,
             };
-            let probes = Probes::new(&self.device, &self.queue, &self.scene, inputs);
+            let probes = Probes::new(&self.device, &self.scene, inputs);
             self.shared.probes = Some(probes);
         }
         if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
@@ -494,6 +535,7 @@ impl Renderer {
             self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
         }
         if self.targets.reflections.is_some() != reflects
+            || self.targets.many_lights.is_some() != many_lights
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
@@ -585,6 +627,15 @@ impl Renderer {
             jitter: Vec2::ZERO,
             time: frame.time,
         });
+        let longest = match (
+            std::mem::take(&mut self.edited),
+            self.scene.is_same_at(previous.time, frame.time),
+        ) {
+            (true, _) => 3,
+            // While something moves, old shadows have to go soon.
+            (false, false) => 12,
+            (false, true) => 64,
+        };
         self.shared
             .data
             .update(&self.queue, &self.scene, frame.time, previous.time);
@@ -627,7 +678,7 @@ impl Renderer {
             sample: 0,
             shadowed_lamps,
             has_history: u32::from(has_history),
-            padding: 0,
+            longest,
             previous_jitter: previous.jitter.extend(0.0).extend(0.0),
         };
         self.write_frame(&uniform);
@@ -716,6 +767,21 @@ impl Renderer {
         self.draw_once(output, frame, profiler);
     }
 
+    /// The same for a picture that is only drawn once. What gets smoother over many frames is given
+    /// enough of them.
+    pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {
+        self.fit(frame.settings);
+        if self.targets.many_lights.is_some() {
+            self.targets.has_history = false;
+            for _ in 1..many_lights::SETTLES_AFTER {
+                self.draw(output, frame, None);
+                // Without this, a large picture could ask for too much at once.
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
+        self.draw(output, frame, None);
+    }
+
     fn draw_once(
         &mut self,
         output: &wgpu::TextureView,
@@ -731,11 +797,17 @@ impl Renderer {
         if uses_tiles && reset && !self.loads_in_background {
             self.wait_for_tiles(uniform);
         }
+        let many_lights = self.targets.many_lights.is_some();
         let bounce = frame.settings.has("gi");
         if bounce {
             self.start_probes(uniform, frame, still);
         } else if let Some(probes) = &mut self.shared.probes {
             probes.pause();
+        }
+        if many_lights && let Some(world) = &mut self.shared.world {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            world.follow(&mut encoder, &self.scene, frame.time);
+            self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
         let mut commands = Vec::new();
@@ -761,7 +833,8 @@ impl Renderer {
                 .shadows
                 .draw(encoder, &shared.data, &shared.visibility, &mut profiler);
         }
-        if frame.settings.has("lampshadows") && frame.settings.has("lights") {
+        let shadow_maps = frame.settings.has("lampshadows") && !many_lights;
+        if shadow_maps && frame.settings.has("lights") {
             let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
             let (data, visibility) = (&shared.data, &shared.visibility);
             let caster = &shared.shadows.caster;
@@ -785,6 +858,11 @@ impl Renderer {
                 &shared.cluster_bindings,
                 (CLUSTERS / 8, 1),
             );
+        }
+        if let Some((lights, pipelines)) =
+            (self.targets.many_lights.as_mut()).zip(shared.many_lights.as_ref())
+        {
+            lights.draw(encoder, pipelines, &mut profiler);
         }
         if frame.settings.has("gtao") {
             let targets = &self.targets;
@@ -840,7 +918,7 @@ impl Renderer {
         let next = self.device.create_command_encoder(&Default::default());
         commands.push(std::mem::replace(encoder, next).finish());
         self.queue.submit(commands);
-        self.targets.has_history = self.targets.reflections.is_some();
+        self.targets.has_history = self.targets.reflections.is_some() || many_lights;
         if let Some(tiles) = &self.shared.data.virtual_textures {
             tiles.submitted();
         }
@@ -924,16 +1002,17 @@ impl Renderer {
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.
     fn start_probes(&mut self, mut uniform: FrameUniform, frame: &Frame, still: bool) {
-        let Some(probes) = &mut self.shared.probes else {
+        let shared = &mut self.shared;
+        let (Some(probes), Some(world)) = (&mut shared.probes, &mut shared.world) else {
             return;
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        probes.place(&mut encoder, &self.scene, frame.time);
+        world.follow(&mut encoder, &self.scene, frame.time);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
-            self.queue.write_buffer(&self.shared.frame_buffer, 0, bytes);
+            self.queue.write_buffer(&shared.frame_buffer, 0, bytes);
         };
         let number = uniform.number;
         for turn in 0..probes.first_turns() {
@@ -1136,16 +1215,27 @@ impl Targets {
             };
             Reflections::new(device, pipelines, size, inputs)
         });
-        let nothing_mirrored = gfx::texture(
-            device,
-            "nothing mirrored",
-            (1, 1),
-            HDR_FORMAT,
-            Usage::empty(),
-        );
-        let mirrored = (reflections.as_ref()).map_or(&nothing_mirrored, |known| &known.mirrored);
+        let nothing_known =
+            gfx::texture(device, "nothing known", (1, 1), HDR_FORMAT, Usage::empty());
+        let mirrored = (reflections.as_ref()).map_or(&nothing_known, |known| &known.mirrored);
+        let views = shared.visibility.views();
+        let many_lights = (shared.many_lights.as_ref().zip(shared.world.as_ref()))
+            .filter(|_| settings.has("manylights"))
+            .map(|(pipelines, world)| {
+                let inputs = many_lights::Inputs {
+                    data: &shared.data,
+                    world,
+                    frame_buffer,
+                    clusters: &shared.clusters,
+                    views: &views,
+                    gbuffer: &gbuffer,
+                    depth: &depth,
+                };
+                ManyLights::new(device, pipelines, size, inputs)
+            });
+        let part = (many_lights.as_ref()).map_or(&nothing_known, |known| &known.part);
         let lighting = bind_lighting(
-            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, &hdr,
+            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, &hdr,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
         let tonemap = bind_tonemap(device, shared, shown);
@@ -1157,6 +1247,7 @@ impl Targets {
         Self {
             size,
             settings,
+            images: shared.data.colors.clone(),
             has_probes: shared.probes.is_some(),
             has_lamp_shadows: shared.lamp_shadows.is_on(),
             upscaler,
@@ -1170,8 +1261,9 @@ impl Targets {
             blur,
             lighting,
             reflections,
+            many_lights,
             has_history: false,
-            nothing_mirrored,
+            nothing_known,
             tonemap,
             grid,
         }
@@ -1186,9 +1278,26 @@ impl Targets {
             &self.glow,
             &self.depth,
             &self.occlusion,
-            (self.reflections.as_ref()).map_or(&self.nothing_mirrored, |known| &known.mirrored),
+            (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
+            (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
             &self.hdr,
         )
+    }
+
+    fn bind_many_lights(&mut self, device: &wgpu::Device, shared: &Shared) {
+        let known = shared.many_lights.as_ref().zip(shared.world.as_ref());
+        if let (Some(lights), Some((pipelines, world))) = (&mut self.many_lights, known) {
+            let inputs = many_lights::Inputs {
+                data: &shared.data,
+                world,
+                frame_buffer: &shared.frame_buffer,
+                clusters: &shared.clusters,
+                views: &shared.visibility.views(),
+                gbuffer: &self.gbuffer,
+                depth: &self.depth,
+            };
+            lights.bind_again(device, pipelines, inputs);
+        }
     }
 }
 
@@ -1224,6 +1333,7 @@ fn bind_lighting(
     depth: &wgpu::TextureView,
     occlusion: &wgpu::TextureView,
     mirrored: &wgpu::TextureView,
+    lamp_part: &wgpu::TextureView,
     hdr: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let probes = match &shared.probes {
@@ -1257,6 +1367,7 @@ fn bind_lighting(
             (17, view(&shared.lamp_shadows.map)),
             (18, view(glow)),
             (19, view(mirrored)),
+            (22, view(lamp_part)),
         ],
     )
 }
@@ -1570,6 +1681,122 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn every_lamp_casts_shadows() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let size = SIZE * 2;
+        let scene = crate::scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(&gpu, size);
+        // Only the lamps, because the rest is not what this is about.
+        let moment = |renderer: &Renderer, number: i32, settings: &str| {
+            let time = 2.0 + number as f32 / 60.0;
+            Frame {
+                camera: (renderer.scene.path)(time),
+                time,
+                settings: Settings::parse(settings).unwrap(),
+                grid: false,
+            }
+        };
+        let mut pictures = Vec::new();
+        for (name, settings) in [
+            ("none", "none+lights+clusters"),
+            ("maps", "none+lights+clusters+lampshadows"),
+            ("rays", "none+lights+clusters+manylights"),
+        ] {
+            for number in -40..=0 {
+                let frame = moment(&renderer, number, settings);
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            pictures.push((name, canvas.read(&gpu).unwrap()));
+        }
+        // The same moment, drawn once.
+        let frame = moment(&renderer, 0, "none+lights+clusters+manylights");
+        renderer.draw_settled(&canvas.view, &frame);
+        pictures.push(("once", canvas.read(&gpu).unwrap()));
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let paths = PathSettings {
+            samples: 32,
+            bounces: 0,
+            denoise: false,
+            ..PathSettings::default()
+        };
+        for _ in 0..10_000 {
+            let frame = moment(&renderer, 0, "none+lights");
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            if live.samples().0 == paths.samples {
+                break;
+            }
+        }
+        let expected = canvas.read(&gpu).unwrap();
+        let far: Vec<_> = (pictures.iter())
+            .map(|(name, picture)| {
+                save_for_a_look(picture, &format!("lamps-{name}"));
+                let far = picture.difference(&expected);
+                println!("from the path tracer: {name} {far}");
+                far
+            })
+            .collect();
+        save_for_a_look(&expected, "lamps-traced");
+        // Most of what is left are edges, which are smooth when path traced.
+        assert!(far[2] < far[1] && far[1] < far[0]);
+        assert!(far[3] < far[1]);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn rays_to_lamps_follow_edits() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let new = |document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        let lit = |renderer: &mut Renderer| {
+            renderer.number = 0;
+            let frame = Frame {
+                settings: Settings::parse("none+lights+clusters+manylights").unwrap(),
+                ..frame(renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let mut documents = edits();
+        documents.push(with_graph(Graph {
+            masked: true,
+            ..Graph::default()
+        }));
+        let mut edited = new(&documents[0]);
+        lit(&mut edited);
+        for (index, document) in documents.iter().enumerate().skip(1) {
+            assert!(
+                edited
+                    .edit(library.scene(document, Moves::Game), 0.0)
+                    .is_ok()
+            );
+            let difference = lit(&mut edited).difference(&lit(&mut new(document)));
+            assert!(difference < 1.0, "edit {index}: {difference}");
+        }
+    }
+
+    /// Where `MAXIMUS_TEST_PICTURES` says, if it does.
+    fn save_for_a_look(picture: &Picture, name: &str) {
+        if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
+            let file = std::path::Path::new(&dir).join(format!("{name}.png"));
+            picture.save(&file).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn a_mirror_shows_what_the_path_tracer_shows() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         let size = SIZE * 2;
@@ -1645,16 +1872,9 @@ mod tests {
             };
             let expected = trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);
             let far = [&without, &with].map(|picture| picture.difference(&expected));
-            if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
-                for (name, picture) in [
-                    ("without", &without),
-                    ("with", &with),
-                    ("traced", &expected),
-                ] {
-                    let file = format!("{dir}/mirror-{name}.png");
-                    picture.save(std::path::Path::new(&file)).unwrap();
-                }
-            }
+            save_for_a_look(&without, "mirror-without");
+            save_for_a_look(&with, "mirror-with");
+            save_for_a_look(&expected, "mirror-traced");
             println!("from the path tracer: without {}, with {}", far[0], far[1]);
             assert!(far[1] < far[0]);
         }

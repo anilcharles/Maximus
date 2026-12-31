@@ -3,8 +3,8 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, apart from impostors, step 5 apart from
-many-light sampling, and DDGI from step 8. Screen-space reflections (step 9) are built, but their speed
-on the M1 Max is not measured yet.**
+the comparison of many-light sampling, and DDGI from step 8. Many-light sampling and screen-space
+reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections and shadows for every lamp can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | The graphics card picks what each view draws, and how detailed |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -95,7 +95,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors
    are still to be tested.
-5. **Clustered lighting.** Done. Stochastic many-light sampling is still to be tested against it.
+5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
+   is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
@@ -276,6 +277,28 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+reflections`.
 
+### Shadows for every lamp
+
+Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
+every lamp casts shadows, at a price that hardly depends on how many there are. The lamps' light without
+shadows is known exactly. Each pixel then picks one lamp, more likely one that shines there brightly, and
+follows a single ray to it (Heitz et al., 2018). Earlier frames and neighbouring pixels turn that into
+smooth shadows. Where nothing is in the way there is no noise at all, because every ray says the same.
+
+`night` with its 160 lamps, and only their light, at 320×180 after 40 frames of moving, compared with 32
+samples of the path tracer, from 0 to 255, on a software graphics card. Most of what is left are edges,
+which only the path tracer smooths there:
+
+| Shadows | Difference |
+|---|---|
+| None | 22.4 |
+| The two strongest lamps, with shadow maps | 8.1 |
+| Every lamp, with one ray for each pixel | 7.0 |
+
+It needs ray queries. Where something moves, shadows are up to about 12 frames behind and a little blurry.
+**The speed on the M1 Max is not measured yet**, and that chip follows rays in software, so it is off in
+every preset. Switch it on in the Render tab, or with `--with high+manylights`.
+
 ### Denoiser for path tracing
 
 Not one of the techniques, but what makes **Path Traced** usable while something moves. It keeps light
@@ -385,7 +408,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
   yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
-- **Impostors, many-light sampling, virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Impostors, virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 
@@ -415,7 +438,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
   until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
-- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing.
+- Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
+  with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo.
@@ -435,7 +459,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 ## Next steps
 
 1. Measure screen-space reflections: `--bench --with high,high+reflections`.
-2. Shadows for more lamps, through many-light sampling, measured in `night`.
+2. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
