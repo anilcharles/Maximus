@@ -10,7 +10,7 @@ use std::{
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::mesh::{Mesh, Vertex};
+use crate::mesh::{Mesh, Vertex, side_of};
 
 /// Two points, the lower one first.
 pub type Edge = [u32; 2];
@@ -964,18 +964,6 @@ impl Solid {
         }
         mesh.with_lods()
     }
-}
-
-/// The side of a box that a face is most like, counted from 1: x, -x, y, -y, z and -z. All corners
-/// of a face get their images from the same side, or they would be torn apart.
-fn side_of(normal: Vec3) -> u32 {
-    let sizes = normal.abs();
-    let axis = match () {
-        () if sizes.y > sizes.x.max(sizes.z) => 1,
-        () if sizes.x > sizes.z => 0,
-        () => 2,
-    };
-    axis * 2 + 1 + u32::from(normal[axis as usize] < 0.0)
 }
 
 /// The square that two triangles with a common edge make together.

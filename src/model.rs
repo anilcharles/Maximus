@@ -536,7 +536,7 @@ impl Model {
                     if !mesh.indices.is_empty() {
                         let material = known.material(&material)?;
                         mesh.cutout = material.images.cutoff > 0.0;
-                        tile_without_places(&mut mesh, &material);
+                        mesh.tile_without_uvs();
                         parts.push((mesh, material));
                     }
                 }
@@ -565,16 +565,6 @@ impl Model {
             notes,
         })
     }
-}
-
-/// A file can have images for a surface without saying which part goes where, such as for some tree
-/// trunks. They repeat on it every meter then, instead of giving it the color of one corner.
-fn tile_without_places(mesh: &mut Mesh, material: &Material) {
-    let images = &material.images;
-    let has_images = [images.color, images.normal, images.surface]
-        .iter()
-        .any(Option::is_some);
-    mesh.tiled = has_images && mesh.uvs.is_empty();
 }
 
 fn mesh(
@@ -784,7 +774,11 @@ pub mod tests {
         assert!(!model.pieces[0].parts[0].0.tiled);
         fs::write(&path, text.replace(r#", "TEXCOORD_0": 1"#, "")).unwrap();
         let model = Model::open(&path, None).unwrap();
-        assert!(model.pieces[0].parts[0].0.tiled);
+        let mesh = &model.pieces[0].parts[0].0;
+        assert!(mesh.tiled);
+        // It faces z, the fifth side of a box.
+        assert_eq!(mesh.uvs, vec![[5.0, 0.0]; mesh.vertices.len()]);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
