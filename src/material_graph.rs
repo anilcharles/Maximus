@@ -1256,7 +1256,7 @@ impl Graph {
         let masked = self.masked && shown.is_none();
         let is_right = !builder.problems.iter().any(|problem| problem.is_error);
         let code = if is_right {
-            builder.code(&results, masked)
+            builder.code(&results, masked, shown.map(|node| node.id))
         } else {
             String::new()
         };
@@ -1355,9 +1355,16 @@ impl Part {
     }
 }
 
+/// The code of one node.
+struct Line {
+    node: u32,
+    code: String,
+    has_image: bool,
+}
+
 struct Builder<'a> {
     graph: &'a Graph,
-    lines: Vec<String>,
+    lines: Vec<Line>,
     /// Functions that say where images are read, to know how far that moves within a pixel.
     places: Vec<String>,
     known: HashMap<u32, Option<Part>>,
@@ -1368,6 +1375,12 @@ struct Builder<'a> {
     used: Vec<u32>,
     problems: Vec<Problem>,
     changes: bool,
+}
+
+impl Line {
+    fn text(&self) -> String {
+        format!("let n{} = {};", self.node, self.code)
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -1522,7 +1535,11 @@ impl<'a> Builder<'a> {
         let has_image = node.kind.has_image() || inputs.iter().any(|part| part.has_image);
         let part = self.formula(node, &inputs)?;
         let name = format!("n{}", node.id);
-        self.lines.push(format!("let {name} = {};", part.code));
+        self.lines.push(Line {
+            node: node.id,
+            code: part.code,
+            has_image,
+        });
         Some(Part {
             width: part.width,
             code: name,
@@ -1690,9 +1707,10 @@ impl<'a> Builder<'a> {
             let input = &node.kind.info().inputs[0];
             let found = own.input(node, input);
             self.slots = own.slots;
+            let lines: Vec<_> = own.lines.iter().map(Line::text).collect();
             self.places.push(format!(
                 "fn {name}(p: GraphPlace, v: u32) -> vec2f {{\n{}\nreturn {};\n}}\n",
-                own.lines.join("\n"),
+                lines.join("\n"),
                 found?.code
             ));
             let at = |side| format!("{name}(graph_beside_{side}(p), v) - {}", uv.code);
@@ -1709,19 +1727,114 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    fn code(&self, results: &[(&str, Part)], masked: bool) -> String {
+    /// The number that a wire brings to an input, if no image is needed to know it.
+    fn plain_number(&self, node: &Node, input: &str) -> Option<String> {
+        let wire = self.graph.wire_to(node.id, input)?;
+        let source = self.graph.node(wire.from)?;
+        let outputs = source.kind.info().outputs;
+        let index = outputs.iter().position(|output| output.id == wire.output)?;
+        let part = self.known.get(&source.id)?.as_ref()?.output(source, index);
+        (part.width == 1 && !part.has_image).then_some(part.code)
+    }
+
+    /// When a node uses one of its inputs, as code. Nothing if it always does, or if that is only
+    /// known after reading images.
+    fn uses_when(&self, node: &Node, input: &str) -> Option<String> {
+        match (node.kind, input) {
+            (Kind::Lerp, "a" | "b") => {
+                let alpha = self.plain_number(node, "alpha").or_else(|| {
+                    // It gives exactly 0 or 1 where its own alpha is that, whatever the heights are.
+                    let wire = self.graph.wire_to(node.id, "alpha")?;
+                    let blend = self.graph.node(wire.from)?;
+                    let is_blend = blend.kind == Kind::HeightBlend;
+                    is_blend
+                        .then(|| self.plain_number(blend, "alpha"))
+                        .flatten()
+                })?;
+                Some(match input {
+                    "a" => format!("{alpha} < 1.0"),
+                    _ => format!("{alpha} > 0.0"),
+                })
+            }
+            (Kind::HeightBlend, "height_a" | "height_b") => {
+                let alpha = self.plain_number(node, "alpha")?;
+                Some(format!("{alpha} > 0.0 && {alpha} < 1.0"))
+            }
+            _ => None,
+        }
+    }
+
+    /// The lines of a function that gives what these nodes make.
+    /// Reading images takes far longer than everything else, so those that a point doesn't show are
+    /// left out: rock below snow, for example.
+    fn body(&self, ends: &[u32]) -> String {
+        let mut out = String::new();
+        for line in self.lines.iter().filter(|line| !line.has_image) {
+            let _ = writeln!(out, "{}", line.text());
+        }
+        // For each node when others need it. `None` is always.
+        let mut asked: HashMap<u32, Vec<Option<String>>> = HashMap::new();
+        for node in ends {
+            asked.entry(*node).or_default().push(None);
+        }
+        let mut sometimes = HashSet::new();
+        // Backwards, so that all who ask come before the one they ask.
+        for line in self.lines.iter().rev().filter(|line| line.has_image) {
+            let Some(node) = self.graph.node(line.node) else {
+                continue;
+            };
+            let reasons = asked.remove(&node.id).unwrap_or_default();
+            let reasons: Option<Vec<_>> = reasons.into_iter().collect();
+            let own = reasons.map(|mut reasons| {
+                reasons.sort();
+                reasons.dedup();
+                let any = match reasons.is_empty() {
+                    true => "false".into(),
+                    false => format!("({})", reasons.join(") || (")),
+                };
+                let _ = writeln!(out, "let w{} = {any};", node.id);
+                sometimes.insert(node.id);
+                format!("w{}", node.id)
+            });
+            for input in node.kind.info().inputs {
+                if let Some(wire) = self.graph.wire_to(node.id, input.id) {
+                    let reasons = [own.clone(), self.uses_when(node, input.id)];
+                    let reasons: Vec<_> = reasons.into_iter().flatten().collect();
+                    let reason = (!reasons.is_empty()).then(|| reasons.join(" && "));
+                    asked.entry(wire.from).or_default().push(reason);
+                }
+            }
+        }
+        for line in self.lines.iter().filter(|line| line.has_image) {
+            let (number, code) = (line.node, &line.code);
+            let node = self.graph.node(number);
+            let reads = node.is_some_and(|node| node.kind.has_image());
+            let _ = match reads && sometimes.contains(&number) {
+                true => writeln!(
+                    out,
+                    "var n{number} = vec4f(0.0);\nif w{number} {{ n{number} = {code}; }}"
+                ),
+                false => writeln!(out, "{}", line.text()),
+            };
+        }
+        out
+    }
+
+    fn code(&self, results: &[(&str, Part)], masked: bool, shown: Option<u32>) -> String {
         let find = |id: &str| results.iter().find(|(known, _)| *known == id);
         let mut out = self.places.concat();
-        let start = |out: &mut String, name: &str, result: &str| {
+        let start = |out: &mut String, name: &str, result: &str, ends: &[u32]| {
             let _ = writeln!(
                 out,
                 "fn graph_#{name}(p: GraphPlace, v: u32) -> {result} {{"
             );
-            for line in &self.lines {
-                let _ = writeln!(out, "{line}");
-            }
+            *out += &self.body(ends);
         };
-        start(&mut out, "", "GraphResult");
+        let main = self.graph.main().id;
+        let end = |input| self.graph.wire_to(main, input).map(|wire| wire.from);
+        let inputs = results.iter().filter(|(id, _)| *id != "opacity_mask");
+        let ends = inputs.filter_map(|(id, _)| end(id)).chain(shown);
+        start(&mut out, "", "GraphResult", &ends.collect::<Vec<_>>());
         out += "var out: GraphResult;\n";
         for (field, id) in [
             ("color", "base_color"),
@@ -1740,7 +1853,7 @@ impl<'a> Builder<'a> {
         }
         out += "return out;\n}\n";
         if masked && let Some((_, part)) = find("opacity_mask") {
-            start(&mut out, "_mask", "f32");
+            start(&mut out, "_mask", "f32", &Vec::from_iter(end("opacity_mask")));
             let _ = writeln!(out, "return {};\n}}", part.code);
         }
         out

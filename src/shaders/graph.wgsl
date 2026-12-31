@@ -104,7 +104,8 @@ fn graph_image(reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) ->
 fn graph_side(
     reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f, varies: bool,
 ) -> vec4f {
-    if !varies {
+    // Where the image is only a few pixels wide, nobody can see that it repeats.
+    if !varies || min(dot(uv_x, uv_x), dot(uv_y, uv_y)) > 0.0625 {
         return graph_image(reading, image, uv, uv_x, uv_y);
     }
     let part = 8.0 * graph_noise(vec3f(uv * 0.31, 0.5), 2u);
@@ -124,6 +125,11 @@ fn graph_world_image(
     let at = position * scale;
     let x = p.x * scale;
     let y = p.y * scale;
+    if min(dot(x, x), dot(y, y)) >= 1.0 {
+        // All of the image is in one pixel, so it looks the same from every side.
+        let all = graph_image(reading, image, at.xz, x.xz, y.xz);
+        return select(all, vec4f(0.0, 0.0, 1.0, all.w), reading == 2u);
+    }
     var weights = pow(abs(p.normal), vec3f(6.0));
     weights /= weights.x + weights.y + weights.z;
     // Most places need only one side.
