@@ -64,7 +64,9 @@ const CASCADES = 4u;
 const SHADOWED_LAMPS = 2u;
 // The camera, then the parts of the sun's shadow, then six sides for each lamp with a shadow.
 const FIRST_LAMP_VIEW = 1u + CASCADES;
-const VIEWS = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
+// What the camera sees, but didn't in the last frame.
+const LATE_VIEW = FIRST_LAMP_VIEW + SHADOWED_LAMPS * 6u;
+const VIEWS = LATE_VIEW + 1u;
 
 // Must match `ViewData` in visibility.rs.
 struct View {

@@ -94,6 +94,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/impostors.rs` | Drawing small, distant objects as flat pictures |
 | `src/virtual_shadows.rs` | The sun's shadow in pages, sharp at any distance |
+| `src/occlusion.rs` | The depth in small sizes, to find what is hidden |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/reflections.rs` | Mirroring what else is in the picture |

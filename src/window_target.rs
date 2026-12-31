@@ -207,6 +207,8 @@ impl WindowTarget {
             settings.switch("gi", false);
             // They would take turns with the pages and meshes that the viewport needs.
             settings.switch("streaming", false);
+            // It would forget what the viewport saw.
+            settings.switch("occlusion", false);
             settings.switch("virtualshadows", false);
             // Its shadows need many frames, and a preview is only drawn once for each change.
             if settings.has("manylights") {

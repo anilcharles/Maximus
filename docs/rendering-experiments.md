@@ -3,7 +3,7 @@
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, many-light sampling and
+the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, occlusion culling, many-light sampling and
 screen-space reflections (step 9) are built, but their speed on the M1 Max is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, MetalFX upscaling, then tone mapping |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High and Ultra), and fog. Screen-space reflections, shadows for every lamp and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, and streaming of detailed meshes, can be switched on |
+| Geometry | The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -93,8 +93,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 1. **Foundations.** Done.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
-4. **GPU-driven rendering and LOD.** Done. Occlusion culling was not built, see below. Impostors,
-   mesh streaming and virtual shadow maps are built, and off in every preset until they are measured on the M1 Max.
+4. **GPU-driven rendering and LOD.** Done. Impostors, mesh streaming,
+   virtual shadow maps and occlusion culling are built, and off in every preset until they are measured on the M1 Max.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -320,6 +320,28 @@ Without that, the usual shadow maps stay on. A sun that turns all the time redra
 likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+virtualshadows`.
 
+### Occlusion culling
+
+With `occlusion`, objects that are hidden behind others aren't drawn. Each frame first draws what the last
+one showed, makes smaller and smaller pictures of its depth, and compares every other object with those.
+What isn't hidden is drawn too, so nothing is missing, not even after the camera jumps. In all of these scenes, the
+pictures are exactly the same with and without it.
+
+How much the camera draws, at 480×270 with LOD:
+
+| Scene | Objects without | with | Triangles without | with |
+|---|---|---|---|---|
+| A city of 1,600 houses, seen from a street | 5,250 | 220 | 967,506 | 31,442 |
+| `stress`, with high walls | 6,512 | 1,834 | 1,305,174 | 368,774 |
+| `outdoor`, a meadow | 10,757 | 10,704 | 775,489 | 773,764 |
+| `indoor`, one room | 23 | 23 | 1,380 | 1,380 |
+
+So it pays off between houses or walls, and only costs time in the open, where nothing hides much. In the
+stress scene, drawing everything takes 0.34 ms on the M1 Max, and it can't save more than that there. It is meant for
+worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry doesn't use
+it. **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab,
+or with `--with high+occlusion`.
+
 ### World streaming
 
 A large world can have more models than fit in graphics memory. With `streaming`, only the simplest version
@@ -466,9 +488,6 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 ### Rejected or not tested
 
-- **Occlusion culling: not built.** With culling and LOD, drawing everything the camera sees takes
-  0.34 ms in the stress scene, the one made for it. That is the most it could save there, and it
-  needs extra passes of its own.
 - **Virtualized geometry:** built, off in every preset. Not clearly faster, and distant trees get thinner: see
   [virtualized geometry](virtualized-geometry.md#speed).
 - **Virtual texturing:** built, off in every preset. It takes less memory, and a frame takes 8 to 12%
@@ -527,7 +546,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 2. Measure impostors: `--bench --scene outdoor,stress --with high,high+impostors`, and the forest.
 3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
 4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
-5. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
+6. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
