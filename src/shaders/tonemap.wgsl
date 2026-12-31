@@ -2,6 +2,8 @@
 
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
+// How many times to double the brightness, from exposure.wgsl.
+@group(0) @binding(3) var<storage, read> stops: f32;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -41,5 +43,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let light = textureSampleLevel(hdr, linear_sampler, in.uv, 0.0);
     // Only pictures of materials have nothing behind them. An upscaler doesn't have to keep alpha.
     let alpha = select(1.0, light.a, frame.jitter.w > 0.0);
-    return vec4f(tone_map(light.rgb * frame.zenith.w), alpha);
+    var exposure = frame.zenith.w;
+    if uses(USE_AUTOEXPOSURE) {
+        exposure *= exp2(stops);
+    }
+    return vec4f(tone_map(light.rgb * exposure), alpha);
 }

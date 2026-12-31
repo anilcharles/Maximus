@@ -369,6 +369,17 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Automatic exposure
+
+With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
+light. It counts how bright the finished picture is in 160×90 places, leaves out the darkest 40% and the
+brightest 5%, and moves the rest four fifths of the way to middle gray, so a night still looks darker than a
+day. In the window that takes a second or two, and less when it gets brighter. Single pictures get the right
+brightness at once. `Exposure` in the World tab counts on top of it, so scenes that were made with a high or low
+exposure may need another one. It works with path tracing too. **The speed on the M1 Max is not measured yet**, but it looks at
+the same few places in a picture of any size. It is off in every preset. Switch it on in the Render tab,
+or with `--with high+autoexposure`.
+
 ### Decals
 
 A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
@@ -589,7 +600,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
 7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
-8. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+8. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+9. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
