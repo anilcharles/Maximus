@@ -17,7 +17,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that automatic exposure gets used to the light, one that decals are put on surfaces, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -63,7 +63,8 @@ Do these by hand:
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
    smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. In the Render tab, switch on Fog and clouds and
    Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
-   shadows sway.
+   shadows sway. Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
+   on in the Render tab, look from a dark place to a bright one: it gets used to it within a second or so.
 13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
 14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that

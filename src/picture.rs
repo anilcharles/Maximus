@@ -22,6 +22,12 @@ pub struct Picture {
 
 #[cfg(test)]
 impl Picture {
+    /// The average of all colors, from 0 to 255.
+    pub fn brightness(&self) -> f32 {
+        let sum: u64 = self.rgb.iter().map(|&value| u64::from(value)).sum();
+        sum as f32 / self.rgb.len() as f32
+    }
+
     /// All of its light, to tell if a picture is darker than another.
     pub fn sum(&self) -> u64 {
         self.rgb.iter().map(|part| u64::from(*part)).sum()

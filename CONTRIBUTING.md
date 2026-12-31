@@ -102,6 +102,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/water.rs` | Water with waves |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
+| `src/film.rs` | The film look: glow around bright things |
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
