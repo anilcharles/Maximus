@@ -1301,6 +1301,9 @@ pub struct Graph {
     /// False in files from before nodes had their values in them. Those need more room.
     #[serde(default)]
     pub roomy: bool,
+    /// New nodes get higher ids than this. Only while a graph is edited.
+    #[serde(skip)]
+    pub reserved: u32,
 }
 
 impl Default for Graph {
@@ -1315,6 +1318,7 @@ impl Default for Graph {
             nodes: vec![Node::new(1, Kind::Material, [0.0; 2])],
             wires: Vec::new(),
             roomy: true,
+            reserved: 0,
         }
     }
 }
@@ -1357,8 +1361,29 @@ impl Graph {
         wires.find(|wire| wire.to == node && wire.input == input)
     }
 
+    pub fn highest_id(&self) -> u32 {
+        self.nodes.iter().map(|node| node.id).max().unwrap_or(0)
+    }
+
     fn free_id(&self) -> u32 {
-        self.nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1
+        self.highest_id().max(self.reserved) + 1
+    }
+
+    /// The parameters that have another name than in an earlier version: the old name, the new one,
+    /// and whether something still has the old one.
+    pub fn renamed(&self, old: &Self) -> Vec<(String, String, bool)> {
+        let name = |graph: &Self, id| {
+            let node = graph.node(id).filter(|node| node.kind.is_parameter());
+            node.map(Node::title)
+        };
+        let names = self.nodes.iter().map(|node| node.id);
+        let names = names.filter_map(|id| Some((name(old, id)?, name(self, id)?)));
+        let names: Vec<_> = names.collect();
+        let changed = names.iter().filter(|(before, after)| before != after);
+        let is_left = |name| names.iter().any(|(a, b)| a == name && b == name);
+        changed
+            .map(|(before, after)| (before.clone(), after.clone(), is_left(before)))
+            .collect()
     }
 
     /// A name that no other parameter has.

@@ -1788,10 +1788,8 @@ impl Library {
         let mut room = self.largest_buffer.saturating_sub(bytes_of(&scene.meshes));
         // Meshes that were modelled and terrains need room too, also those that come later.
         let mut counted = HashSet::new();
-        let own = document.objects.iter().filter(|object| !object.hidden);
-        let own = own
-            .flat_map(own_meshes)
-            .filter(|mesh| counted.insert(Arc::as_ptr(mesh)));
+        let own = document.objects.iter().flat_map(own_meshes);
+        let own = own.filter(|mesh| counted.insert(Arc::as_ptr(mesh)));
         room = room.saturating_sub(bytes_of(own));
         let made = made.iter().flat_map(|made| &made.objects);
         let objects = document.objects.iter().chain(made).enumerate();

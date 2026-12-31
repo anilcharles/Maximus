@@ -694,6 +694,10 @@ impl Editor {
         let mut next = draft
             .ok_or("A Material Instance has no nodes. Open its parent.")?
             .clone();
+        // A new node must not look like one that was deleted since the last Apply.
+        if let Source::Nodes { graph, .. } = &known.source {
+            next.reserved = graph.highest_id();
+        }
         let mut selected = None;
         let mut made = None;
         // The person can give it a name right away.
@@ -790,13 +794,16 @@ impl Editor {
                 }
             }
         }
+        next.reserved = 0;
         let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
             return Ok(None);
         };
         // Nothing has to be applied if the scene looks the same.
         if graph.differs_only_in_layout(&next) || graph.looks_like(&next) {
+            let renamed = next.renamed(graph);
             *graph = next;
             *draft = None;
+            self.document.rename_values(id, &renamed);
         } else {
             *draft = Some(next);
         }
@@ -820,23 +827,10 @@ impl Editor {
         if let Some(problem) = problems.iter().find(|problem| problem.is_error) {
             return Err(format!("Not applied: {}", problem.text));
         }
-        // Instances find the values of parameters by their names.
-        let mut renamed = Vec::new();
-        for node in next.nodes.iter().filter(|node| node.kind.is_parameter()) {
-            let old = graph.node(node.id).filter(|old| old.kind.is_parameter());
-            if let Some(old) = old.map(|old| old.title())
-                && old != node.title()
-            {
-                let mut others = next.nodes.iter().filter(|node| node.kind.is_parameter());
-                let is_left = others.any(|other| other.title() == old);
-                renamed.push((old, node.title(), is_left));
-            }
-        }
+        let renamed = next.renamed(graph);
         *graph = next.clone();
         *draft = None;
-        if !renamed.is_empty() {
-            self.document.rename_values(id, &renamed);
-        }
+        self.document.rename_values(id, &renamed);
         Ok(())
     }
 
@@ -1110,6 +1104,33 @@ mod tests {
         let (_, _, values) = instance.resolve(&editor.document.materials).unwrap();
         assert_eq!(values["Rain"], &Value::Number(0.25));
         assert_eq!(values.len(), 1);
+
+        // Two that swap their names, which looks the same, and one that nothing uses.
+        let names = |editor: &Editor| {
+            let instance = editor.document.material(second).unwrap();
+            let (_, _, values) = instance.resolve(&editor.document.materials).unwrap();
+            let names = values.keys().map(|name| name.to_string());
+            names.collect::<Vec<_>>()
+        };
+        let add = |name: &str, input: &str| Edit::Add {
+            kind: Kind::ScalarParameter,
+            place: [-300.0, 200.0],
+            settings: vec![("name".into(), Value::Text(name.into()))],
+            wire: Some(Pin::input(1, input)),
+        };
+        let other = editor.act_now(Act::Edit(id, add("Other", "metallic")));
+        let other = other.unwrap().unwrap();
+        act(&mut editor, Act::Apply(id));
+        for (node, name) in [(node, "Third"), (other, "Rain"), (node, "Other")] {
+            act(&mut editor, Act::Edit(id, Edit::Rename(node, name.into())));
+        }
+        act(&mut editor, Act::Apply(id));
+        assert_eq!(names(&editor), ["Other"]);
+        // One that takes the place of another isn't the same.
+        act(&mut editor, Act::Edit(id, Edit::Remove(vec![other, node])));
+        act(&mut editor, Act::Edit(id, add("New", "metallic")));
+        act(&mut editor, Act::Apply(id));
+        assert_eq!(names(&editor), ["Other"]);
     }
 
     #[test]

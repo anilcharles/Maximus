@@ -72,7 +72,7 @@ Do these by hand:
    of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
    Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the
    shadow should have the bumps too, also in an imported model. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
-   inspector and drag the instance onto another object. Undo it all. Set Masked and an opacity mask: the
+   inspector and drag the instance onto another object. Rename the parameter in the material and apply: the instance keeps its value. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
    material into them and out, delete the folders, undo, then save and open the scene again.
