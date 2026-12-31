@@ -108,6 +108,47 @@ fn lamp_visibility(slot: u32, light: Light, position: vec3f, normal: vec3f) -> f
     return visible * 0.25;
 }
 
+const CONTACT_STEPS = 16u;
+
+// How much light reaches a surface past the small things next to it, which are finer than a texel of
+// a shadow map. Follows the light a little way through what the picture shows. `side` is the way
+// that the lit side faces.
+fn contact_visibility(position: vec3f, side: vec3f, to_light: vec3f, limit: f32) -> f32 {
+    let clip = frame.view_projection * vec4f(position, 1.0);
+    let pixel = 2.0 * frame.slopes.y * frame.size.w * clip.w;
+    // Far away, as many pixels as close by.
+    let reach = min(clamp(40.0 * pixel, 0.2, 1.5), limit);
+    let start = position + side * (1.5 * pixel);
+    let place = (clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5) * frame.size.xy;
+    var turn = 0.0;
+    if uses(USE_UPSCALING) {
+        turn = f32(frame.number % 16u) * 0.618;
+    }
+    let shift = fract(52.9829189 * fract(dot(floor(place), vec2f(0.06711056, 0.00583715))) + turn);
+    for (var i = 0u; i < CONTACT_STEPS; i++) {
+        let part = (f32(i) + 0.2 + 0.8 * shift) / f32(CONTACT_STEPS);
+        let there = frame.view_projection * vec4f(start + to_light * (part * reach), 1.0);
+        let uv = there.xy / there.w * vec2f(0.5, -0.5) + 0.5;
+        if there.w <= frame.slopes.z || any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0)) {
+            break;
+        }
+        let at = vec2u(uv * frame.size.xy);
+        let depth = textureLoad(depth_texture, at, 0);
+        let behind = there.w - view_distance(depth);
+        // Nobody knows how thick things are, so light passes behind what is much closer.
+        if behind > 0.5 * pixel && behind < 0.6 * reach + 2.0 * pixel
+            && textureLoad(normal_texture, at, 0).w <= 0.0 {
+            return smoothstep(0.7, 1.0, part);
+        }
+    }
+    return 1.0;
+}
+
+// The side of a surface that a light shines on. It can shine through from the other side.
+fn lit_side(surface: Surface, to_light: vec3f) -> vec3f {
+    return select(surface.normal, -surface.normal, dot(surface.normal, to_light) < 0.0);
+}
+
 fn knows_lamp_part() -> bool {
     return uses(USE_MANYLIGHTS) && textureDimensions(lamp_part_texture).x >= u32(frame.size.x);
 }
@@ -124,6 +165,11 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
                 color *= lamp_visibility(slot, light, surface.position, surface.normal);
+                if uses(USE_CONTACTSHADOWS) {
+                    let direction = to_light / distance;
+                    color *= contact_visibility(
+                        surface.position, lit_side(surface, direction), direction, distance);
+                }
             }
         }
     }
@@ -135,13 +181,15 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     if uses(USE_SUN) {
         var sun = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
         if uses(USE_SHADOWS) && any(sun > vec3f(0.0)) {
+            let to_sun = lit_side(surface, frame.sun_direction.xyz);
             if uses(USE_VIRTUALSHADOWS) {
                 sun *= textureLoad(sun_part_texture, vec2u(uv * frame.size.xy), 0).r;
             } else {
-                // The sun can shine through from the other side.
-                let is_behind = dot(surface.normal, frame.sun_direction.xyz) < 0.0;
-                let lit_side = select(surface.normal, -surface.normal, is_behind);
-                sun *= sun_visibility(surface.position, lit_side);
+                sun *= sun_visibility(surface.position, to_sun);
+            }
+            if uses(USE_CONTACTSHADOWS) && any(sun > vec3f(0.0)) {
+                sun *= contact_visibility(
+                    surface.position, to_sun, frame.sun_direction.xyz, 1000.0);
             }
         }
         light += sun * cloud_shadow(surface.position);

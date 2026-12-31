@@ -67,6 +67,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Tree => icons::TREE,
         Shape::Grass => icons::GRASS,
         Shape::Lamp => icons::LAMP,
+        Shape::Decal => icons::DECAL,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1206,11 +1207,23 @@ impl Editor {
                     0.03..=1.0,
                     false,
                 );
+                // The surface below keeps its own light, and paint is no metal.
+                if object.shape == Shape::Decal {
+                    return;
+                }
                 self.mark(ui, Property::Glow, &mut key);
                 number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
                 property(ui, "Metal", false, |ui| {
                     check(ui, &mut object.metallic, "");
                 });
+            });
+        }
+        if object.shape == Shape::Decal {
+            section(ui, "Decal", |ui| {
+                ui.label(soft(
+                    "Puts its material on every surface in its box that faces its upper side. A \
+                     transparent image keeps its shape. Path tracing leaves decals out.",
+                ));
             });
         }
         section(ui, "Object", |ui| {
@@ -1234,6 +1247,7 @@ impl Editor {
                             let chosen = object.mesh.is_none() && object.shape == shape;
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
+                                object.sway = Object::new(shape).sway;
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1254,6 +1268,10 @@ impl Editor {
         // Both are only seen while the scene plays.
         let moves = object.shape.has_material() || object.shape == Shape::Lamp;
         let physics = |ui: &mut Ui| {
+            if object.shape == Shape::Decal {
+                ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
             if object.shape == Shape::Grass {
                 ui.label(soft("Everything goes through grass."));
                 return;
@@ -1292,7 +1310,7 @@ impl Editor {
             section(ui, "Physics", physics);
         }
         let motion = |ui: &mut Ui| {
-            if object.body == Body::Moving && object.shape != Shape::Grass {
+            if object.body == Body::Moving && !matches!(object.shape, Shape::Grass | Shape::Decal) {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
                     false => {
@@ -1313,7 +1331,9 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            number(ui, "Sway", &mut object.sway, 0.0, 0.0..=5.0, false);
+            if object.shape != Shape::Decal {
+                number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
+            }
         };
         if moves {
             section(ui, "Motion", motion);
@@ -1400,7 +1420,7 @@ impl Editor {
                 ));
             }
             if !self.settings.has("wind") {
-                ui.label(soft("Plants only sway with Wind on in the Render tab."));
+                ui.label(soft("Plants sway with Wind on in the Render tab."));
             }
         });
         section(ui, "Camera", |ui| {
@@ -1994,7 +2014,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 22] = [
+pub const EXPLAINED: [Technique; 26] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2112,7 +2132,8 @@ pub const EXPLAINED: [Technique; 22] = [
         title: "Virtual shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
-               something moves. Replaces the usual shadow map of Shadows, which has to be on. \
+               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
+               in fog that light shines through. \
                Needs a graphics card with clip distances.",
         is_light: true,
     },
@@ -2140,6 +2161,40 @@ pub const EXPLAINED: [Technique; 22] = [
         more: "Draws what the last frame showed, then compares everything else with that. The \
                picture stays the same. Virtualized geometry doesn't use it.",
         is_light: false,
+    },
+    Technique {
+        name: "contactshadows",
+        title: "Contact shadows",
+        about: "Fine shadows where things touch.",
+        more: "Looks for small things next to each point that are too fine for the other shadows. \
+               For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
+               the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "depthoffield",
+        title: "Depth of field",
+        about: "Blurs what is out of focus.",
+        more: "Each camera has its own aperture and focus distance. The view of the editor focuses \
+               on what is in its middle. Path tracing shows everything sharp.",
+        is_light: false,
+    },
+    Technique {
+        name: "motionblur",
+        title: "Motion blur",
+        about: "Blurs what moves, as in a film.",
+        more: "Also when the camera moves. The shutter is open half of the time from one picture to \
+               the next. Path tracing and saved pictures show everything sharp.",
+        is_light: false,
+    },
+    Technique {
+        name: "autoexposure",
+        title: "Automatic exposure",
+        about: "Shows dark places brighter and bright ones darker.",
+        more: "Gets used to the light like an eye, faster when it gets brighter. A night still looks \
+               darker than a day. Exposure in the World tab makes everything brighter or darker than \
+               that. Works with path tracing too.",
+        is_light: true,
     },
     Technique {
         name: "streaming",

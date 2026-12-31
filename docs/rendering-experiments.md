@@ -355,19 +355,69 @@ it is 0 in every scene until someone changes that.
 
 Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
 above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
-the fog. It takes about 60 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
+the fog. It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. **The speed on the M1 Max is not measured yet**, so it is off in every
 preset. Switch it on in the Render tab, or with `--with high+volumetrics`.
 
 ### Wind
 
 With `wind`, everything whose `Sway` is above 0 bends in the wind while the scene plays, and its leaves tremble.
-Trees and grass from the Add menu have a sway of 1. For imported plants it is set in the inspector, on each of
+Trees and grass from the Add menu have a sway of 1, also in older scenes. For imported plants it is set in the inspector, on each of
 their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
 maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
 
 Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
+
+### Depth of field and motion blur
+
+With `depthoffield`, what is out of focus is blurred by as much as a real lens does. Each camera has an `Aperture`
+and a `Focus Distance` in the inspector. At 0 it focuses on what is in the middle of the picture, as the view of the
+editor always does, at f/2.8. Each blurred pixel mixes 48 others, and what is close covers what is behind it.
+
+With `motionblur`, what moves is blurred, and so is everything when the camera moves. The shutter is open for
+half of the time between two pictures. It is "A Reconstruction Filter for Plausible Motion Blur" (McGuire et al., 2012)
+with 16 samples.
+
+Both work on the finished picture after upscaling, and blur at most 31 pixels to each side. They skip squares of
+32×32 pixels where nothing is blurred. They take about 90 MB together at 2560×1440, estimated from the sizes of their
+textures. Path tracing has neither, and pictures that are saved have no motion blur, because nothing moves while
+they are drawn. **The speed on the M1 Max is not measured yet**, so both are off in every preset. Switch them on in the
+Render tab, or with `--with high+depthoffield+motionblur`.
+
+### Contact shadows
+
+A shadow map can't show the shadow of a pebble or a coin, because its texels are larger, and it has to look a
+little above each surface. With `contactshadows`, the light is also followed for the last 20 cm to 1.5 m in what the
+picture shows, in 16 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
+In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
+
+It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
+and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset.
+Switch it on in the Render tab, or with `--with high+contactshadows`.
+
+### Automatic exposure
+
+With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
+light. It counts how bright the finished picture is in 160×90 places, leaves out the darkest 40% and the
+brightest 5%, and moves the rest four fifths of the way to middle gray, so a night still looks darker than a
+day. In the window that takes a second or two, and less when it gets brighter. Single pictures get the right
+brightness at once. `Exposure` in the World tab counts on top of it, so scenes that were made with a high or low
+exposure may need another one. It works with path tracing too. **The speed on the M1 Max is not measured yet**, but it looks at
+the same few places in a picture of any size. It is off in every preset. Switch it on in the Render tab,
+or with `--with high+autoexposure`.
+
+### Decals
+
+A decal puts its material on whatever is inside its box, such as dirt, cracks or a sign. Add one from the Add
+menu, or drag it onto a wall, and it lies flat on that. An image dropped on a decal keeps its transparent
+parts. Surfaces that face away from the decal's upper side stay as they are, and so does what glows.
+
+Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
+nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
+at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
+path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+measured yet.**
 
 ### World streaming
 
@@ -538,7 +588,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces.
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind` or decals, so FLIP says
+  nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
 - To choose between options, add `--quick`: 120 frames for each run and one picture. Its results are
@@ -576,7 +627,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
 7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
-8. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+8. Measure contact shadows: `--bench --scene outdoor,night --with high,high+contactshadows`.
+9. Measure the lens: `--bench --scene outdoor --with high,high+depthoffield,high+motionblur`.
+10. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+11. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

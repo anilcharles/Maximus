@@ -210,6 +210,8 @@ impl WindowTarget {
             // It would forget what the viewport saw.
             settings.switch("occlusion", false);
             settings.switch("virtualshadows", false);
+            // It is not drawn again after the camera stops, so it would stay blurred.
+            settings.switch("motionblur", false);
             // Its shadows need many frames, and a preview is only drawn once for each change.
             if settings.has("manylights") {
                 settings.switch("manylights", false);
@@ -547,7 +549,11 @@ impl WindowTarget {
             Some(path_tracer) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
             }
-            None => self.renderer.draw(&self.viewport, frame, None),
+            None => {
+                self.renderer.takes_time = true;
+                self.renderer.draw(&self.viewport, frame, None);
+                self.renderer.takes_time = false;
+            }
         }
         let size = UVec2::new(self.config.width, self.config.height);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);

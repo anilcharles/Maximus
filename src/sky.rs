@@ -117,7 +117,7 @@ impl Weather {
     }
 }
 
-/// The sun, the sky, the fog and the exposure as one list of values. AI tools change them like
+/// The sun, the sky, the fog, the weather and the exposure as one list of values. AI tools change them like
 /// this, older files have them like this, and so do the examples.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -227,7 +227,7 @@ impl Lighting {
 }
 
 impl Document {
-    /// The sun, the sky, the fog and the exposure as one list of values.
+    /// The sun, the sky, the fog, the weather and the exposure as one list of values.
     pub fn lighting(&self) -> Lighting {
         let mut lighting = Lighting {
             fog: self.world.fog,

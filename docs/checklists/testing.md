@@ -17,7 +17,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for static pictures is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that automatic exposure gets used to the light, one that decals are put on surfaces, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -60,24 +60,28 @@ Do these by hand:
    seed, choose the ground as its surface, add a thing from the scene to a layer, and change each number
    once. Click one of its trees: the box gets selected. Look at it Path Traced. Turn it into objects,
    undo that, save the scene and open it again.
-12. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
+   smaller, and look through a camera: the decal stays. In the Render tab, switch on Fog and clouds and
+   Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
+   shadows sway.
+13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-13. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-14. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+15. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
    folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-15. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+16. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-16. After a change to Last Light, run `python3 docs/last_light_game.py` and
+17. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-17. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+18. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
    - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
