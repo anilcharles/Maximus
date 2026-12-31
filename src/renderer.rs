@@ -27,7 +27,7 @@ use crate::{
     particles::{self, Particles},
     probes::{self, Probes},
     profiler::Profiler,
-    rays::World,
+    rays::{Detail, World},
     reflections::{self, Reflections},
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
@@ -317,6 +317,8 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// Set when the graphics card gave up on a frame. See `Upscaler::has_failed`.
+    upscaling_failed: bool,
     /// Whether the picture glows, which takes smaller versions of it.
     glows: bool,
     /// How this frame draws the sun's shadow.
@@ -467,6 +469,7 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            upscaling_failed: false,
             glows: false,
             planned_shadows: None,
             known_shadows: None,
@@ -725,9 +728,27 @@ impl Renderer {
         let [bounces, many_lights] =
             ["gi", "manylights"].map(|name| settings.has(name) && self.can_bounce_light());
         let many_lights = many_lights && settings.has("lights");
-        if (bounces || many_lights) && self.shared.world.is_none() {
-            let world = World::new(&self.device, &self.queue, &self.scene, &self.shared.data);
-            self.shared.world = Some(world);
+        // Shadows have to fit what casts them, but bounced light doesn't.
+        let detail = match many_lights {
+            true => Detail::Everything,
+            false => Detail::Rough,
+        };
+        let known_world = self.shared.world.as_ref().map(World::detail);
+        if (bounces || many_lights) && known_world.is_none_or(|known| known < detail) {
+            let (device, queue) = (&self.device, &self.queue);
+            let world = World::new(device, queue, &self.scene, &self.shared.data, detail);
+            let shared = &mut self.shared;
+            if let Some(probes) = &mut shared.probes {
+                let inputs = probes::Inputs {
+                    data: &shared.data,
+                    world: &world,
+                    frame_buffer: &shared.frame_buffer,
+                    sampler: &shared.linear_sampler,
+                    panorama: &shared.panorama,
+                };
+                probes.scene_changed(device, &self.scene, inputs, Edit::ReplacedMeshes);
+            }
+            shared.world = Some(world);
         }
         if many_lights && self.shared.many_lights.is_none() {
             let graphs = self.scene.graphs.shader_code();
@@ -927,7 +948,7 @@ impl Renderer {
     }
 
     pub fn can_upscale(&self) -> bool {
-        Upscaler::is_possible(&self.device)
+        !self.upscaling_failed && Upscaler::is_possible(&self.device)
     }
 
     pub fn size(&self) -> UVec2 {
@@ -1005,10 +1026,13 @@ impl Renderer {
             .map(|light| light.at(frame.time))
             .collect();
         let shadowed_lamps = lamp_shadows::choose(&lamps, &frame.camera);
-        // Errors smaller than half a pixel of the finished picture, or than a texel of a
-        // shadow, can't be seen. When more pixels are drawn than that, those count.
-        let pixels = size.y.max(self.output_size.y as f32);
-        let half_pixel = frame.camera.slopes(size.x / size.y).y / pixels;
+        // Errors smaller than half a pixel of the finished picture can't be seen. When more pixels
+        // are drawn than that, those count.
+        let slope = frame.camera.slopes(size.x / size.y).y;
+        let half_pixel = slope / size.y.max(self.output_size.y as f32);
+        // Meshes may be wrong by half a pixel that is drawn, or a texel of a shadow. Upscaling
+        // doesn't bring back more of their shape than that.
+        let mesh_error = slope / size.y;
         let mut settings = frame.settings;
         if self.targets.sun.is_none() {
             // The shaders then use the other shadow map.
@@ -1093,23 +1117,25 @@ impl Renderer {
         };
         self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
-        let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
+        let mut views = [(view_projection, [mesh_error, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
+        // With a virtual shadow map, only fog, water and particles look into this one.
+        let coarser = if self.targets.sun.is_some() { 4.0 } else { 1.0 };
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
-            *view = (from_sun, [0.0, texel]);
+            *view = (from_sun, [0.0, texel * coarser]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
         for (sides, lamp) in sides.zip(shadowed_lamps) {
             if let Some(lamp) = lamps.get(lamp as usize) {
                 for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
                     // As detailed as the camera sees it, so that shadows fit what casts them.
-                    *view = (from_lamp, [half_pixel, 0.0]);
+                    *view = (from_lamp, [mesh_error, 0.0]);
                 }
             }
         }
         self.shared.visibility.update(&self.queue, views);
-        self.detail = half_pixel;
+        self.detail = mesh_error;
         self.previous = Some(Previous {
             view_projection: clean,
             jitter,
@@ -1208,6 +1234,16 @@ impl Renderer {
         frame: &Frame,
         profiler: Option<&mut Profiler>,
     ) {
+        let upscaler = self.targets.upscaler.as_ref();
+        if upscaler.is_some_and(|(upscaler, _)| upscaler.has_failed()) && !self.upscaling_failed {
+            log::error!("the graphics card gave up on a frame, so upscaling is off from now on");
+            self.upscaling_failed = true;
+        }
+        let mut frame = *frame;
+        if self.upscaling_failed {
+            frame.settings.switch("upscaling", false);
+        }
+        let frame = &frame;
         self.fit(frame.settings);
         if self.targets.reflections.is_some() && !self.targets.has_history {
             // Mirrors show the frame before, so the first picture needs one too.
@@ -1273,7 +1309,7 @@ impl Renderer {
         }
         if many_lights && let Some(world) = &mut self.shared.world {
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            world.follow(&mut encoder, &self.scene, frame.time);
+            world.follow(&mut encoder, &self.scene, &self.shared.data, frame.time);
             self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
@@ -1642,7 +1678,7 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        world.follow(&mut encoder, &self.scene, frame.time);
+        world.follow(&mut encoder, &self.scene, &shared.data, frame.time);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);

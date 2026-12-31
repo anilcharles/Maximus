@@ -1853,7 +1853,12 @@ impl<'a> Builder<'a> {
         }
         out += "return out;\n}\n";
         if masked && let Some((_, part)) = find("opacity_mask") {
-            start(&mut out, "_mask", "f32", &Vec::from_iter(end("opacity_mask")));
+            start(
+                &mut out,
+                "_mask",
+                "f32",
+                &Vec::from_iter(end("opacity_mask")),
+            );
             let _ = writeln!(out, "return {};\n}}", part.code);
         }
         out

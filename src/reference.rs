@@ -21,7 +21,7 @@ use crate::{
     materials::Graphs,
     path_methods::{self, Memory, Recalled},
     path_settings::{Guides, Method, PathSettings, PathUniform},
-    rays::World,
+    rays::{Detail, World},
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
     settings::Settings,
@@ -91,7 +91,13 @@ impl Reference {
                 "path tracing needs a graphics card with ray queries, or --device cpu".into(),
             );
         }
-        let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
+        let world = World::new(
+            device,
+            &gpu.queue,
+            &renderer.scene,
+            renderer.data(),
+            Detail::Everything,
+        );
         let paths = PathSettings::default();
         let memory = Memory::new(device, paths.method, renderer.size());
         let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method);
@@ -175,8 +181,13 @@ impl Reference {
         }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.world
-            .place(&mut encoder, &renderer.scene, frame.time, false);
+        self.world.place(
+            &mut encoder,
+            &renderer.scene,
+            renderer.data(),
+            frame.time,
+            false,
+        );
         gpu.queue.submit([encoder.finish()]);
 
         self.memory.forget();
@@ -589,9 +600,13 @@ impl Live {
                 };
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
-                    self.reference
-                        .world
-                        .place(&mut encoder, scene, frame.time, only_moving);
+                    self.reference.world.place(
+                        &mut encoder,
+                        scene,
+                        renderer.data(),
+                        frame.time,
+                        only_moving,
+                    );
                     self.placed = Some(frame.time);
                 }
                 if self.denoiser.is_some() {

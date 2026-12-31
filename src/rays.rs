@@ -5,11 +5,13 @@
 
 use std::sync::Arc;
 
+use glam::Mat4;
+
 use crate::{
     gfx,
     mesh::{Mesh, Vertex},
     scene::Scene,
-    scene_data::{self, Edit, SceneData},
+    scene_data::{self, Edit, MeshRange, SceneData},
 };
 
 /// What rays can hit. Must match the masks in rays.wgsl.
@@ -23,6 +25,42 @@ pub struct World {
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
     placed: Option<f32>,
+    detail: Detail,
+}
+
+/// How exactly rays see the scene.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Detail {
+    /// For light that bounces, which is only known for points that are half a meter apart. Rays see
+    /// simpler versions of meshes and nothing small, such as grass, which is much faster and takes
+    /// much less memory in a forest.
+    Rough,
+    Everything,
+}
+
+/// How far a rough mesh may be from the real one, as a part of its size.
+const ROUGH: f32 = 0.02;
+/// Objects with a smaller radius than this, in meters, are left out of a rough world.
+const SMALL: f32 = 0.35;
+
+impl Detail {
+    /// Which version of a mesh rays see.
+    fn lod(self, mesh: &MeshRange) -> usize {
+        let fits = |(_, error): &(_, f32)| *error <= mesh.radius * ROUGH;
+        match self {
+            Self::Everything => 0,
+            Self::Rough => mesh.lods.iter().rposition(fits).unwrap_or(0),
+        }
+    }
+
+    fn shows(self, mesh: &MeshRange, transform: Mat4) -> bool {
+        let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
+        let scale = axes
+            .map(|axis| axis.length())
+            .into_iter()
+            .fold(0.0, f32::max);
+        self == Self::Everything || mesh.radius * scale >= SMALL
+    }
 }
 
 impl World {
@@ -37,13 +75,19 @@ impl World {
         queue: &wgpu::Queue,
         scene: &Scene,
         data: &SceneData,
+        detail: Detail,
     ) -> Self {
         Self {
-            blases: create_blases(device, queue, scene, data, &[]),
+            blases: create_blases(device, queue, scene, data, &[], detail),
             tlas: create_tlas(device, scene),
-            meshes: create_meshes(device, scene, data),
+            meshes: create_meshes(device, scene, data, detail),
             placed: None,
+            detail,
         }
+    }
+
+    pub fn detail(&self) -> Detail {
+        self.detail
     }
 
     /// Follows an edit of the scene. Unless everything was kept, whatever was bound to this
@@ -59,8 +103,8 @@ impl World {
         self.placed = None;
         if edit == Edit::ReplacedMeshes {
             let known = std::mem::take(&mut self.blases);
-            self.blases = create_blases(device, queue, scene, data, &known);
-            self.meshes = create_meshes(device, scene, data);
+            self.blases = create_blases(device, queue, scene, data, &known, self.detail);
+            self.meshes = create_meshes(device, scene, data, self.detail);
         }
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
@@ -78,24 +122,30 @@ impl World {
     ) {
         let mut encoder = device.create_command_encoder(&Default::default());
         for &mesh in moved {
-            self.blases[mesh].blas = create_blas(device, &mut encoder, data, mesh);
+            self.blases[mesh].blas = create_blas(device, &mut encoder, data, mesh, self.detail);
             self.blases[mesh].is_whole = data.meshes[mesh].is_whole;
         }
-        let meshes = mesh_places(scene, data);
+        let meshes = mesh_places(scene, data, self.detail);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
         queue.submit([encoder.finish()]);
         self.placed = None;
     }
 
     /// Lets rays hit the objects where they are at `time`, if they aren't there already.
-    pub fn follow(&mut self, encoder: &mut wgpu::CommandEncoder, scene: &Scene, time: f32) {
+    pub fn follow(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        data: &SceneData,
+        time: f32,
+    ) {
         let moves = || {
             !scene.changing_materials.is_empty()
                 || scene.objects.iter().any(|object| object.motion.is_some())
         };
         if self.placed.is_none_or(|placed| placed != time && moves()) {
             let only_moving = self.placed.is_some();
-            self.place(encoder, scene, time, only_moving);
+            self.place(encoder, scene, data, time, only_moving);
         }
         self.placed = Some(time);
     }
@@ -105,6 +155,7 @@ impl World {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
+        data: &SceneData,
         time: f32,
         only_moving: bool,
     ) {
@@ -125,7 +176,12 @@ impl World {
                 (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
             };
-            let transform = scene_data::rows(object.transform_at(time));
+            let transform = object.transform_at(time);
+            if !self.detail.shows(&data.meshes[object.mesh], transform) {
+                self.tlas[index] = None;
+                continue;
+            }
+            let transform = scene_data::rows(transform);
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
@@ -158,17 +214,23 @@ fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
     })
 }
 
-fn create_meshes(device: &wgpu::Device, scene: &Scene, data: &SceneData) -> wgpu::Buffer {
+fn create_meshes(
+    device: &wgpu::Device,
+    scene: &Scene,
+    data: &SceneData,
+    detail: Detail,
+) -> wgpu::Buffer {
     let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-    gfx::buffer(device, "meshes", &mesh_places(scene, data), usage)
+    gfx::buffer(device, "meshes", &mesh_places(scene, data, detail), usage)
 }
 
-fn mesh_places(scene: &Scene, data: &SceneData) -> Vec<[u32; 4]> {
+fn mesh_places(scene: &Scene, data: &SceneData, detail: Detail) -> Vec<[u32; 4]> {
     (data.meshes.iter())
         .zip(&scene.meshes)
         .map(|(range, mesh)| {
             let two_sided = u32::from(mesh.two_sided);
-            [range.lods[0].0.start, range.vertices.start, two_sided, 0]
+            let indices = &range.lods[detail.lod(range)].0;
+            [indices.start, range.vertices.start, two_sided, 0]
         })
         .collect()
 }
@@ -180,6 +242,7 @@ fn create_blases(
     scene: &Scene,
     data: &SceneData,
     known: &[Prepared],
+    detail: Detail,
 ) -> Vec<Prepared> {
     let mut encoder = device.create_command_encoder(&Default::default());
     let blases = (scene.meshes.iter().enumerate())
@@ -191,7 +254,7 @@ fn create_blases(
                 .find(|known| known.is_whole == is_whole && Arc::ptr_eq(&known.source, source));
             known.cloned().unwrap_or_else(|| Prepared {
                 source: source.clone(),
-                blas: create_blas(device, &mut encoder, data, number),
+                blas: create_blas(device, &mut encoder, data, number, detail),
                 is_whole,
             })
         })
@@ -208,9 +271,10 @@ fn create_blas(
     encoder: &mut wgpu::CommandEncoder,
     data: &SceneData,
     mesh: usize,
+    detail: Detail,
 ) -> wgpu::Blas {
     let mesh = &data.meshes[mesh];
-    let indices = &mesh.lods[0].0;
+    let indices = &mesh.lods[detail.lod(mesh)].0;
     let size = wgpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: wgpu::VertexFormat::Float32x3,
         vertex_count: mesh.vertices.len() as u32,

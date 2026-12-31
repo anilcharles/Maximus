@@ -1951,21 +1951,82 @@ fn light(object: &Object) -> Light {
 pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
     const DIRECTIONS: usize = 400;
     let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
+    let directions: Vec<_> = (0..DIRECTIONS)
+        .map(|index| {
+            // Spread evenly over a ball.
+            let y = 1.0 - 2.0 * (index as f32 + 0.5) / DIRECTIONS as f32;
+            let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
+            let side = (1.0 - y * y).sqrt();
+            vec3(side * cos, y, side * sin)
+        })
+        .collect();
+    // Models can have millions of vertices, so every processor core takes some of the directions.
+    let cores = match vertices.len() {
+        0..10_000 => 1,
+        _ => thread::available_parallelism().map_or(1, |cores| cores.get()),
+    };
+    let blocks: Vec<_> = vertices.chunks(LANES).map(Block::new).collect();
+    let furthest = |directions: &[Vec3]| -> Vec<_> {
+        let furthest = |&direction| furthest(&vertices, &blocks, direction);
+        directions.iter().filter_map(furthest).collect()
+    };
+    let all: Vec<Vec3> = thread::scope(|scope| {
+        let parts = directions.chunks(DIRECTIONS.div_ceil(cores));
+        let parts: Vec<_> = parts.map(|part| scope.spawn(|| furthest(part))).collect();
+        let parts = parts.into_iter().map(|part| part.join());
+        parts
+            .flat_map(|part| part.expect("comparing points doesn't panic"))
+            .collect()
+    });
     let mut points: Vec<Vec3> = Vec::new();
-    for index in 0..DIRECTIONS {
-        // Spread evenly over a ball.
-        let y = 1.0 - 2.0 * (index as f32 + 0.5) / DIRECTIONS as f32;
-        let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
-        let side = (1.0 - y * y).sqrt();
-        let direction = vec3(side * cos, y, side * sin);
-        let far = |a: &&Vec3, b: &&Vec3| a.dot(direction).total_cmp(&b.dot(direction));
-        if let Some(&point) = vertices.iter().max_by(far)
-            && !points.contains(&point)
-        {
+    for point in all {
+        if !points.contains(&point) {
             points.push(point);
         }
     }
     points
+}
+
+const LANES: usize = 16;
+
+/// A few points next to each other, so that the processor can look at them all at once.
+struct Block([[f32; LANES]; 3]);
+
+impl Block {
+    /// The places that are left over repeat the first point.
+    fn new(points: &[Vec3]) -> Self {
+        let at = |lane: usize| points.get(lane).unwrap_or(&points[0]);
+        Self(std::array::from_fn(|axis| {
+            std::array::from_fn(|lane| at(lane)[axis])
+        }))
+    }
+
+    fn along(&self, direction: Vec3) -> [f32; LANES] {
+        let [x, y, z] = &self.0;
+        std::array::from_fn(|lane| {
+            x[lane] * direction.x + y[lane] * direction.y + z[lane] * direction.z
+        })
+    }
+}
+
+fn furthest(points: &[Vec3], blocks: &[Block], direction: Vec3) -> Option<Vec3> {
+    let mut most = [f32::NEG_INFINITY; LANES];
+    let mut from = [0u32; LANES];
+    for (number, block) in blocks.iter().enumerate() {
+        let along = block.along(direction);
+        for lane in 0..LANES {
+            let further = along[lane] > most[lane];
+            most[lane] = if further { along[lane] } else { most[lane] };
+            from[lane] = if further { number as u32 } else { from[lane] };
+        }
+    }
+    let lane = (0..LANES).max_by(|a, b| most[*a].total_cmp(&most[*b]))?;
+    let place = from[lane] as usize * LANES + lane;
+    // A place that was left over stands for the first point of its block.
+    points
+        .get(place)
+        .or_else(|| points.get(from[lane] as usize * LANES))
+        .copied()
 }
 
 #[cfg(test)]
@@ -1973,6 +2034,30 @@ mod tests {
     use super::*;
     use crate::animation::{Easing, Key};
     use crate::{scene, scenes};
+
+    #[test]
+    fn outer_points_are_the_furthest_of_many() {
+        let mut random = crate::random::Random::new(3);
+        let mut vertices: Vec<_> = (0..20_005)
+            .map(|_| Vertex {
+                position: std::array::from_fn(|_| random.between(-1.0, 1.0)),
+                normal: [0.0, 1.0, 0.0],
+            })
+            .collect();
+        // The very last one has to be found as well.
+        vertices[20_004].position = [9.0, 0.0, 0.0];
+        let points = outer_points(vertices.iter());
+        assert!(points.contains(&vec3(9.0, 0.0, 0.0)));
+        let top = vertices.iter().map(|vertex| vertex.position[1]);
+        let top = top.fold(f32::MIN, f32::max);
+        let highest = points.iter().map(|point| point.y).fold(f32::MIN, f32::max);
+        assert!(top - highest < 0.1, "{highest} instead of {top}");
+        assert!(points.iter().all(|point| {
+            let is_same = |vertex: &Vertex| Vec3::from(vertex.position) == *point;
+            vertices.iter().any(is_same)
+        }));
+        assert!(outer_points([].iter()).is_empty());
+    }
 
     #[test]
     fn a_file_from_an_older_version_is_kept_when_its_format_changes() {

@@ -7,7 +7,7 @@
 //! to do. After "Virtual Shadow Maps" in Unreal Engine 5.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -51,6 +51,11 @@ const ALWAYS: [usize; 2] = [6, 8];
 const ALWAYS_AROUND: i32 = 2;
 /// In the levels from here on, the wind moves plants by less than about a texel.
 const SWAYING: usize = 6;
+/// Further than this from the camera, in meters, shadows don't follow plants that only sway. In a
+/// forest, all pages would have to be drawn again in every frame.
+const SWAYS_WITHIN: f32 = 40.0;
+/// The most pages in a frame that are drawn again only because plants sway.
+const SWAYING_EACH_FRAME: usize = 16;
 /// How many more times a single picture is drawn at most, until all its pages are there.
 pub const SETTLES_AFTER: u32 = 4;
 
@@ -88,6 +93,31 @@ struct Page {
     is_old: bool,
     /// Only the holes in it have finer edges now, so what moves comes first.
     can_wait: bool,
+    /// Nothing but the wind made it old.
+    only_sways: bool,
+}
+
+/// What `outdate_moving` has to look at, to not go through all objects in every frame.
+#[derive(Default)]
+struct Moving {
+    /// The place and number of each object that sways but does not move otherwise.
+    plants: Vec<(Vec3, u32)>,
+    others: Vec<u32>,
+}
+
+impl Moving {
+    fn new(scene: &Scene) -> Self {
+        let mut all = Self::default();
+        for (number, object) in scene.objects.iter().enumerate() {
+            if object.motion.is_some() {
+                all.others.push(number as u32);
+            } else if object.sway > 0.0 {
+                let place = object.transform_at(0.0).w_axis.truncate();
+                all.plants.push((place, number as u32));
+            }
+        }
+        all
+    }
 }
 
 /// How the sun looks at the world.
@@ -181,7 +211,7 @@ pub struct VirtualShadows {
     pairs: wgpu::Buffer,
     bindings: Bindings,
     pages: Vec<Option<Page>>,
-    places: HashMap<Name, usize>,
+    places: Places,
     /// The pages that the last known frame needed.
     wanted: Vec<Name>,
     answers: Vec<Answer>,
@@ -195,6 +225,7 @@ pub struct VirtualShadows {
     /// How the wind blew when pages were drawn last.
     wind: Vec2,
     windows: [IVec2; LEVELS],
+    moving: Moving,
 }
 
 /// How much coarser the levels have to be so that the pages fit, or how much finer they can be
@@ -217,6 +248,31 @@ fn page_size(level: usize) -> f32 {
 fn entry((level, page): Name) -> usize {
     let wrapped = page & (WINDOW - 1);
     ((level as i32 * WINDOW + wrapped.y) * WINDOW + wrapped.x) as usize
+}
+
+/// Where the pages around the camera are in the atlas. A forest in the wind asks for this many
+/// thousand times in each frame, so it is a table.
+struct Places(Vec<Option<(Name, usize)>>);
+
+impl Default for Places {
+    fn default() -> Self {
+        Self(vec![None; ENTRIES])
+    }
+}
+
+impl Places {
+    fn get(&self, name: &Name) -> Option<&usize> {
+        let (known, slot) = self.0[entry(*name)].as_ref()?;
+        (known == name).then_some(slot)
+    }
+
+    fn insert(&mut self, name: Name, slot: usize) {
+        self.0[entry(name)] = Some((name, slot));
+    }
+
+    fn remove(&mut self, name: &Name) {
+        self.0[entry(*name)].take_if(|(known, _)| known == name);
+    }
 }
 
 fn is_inside(windows: &[IVec2; LEVELS], (level, page): Name) -> bool {
@@ -413,7 +469,7 @@ impl VirtualShadows {
             wanted_buffer,
             pairs,
             pages: vec![None; ATLAS_PAGES.element_product() as usize],
-            places: HashMap::new(),
+            places: Places::default(),
             wanted: Vec::new(),
             answers,
             sun: None,
@@ -423,6 +479,7 @@ impl VirtualShadows {
             is_complete: false,
             wind: Vec2::ZERO,
             windows: [IVec2::ZERO; LEVELS],
+            moving: Moving::new(inputs.scene),
         }
     }
 
@@ -434,6 +491,7 @@ impl VirtualShadows {
         replaced: bool,
         new_graphs: bool,
     ) {
+        self.moving = Moving::new(inputs.scene);
         if replaced || new_graphs {
             self.bind_again(inputs, new_graphs);
         }
@@ -451,7 +509,7 @@ impl VirtualShadows {
                 let speed = self.wind.length();
                 let reach = [old, new].map(|object| object.sway * speed);
                 let mesh = &inputs.data.meshes[new.mesh];
-                self.outdate_around(mesh, places, reach[0].max(reach[1]), LEVELS);
+                self.outdate_around(mesh, places, reach[0].max(reach[1]), LEVELS, false);
             }
         }
     }
@@ -475,7 +533,14 @@ impl VirtualShadows {
 
     /// Draws again what shows a mesh at one of these places. `wind` is its speed, times how much the
     /// object sways.
-    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2], wind: f32, levels: usize) {
+    fn outdate_around(
+        &mut self,
+        mesh: &MeshRange,
+        places: [Mat4; 2],
+        wind: f32,
+        levels: usize,
+        only_sways: bool,
+    ) {
         let Some(to_map) = self.sun.map(Sun::to_map) else {
             return;
         };
@@ -497,6 +562,7 @@ impl VirtualShadows {
                         if let Some(slot) = self.places.get(&(level, IVec2::new(x, y)))
                             && let Some(page) = &mut self.pages[*slot]
                         {
+                            page.only_sways = only_sways && (page.only_sways || !page.is_old);
                             (page.is_old, page.can_wait) = (true, false);
                         }
                     }
@@ -508,7 +574,7 @@ impl VirtualShadows {
     /// Draws every page again when there is time.
     pub fn outdate_all(&mut self) {
         for page in self.pages.iter_mut().flatten() {
-            (page.is_old, page.can_wait) = (true, false);
+            (page.is_old, page.can_wait, page.only_sways) = (true, false, false);
         }
     }
 
@@ -554,7 +620,14 @@ impl VirtualShadows {
     }
 
     /// Draws again what moves.
-    fn outdate_moving(&mut self, scene: &Scene, data: &SceneData, now: f32, is_windy: bool) {
+    fn outdate_moving(
+        &mut self,
+        scene: &Scene,
+        data: &SceneData,
+        camera: Vec3,
+        now: f32,
+        is_windy: bool,
+    ) {
         let before = std::mem::replace(&mut self.time, now);
         let wind = match is_windy {
             true => (scene.sky)(now).weather.wind(),
@@ -572,20 +645,26 @@ impl VirtualShadows {
         let speed = wind.length().max(old_wind.length());
         // Far away, it can't be seen that plants sway, but all of them have to stand still or bend.
         let levels = if wind_changed { LEVELS } else { SWAYING };
-        for object in &scene.objects {
-            let speed = speed * object.sway;
-            if speed > 0.0 {
-                let places = [object.transform_at(now); 2];
-                self.outdate_around(&data.meshes[object.mesh], places, speed, levels);
-            }
-            if object.motion.is_none() {
+        let moving = std::mem::take(&mut self.moving);
+        for (place, number) in moving.plants.iter().filter(|_| speed > 0.0) {
+            if !wind_changed && place.distance_squared(camera) > SWAYS_WITHIN * SWAYS_WITHIN {
                 continue;
             }
+            let object = &scene.objects[*number as usize];
+            let (mesh, places) = (&data.meshes[object.mesh], [object.transform_at(now); 2]);
+            self.outdate_around(mesh, places, speed * object.sway, levels, !wind_changed);
+        }
+        for number in &moving.others {
+            let object = &scene.objects[*number as usize];
+            let (mesh, speed) = (&data.meshes[object.mesh], speed * object.sway);
             let places = [before, now].map(|time| object.transform_at(time));
             if places[0] != places[1] {
-                self.outdate_around(&data.meshes[object.mesh], places, speed, LEVELS);
+                self.outdate_around(mesh, places, speed, LEVELS, false);
+            } else if speed > 0.0 {
+                self.outdate_around(mesh, places, speed, levels, false);
             }
         }
+        self.moving = moving;
     }
 
     /// Finds a place for a page that isn't there yet.
@@ -600,6 +679,7 @@ impl VirtualShadows {
             drawn: 0,
             is_old: true,
             can_wait: false,
+            only_sways: false,
         });
         self.places.insert(name, slot);
         Some(slot)
@@ -628,7 +708,7 @@ impl VirtualShadows {
         if turned {
             // Nothing that was drawn is of use from another side.
             self.pages.fill(None);
-            self.places.clear();
+            self.places = Places::default();
         }
         let sun = known.unwrap_or(Sun {
             direction: sun,
@@ -650,7 +730,7 @@ impl VirtualShadows {
                 self.places.remove(&gone.name);
             }
         }
-        self.outdate_moving(inputs.scene, inputs.data, time, is_windy);
+        self.outdate_moving(inputs.scene, inputs.data, camera, time, is_windy);
 
         let mut needed: Vec<Name> = Vec::new();
         for level in ALWAYS {
@@ -702,6 +782,13 @@ impl VirtualShadows {
             EACH_FRAME
         };
         self.is_complete &= old.is_empty();
+        if !all {
+            let mut swaying = 0;
+            old.retain(|(_, page)| {
+                swaying += usize::from(page.only_sways);
+                !page.only_sways || swaying <= SWAYING_EACH_FRAME
+            });
+        }
         old.truncate(limit);
         for part in old.chunks(TOGETHER) {
             self.draw_together(inputs, to_map, part, profiler);
@@ -823,7 +910,7 @@ impl VirtualShadows {
         queue.submit([encoder.finish()]);
         for (slot, _) in pages {
             if let Some(page) = &mut self.pages[*slot] {
-                (page.drawn, page.is_old) = (self.frame, false);
+                (page.drawn, page.is_old, page.only_sways) = (self.frame, false, false);
             }
         }
     }

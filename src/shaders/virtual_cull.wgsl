@@ -29,6 +29,10 @@ fn go_through(id: u32, writes: bool) {
         if distance(center, nearest) > radius {
             continue;
         }
+        if radius < size / f32(PAGE_INSIDE) * 0.5 {
+            // Its shadow would be smaller than a texel.
+            continue;
+        }
         var lod = 0u;
         if uses(USE_LOD) {
             // Wrong by at most a texel.

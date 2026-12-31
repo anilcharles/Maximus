@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODELS = {
     **{name: forest.MODELS[name] for name in [
         "fir_tree_01", "fir_sapling_medium", "fir_sapling", "grass_medium_01", "grass_medium_02",
-        "celandine_01", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02",
+        "celandine_01", "fern_02", "rock_moss_set_01", "rock_moss_set_02", "dead_tree_trunk_02",
         "dry_branches_medium_01"]},
     "shrub_03": ("shrub_03", "Alpha", 0.4),
     "shrub_04": ("shrub_04", "Alpha", 0.4),
@@ -37,11 +37,11 @@ MODELS = {
 }
 # The layers of the ground: an image, how many meters wide it is, and how much of its color is left.
 GROUNDS = {
-    "grass": ("leafy_grass", 2.6, [0.26, 0.31, 0.13]),
+    "grass": ("leafy_grass", 2.6, [0.2, 0.26, 0.1]),
     "soil": ("rocks_ground_09", 3.4, [0.62, 0.6, 0.58]),
     "scree": ("gray_rocks", 3.0, [0.85, 0.87, 0.92]),
     "rock": ("rock_face_03", 11.0, [0.62, 0.72, 0.88]),
-    "snow": ("snow_02", 4.0, [1.0, 1.0, 1.0]),
+    "snow": ("snow_02", 4.0, [1.3, 1.28, 1.24]),
 }
 # Raw Megascans: what they are called here, and the start of their file's name.
 SCANS = {
@@ -57,7 +57,7 @@ LARGEST_IMAGE = 4096
 # The middle of the lake and how high its water is.
 LAKE = [3888.5, 1851.5, -5221.5]
 # Where the camera is and what it looks at: from the northeast shore to Glacier Peak.
-VIEW = [[3946, 1853.7, -5292], [-3716, 2350, 5595]]
+VIEW = [[3951, 1856.2, -5306], [-3716, 2150, 5595]]
 SUN = [19, 242]
 
 
@@ -113,7 +113,7 @@ def ground(images):
 
     def noise(y, scale, most, least=None):
         least = -most if least is None else least
-        return graph.add("Noise", [-2300, y], {"scale": scale, "output_min": least, "output_max": most})
+        return graph.add("Noise", [-2300, y], {"scale": scale, "levels": 3, "output_min": least, "output_max": most})
 
     def add(y, a, b):
         return graph.add("Add", [-1850, y], a=a, b=b)
@@ -131,7 +131,7 @@ def ground(images):
     wander = add(3800, noise(3800, 0.0035, 110), noise(3950, 0.09, 45))
     height = add(3650, height, wander)
     lies = graph.add("OneMinus", [-1600, 4100], input=step(0.40, 0.54, slope, 4100))
-    snow = times(3900, step(1800, 1905, height, 3900), lies)
+    snow = times(3900, step(1770, 1885, height, 3900), lies)
 
     # Below the tree line the ground far away is as dark as the woods there.
     woods = graph.add("OneMinus", [-1600, 4300], input=step(1640, 1840, height, 4300))
@@ -233,8 +233,8 @@ def main():
                 # Not on the ground of the lake, which lies between these two.
                 layer("Low firs", firs, density=0.9, spacing=4, size=[0.7, 1.35], slope=[0, 43],
                       height=[600, water - 11], coverage=0.72, patch=130, sink=0.25),
-                layer("Firs", firs, density=0.9, spacing=4, size=[0.7, 1.35], slope=[0, 43],
-                      height=[water + 1.6, 1935], coverage=0.6, patch=110, sink=0.25),
+                layer("Firs", firs, density=1.2, spacing=3.6, size=[0.7, 1.35], slope=[0, 43],
+                      height=[water + 3.4, 1935], coverage=0.7, patch=110, sink=0.25),
                 layer("High firs", young, density=0.22, spacing=6, clearance=3, size=[0.8, 1.9], slope=[0, 40],
                       height=[1880, 2060], coverage=0.5, patch=60, sink=0.15),
                 layer("Outcrops", outcrops, density=0.012, spacing=30, clearance=4, size=[0.6, 1.5], slope=[12, 50],
@@ -246,10 +246,10 @@ def main():
             ]))
     objects += [
         generator("Lake Shore", 3, [x, 1880, z], [420, 160, 420], [
-            layer("Groves", firs, density=1.6, spacing=3.4, size=[0.6, 1.1], slope=[0, 40],
-                  height=[water + 1.6, 1960], coverage=0.4, patch=32, sink=0.2),
+            layer("Groves", firs, density=2.6, spacing=3.4, size=[0.6, 1.1], slope=[0, 40],
+                  height=[water + 3.4, 1960], coverage=0.5, patch=32, sink=0.2),
             layer("Young firs", young, density=2.0, spacing=2, clearance=1.2, size=[0.4, 1.1], slope=[0, 40],
-                  height=[water + 1.0, 1970], coverage=0.42, patch=26, sink=0.1),
+                  height=[water + 3.0, 1970], coverage=0.42, patch=26, sink=0.1),
             layer("Trunks", things("dead_tree_trunk_02"), density=0.05, spacing=14, size=[0.8, 1.3],
                   height=[shore, 1960], sink=0.1, lean=1, slope=[0, 25]),
             layer("Boulders", boulders, density=0.7, spacing=3, clearance=1, size=[0.25, 1.1], slope=[0, 50],
@@ -269,17 +269,24 @@ def main():
                   height=[water - 0.4, 1900], coverage=0.75, patch=5, sink=0.01, lean=1),
             layer("Branches", things("dry_branches_medium_01"), density=3, spacing=0.8, clearance=0,
                   size=[0.6, 1.2], height=[water + 0.1, 1900], lean=1),
-            layer("Grass", grass, density=900, spacing=0.1, clearance=0, size=[0.7, 1.5], slope=[0, 40],
-                  height=[shore - 0.1, 1900], coverage=0.72, patch=5, lean=0.5, sink=0.02),
+            layer("Grass", grass, density=900, spacing=0.12, clearance=0, size=[1.1, 2.0], slope=[0, 40],
+                  height=[water + 0.04, 1900], coverage=0.8, patch=5, lean=0.5, sink=0.02),
             layer("Flowers", things("celandine_01", **plant), density=60, spacing=0.2, clearance=0,
                   size=[0.8, 1.4], height=[shore, 1900], coverage=0.3, patch=4, lean=0.6),
+        ]),
+        # Thick grass where the camera starts.
+        generator("Grass Here", 9, [eye[0] - 9, 1860, eye[2] + 11], [34, 50, 34], [
+            layer("Grass", grass, density=1500, spacing=0.1, clearance=0, size=[1.1, 2.1], slope=[0, 40],
+                  height=[water + 0.04, 1900], coverage=0.75, patch=3.5, lean=0.5, sink=0.02),
+            layer("Shrubs", things("shrub_04", **plant) + things("fern_02", share=2, **plant), density=40, spacing=0.5,
+                  clearance=0.1, size=[0.4, 0.9], height=[shore, 1900], coverage=0.3, patch=4, lean=0.4, sink=0.02),
         ]),
     ]
     scene = {
         "version": 9, "name": "Snowy Mountains", "view": {"from": VIEW[0], "to": VIEW[1]},
         "images": images, "materials": [ground(images)],
         "world": {
-            "fog": 0.00006, "fog_height": 1500, "exposure": 1.0, "wind": 2.5, "clouds": 0.5, "cloud_height": 4300,
+            "fog": 0.000042, "fog_height": 1500, "exposure": 1.1, "wind": 2.5, "clouds": 0.0, "cloud_height": 4300,
             "film_tone": True, "bloom": 0.15, "contrast": 1.12, "saturation": 1.1, "temperature": 0.04,
         },
         "objects": objects,

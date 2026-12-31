@@ -490,9 +490,17 @@ impl Impostors {
             .map(|(impostor, number)| (impostor.look, number))
             .collect();
         let objects = &inputs.scene.objects;
+        // Most objects look like the one before, and there can be a million of them.
+        let mut known = (None, 0);
         let stand_ins: Vec<u32> = (objects.iter())
-            .map(|object| look(inputs.scene, object).and_then(|look| ready.get(&look).copied()))
-            .map(|number| number.unwrap_or(0))
+            .map(|object| {
+                let kind = Some((object.mesh, object.material));
+                if known.0 != kind {
+                    let number = look(inputs.scene, object).and_then(|look| ready.get(&look));
+                    known = (kind, number.copied().unwrap_or(0));
+                }
+                known.1
+            })
             .collect();
         let bytes = bytemuck::cast_slice(&stand_ins);
         inputs.queue.write_buffer(&inputs.data.stand_ins, 0, bytes);

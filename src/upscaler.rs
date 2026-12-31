@@ -48,7 +48,9 @@ pub use metal::Upscaler;
 #[cfg(target_os = "macos")]
 mod metal {
     use objc2::{rc::Retained, runtime::ProtocolObject};
-    use objc2_metal::MTLPixelFormat;
+    use std::{cell::RefCell, collections::VecDeque};
+
+    use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLPixelFormat};
     use objc2_metal_fx::{
         MTLFXTemporalScaler, MTLFXTemporalScalerBase, MTLFXTemporalScalerDescriptor,
     };
@@ -56,7 +58,16 @@ mod metal {
 
     use super::{Input, UVec2};
 
-    pub struct Upscaler(Retained<ProtocolObject<dyn MTLFXTemporalScaler>>);
+    type Commands = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+
+    pub struct Upscaler {
+        scaler: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
+        /// Those of the last few frames, to notice when the graphics card gives up on one.
+        sent: RefCell<VecDeque<Commands>>,
+    }
+
+    /// More frames than are ever drawn at the same time.
+    const KEPT: usize = 8;
 
     // SAFETY: a whole renderer can be made by one thread and handed to another, see
     // material_preview.rs. Only the one that has it uses the scaler, and Metal does not tie it to
@@ -95,8 +106,20 @@ mod metal {
                 descriptor.setOutputHeight(output.y as usize);
                 // Otherwise the first frames use a slower version, which would disturb timing.
                 descriptor.setRequiresSynchronousInitialization(true);
-                descriptor.newTemporalScalerWithDevice(device).map(Self)
+                let scaler = descriptor.newTemporalScalerWithDevice(device)?;
+                Some(Self {
+                    scaler,
+                    sent: RefCell::default(),
+                })
             }
+        }
+
+        /// True once the graphics card gave up on a frame, which it does after a few seconds.
+        /// MetalFX must not be used after that: a part of it runs on the neural engine, waits for
+        /// the frame that never came, and then ends the whole program.
+        pub fn has_failed(&self) -> bool {
+            let failed = |commands: &Commands| commands.status() == MTLCommandBufferStatus::Error;
+            self.sent.borrow().iter().any(failed)
         }
 
         /// Returns commands that must be submitted between those that draw the input and those
@@ -105,7 +128,7 @@ mod metal {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("upscale"),
             });
-            let scaler = &self.0;
+            let scaler = &self.scaler;
             // SAFETY: the textures have the formats and sizes given to `new`. They stay alive
             // because the command buffers around this one use them too. This encoder is used
             // for nothing else.
@@ -132,6 +155,11 @@ mod metal {
                 encoder.as_hal_mut::<Metal, _, _>(|encoder| {
                     if let Some(commands) = encoder.and_then(|e| e.raw_command_buffer()) {
                         scaler.encodeToCommandBuffer(commands);
+                        let mut sent = self.sent.borrow_mut();
+                        sent.push_back(Retained::from(commands));
+                        if sent.len() > KEPT {
+                            sent.pop_front();
+                        }
                     }
                 });
             }
@@ -151,6 +179,10 @@ impl Upscaler {
 
     pub fn new(_: &wgpu::Device, _: UVec2, _: UVec2) -> Option<Self> {
         None
+    }
+
+    pub fn has_failed(&self) -> bool {
+        match self.0 {}
     }
 
     pub fn encode(&self, _: &wgpu::Device, _: &Input) -> wgpu::CommandBuffer {
