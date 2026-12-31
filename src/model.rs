@@ -9,6 +9,7 @@ use intel_tex_2::{RgbaSurface, bc7};
 
 use crate::{
     mesh::Mesh,
+    read_files::Stamp,
     scene::{Images, Material},
     texture_cache::TextureCache,
 };
@@ -39,6 +40,8 @@ pub struct Model {
     pub images: Vec<Arc<Image>>,
     /// What the file has that is not shown.
     pub notes: Vec<&'static str>,
+    /// The other files that it was read from, or that were missing.
+    pub files: Vec<Stamp>,
 }
 
 /// The object that a name is a level of detail of, and which level: `Rock_LOD2` is level 2 of `rock`.
@@ -82,14 +85,18 @@ pub struct Image {
 
 impl Image {
     /// Reads a PNG or JPEG file. All its channels are kept as they are.
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
         let failed = |error: String| format!("Could not read {}: {error}", path.display());
         let image = image::ImageReader::open(path)
             .and_then(|reader| reader.with_guessed_format())
             .map_err(|error| failed(error.to_string()))?
             .decode()
             .map_err(|error| failed(error.to_string()))?;
-        Ok(Self::new(image.into_rgba8(), true, 0.0))
+        let (image, is_new) = Self::cached(image.into_rgba8(), true, 0.0, cache);
+        if let Some(cache) = cache.filter(|_| is_new) {
+            cache.tidy();
+        }
+        Ok(image)
     }
 
     #[cfg(test)]
@@ -147,6 +154,10 @@ impl Image {
         }
         let levels = levels.iter().map(|level| compress(level)).collect();
         Self { levels }
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.levels.iter().map(|level| level.len() as u64).sum()
     }
 
     pub fn size(&self) -> u32 {
@@ -478,6 +489,7 @@ impl Model {
 
     fn read_gltf(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
         let (document, buffers, data) = gltf::import(path).map_err(|error| error.to_string())?;
+        let files = files_beside(path, &document);
         let scene = document
             .default_scene()
             .or_else(|| document.scenes().next())
@@ -569,8 +581,48 @@ impl Model {
             pieces,
             images: known.images,
             notes,
+            files,
         })
     }
+}
+
+/// The files with points and images that a glTF file names.
+fn files_beside(path: &Path, document: &gltf::Document) -> Vec<Stamp> {
+    let buffers = document
+        .buffers()
+        .filter_map(|buffer| match buffer.source() {
+            gltf::buffer::Source::Uri(uri) => Some(uri),
+            gltf::buffer::Source::Bin => None,
+        });
+    let images = document.images().filter_map(|image| match image.source() {
+        gltf::image::Source::Uri { uri, .. } => Some(uri),
+        gltf::image::Source::View { .. } => None,
+    });
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let uris = buffers
+        .chain(images)
+        .filter(|uri| !uri.starts_with("data:"));
+    uris.map(|uri| Stamp::of(folder.join(without_percents(uri))))
+        .collect()
+}
+
+/// Puts back what a URI has as numbers, such as `%20` for a space.
+fn without_percents(uri: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = uri.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let code = after
+            .get(..2)
+            .and_then(|code| std::str::from_utf8(code).ok());
+        let code = code.and_then(|code| u8::from_str_radix(code, 16).ok());
+        let (byte, left) = match code.filter(|_| first == b'%') {
+            Some(code) => (code, &after[2..]),
+            None => (first, after),
+        };
+        bytes.push(byte);
+        rest = left;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn mesh(
@@ -751,6 +803,20 @@ pub mod tests {
         assert_eq!(model.images[0].pixels(0)[1..4], [0, 0, 255]);
         assert!(mesh.cutout && material.images.cutoff == 0.5);
         assert!(model.notes.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn files_beside_a_model_are_known() {
+        assert_eq!(
+            without_percents("my%20wood%2Fa%c3%a4.png"),
+            "my wood/aä.png"
+        );
+        assert_eq!(without_percents("100%.png%2"), "100%.png%2");
+        let path = write_square("beside", [0, 1, 2, 0, 2, 3]);
+        let files = Model::open(&path, None).unwrap().files;
+        let beside = |name| Stamp::of(path.with_file_name(name));
+        assert_eq!(files, [beside("square.bin"), beside("a.png")]);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

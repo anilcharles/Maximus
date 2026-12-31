@@ -1665,11 +1665,18 @@ impl Editor {
         self.scenes = SceneTabs::new(others, std::mem::take(&mut document.place));
         self.recovery.forget();
         self.path = path;
-        self.show_scene(document)
+        let errors = self.show_scene(document, Vec::new(), Vec::new());
+        self.library.forget_others();
+        errors
     }
 
-    /// Shows a scene, without the steps from before. Returns which models could not be read.
-    pub fn show_scene(&mut self, document: Document) -> Vec<String> {
+    /// Shows a scene, with its steps to undo and redo. Returns which models could not be read.
+    pub fn show_scene(
+        &mut self,
+        document: Document,
+        undo: Vec<Document>,
+        redo: Vec<Document>,
+    ) -> Vec<String> {
         self.editing = None;
         self.closed_folders.clear();
         self.renaming = None;
@@ -1677,13 +1684,14 @@ impl Editor {
         if self.seen_asset_folder().is_some() {
             self.folder = 0;
         }
-        let errors = self.library.load_all(&document);
+        let steps: Vec<_> = undo.iter().chain(&redo).collect();
+        let errors = self.library.load_with_steps(&document, &steps);
         self.stop();
         self.show_start = false;
         self.example = None;
         self.saved = document.clone();
-        self.undo.clear();
-        self.redo.clear();
+        self.undo = undo;
+        self.redo = redo;
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
         self.codes = CodeTabs::default();

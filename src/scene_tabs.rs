@@ -1,5 +1,5 @@
-//! The scenes of a project. All are saved in one file, but only the open one has its models and
-//! images in memory. The others wait as they are written in the file.
+//! The scenes of a project. All are saved in one file. Only the open one has its models and images on
+//! the graphics card. Those of the others stay in memory for a while: see read_files.rs.
 
 use egui::{Context, Id, Modal, Rect, ScrollArea, Sense, Ui, pos2, scroll_area, vec2};
 
@@ -320,12 +320,8 @@ impl Editor {
         self.scenes.renaming = None;
         self.scenes.deleting = None;
         self.scenes.reveal = true;
-        let errors = self.show_scene(scene.document);
-        // Undo can bring back what the scene doesn't have now.
-        self.library.load_more(scene.undo.iter().chain(&scene.redo));
+        let errors = self.show_scene(scene.document, scene.undo, scene.redo);
         self.saved = scene.saved;
-        self.undo = scene.undo;
-        self.redo = scene.redo;
         self.selected = scene.selected;
         self.materials.open = scene.materials;
         self.codes.open = scene.codes;
@@ -490,6 +486,8 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::document::Shape;
+    use crate::model::tests::write_square;
+    use std::sync::Arc;
 
     fn editor() -> Editor {
         let mut editor = Editor::new(None, None);
@@ -633,5 +631,33 @@ mod tests {
         assert_eq!(editor.waiting, Some(Command::New));
         editor.answer(false);
         assert!(names(&editor) == ["Scene"] && !editor.is_unsaved());
+    }
+
+    #[test]
+    fn files_are_not_read_again_when_a_scene_opens_again() {
+        let path = write_square("tab-files", [0, 1, 2, 0, 2, 3]);
+        let mut editor = editor();
+        editor.run_now(Command::ImportFile(path.clone()));
+        let parts = |editor: &mut Editor| {
+            let scene = editor.take_changed_scene().unwrap();
+            let own = scene.objects.iter().map(|object| object.mesh).max();
+            (scene.meshes[own.unwrap()].clone(), scene.images)
+        };
+        let (mesh, images) = parts(&mut editor);
+        assert_eq!(images.len(), 1);
+        // The graphics card only gets what the open scene needs.
+        act(&mut editor, SceneAct::Add);
+        assert!(editor.take_changed_scene().unwrap().images.is_empty());
+        act(&mut editor, SceneAct::Open(0));
+        let (again, same_images) = parts(&mut editor);
+        assert!(Arc::ptr_eq(&mesh, &again) && Arc::ptr_eq(&images[0], &same_images[0]));
+        // Undo brings back what a scene had before it was left.
+        editor.selected = vec![editor.document.objects.len() - 1];
+        editor.run_now(Command::Delete);
+        act(&mut editor, SceneAct::Open(1));
+        act(&mut editor, SceneAct::Open(0));
+        editor.run_now(Command::Undo);
+        assert!(Arc::ptr_eq(&mesh, &parts(&mut editor).0));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

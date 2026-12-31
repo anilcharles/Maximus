@@ -8,6 +8,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     time::SystemTime,
 };
 
@@ -90,7 +91,10 @@ impl TextureCache {
         let write = || {
             fs::create_dir_all(&self.folder)?;
             // Never leaves half a file behind, even if Maximus runs twice.
-            let part = place.with_extension(format!("{}.part", std::process::id()));
+            // Or if two models have the same image.
+            static NUMBER: AtomicU32 = AtomicU32::new(0);
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            let part = place.with_extension(format!("{}-{number}.part", std::process::id()));
             let written = File::create(&part).and_then(|mut file| {
                 file.write_all(VERSION)?;
                 levels.iter().try_for_each(|level| file.write_all(level))

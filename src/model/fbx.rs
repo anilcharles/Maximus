@@ -12,6 +12,7 @@ use image::{DynamicImage, RgbaImage, imageops};
 use super::{Image, Model, NO_ANIMATIONS, ONE_LEVEL, Piece, coarser, level_of};
 use crate::{
     mesh::Mesh,
+    read_files::Stamp,
     scene::{Images, Material},
     texture_cache::TextureCache,
 };
@@ -54,6 +55,7 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         cache,
         has_written: false,
         notes: Vec::new(),
+        files: Vec::new(),
     };
     let mut pieces = Vec::new();
     let roots = visible(&scene.root_node, &mut known.notes);
@@ -96,6 +98,7 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         pieces,
         images: known.images,
         notes: known.notes,
+        files: known.files,
     })
 }
 
@@ -204,6 +207,8 @@ struct Known<'a> {
     /// The cache has new files.
     has_written: bool,
     notes: Notes,
+    /// The images beside it, or where a missing one could be.
+    files: Vec<Stamp>,
 }
 
 impl Known<'_> {
@@ -464,7 +469,11 @@ impl Known<'_> {
                 self.folder.join("textures").join(name),
                 PathBuf::from(&*texture.absolute_filename),
             ];
-            let found = places.iter().find(|place| place.is_file());
+            let found = places.iter().position(|place| place.is_file());
+            // One that appears before it would be taken instead.
+            let looked = found.map_or(places.len(), |found| found + 1);
+            self.files.extend(places[..looked].iter().map(Stamp::of));
+            let found = found.map(|found| &places[found]);
             found.and_then(|place| {
                 let reader = image::ImageReader::open(place).ok()?;
                 let image = reader.with_guessed_format().ok()?.decode().ok();

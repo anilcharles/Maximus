@@ -66,6 +66,7 @@ mod processor_tracer;
 mod profiler;
 mod random;
 mod rays;
+mod read_files;
 mod recovery;
 mod reference;
 mod reflections;
