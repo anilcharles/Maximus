@@ -297,6 +297,9 @@ impl Editor {
             if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
                 self.show_frame_rate = !self.show_frame_rate;
             }
+            if menu_item(ui, "VSync", "", self.vsync, true) {
+                self.vsync = !self.vsync;
+            }
         });
         menu(ui, "Object", |ui| {
             self.shapes(ui, editable);
@@ -3093,6 +3096,14 @@ mod tests {
         assert!(seen(&mut editor));
         editor.full_window = true;
         assert!(seen(&mut editor));
+        // What a setting costs shows even if the screen limits the frame rate.
+        editor.frame_rate.worked(0.004);
+        editor.frame_rate.worked(0.006);
+        for _ in 0..30 {
+            editor.frame_rate.count(1.0 / 50.0);
+        }
+        let text = editor.frame_rate.text().unwrap();
+        assert_eq!(text, "50 fps  20.0 ms  GPU 5.0 ms");
         // A pause says nothing about the speed.
         editor.frame_rate.count(30.0);
         assert_eq!(editor.frame_rate.text(), None);
