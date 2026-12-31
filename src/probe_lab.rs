@@ -46,6 +46,7 @@ pub fn run(
     let settings = Settings::parse("high+scale100")?;
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
     let start: u32 = std::env::var("LAB_START").map_or(60, |text| text.parse().unwrap());
+    let from: u32 = std::env::var("LAB_FROM").map_or(start, |text| text.parse().unwrap());
     // After the lead-in, pictures every few frames, in pairs of neighbors to see flicker.
     let checks: Vec<u32> = (0..3)
         .flat_map(|i| [89 + 30 * i, 90 + 30 * i])
@@ -100,7 +101,7 @@ pub fn run(
             let mut renderer = new()?;
             let (mut errors, mut flips, mut from_traced) = (Vec::new(), Vec::new(), Vec::new());
             let mut pictures: Vec<Picture> = Vec::new();
-            for number in start..=*checks.last().unwrap() {
+            for number in from..=*checks.last().unwrap() {
                 let frame = frame(&renderer, number, settings);
                 renderer.draw(&canvas.view, &frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;

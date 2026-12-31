@@ -54,52 +54,81 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
     plan[RATE + probe] = select(-1.0, 1.0, lit) * sqrt(sum);
 }
 
-@compute @workgroup_size(1)
-fn choose() {
+const HANDS = 256u;
+const STEPS = PROBES / HANDS;
+var<workgroup> parts: array<vec2f, HANDS>;
+var<workgroup> whole: vec2f;
+var<workgroup> chosen: atomic<u32>;
+
+// Adds up what all invocations of the group have.
+fn sum_of_all(mine: vec2f, me: u32) -> vec2f {
+    parts[me] = mine;
+    workgroupBarrier();
+    for (var gap = HANDS / 4u; gap > 0u; gap /= 4u) {
+        if me < gap {
+            parts[me] += parts[me + gap] + parts[me + 2u * gap] + parts[me + 3u * gap];
+        }
+        workgroupBarrier();
+    }
+    if me == 0u {
+        whole = parts[0];
+    }
+    return workgroupUniformLoad(&whole);
+}
+
+// One group of many invocations, which each take a part of the probes.
+@compute @workgroup_size(HANDS)
+fn choose(@builtin(local_invocation_index) me: u32) {
     let budget = f32(frame.probe_turn.y);
     // A few for all, so that nothing is forgotten.
     let least = 0.1 * budget / f32(PROBES);
-    var fresh = 0.0;
-    var total = 0.0;
-    for (var i = 0u; i < PROBES; i++) {
-        let wish = plan[RATE + i];
-        fresh += f32(wish < -1e-6);
-        total += max(wish, 0.0);
-    }
-    let fresh_rate = min(1.0, 0.5 * budget / max(fresh, 1.0));
-    let rest = 0.9 * budget - fresh * fresh_rate;
-    // What is over 1 goes to the others.
-    var scale = rest / max(total, 1e-12);
-    for (var round = 0u; round < 4u; round++) {
-        var full = 0.0;
-        var open = 0.0;
-        for (var i = 0u; i < PROBES; i++) {
-            let wish = max(plan[RATE + i], 0.0);
-            if wish * scale >= 1.0 { full += 1.0; } else { open += wish; }
-        }
-        scale = max(rest - full, 0.0) / max(open, 1e-12);
-    }
-    var count = 0u;
+    var wishes: array<f32, STEPS>;
     let start = pcg(frame.number) % PROBES;
-    for (var n = 0u; n < PROBES; n++) {
-        let i = (start + n) % PROBES;
-        let wish = plan[RATE + i];
+    var mine = vec2f(0.0);
+    for (var n = 0u; n < STEPS; n++) {
+        let wish = plan[RATE + (start + n * HANDS + me) % PROBES];
+        wishes[n] = wish;
+        mine += vec2f(f32(wish < -1e-6), max(wish, 0.0));
+    }
+    let asked = sum_of_all(mine, me);
+    let fresh_rate = min(1.0, 0.5 * budget / max(asked.x, 1.0));
+    let rest = 0.9 * budget - asked.x * fresh_rate;
+    // What is over 1 goes to the others.
+    var scale = rest / max(asked.y, 1e-12);
+    for (var round = 0u; round < 4u; round++) {
+        // How many are full, and what the others wish for.
+        mine = vec2f(0.0);
+        for (var n = 0u; n < STEPS; n++) {
+            let wish = max(wishes[n], 0.0);
+            if wish * scale >= 1.0 { mine.x += 1.0; } else { mine.y += wish; }
+        }
+        let now = sum_of_all(mine, me);
+        scale = max(rest - now.x, 0.0) / max(now.y, 1e-12);
+    }
+    for (var n = 0u; n < STEPS; n++) {
+        let i = (start + n * HANDS + me) % PROBES;
         var rate = fresh_rate;
-        if wish >= -1e-6 {
-            rate = max(wish, 0.0) * scale;
+        if wishes[n] >= -1e-6 {
+            rate = max(wishes[n], 0.0) * scale;
         }
         rate = min(1.0, rate + least);
         plan[RATE + i] = rate;
         var credit = plan[CREDIT + i] + rate;
-        if credit >= 1.0 && count < frame.probe_turn.y {
-            plan[LIST + count] = f32(i);
-            count += 1u;
-            credit -= 1.0;
+        if credit >= 1.0 {
+            let place = atomicAdd(&chosen, 1u);
+            if place < frame.probe_turn.y {
+                plan[LIST + place] = f32(i);
+                credit -= 1.0;
+            }
         }
         plan[CREDIT + i] = min(credit, 2.0);
     }
-    for (var i = count; i < 512u; i++) {
-        plan[LIST + i] = -1.0;
+    workgroupBarrier();
+    let count = atomicLoad(&chosen);
+    for (var i = me; i < 512u; i += HANDS) {
+        if i >= count {
+            plan[LIST + i] = -1.0;
+        }
     }
 }
 
