@@ -238,6 +238,11 @@ impl Visibility {
         self.lists.visible.as_entire_binding()
     }
 
+    /// See `seen` in cull.wgsl.
+    pub fn seen(&self) -> &wgpu::Buffer {
+        &self.lists.seen
+    }
+
     /// What shaders know about each batch of objects.
     pub fn infos(&self) -> wgpu::BindingResource<'_> {
         self.lists.infos.as_entire_binding()

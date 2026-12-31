@@ -422,7 +422,7 @@ impl App {
         let (window, input) = (self.window.clone()?, self.input.as_mut()?);
         if let Some(target) = &self.target {
             // Both can change while a scene is open.
-            self.editor.can_upscale = target.renderer.can_upscale();
+            self.editor.has_metal_fx = target.renderer.has_metal_fx();
             self.editor.clusters_fit = target.renderer.clusters_fit();
         }
         let editor = &mut self.editor;
@@ -557,7 +557,7 @@ impl ApplicationHandler for App {
             None,
             Some(target.largest_texture() as usize),
         ));
-        self.editor.can_upscale = target.renderer.can_upscale();
+        self.editor.has_metal_fx = target.renderer.has_metal_fx();
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.set_largest_buffer(target.largest_buffer());
@@ -881,7 +881,7 @@ impl Arguments {
                     println!("  {name:<20} {purpose}");
                 }
                 println!(
-                    "  {:<20} draw at 67% of the final size, or any from 33 to 100",
+                    "  {:<20} with upscaling, draw at 67% of the final size, or any from 33 to 100",
                     "scale67"
                 );
             }

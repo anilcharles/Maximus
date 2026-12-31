@@ -461,7 +461,8 @@ pub struct Editor {
     pub can_path_trace: bool,
     /// What it can do that with.
     pub devices: Devices,
-    pub can_upscale: bool,
+    /// False if upscaling does without MetalFX.
+    pub has_metal_fx: bool,
     /// False if the scene is too large for virtualized geometry.
     pub clusters_fit: bool,
     pub can_bounce_light: bool,
@@ -617,7 +618,7 @@ impl Editor {
             settings: settings_now,
             can_path_trace: false,
             devices: Devices::default(),
-            can_upscale: false,
+            has_metal_fx: false,
             clusters_fit: true,
             can_bounce_light: false,
             can_page_shadows: false,

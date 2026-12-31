@@ -38,6 +38,9 @@ struct Params {
     error_per_meter: f32,
     // 1 to show each cluster in a color of its own.
     show_clusters: u32,
+    // Where the clusters that wait are in the list of chosen ones, and how many there is room for.
+    first_waiting: u32,
+    most_waiting: u32,
 }
 
 struct Chunk {
@@ -70,4 +73,6 @@ struct Arguments {
     triangles: atomic<u32>,
     // Clusters that there was no room for, or about how many.
     lost: atomic<u32>,
+    // Clusters that were hidden in the last frame, and are looked at again.
+    waiting: atomic<u32>,
 }

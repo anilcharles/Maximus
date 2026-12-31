@@ -1798,18 +1798,15 @@ impl Editor {
 
     /// The size that the picture is drawn at.
     pub fn scale(&mut self, ui: &mut Ui) {
-        if self.settings.has("upscaling") && !self.can_upscale {
-            let text = "Upscaling needs MetalFX, which this computer doesn't have.";
-            ui.label(soft("100%")).on_hover_text(text);
-            return;
-        }
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
         let mut scale = dragged.unwrap_or(self.settings.scale as f32);
         let usual = Some(self.base().scale as f32);
         let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
-        let response = value_bar(ui, &mut scale, limits, false, "%", usual);
+        let response = value_bar(ui, &mut scale, limits, false, "%", usual)
+            .on_hover_text(DRAWN_AT)
+            .on_disabled_hover_text(DRAWN_AT_NEEDS);
         if response.is_pointer_button_down_on() {
             ui.data_mut(|data| data.insert_temp(id, scale));
         } else if dragged.is_some() || response.changed() {
@@ -2203,10 +2200,7 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = match self.settings.has("upscaling") && !self.can_upscale {
-                true => 100,
-                false => self.settings.scale,
-            };
+            let scale = self.settings.drawn_at();
             format!("{} quality, drawn at {scale}%", preset_name(self.settings))
         };
         if matches!(self.ai_tools.state, State::On { .. }) {
@@ -2507,13 +2501,26 @@ pub struct Technique {
     pub is_light: bool,
 }
 
+/// About the size that upscaling starts from.
+pub const DRAWN_AT: &str = "How large the picture is drawn before Upscaling enlarges it, in percent of \
+                            the full width and height. Lower is faster, higher is sharper.";
+pub const DRAWN_AT_NEEDS: &str =
+    "Only used with Upscaling. Without it, everything is drawn at full size.";
+
+/// What makes the picture large.
+pub fn upscaler_name(has_metal_fx: bool) -> &'static str {
+    match has_metal_fx {
+        true => "Uses MetalFX from Apple.",
+        false => "Uses the upscaler of Maximus, because MetalFX is not available.",
+    }
+}
+
 pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
 const PAGED: &str = "virtualshadows";
 /// What to say about a technique that this computer can't do.
 pub fn why_not(technique: &str) -> &'static str {
     match technique {
         PAGED => "This needs a graphics card with clip distances.",
-        "upscaling" => "This needs MetalFX, which this computer doesn't have.",
         _ => NO_RAYS,
     }
 }
@@ -2745,8 +2752,8 @@ pub const EXPLAINED: [Technique; 29] = [
     Technique {
         name: "upscaling",
         title: "Upscaling",
-        about: "Sharpens the picture with earlier frames.",
-        more: "Uses MetalFX. The engine can draw at a lower size and still show a sharp picture.",
+        about: "Draws the picture smaller, then enlarges it to full size. That gives you more frames per second.",
+        more: "The size is set with Drawn at: 60% means 60% of the width and height. Earlier frames then make the picture sharp again. Off, every pixel of the window is drawn, which looks best but is slower.",
         is_light: false,
     },
 ];

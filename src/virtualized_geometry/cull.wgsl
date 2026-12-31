@@ -1,6 +1,10 @@
 // Chooses the clusters to draw: first the objects in view, then the clusters of each. A cluster is
 // drawn if it is exact enough and the simpler ones made from it are not. From "A Deep Dive into
 // Nanite Virtualized Geometry" (Karis et al., 2021).
+//
+// With occlusion culling, this happens twice in a frame. First come the objects that were seen in the
+// last frame, without the clusters that were hidden in it. Those wait. Once the rest is drawn, they are
+// compared with it, and so are the clusters of objects that came into sight. So nothing is ever missing.
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> meshes: array<ClusteredMesh>;
@@ -20,6 +24,11 @@
 // Which impostor can be drawn instead of each object, counted from 1. 0 is none.
 @group(0) @binding(12) var<storage, read> stand_ins: array<u32>;
 
+// See `seen` in cull.wgsl.
+@group(1) @binding(0) var<storage, read> seen: array<u32>;
+// How far away the farthest thing in each part of the picture is, in smaller and smaller sizes.
+@group(1) @binding(1) var pyramid: texture_2d<f32>;
+
 fn in_view(center: vec3f, radius: f32) -> bool {
     for (var i = 0u; i < 6u; i++) {
         if dot(params.planes[i], vec4f(center, 1.0)) < -radius {
@@ -31,23 +40,41 @@ fn in_view(center: vec3f, radius: f32) -> bool {
 
 @compute @workgroup_size(64)
 fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= arrayLength(&objects) {
-        return;
+    if id.x < arrayLength(&objects) {
+        add_object(id.x);
     }
-    let object = objects[id.x];
+}
+
+@compute @workgroup_size(64)
+fn cull_seen_objects(@builtin(global_invocation_id) id: vec3u) {
+    if id.x < arrayLength(&objects) && seen[id.x] != 0u {
+        add_object(id.x);
+    }
+}
+
+@compute @workgroup_size(64)
+fn cull_new_objects(@builtin(global_invocation_id) id: vec3u) {
+    if id.x < arrayLength(&objects) && seen[id.x] == 2u {
+        add_object(id.x);
+    }
+}
+
+fn add_object(id: u32) {
+    let object = objects[id];
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
     let radius = mesh.bounds.w * scale;
     if !in_view(center, radius + sway_reach(object, center, radius))
-        || is_impostor(stand_ins[id.x], center, mesh.radius * scale) {
+        || is_impostor(stand_ins[id], center,
+            mesh.radius * scale + sway_reach(object, center, mesh.radius * scale)) {
         return;
     }
     let count = (mesh.cluster_count + CHUNK - 1u) / CHUNK;
     let first = atomicAdd(&arguments.chunk_count, count);
     for (var i = 0u; i < count; i++) {
         if first + i < arrayLength(&chunks) {
-            chunks[first + i] = Chunk(id.x, mesh.first_cluster + i * CHUNK, kinds[object.batch]);
+            chunks[first + i] = Chunk(id, mesh.first_cluster + i * CHUNK, kinds[object.batch]);
         } else {
             atomicAdd(&arguments.lost, CHUNK);
         }
@@ -70,49 +97,131 @@ fn is_too_coarse(ball: vec4f, error: f32, model: array<vec4f, 3>, scale: f32) ->
     return error * scale > params.error_per_meter * max(distance, frame.slopes.z);
 }
 
-@compute @workgroup_size(CHUNK)
-fn cull_clusters(
-    @builtin(workgroup_id) group: vec3u,
-    @builtin(local_invocation_index) index: u32,
-) {
+struct Found {
+    // Exact enough, not more exact than needed, and in view.
+    is_wanted: bool,
+    kind: u32,
+    id: u32,
+    number: u32,
+    center: vec3f,
+    radius: f32,
+}
+
+fn find(group: vec3u, index: u32) -> Found {
+    var found: Found;
     let at = group.y * ROW + group.x;
     if at >= min(atomicLoad(&arguments.chunk_count), arrayLength(&chunks)) {
-        return;
+        return found;
     }
     let chunk = chunks[at];
     let object = objects[chunk.object];
     let mesh = meshes[object.mesh];
     let number = chunk.first_cluster + index;
     if number >= mesh.first_cluster + mesh.cluster_count {
-        return;
+        return found;
     }
     let cluster = clusters[number];
     let scale = largest_scale(object.model);
     if is_too_coarse(cluster.own_ball, cluster.own_error, object.model, scale)
         || !is_too_coarse(cluster.parent_ball, cluster.parent_error, object.model, scale) {
-        return;
+        return found;
     }
     let center = transform_point(object.model, cluster.bounds.xyz);
-    let radius = cluster.bounds.w * scale;
-    if !in_view(center, radius + sway_reach(object, center, radius)) {
+    var radius = cluster.bounds.w * scale;
+    radius += sway_reach(object, center, radius);
+    return Found(in_view(center, radius), chunk.kind, chunk.object, number, center, radius);
+}
+
+@compute @workgroup_size(CHUNK)
+fn cull_clusters(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let found = find(group, index);
+    if found.is_wanted {
+        choose(found.id, found.number, found.kind);
+    }
+}
+
+// The pyramid is that of the last frame here.
+@compute @workgroup_size(CHUNK)
+fn cull_seen_clusters(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let found = find(group, index);
+    if !found.is_wanted {
         return;
     }
-    let slot = atomicAdd(&arguments.clusters[chunk.kind], 1u);
+    if !could_be_seen(pyramid, frame.previous_view_projection, found.center, found.radius) {
+        let place = atomicAdd(&arguments.waiting, 1u);
+        if place < params.most_waiting {
+            visible[params.first_waiting + place] = VisibleCluster(found.id, found.number);
+            return;
+        }
+        // No room to wait, so it is drawn.
+    }
+    choose(found.id, found.number, found.kind);
+}
+
+@compute @workgroup_size(CHUNK)
+fn cull_new_clusters(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let found = find(group, index);
+    if found.is_wanted
+        && could_be_seen(pyramid, frame.view_projection, found.center, found.radius) {
+        choose(found.id, found.number, found.kind);
+    }
+}
+
+// How many groups of `cull_waiting_clusters` to run.
+@compute @workgroup_size(1)
+fn count_waiting() {
+    let count = (min(atomicLoad(&arguments.waiting), params.most_waiting) + 63u) / 64u;
+    dispatch = vec3u(min(count, ROW), (count + ROW - 1u) / ROW, 1u);
+}
+
+@compute @workgroup_size(64)
+fn cull_waiting_clusters(
+    @builtin(workgroup_id) group: vec3u,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let at = (group.y * ROW + group.x) * 64u + index;
+    if at >= min(atomicLoad(&arguments.waiting), params.most_waiting) {
+        return;
+    }
+    let one = visible[params.first_waiting + at];
+    let object = objects[one.object];
+    let bounds = clusters[one.cluster].bounds;
+    let center = transform_point(object.model, bounds.xyz);
+    var radius = bounds.w * largest_scale(object.model);
+    radius += sway_reach(object, center, radius);
+    if could_be_seen(pyramid, frame.view_projection, center, radius) {
+        choose(one.object, one.cluster, kinds[object.batch]);
+    }
+}
+
+// Adds a cluster to what is drawn.
+fn choose(id: u32, number: u32, kind: u32) {
+    let cluster = clusters[number];
+    let slot = atomicAdd(&arguments.clusters[kind], 1u);
     if slot >= params.first.w {
-        atomicSub(&arguments.clusters[chunk.kind], 1u);
+        atomicSub(&arguments.clusters[kind], 1u);
         atomicAdd(&arguments.lost, 1u);
         return;
     }
-    let place = params.first[chunk.kind] + slot;
-    visible[place] = VisibleCluster(chunk.object, number);
+    let place = params.first[kind] + slot;
+    visible[place] = VisibleCluster(id, number);
     let triangles = cluster.counts >> 16u;
-    let first_index = arguments.draws[chunk.kind].first_index;
+    let first_index = arguments.draws[kind].first_index;
     var end = arrayLength(&indices);
-    if chunk.kind < 2u {
-        end = arguments.draws[chunk.kind + 1u].first_index;
+    if kind < 2u {
+        end = arguments.draws[kind + 1u].first_index;
     }
     let at_index = first_index
-        + atomicAdd(&arguments.draws[chunk.kind].index_count, triangles * 3u);
+        + atomicAdd(&arguments.draws[kind].index_count, triangles * 3u);
     if at_index + triangles * 3u > end {
         // The draw goes on to the end, so what is left of its part gets triangles of no size.
         // Taking the count back instead could leave gaps that show what an earlier frame drew.

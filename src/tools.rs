@@ -1848,7 +1848,8 @@ impl Drawing {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
-    /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
+    /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+upscaling+scale50. With
+    /// upscaling, scale50 draws at half the width and height. Without it, everything is drawn at full size.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.

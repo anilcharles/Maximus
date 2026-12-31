@@ -11,7 +11,8 @@
 // Which impostor can be drawn instead of each object, counted from 1. 0 is none.
 @group(0) @binding(7) var<storage, read> stand_ins: array<u32>;
 
-// Which objects the camera saw in the last frame.
+// Which objects the camera saw in the last frame. After `find_late`: 1 for those that it still sees,
+// and 2 for those that it didn't see before.
 @group(0) @binding(8) var<storage, read_write> seen: array<u32>;
 // How far away the farthest thing in each part of the picture is, in smaller and smaller sizes.
 @group(0) @binding(9) var pyramid: texture_2d<f32>;
@@ -119,9 +120,10 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     }
     if seen[id.x] != 0u {
         // It is drawn already.
+        seen[id.x] = 1u;
         return;
     }
-    seen[id.x] = 1u;
+    seen[id.x] = 2u;
     var lod = 0u;
     if uses(USE_LOD) {
         let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);

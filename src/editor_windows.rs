@@ -11,7 +11,10 @@ use crate::{
     demo_ui::{demo_about, demo_command, demo_hint, demo_state},
     demos::V8,
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
+    editor_ui::{
+        COMMAND, DRAWN_AT, DRAWN_AT_NEEDS, EXPLAINED, SHIFT, capitalized, example_picture,
+        path_value, why_not,
+    },
     icons, mcp,
     path_settings::{GROUPS, NEEDED, OPTIONS, PathSettings},
     pictures::home,
@@ -552,10 +555,6 @@ impl Editor {
                         setting_name(ui, "Rendering");
                         editor.mode_buttons(ui);
                     });
-                    self.option_if(ui, used, 2, |editor, ui| {
-                        setting_name(ui, "Drawn at");
-                        ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
-                    });
                     for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
                         ui.add_space(12.0);
                         group_heading(ui, title);
@@ -582,6 +581,14 @@ impl Editor {
                                 ui.add_space(start + 176.0 - ui.cursor().left());
                                 ui.label(soft(technique.about));
                             });
+                            if technique.name == "upscaling" {
+                                let used = used && self.settings.has("upscaling");
+                                self.option_if(ui, used, 2, |editor, ui| {
+                                    ui.add_space(20.0);
+                                    setting_name(ui, "Drawn at");
+                                    ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
+                                });
+                            }
                         }
                     }
                 });
@@ -965,11 +972,7 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
              Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
              game and hardly uses the graphics card until something changes.",
         ),
-        2 => (
-            "Drawn at",
-            "The size the engine draws at, in percent of the final width and height.",
-            "With Upscaling on, a lower size still gives a sharp picture. That needs MetalFX.",
-        ),
+        2 => ("Drawn at", DRAWN_AT, DRAWN_AT_NEEDS),
         _ => {
             let technique = &EXPLAINED[index - 3];
             let with = PRESETS.iter().filter(|(name, _)| {

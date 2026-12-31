@@ -19,7 +19,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     (
         "upscaling",
-        "sharpen the picture with earlier frames (MetalFX)",
+        "draw smaller, then enlarge to full size with the help of earlier frames",
     ),
     (
         "gi",
@@ -131,7 +131,8 @@ const DEFAULT: &str = "high";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
     techniques: u32,
-    /// How large the picture is drawn, in percent of its final width and height.
+    /// How large the picture is drawn with upscaling, in percent of its final width and height.
+    /// See `drawn_at`.
     pub scale: u32,
 }
 
@@ -147,7 +148,7 @@ impl Settings {
     }
 
     /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
-    /// and `scale67` draws at 67% of the final size.
+    /// and `scale67` draws at 67% of the final size with upscaling.
     pub fn parse(text: &str) -> Result<Self, String> {
         let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
         let mut settings = Self::NONE;
@@ -206,7 +207,24 @@ impl Settings {
         if text.starts_with("none") && !text.contains("film") {
             settings.switch("film", true);
         }
+        // Earlier versions drew small without upscaling too. They wrote the size at the end.
+        let is_old = text
+            .rsplit(['+', '-'])
+            .next()
+            .is_some_and(|last| last.starts_with("scale"));
+        if is_old && settings.scale < 100 {
+            settings.switch("upscaling", true);
+        }
         Some(settings)
+    }
+
+    /// How large the picture is drawn, in percent of its final width and height. A small picture is
+    /// only drawn to be upscaled. A larger one than the final one has smooth edges.
+    pub fn drawn_at(self) -> u32 {
+        match self.has("upscaling") {
+            true => self.scale,
+            false => self.scale.max(100),
+        }
     }
 
     pub fn has(self, name: &str) -> bool {
@@ -288,11 +306,12 @@ impl std::fmt::Display for Settings {
         if let Some(name) = self.preset() {
             return write!(f, "{name}");
         }
-        write!(f, "none")?;
+        // The size comes first, which tells `remembered` that it only counts with upscaling.
+        write!(f, "none+scale{}", self.scale)?;
         for (name, _) in TECHNIQUES {
             write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
         }
-        write!(f, "+scale{}", self.scale)
+        Ok(())
     }
 }
 
@@ -324,6 +343,22 @@ mod tests {
         assert!(old.has("film") && !old.has("sky"));
         let off = Settings::parse("none+sun-film+scale40").unwrap();
         assert_eq!(Settings::remembered(&off.to_string()), Some(off));
+    }
+
+    #[test]
+    fn a_small_size_only_counts_with_upscaling() {
+        let drawn_at = |text: &str| Settings::parse(text).unwrap().drawn_at();
+        assert_eq!(drawn_at("high+scale60"), 60);
+        assert_eq!(drawn_at("high-upscaling+scale60"), 100);
+        // It is kept for when upscaling is on again.
+        let off = Settings::parse("high-upscaling+scale60").unwrap();
+        let saved = Settings::remembered(&off.to_string());
+        assert_eq!(saved, Some(off));
+        // What an earlier version drew small stays that size.
+        let old = Settings::remembered("none+sun-upscaling+film+scale60").unwrap();
+        assert!(old.has("upscaling") && old.drawn_at() == 60);
+        let old = Settings::remembered("none+sun-upscaling+film+scale100").unwrap();
+        assert!(!old.has("upscaling"));
     }
 
     #[test]

@@ -22,8 +22,8 @@ illumination (GI) and reflections.
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
-The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
-it, for example on Windows and Linux, edges are not smoothed yet.
+The first version was a forward renderer with 4× MSAA. Upscaling now does the antialiasing, with
+MetalFX or, for example on Windows and Linux, a shader of our own.
 
 What the experiments need:
 
@@ -198,6 +198,9 @@ under "Presets" below.
 | 67%, simple stretching | 0.214 / not measured | 3.17 / not measured |
 | 100%, MetalFX only as antialiasing | 0.215 / not measured | 8.18 / not measured |
 
+Since 31 December 2026 the drawing size only counts with upscaling. Without it, everything is drawn at
+100%, so "simple stretching" is not possible any more.
+
 Verdict: keep, at 67%. FLIP hardly changes because wrong lighting outweighs everything else. Close
 up, edges are smooth instead of jagged. The memory of each drawing size
 is under "Presets".
@@ -224,8 +227,8 @@ Cinematic also has virtual shadow maps, fog that light shines through, clouds, c
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. Without
-MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
+The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. These were made
+with MetalFX. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
@@ -826,7 +829,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
-- Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
+- Without MetalFX, or once it failed because the graphics card gave up on a frame, a shader of our own
+  upscales (`src/shaders/upscale.wgsl`). How it looks next to MetalFX is not
+  measured yet.
 - Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.

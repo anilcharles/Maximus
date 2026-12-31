@@ -42,7 +42,11 @@ const MOST_VISIBLE: u32 = 1 << 20;
 /// The most chunks of clusters that can be looked at in one frame.
 const MOST_CHUNKS: u64 = 1 << 22;
 /// The numbers of `Arguments` in shared.wgsl.
-const ARGUMENTS: usize = 21;
+const ARGUMENTS: usize = 22;
+/// Those before `lost`, which start again when a frame chooses clusters a second time.
+const STARTS_AGAIN: usize = 20;
+/// The most clusters that can wait to be looked at again, see cull.wgsl.
+const MOST_WAITING: u32 = 1 << 19;
 /// The most triangles of each kind that there is room for. Plants are mostly of the last kind, and a
 /// forest draws about 27 million of theirs.
 const MOST_TRIANGLES: [u64; 3] = [8 << 20, 8 << 20, 32 << 20];
@@ -92,7 +96,8 @@ struct Params {
     first: [u32; 4],
     error_per_meter: f32,
     show_clusters: u32,
-    padding: [u32; 2],
+    first_waiting: u32,
+    most_waiting: u32,
 }
 
 /// Must match `ClusterVertex` in draw.wgsl.
@@ -319,8 +324,8 @@ const MAPPED: usize = 3;
 
 /// What depends on what is in the scene.
 struct Buffers {
-    /// `cull_objects`, `count_chunks`, `cull_clusters` and `clamp_draws`.
-    cull: [wgpu::BindGroup; 4],
+    /// For each of `CULL_BINDINGS`.
+    cull: [wgpu::BindGroup; 10],
     draw: [wgpu::BindGroup; 3],
     /// Where the list of each kind of cluster starts, and how long each is.
     first: [u32; 4],
@@ -329,14 +334,17 @@ struct Buffers {
     /// How many indices there is room for, of each kind.
     room: [u64; 3],
     arguments: wgpu::Buffer,
-    empty_arguments: [u32; ARGUMENTS],
+    empty_arguments: wgpu::Buffer,
+    /// The arguments of both times that a frame chooses clusters.
+    both: wgpu::Buffer,
+    most_waiting: u32,
     /// How many groups of `cull_clusters` to run.
     dispatch: wgpu::Buffer,
 }
 
 pub struct VirtualizedGeometry {
-    /// `cull_objects`, `count_chunks` and `cull_clusters`.
-    cull: [wgpu::ComputePipeline; 4],
+    /// For each of `CULL_BINDINGS`.
+    cull: [wgpu::ComputePipeline; 10],
     /// For clusters seen from the front only, from both sides, and with holes.
     draw: [wgpu::RenderPipeline; 3],
     params: wgpu::Buffer,
@@ -356,12 +364,35 @@ pub struct VirtualizedGeometry {
 }
 
 /// The bindings of each entry of cull.wgsl.
-const CULL_BINDINGS: [(&str, &[u32]); 4] = [
+const CULL_BINDINGS: [(&str, &[u32]); 10] = [
     ("cull_objects", &[0, 1, 2, 3, 4, 5, 9, 12]),
     ("count_chunks", &[4, 5, 8]),
     ("cull_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
     ("clamp_draws", &[5, 11]),
+    ("cull_seen_objects", &[0, 1, 2, 3, 4, 5, 9, 12]),
+    ("cull_seen_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
+    ("cull_new_objects", &[0, 1, 2, 3, 4, 5, 9, 12]),
+    ("cull_new_clusters", &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11]),
+    ("count_waiting", &[3, 5, 8]),
+    ("cull_waiting_clusters", &[0, 1, 3, 5, 6, 7, 9, 10, 11]),
 ];
+
+/// How a step finds out how often it runs.
+#[derive(Clone, Copy)]
+enum Runs {
+    Objects,
+    Once,
+    /// As often as the step before it says.
+    Counted,
+}
+
+/// What occlusion culling knows, see cull.wgsl.
+pub struct Hidden<'a> {
+    pub seen: &'a wgpu::Buffer,
+    pub pyramid: &'a wgpu::TextureView,
+    /// Everything that was seen in the last frame is drawn already.
+    pub late: bool,
+}
 
 /// The shader that chooses clusters.
 fn cull_source() -> String {
@@ -395,7 +426,7 @@ impl VirtualizedGeometry {
             most: MOST_TRIANGLES,
             lost: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("lost clusters"),
-                size: ARGUMENTS as u64 * 4,
+                size: 2 * ARGUMENTS as u64 * 4,
                 usage: Usage::MAP_READ | Usage::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -449,7 +480,10 @@ impl VirtualizedGeometry {
     }
 
     fn adjust(&mut self, numbers: &[u32], room: [u64; 3]) {
-        let lost = numbers[ARGUMENTS - 1];
+        let (first, second) = numbers.split_at(ARGUMENTS);
+        // It is only counted on from the first to the second time.
+        let lost = first[STARTS_AGAIN].max(second[STARTS_AGAIN]);
+        let indices = |kind: usize| first[kind * 5].max(second[kind * 5]);
         if lost > 0 && self.coarseness * COARSER > COARSEST {
             self.gave_up = true;
             log::error!(
@@ -465,7 +499,7 @@ impl VirtualizedGeometry {
         } else if self.coarseness > 1.0
             // About as many more triangles as it gets finer, with some to spare.
             && (0..3).all(|kind| {
-                (f64::from(numbers[kind * 5]) * f64::from(COARSER) * 1.2) <= room[kind] as f64
+                (f64::from(indices(kind)) * f64::from(COARSER) * 1.2) <= room[kind] as f64
             })
         {
             self.coarseness = (self.coarseness / COARSER).max(1.0);
@@ -603,7 +637,11 @@ impl VirtualizedGeometry {
             mapped_at_creation: false,
         });
         let chunks = storage("chunks", chunk_count.clamp(1, MOST_CHUNKS) * 12);
-        let visible = storage("visible clusters", u64::from(length) * 3 * 8);
+        let most_waiting = most.iter().sum::<u64>().clamp(1, u64::from(MOST_WAITING)) as u32;
+        let visible = storage(
+            "visible clusters",
+            (u64::from(length) * 3 + u64::from(most_waiting)) * 8,
+        );
         let clusters = gfx::buffer(device, "clusters", &clusters, Usage::STORAGE);
         let numbers = gfx::buffer(device, "cluster data", &numbers, Usage::STORAGE);
         let vertices = gfx::buffer(device, "cluster vertices", &vertices, Usage::STORAGE);
@@ -624,6 +662,18 @@ impl VirtualizedGeometry {
             "cluster arguments",
             &empty_arguments,
             Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC,
+        );
+        let empty_arguments = gfx::buffer(
+            device,
+            "no cluster arguments",
+            &empty_arguments,
+            Usage::COPY_SRC,
+        );
+        let both = gfx::buffer(
+            device,
+            "both cluster arguments",
+            &[[0u32; ARGUMENTS]; 2],
+            Usage::COPY_SRC | Usage::COPY_DST,
         );
         let dispatch = gfx::buffer(
             device,
@@ -677,17 +727,21 @@ impl VirtualizedGeometry {
             room: room.map(|triangles| triangles * 3),
             arguments,
             empty_arguments,
+            both,
+            most_waiting,
             dispatch,
         })
     }
 
-    /// Chooses the clusters of a frame.
+    /// Chooses the clusters of a frame. With `hidden`, call it twice, and draw after each.
     pub fn cull(
         &self,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         profiler: &mut Option<&mut Profiler>,
         choice: &Choice,
+        hidden: Option<Hidden>,
     ) {
         let Some(buffers) = &self.buffers else {
             return;
@@ -705,28 +759,77 @@ impl VirtualizedGeometry {
                 false => choice.error_per_meter,
             },
             show_clusters: u32::from(choice.show_clusters),
-            padding: [0; 2],
+            first_waiting: buffers.first[3] * 3,
+            most_waiting: buffers.most_waiting,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        let empty = bytemuck::bytes_of(&buffers.empty_arguments);
-        queue.write_buffer(&buffers.arguments, 0, empty);
+        let late = hidden.as_ref().is_some_and(|hidden| hidden.late);
+        // What is lost and what waits is counted for the whole frame.
+        let again = if late { STARTS_AGAIN } else { ARGUMENTS } as u64 * 4;
+        let (empty, arguments) = (&buffers.empty_arguments, &buffers.arguments);
+        encoder.copy_buffer_to_buffer(empty, 0, arguments, 0, again);
+        let steps: &[(usize, Runs)] = match (&hidden, late) {
+            (None, _) => &[
+                (0, Runs::Objects),
+                (1, Runs::Once),
+                (2, Runs::Counted),
+                (3, Runs::Once),
+            ],
+            (_, false) => &[
+                (4, Runs::Objects),
+                (1, Runs::Once),
+                (5, Runs::Counted),
+                (3, Runs::Once),
+            ],
+            (_, true) => &[
+                (6, Runs::Objects),
+                (1, Runs::Once),
+                (7, Runs::Counted),
+                (8, Runs::Once),
+                (9, Runs::Counted),
+                (3, Runs::Once),
+            ],
+        };
+        let name = if late {
+            "cull clusters late"
+        } else {
+            "cull clusters"
+        };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cull clusters"),
-            timestamp_writes: (profiler.as_mut()).map(|profiler| profiler.compute("cull clusters")),
+            label: Some(name),
+            timestamp_writes: (profiler.as_mut()).map(|profiler| profiler.compute(name)),
         });
-        for (step, (pipeline, bindings)) in self.cull.iter().zip(&buffers.cull).enumerate() {
+        for (step, runs) in steps {
+            let pipeline = &self.cull[*step];
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bindings, &[]);
-            match step {
-                0 => pass.dispatch_workgroups(choice.object_count.div_ceil(64), 1, 1),
-                1 | 3 => pass.dispatch_workgroups(1, 1, 1),
-                _ => pass.dispatch_workgroups_indirect(&buffers.dispatch, 0),
+            pass.set_bind_group(0, &buffers.cull[*step], &[]);
+            if let Some(hidden) = &hidden {
+                let resource = match step {
+                    4 | 6 => Some((0, hidden.seen.as_entire_binding())),
+                    5 | 7 | 9 => Some((1, gfx::view(hidden.pyramid))),
+                    _ => None,
+                };
+                if let Some(resource) = resource {
+                    let layout = pipeline.get_bind_group_layout(1);
+                    pass.set_bind_group(1, &gfx::bind(device, &layout, &[resource]), &[]);
+                }
+            }
+            match runs {
+                Runs::Objects => pass.dispatch_workgroups(choice.object_count.div_ceil(64), 1, 1),
+                Runs::Once => pass.dispatch_workgroups(1, 1, 1),
+                Runs::Counted => pass.dispatch_workgroups_indirect(&buffers.dispatch, 0),
             }
         }
         drop(pass);
-        if self.reading.load(Ordering::Acquire) == FREE {
-            let size = self.lost.size();
-            encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &self.lost, 0, size);
+        let size = ARGUMENTS as u64 * 4;
+        let place = if late { size } else { 0 };
+        encoder.copy_buffer_to_buffer(arguments, 0, &buffers.both, place, size);
+        if hidden.is_none() {
+            encoder.copy_buffer_to_buffer(empty, 0, &buffers.both, size, size);
+        }
+        // Only at the end of a frame.
+        if (late || hidden.is_none()) && self.reading.load(Ordering::Acquire) == FREE {
+            encoder.copy_buffer_to_buffer(&buffers.both, 0, &self.lost, 0, self.lost.size());
             self.reading.store(COPIED, Ordering::Release);
         }
     }
@@ -757,16 +860,21 @@ impl VirtualizedGeometry {
         let buffers = self.buffers.as_ref().expect("drawn");
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: buffers.arguments.size(),
+            size: buffers.both.size(),
             usage: Usage::MAP_READ | Usage::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &readback, 0, readback.size());
+        encoder.copy_buffer_to_buffer(&buffers.both, 0, &readback, 0, readback.size());
         gpu.queue.submit([encoder.finish()]);
         let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
-        assert_eq!(numbers[20], 0, "no room for some clusters");
-        (numbers[15..18].iter().sum(), numbers[19])
+        let mut counts = (0, 0);
+        for numbers in numbers.chunks(ARGUMENTS) {
+            assert_eq!(numbers[STARTS_AGAIN], 0, "no room for some clusters");
+            counts.0 += numbers[15..18].iter().sum::<u32>();
+            counts.1 += numbers[19];
+        }
+        counts
     }
 }
 

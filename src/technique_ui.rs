@@ -4,7 +4,7 @@ use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2
 
 use crate::{
     editor::{Command, Editor, Page, Tab},
-    editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
+    editor_ui::{Technique, capitalized, preset_name, presets, technique, upscaler_name, why_not},
     settings::{PRESETS, Settings, TECHNIQUES},
     widgets::*,
 };
@@ -206,12 +206,6 @@ impl Editor {
             if reset {
                 self.settings = self.base();
             }
-            let usual = self.base().scale;
-            let is_changed = self.settings.scale != usual;
-            let reset = property_if(ui, used, "Drawn at", is_changed, |ui| self.scale(ui));
-            if reset {
-                self.settings.scale = usual;
-            }
         });
         if self.is_path_tracing() {
             self.path_sections(ui);
@@ -245,6 +239,9 @@ impl Editor {
                             name => self.technique_row(ui, name, words),
                         });
                     });
+                    if *name == "upscaling" {
+                        self.scale_row(ui);
+                    }
                 }
             });
         }
@@ -346,9 +343,8 @@ impl Editor {
             _ if !is_used => None,
             Some(needed) => Some((format!("Needs {}", technique(needed).title), DIM)),
             // It can be switched off there, to draw at another size without it.
-            None if !can || name == "upscaling" && !self.can_upscale => {
-                Some(("Not on this computer".into(), DIM))
-            }
+            None if name == "upscaling" && !self.has_metal_fx => Some(("Built-in".into(), GO)),
+            None if !can => Some(("Not on this computer".into(), DIM)),
             None if name == "virtualizedgeometry" && !self.clusters_fit => {
                 Some(("Scene too large".into(), WARNING))
             }
@@ -372,7 +368,10 @@ impl Editor {
             if !is_used {
                 ui.label(NOT_TRACED);
             }
-            if !can || name == "upscaling" && !self.can_upscale {
+            if name == "upscaling" {
+                ui.label(upscaler_name(self.has_metal_fx));
+            }
+            if !can {
                 ui.label(why_not(name));
             }
             if name == "virtualizedgeometry" && !self.clusters_fit {
@@ -381,6 +380,16 @@ impl Editor {
                 );
             }
         });
+    }
+
+    /// The size that upscaling starts from.
+    fn scale_row(&mut self, ui: &mut Ui) {
+        let used = self.is_used("upscaling") && self.settings.has("upscaling");
+        let usual = self.base().scale;
+        let is_changed = self.settings.scale != usual;
+        if property_if(ui, used, "Drawn at", is_changed, |ui| self.scale(ui)) {
+            self.settings.scale = usual;
+        }
     }
 
     /// Both kinds of lamp shadows, of which only one is used.

@@ -204,14 +204,8 @@ struct Targets {
 /// What makes a small picture large.
 enum Upscales {
     MetalFx(Upscaler),
-    /// Once MetalFX can't be used any more.
+    /// Where there is no MetalFX, or once it can't be used any more.
     Own(upscaler::Own),
-}
-
-/// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
-/// `clustered` is false while whole meshes stand in for it.
-fn hides(settings: Settings, clustered: bool) -> bool {
-    settings.has("occlusion") && !clustered
 }
 
 /// What is drawn of the surfaces that the camera sees.
@@ -471,15 +465,7 @@ impl Renderer {
             measures: false,
             shown_at: None,
             gbuffer_pipelines,
-            targets: Targets::new(
-                device,
-                &gpu.queue,
-                size,
-                Settings::NONE,
-                &shared,
-                glow,
-                false,
-            ),
+            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
             output_size: size,
             shared,
             previous: None,
@@ -696,7 +682,6 @@ impl Renderer {
                 settings,
                 &self.shared,
                 self.scene.graphs.glow,
-                self.clustered,
             ),
             output_size: size,
             previous: None,
@@ -725,7 +710,6 @@ impl Renderer {
             settings,
             &self.shared,
             glow,
-            self.clustered,
         );
         self.previous = None;
         self.known_shadows = None;
@@ -818,7 +802,7 @@ impl Renderer {
             let lighting = self.targets.bind_lighting(&self.device, &self.shared);
             self.targets.lighting = lighting;
         }
-        let hides = hides(settings, self.clustered);
+        let hides = settings.has("occlusion");
         if hides && self.shared.occlusion.is_none() {
             self.shared.occlusion = Some(occlusion::Pipelines::new(&self.device));
         }
@@ -841,7 +825,7 @@ impl Renderer {
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || other_lens
             || self.targets.lens.is_some() != lens::is_wanted(settings)
-            || known.scale != settings.scale
+            || known.drawn_at() != settings.drawn_at()
             || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
         {
@@ -854,7 +838,6 @@ impl Renderer {
                 settings,
                 &self.shared,
                 glow,
-                self.clustered,
             );
             self.previous = None;
         }
@@ -972,8 +955,9 @@ impl Renderer {
         virtualized.is_none_or(|virtualized| virtualized.fits())
     }
 
-    pub fn can_upscale(&self) -> bool {
-        self.shared.metal_fx_failed || Upscaler::is_possible(&self.device)
+    /// False if upscaling does without MetalFX.
+    pub fn has_metal_fx(&self) -> bool {
+        !self.shared.metal_fx_failed && Upscaler::is_possible(&self.device)
     }
 
     pub fn size(&self) -> UVec2 {
@@ -1294,8 +1278,6 @@ impl Renderer {
             log::error!("the graphics card gave up on a frame, so MetalFX is not used any more");
             self.leave_metal_fx();
         }
-        // Before `fit`, because occlusion culling depends on it.
-        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         self.fit(frame.settings);
         if self.targets.reflections.is_some() && !self.targets.has_history {
             // Mirrors show the frame before, so the first picture needs one too.
@@ -1389,8 +1371,7 @@ impl Renderer {
             shadows.draw_pages(&self.shadow_inputs(), now, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
-        // Again, because the scene's buffers may be new. It only gets ready before `fit`.
-        self.clustered = self.clustered && self.prepare_clusters();
+        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
@@ -1404,16 +1385,22 @@ impl Renderer {
         if let Some(impostors) = impostors {
             impostors.choose(device, queue, encoder, None, &mut profiler);
         }
+        let lod = frame.settings.has("lod");
+        let choice = virtualized_geometry::Choice {
+            object_count: shared.data.object_count,
+            view_projection: uniform.view_projection,
+            culling: frame.settings.has("culling"),
+            error_per_meter: if lod { self.detail } else { 0.0 },
+            show_clusters: frame.settings.has("showclusters"),
+        };
         if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
-            let lod = frame.settings.has("lod");
-            let choice = virtualized_geometry::Choice {
-                object_count: shared.data.object_count,
-                view_projection: uniform.view_projection,
-                culling: frame.settings.has("culling"),
-                error_per_meter: if lod { self.detail } else { 0.0 },
-                show_clusters: frame.settings.has("showclusters"),
-            };
-            virtualized.cull(&self.queue, encoder, &mut profiler, &choice);
+            let pyramid = self.targets.pyramid.as_ref().filter(|_| hides);
+            let hidden = pyramid.map(|pyramid| virtualized_geometry::Hidden {
+                seen: shared.visibility.seen(),
+                pyramid: &pyramid.all,
+                late: false,
+            });
+            virtualized.cull(device, queue, encoder, &mut profiler, &choice, hidden);
         }
         if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
             let drawn = (self.planned_shadows).map_or([true; _], |plan| plan.drawn);
@@ -1445,8 +1432,16 @@ impl Renderer {
                 &pyramid.all,
                 &mut profiler,
             );
+            let (device, queue) = (&self.device, &self.queue);
+            if let Some(virtualized) = shared.virtualized.as_ref().filter(|_| self.clustered) {
+                let hidden = Some(virtualized_geometry::Hidden {
+                    seen: shared.visibility.seen(),
+                    pyramid: &pyramid.all,
+                    late: true,
+                });
+                virtualized.cull(device, queue, encoder, &mut profiler, &choice, hidden);
+            }
             if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
-                let (device, queue) = (&self.device, &self.queue);
                 impostors.choose(device, queue, encoder, Some(&pyramid.all), &mut profiler);
             }
             self.draw_gbuffer(encoder, &mut profiler, Part::Late);
@@ -1934,18 +1929,12 @@ impl Targets {
         settings: Settings,
         shared: &Shared,
         has_glow: bool,
-        clustered: bool,
     ) -> Self {
-        let size = (output * settings.scale / 100).max(UVec2::ONE);
+        let size = (output * settings.drawn_at() / 100).max(UVec2::ONE);
         let upscales = settings.has("upscaling");
         let metal_fx = (upscales && !shared.metal_fx_failed)
             .then(|| Upscaler::new(device, size, output))
             .flatten();
-        // Without an upscaler, a small picture would only be blurry.
-        let size = match metal_fx {
-            None if upscales && !shared.metal_fx_failed => output,
-            _ => size,
-        };
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -1960,7 +1949,7 @@ impl Targets {
             let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
             clear_through_wgpu(device, queue, &large);
             Some((Upscales::MetalFx(upscaler), large))
-        } else if upscales && shared.metal_fx_failed {
+        } else if upscales {
             let large = large(Usage::STORAGE_BINDING | Usage::COPY_SRC);
             let inputs = [&hdr, &depth, &gbuffer[2]];
             let (frame, sampler) = (&shared.frame_buffer, &shared.linear_sampler);
@@ -2034,7 +2023,7 @@ impl Targets {
                 virtual_shadows::Target::new(device, shadows, size, frame_buffer, normal, depth)
             });
         let pyramid = (shared.occlusion.as_ref())
-            .filter(|_| shared.occlusion.is_some() && hides(settings, clustered))
+            .filter(|_| settings.has("occlusion"))
             .map(|pipelines| Pyramid::new(device, pipelines, size, &depth));
         let air = settings.has("volumetrics").then(|| Air::new(device, size));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
@@ -3413,7 +3402,6 @@ mod tests {
     }
 
     /// MetalFX writes where `wgpu` can't see it, which used to leave the first frame black.
-    /// Only a Mac upscales, so elsewhere this draws without it.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn the_first_frame_with_upscaling_is_not_black() {
@@ -3434,7 +3422,7 @@ mod tests {
         assert!(first(&mut renderer) > 0, "after a resize");
     }
 
-    /// What is drawn once MetalFX can't be used any more.
+    /// What is drawn without MetalFX, or once it can't be used any more.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn our_own_upscaler_gets_close_to_a_large_picture() {
@@ -3455,13 +3443,14 @@ mod tests {
         };
         let large = draw("", 1);
         let first = draw("+upscaling+scale50", 1);
-        let small = draw("+scale50", 1);
         let settled = draw("+upscaling+scale50", 40);
         save_for_a_look(&settled, "own-upscaler");
-        let [first, small, settled] = [first, small, settled].map(|it| it.difference(&large));
-        println!("from the large picture: first {first}, small {small}, settled {settled}");
-        assert!(first < 2.0 * small, "{first}");
-        assert!(settled < 0.8 * small, "{settled}");
+        let [first, settled] = [first, settled].map(|it| it.difference(&large));
+        println!("from the large picture: first {first}, settled {settled}");
+        assert!(first < 5.0, "{first}");
+        assert!(settled < 0.85 * first, "{settled}");
+        // The size is only for upscaling.
+        assert!(draw("+scale50", 1) == large);
     }
 
     /// Turns block compression off, for graphics cards that can't read compressed images.
@@ -3583,6 +3572,51 @@ mod tests {
             let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn clusters_that_are_hidden_come_back_at_once() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        for name in ["outdoor", "stress"] {
+            let new = || {
+                let scene = crate::scenes::by_name(name).unwrap();
+                Renderer::new(&gpu, scene, picture::FORMAT, size)
+            };
+            let (mut all, mut fewer) = (new(), new());
+            let mut triangles = [0; 2];
+            // It turns and moves quickly, so that much comes into sight in every frame.
+            for step in 0..12 {
+                let turn = step as f32 * 0.3;
+                let from = Vec3::new(turn * 2.0, 1.2, 6.0 - turn);
+                let camera = Camera::new(from, from + Vec3::new(turn.sin(), -0.1, -turn.cos()));
+                let draw = |renderer: &mut Renderer, extra: &str| {
+                    let settings = format!("none+sun+sky+culling+lod+virtualizedgeometry{extra}");
+                    let frame = Frame {
+                        camera,
+                        settings: Settings::parse(&settings).unwrap(),
+                        ..frame(renderer, 0.0)
+                    };
+                    renderer.draw(&canvas.view, &frame, None);
+                    canvas.read(&gpu).unwrap()
+                };
+                let expected = draw(&mut all, "");
+                let found = draw(&mut fewer, "+occlusion");
+                let difference = found.difference(&expected);
+                // About one pixel at an edge. A hole would be much more.
+                assert!(difference < 0.2, "{name}, step {step}: {difference}");
+                for (sum, renderer) in triangles.iter_mut().zip([&all, &fewer]) {
+                    *sum += renderer.shared.virtualized.as_ref().unwrap().counts(&gpu).1;
+                }
+            }
+            println!(
+                "{name}: {} triangles instead of {}",
+                triangles[1], triangles[0]
+            );
+            assert!(triangles[1] < triangles[0], "{name}");
         }
     }
 
