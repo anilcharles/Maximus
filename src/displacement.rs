@@ -2,7 +2,7 @@
 //!
 //! The mesh is divided until it has enough points, and each point moves along the direction that the
 //! surface faces. So shadows, reflections, path tracing and virtualized geometry see the real shape.
-//! Physics and the mouse still see the plain one.
+//! Physics, the mouse and the outline of what is selected still see the plain one.
 
 use std::{
     cell::RefCell,
@@ -61,8 +61,8 @@ type Read = (Arc<Image>, Option<Arc<Heights>>);
 
 #[derive(Default)]
 struct State {
-    /// Counts the scenes.
-    now: u64,
+    /// Counts the scenes, and the previews on their own: there are many more while a value is dragged.
+    now: [u64; 2],
     /// Something is being dragged, so older results do for now.
     in_a_hurry: bool,
     is_behind: bool,
@@ -78,13 +78,13 @@ impl Cache {
         self.heights.borrow_mut().clear();
     }
 
-    /// Call before every scene.
-    pub fn start(&self) {
+    /// Call before every scene, and before every preview.
+    pub fn start(&self, is_preview: bool) {
         let mut state = self.state.borrow_mut();
-        state.now += 1;
+        state.now[usize::from(is_preview)] += 1;
         let now = state.now;
         let mut known = self.known.borrow_mut();
-        known.retain(|known| known.used + KEPT > now);
+        known.retain(|known| known.used + KEPT > now[usize::from(known.is_preview)]);
         let mut heights = self.heights.borrow_mut();
         heights.retain(|(image, _)| {
             let mut known = known.iter();
@@ -108,7 +108,7 @@ impl Cache {
         image: &dyn Fn(u32) -> Option<(Arc<Image>, PathBuf)>,
     ) -> Option<Vec<Arc<Mesh>>> {
         let graph = order.graph.displacing()?;
-        let scale = scale_of(order.transform);
+        let scale = rounded(scale_of(order.transform));
         if scale.min_element() <= 0.0 || !scale.is_finite() {
             return None;
         }
@@ -121,6 +121,7 @@ impl Cache {
         }
         let used: Vec<_> = images.values().map(|(image, _)| image.clone()).collect();
         let mut state = self.state.borrow_mut();
+        let now = state.now[usize::from(order.is_preview)];
         let mut known = self.known.borrow_mut();
         let same = |a: &[Arc<Mesh>], b: &[Arc<Mesh>]| {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
@@ -143,7 +144,7 @@ impl Cache {
                     .all(|(a, b)| Arc::ptr_eq(a, b))
         });
         if let Some(found) = found {
-            found.used = state.now;
+            found.used = now;
             return Some(found.made.clone());
         }
         if state.in_a_hurry
@@ -154,7 +155,7 @@ impl Cache {
                 .max_by_key(|k| k.used)
         {
             state.is_behind = true;
-            older.used = state.now;
+            older.used = now;
             return Some(older.made.clone());
         }
         let start = Instant::now();
@@ -168,11 +169,12 @@ impl Cache {
             heights.push((image.clone(), found.clone()));
             found
         };
+        let moved = transform.unwrap_or(Mat4::from_scale(scale));
         let detail = match order.is_preview {
             true => graph.displacement.detail.min(PREVIEW_DETAIL),
             false => graph.displacement.detail,
         };
-        let made = displaced(&order.meshes, &graph, order.transform, detail, &heights)?;
+        let made = displaced(&order.meshes, &graph, moved, detail, &heights)?;
         let made: Vec<_> = made
             .into_iter()
             .map(|mesh| match order.is_preview {
@@ -191,7 +193,7 @@ impl Cache {
             transform,
             is_preview: order.is_preview,
             made: made.clone(),
-            used: state.now,
+            used: now,
         });
         Some(made)
     }
@@ -200,6 +202,24 @@ impl Cache {
 fn scale_of(transform: Mat4) -> Vec3 {
     let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
     Vec3::from(axes.map(|axis| axis.truncate().length()))
+}
+
+/// Without the small differences that come from turning something, so that it shares its shape with
+/// copies that are turned differently.
+fn rounded(scale: Vec3) -> Vec3 {
+    scale.map(|part| {
+        let step = 10f32.powf(part.log10().floor() - 3.0);
+        (part / step).round() * step
+    })
+}
+
+/// The size that something placed by Procedural Generation is displaced for. Each has a size of its
+/// own, so those that are about as large share a shape, or there would be thousands.
+pub fn shared_scale(transform: Mat4) -> Mat4 {
+    let scale = scale_of(transform);
+    let most = scale.max_element();
+    let near = ((most.log2() * 2.0).round() / 2.0).exp2();
+    Mat4::from_scale(scale * (near / most))
 }
 
 /// Whether the same mesh gets another shape somewhere else, or when it is turned.
@@ -507,6 +527,33 @@ mod tests {
             }
         }
         edges.values().filter(|sum| **sum != 0).count()
+    }
+
+    #[test]
+    fn copies_share_a_shape() {
+        let (graph, _) = graph(Kind::Constant, "out");
+        let cache = Cache::default();
+        let mut order = order(&graph, mesh::cube());
+        let mut made = Vec::new();
+        for i in 0..50 {
+            let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, i as f32, i as f32 * 0.7, 0.3);
+            let size = Vec3::new(1.0, 0.37, 2.2);
+            order.transform = Mat4::from_scale_rotation_translation(size, turn, Vec3::X * i as f32);
+            made.push(cache.displace(&order, &|_| None).unwrap());
+        }
+        assert!(made.iter().all(|own| Arc::ptr_eq(&own[0], &made[0][0])));
+        // Also after many previews.
+        for _ in 0..=KEPT {
+            cache.start(true);
+        }
+        let again = cache.displace(&order, &|_| None).unwrap();
+        assert!(Arc::ptr_eq(&again[0], &made[0][0]));
+
+        let sizes =
+            (0..1000).map(|i| shared_scale(Mat4::from_scale(Vec3::splat(0.5 + i as f32 / 1000.0))));
+        let mut sizes: Vec<_> = sizes.map(|size| rounded(scale_of(size)).x).collect();
+        sizes.dedup();
+        assert!(sizes.len() <= 5, "{sizes:?}");
     }
 
     #[test]

@@ -1013,6 +1013,34 @@ impl Document {
         Ok(())
     }
 
+    /// Lets instances keep their values when parameters of the material get other names. `renamed`
+    /// has the old and the new names, and whether something else still has the old one.
+    pub fn rename_values(&mut self, material: u32, renamed: &[(String, String, bool)]) {
+        let mut parents = vec![material];
+        while let Some(known) = parents.pop() {
+            for asset in &mut self.materials {
+                let is_instance =
+                    matches!(asset.source, Source::Instance { parent, .. } if parent == known);
+                if !is_instance {
+                    continue;
+                }
+                parents.push(asset.id);
+                let Source::Instance { values, .. } = &mut Arc::make_mut(asset).source else {
+                    continue;
+                };
+                let old = values.clone();
+                for (name, _, _) in renamed.iter().filter(|(.., is_left)| !is_left) {
+                    values.remove(name);
+                }
+                for (name, new, _) in renamed {
+                    if let Some(value) = old.get(name) {
+                        values.insert(new.clone(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+
     fn check_materials(&mut self) -> Result<(), String> {
         let mut ids = HashSet::from([0]);
         for material in &mut self.materials {
@@ -1683,7 +1711,7 @@ impl Library {
         }
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
-        self.displaced.start();
+        self.displaced.start(true);
         for (shape, material, transform, moved) in make(&mut maker) {
             let material = scene.material(material);
             let mesh = shape.meshes()[0];
@@ -1753,11 +1781,18 @@ impl Library {
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         // After the others, so that those keep their places.
         let made = self.all_made(document);
-        self.displaced.start();
+        self.displaced.start(false);
         let find = |id| self.image_and_file(document, id);
         // The graphs that move something, with the values of instances in them.
         let mut displacing: HashMap<u32, Option<Graph>> = HashMap::new();
         let mut room = self.largest_buffer.saturating_sub(bytes_of(&scene.meshes));
+        // Meshes that were modelled and terrains need room too, also those that come later.
+        let mut counted = HashSet::new();
+        let own = document.objects.iter().filter(|object| !object.hidden);
+        let own = own
+            .flat_map(own_meshes)
+            .filter(|mesh| counted.insert(Arc::as_ptr(mesh)));
+        room = room.saturating_sub(bytes_of(own));
         let made = made.iter().flat_map(|made| &made.objects);
         let objects = document.objects.iter().chain(made).enumerate();
         for (place, object) in objects.filter(|(_, object)| {
@@ -1831,12 +1866,7 @@ impl Library {
                 });
                 continue;
             }
-            let own: &[Arc<Mesh>] = match (&object.mesh, object.ground()) {
-                (Some(solid), _) => std::slice::from_ref(&solid.drawn().mesh),
-                (None, Some(terrain)) => &terrain.drawn().meshes,
-                (None, None) => &[],
-            };
-            let own: Vec<_> = (own.iter())
+            let own: Vec<_> = (own_meshes(object).iter())
                 .filter_map(|mesh| Some((scene_mesh(&mut scene, mesh)?, None)))
                 .collect();
             let is_own = object.mesh.is_some() || object.ground().is_some();
@@ -1852,20 +1882,20 @@ impl Library {
                 });
                 Some((id, graph.as_ref()?))
             });
+            // The trunk of a tree has another material.
+            let is_bark = |index: usize, own: &Option<_>| own.is_none() && index > 0 && !is_own;
             let displaced = graph.and_then(|(id, graph)| {
                 let made = self.displaced.displace(
                     &displacement::Order {
-                        meshes: (parts.iter())
-                            .map(|(mesh, _)| scene.meshes[*mesh].clone())
+                        meshes: (parts.iter().enumerate())
+                            .filter(|(index, (_, own))| !is_bark(*index, own))
+                            .map(|(_, (mesh, _))| scene.meshes[*mesh].clone())
                             .collect(),
                         material: id,
                         graph,
-                        // Thousands of things that were placed share one shape.
                         transform: match place < document.objects.len() {
                             true => object.transform(),
-                            false => Mat4::from_scale(
-                                object.transform().to_scale_rotation_translation().0,
-                            ),
+                            false => displacement::shared_scale(object.transform()),
                         },
                         is_preview: false,
                     },
@@ -1879,18 +1909,24 @@ impl Library {
                     return None;
                 }
                 room -= bytes;
-                let parts = made.iter().zip(parts);
-                let parts = parts
-                    .filter_map(|(mesh, (_, own))| Some((scene_mesh(&mut scene, mesh)?, *own)));
-                Some(parts.collect::<Vec<_>>())
+                let mut made = made.iter();
+                let mut moved = Vec::new();
+                for (index, (mesh, own)) in parts.iter().enumerate() {
+                    let mesh = match is_bark(index, own) {
+                        true => *mesh,
+                        false => scene_mesh(&mut scene, made.next()?)?,
+                    };
+                    moved.push((mesh, *own));
+                }
+                Some(moved)
             });
             let parts = displaced.as_deref().unwrap_or(parts);
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
                     Some(own) => scene.material(*own),
-                    None if index == 0 || is_own => material,
-                    None => bark,
+                    None if is_bark(index, own) => bark,
+                    None => material,
                 };
                 let part = scene.add(*mesh, material, object.transform());
                 part.motion = motion.clone();
@@ -1923,6 +1959,15 @@ impl Library {
         (scene.volumes).sort_by(|a, b| a.settings.priority.total_cmp(&b.settings.priority));
         scene.graphs = maker.graphs;
         scene.finish()
+    }
+}
+
+/// The meshes that only this object and its copies have.
+fn own_meshes(object: &Object) -> &[Arc<Mesh>] {
+    match (&object.mesh, object.ground()) {
+        (Some(solid), _) => std::slice::from_ref(&solid.drawn().mesh),
+        (None, Some(terrain)) => &terrain.drawn().meshes,
+        (None, None) => &[],
     }
 }
 

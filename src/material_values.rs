@@ -175,6 +175,10 @@ impl<'a> Evaluator<'a> {
             let part = part_of(source.kind.info(), &wire.output);
             return Some(match part {
                 Some(axis) => self.column(1, |i| Vec4::splat(found.values[i][axis])),
+                // The color of an image, without how opaque it is.
+                None if found.width > 3 && wire.output == "rgb" => {
+                    self.column(3, |i| found.values[i].xyz().extend(0.0))
+                }
                 None => found,
             });
         }
@@ -640,6 +644,29 @@ mod tests {
         }
         let random = one(Kind::Voronoi, &[], "cell");
         assert!((0.0..1.0).contains(&random) && one(Kind::Voronoi, &[], "out") < 1.74);
+    }
+
+    #[test]
+    fn the_color_of_an_image_has_three_parts() {
+        // Its last part is 1, which must not count.
+        let mut graph = Graph::default();
+        let image = graph.add(Kind::TextureSample, [0.0; 2]).unwrap();
+        graph.set(image, "image", Value::Number(1.0)).unwrap();
+        let black = vec2(0.25, 0.25);
+        let far = graph.add(Kind::Distance, [0.0; 2]).unwrap();
+        graph.connect(image, "rgb", far, "a").unwrap();
+        graph.connect(far, "out", 1, "displacement").unwrap();
+        assert_eq!(at(&graph, black, Vec3::ZERO), Some(0.0));
+        let both = graph.add(Kind::Append, [0.0; 2]).unwrap();
+        let mask = graph.add(Kind::ComponentMask, [0.0; 2]).unwrap();
+        graph.set(mask, "r", Value::Flag(false)).unwrap();
+        graph.set(mask, "g", Value::Flag(false)).unwrap();
+        graph.set(mask, "a", Value::Flag(true)).unwrap();
+        graph.connect(image, "rgb", both, "a").unwrap();
+        graph.connect(image, "r", both, "b").unwrap();
+        graph.connect(both, "out", mask, "input").unwrap();
+        graph.connect(mask, "out", 1, "displacement").unwrap();
+        assert_eq!(at(&graph, black, Vec3::ZERO), Some(0.0));
     }
 
     #[test]

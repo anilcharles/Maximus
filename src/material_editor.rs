@@ -820,8 +820,23 @@ impl Editor {
         if let Some(problem) = problems.iter().find(|problem| problem.is_error) {
             return Err(format!("Not applied: {}", problem.text));
         }
+        // Instances find the values of parameters by their names.
+        let mut renamed = Vec::new();
+        for node in next.nodes.iter().filter(|node| node.kind.is_parameter()) {
+            let old = graph.node(node.id).filter(|old| old.kind.is_parameter());
+            if let Some(old) = old.map(|old| old.title())
+                && old != node.title()
+            {
+                let mut others = next.nodes.iter().filter(|node| node.kind.is_parameter());
+                let is_left = others.any(|other| other.title() == old);
+                renamed.push((old, node.title(), is_left));
+            }
+        }
         *graph = next.clone();
         *draft = None;
+        if !renamed.is_empty() {
+            self.document.rename_values(id, &renamed);
+        }
         Ok(())
     }
 
@@ -1067,6 +1082,34 @@ mod tests {
         act(&mut editor, Act::Close(id));
         editor.close_waiting(true);
         assert!(seen(&editor) == 1.0 && editor.materials.open.is_empty());
+    }
+
+    #[test]
+    fn instances_keep_their_values_when_a_parameter_is_renamed() {
+        let (mut editor, id) = editor();
+        let add = Edit::Add {
+            kind: Kind::ScalarParameter,
+            place: [-300.0, 0.0],
+            settings: vec![("name".into(), Value::Text("Wet".into()))],
+            wire: Some(Pin::input(1, "roughness")),
+        };
+        act(&mut editor, Act::Edit(id, add));
+        let first = editor.act_now(Act::Instance(id, vec![])).unwrap().unwrap();
+        let second = editor.act_now(Act::Instance(first, vec![])).unwrap();
+        let second = second.unwrap();
+        let set = Act::SetValue(second, "Wet".into(), Some(Value::Number(0.25)));
+        act(&mut editor, set);
+        let graph = editor.document.material(id).unwrap().draft().unwrap();
+        let node = graph.parameters()[0].id;
+        act(
+            &mut editor,
+            Act::Edit(id, Edit::Rename(node, "Rain".into())),
+        );
+        act(&mut editor, Act::Apply(id));
+        let instance = editor.document.material(second).unwrap();
+        let (_, _, values) = instance.resolve(&editor.document.materials).unwrap();
+        assert_eq!(values["Rain"], &Value::Number(0.25));
+        assert_eq!(values.len(), 1);
     }
 
     #[test]

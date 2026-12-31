@@ -75,7 +75,8 @@ pub struct ChangeMaterial {
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ChangeDisplacement {
-    /// How far it is from the lowest to the highest place, in meters, up to 10.
+    /// How far it is from a place where the value is 0 to one where it is 1, in meters, up to 10.
+    /// Noise goes from -1 to 1 unless its output_min is 0.
     height: Option<f32>,
     /// The value that stays where it is, from 0 to 1. Less goes in, and more comes out.
     center: Option<f32>,

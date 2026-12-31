@@ -1418,7 +1418,8 @@ fn displacement_values(ui: &mut Ui, known: Displacement) -> Option<Edit> {
             .custom_formatter(|number, _| short_number(number));
         let width = ui.available_width();
         number_field(ui, None, width, field)
-            .on_hover_text("How far it is from the lowest to the highest place");
+            .on_hover_text("How far it is from where the value is 0 to where it is 1. Noise starts at -1, unless its \
+                 Output Min is 0");
     });
     if reset {
         next.height = usual.height;

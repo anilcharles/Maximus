@@ -1414,6 +1414,7 @@ impl Editor {
             paint_wire(painter, line, 2.5 * view.zoom.max(0.6), color);
         }
         let wanted = self.materials.searches[0].trim().to_lowercase();
+        let mut notes = Vec::new();
         for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
             let picture = match node.kind {
                 kind if kind.has_image() => {
@@ -1443,6 +1444,13 @@ impl Editor {
                 painter.multiply_opacity(0.25);
             }
             look.paint(&painter, node);
+            if !node.note.is_empty() {
+                notes.push((painter, node));
+            }
+        }
+        // Over all nodes, or one above could hide them.
+        for (painter, node) in notes {
+            paint_note(&painter, node, view, rect);
         }
         self.paint_held(ui, painter, rect, graph, &checked, view);
         match &hovered {
@@ -1947,6 +1955,30 @@ fn paint_comment(painter: &Painter, node: &Node, rect: Rect, view: View, selecte
     );
 }
 
+/// What a person wrote about the node, above it.
+fn paint_note(painter: &Painter, node: &Node, view: View, rect: Rect) {
+    let zoom = view.zoom;
+    let own = rect_of(node);
+    let [least, most] = [own.min, own.max].map(|at| view.to_window(rect, at));
+    let area = Rect::from_min_max(least, most);
+    if !area.expand(240.0).intersects(rect) {
+        return;
+    }
+    let room = area.width() - 16.0 * zoom;
+    let text = painter.layout(node.note.clone(), font(letters(12.0, zoom)), TEXT, room);
+    let size = text.size() + vec2(16.0, 8.0) * zoom;
+    let place = area.left_top() - vec2(0.0, size.y + 6.0 * zoom);
+    let bubble = Rect::from_min_size(place, size);
+    painter.rect(
+        bubble,
+        4.0 * zoom,
+        MENU,
+        Stroke::new(1.0, EDGE),
+        StrokeKind::Inside,
+    );
+    painter.galley(place + vec2(8.0, 4.0) * zoom, text, TEXT);
+}
+
 /// What decides how a node looks.
 struct NodeLook<'a> {
     graph: &'a Graph,
@@ -1967,8 +1999,7 @@ impl NodeLook<'_> {
         let own = rect_of(node);
         let at = |x: f32, y: f32| view.to_window(self.rect, own.min + vec2(x, y));
         let area = Rect::from_min_max(at(0.0, 0.0), at(own.width(), own.height()));
-        let above = if node.note.is_empty() { 12.0 } else { 240.0 };
-        if !area.expand(above).intersects(self.rect) {
+        if !area.expand(12.0).intersects(self.rect) {
             return;
         }
         let info = node.kind.info();
@@ -1976,7 +2007,6 @@ impl NodeLook<'_> {
             self.paint_reroute(painter, node, area);
             return;
         }
-        self.paint_note(painter, node, area);
         // A little rounder than elsewhere, at any size.
         let round = (8.0 * zoom).round().clamp(2.0, 16.0) as u8;
         let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
@@ -2070,27 +2100,6 @@ impl NodeLook<'_> {
                 TEXT,
             );
         }
-    }
-
-    /// What a person wrote about the node, above it.
-    fn paint_note(&self, painter: &Painter, node: &Node, area: Rect) {
-        if node.note.is_empty() {
-            return;
-        }
-        let zoom = self.view.zoom;
-        let room = area.width() - 16.0 * zoom;
-        let text = painter.layout(node.note.clone(), font(letters(12.0, zoom)), TEXT, room);
-        let size = text.size() + vec2(16.0, 8.0) * zoom;
-        let place = area.left_top() - vec2(0.0, size.y + 6.0 * zoom);
-        let bubble = Rect::from_min_size(place, size);
-        painter.rect(
-            bubble,
-            4.0 * zoom,
-            MENU,
-            Stroke::new(1.0, EDGE),
-            StrokeKind::Inside,
-        );
-        painter.galley(place + vec2(8.0, 4.0) * zoom, text, TEXT);
     }
 
     fn paint_picture(&self, painter: &Painter, area: Rect) {

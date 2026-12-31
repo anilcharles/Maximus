@@ -1245,7 +1245,7 @@ pub struct Wire {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Displacement {
-    /// How far it is from the lowest to the highest place, in meters.
+    /// How far it is from a place where the value is 0 to one where it is 1, in meters.
     pub height: f32,
     /// The value that stays where it is. Less goes in, and more comes out.
     pub center: f32,
@@ -1660,7 +1660,7 @@ impl Graph {
         self.wires.len() < count
     }
 
-    /// Makes a constant into a parameter of the same value, for instances to change.
+    /// Makes a constant or a Texture Sample into a parameter of the same value, for instances to change.
     pub fn make_parameter(&mut self, id: u32) -> Result<(), String> {
         let node = self.node_mut(id)?;
         let kind = node.kind.as_parameter();

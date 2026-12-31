@@ -1,5 +1,6 @@
 // What the code of material graphs uses. Comes after common.wgsl, in the shaders that have
 // `parameters`, `colors`, `values` and `image_sampler`. materials.rs adds the graphs themselves.
+// Displacement needs the same formulas on the processor: change material_values.rs too.
 
 // Reads an image, as a color or as plain numbers. `image` counts from 0. virtual_textures.rs makes a
 // version that reads tiles.
