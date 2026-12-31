@@ -80,11 +80,12 @@ impl Editor {
     pub fn camera_speeds(&mut self, ui: &mut Ui) {
         let now = self.walk.speed;
         sub_menu(ui, "Camera Speed", |ui| {
-            if !SPEEDS.contains(&now) {
-                menu_item(ui, &speed_text(now), "", true, true);
+            let now = speed_text(now);
+            if !SPEEDS.iter().any(|&speed| speed_text(speed) == now) {
+                menu_item(ui, &now, "", true, true);
             }
             for speed in SPEEDS {
-                if menu_item(ui, &speed_text(speed), "", now == speed, true) {
+                if menu_item(ui, &speed_text(speed), "", now == speed_text(speed), true) {
                     self.walk.set_speed(speed);
                 }
             }
