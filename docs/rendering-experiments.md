@@ -689,7 +689,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
-- Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
+- Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
+  Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
+  finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
   new ones in the editor do.
 - Outside of path tracing, thick things that let light through are too bright, because the sky lights

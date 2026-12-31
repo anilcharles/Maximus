@@ -122,11 +122,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var glossy = 0u;
     // How little is known about where the path went, from its most blurred bounce.
     var lowest_density = 1.0e30;
-    // After the last bounce, only light straight from the sky still counts.
+    // After the last bounce, only light straight from the sky and from what glows still counts.
     var only_sky = false;
     var hit: Hit;
     for (var i = 0u; ; i++) {
-        // Glowing things are only seen by the camera. Their lamps are counted by `lamplight`.
+        // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
+        // `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
             if i == 0u {
                 return background(direction);
@@ -137,6 +138,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 matte += found * share;
             }
             break;
+        }
+        // Light from materials that glow. Nothing else looks for it, so it isn't counted twice.
+        if i > 0u {
+            let found = limited(carried * hit.glow, i - 1u);
+            light += found;
+            matte += found * share;
         }
         if only_sky {
             break;
