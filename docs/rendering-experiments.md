@@ -75,7 +75,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
-| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for static pictures. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
+| [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for path-traced pictures that stand still. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
 | `nv-flip` 0.2.0 (FLIP) | MIT, Apache-2.0 or Zlib | In use, to compare pictures. Optional, because it is only needed for measuring |
@@ -288,7 +288,7 @@ the sky, as before. Nothing is random, so it needs no denoiser, and works withou
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
-What glows is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+What has **Glow** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
 
 A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
@@ -614,9 +614,9 @@ To measure it again:
 cargo test --release the_denoiser_can_be_timed -- --ignored --nocapture
 ```
 
-### Denoiser for static pictures
+### Denoiser for pictures that stand still
 
-**Static** uses [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 (Apache 2.0), which has
+While nothing plays or moves, **Path Traced** uses [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 (Apache 2.0), which has
 learned what pictures look like. It needs no earlier frames, but takes too long to use while playing.
 It runs at 4 samples, whenever they have doubled, and at the end.
 
@@ -703,14 +703,16 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
-  until the exact picture takes over. In **Static**, fine details can get lost for as long as Denoise is on.
+  until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
-- Glowing objects are seen but light nothing. The lamp inside them does that, in the reference too.
+- Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
+  Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
+  finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
   new ones in the editor do.
 - Outside of path tracing, thick things that let light through are too bright, because the sky lights

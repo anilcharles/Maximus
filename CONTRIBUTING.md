@@ -14,7 +14,7 @@ cargo clippy --all-targets -- -D warnings    # find common mistakes
 cargo fmt                                    # format the code
 ```
 
-Static pictures are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
+Path-traced pictures that stand still are cleaned up by [Open Image Denoise](https://www.openimagedenoise.org), which is too
 large for this repository. `./get-denoiser.sh` puts it into `target/oidn`, on Windows from Git Bash.
 It has files for Macs with Apple silicon, and for Windows and Linux with 64-bit Intel or AMD processors.
 Everything else works without it.
@@ -121,7 +121,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
-| `src/still_denoiser.rs` | Cleaning up static pictures with Open Image Denoise |
+| `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
 | `get-denoiser.sh` | Downloading Open Image Denoise |
 | `src/shaders` | What runs on the graphics card |

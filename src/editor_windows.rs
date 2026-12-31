@@ -15,6 +15,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
+    technique_ui::NOT_TRACED,
     widgets::*,
 };
 
@@ -434,7 +435,8 @@ impl Editor {
             |ui| {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    self.option(ui, 0, |editor, ui| {
+                    let used = !self.is_path_tracing();
+                    self.option_if(ui, used, 0, |editor, ui| {
                         setting_name(ui, "Preset");
                         let names: Vec<_> =
                             PRESETS.iter().map(|(name, _)| capitalized(name)).collect();
@@ -454,7 +456,7 @@ impl Editor {
                         setting_name(ui, "Rendering");
                         editor.mode_buttons(ui);
                     });
-                    self.option(ui, 2, |editor, ui| {
+                    self.option_if(ui, used, 2, |editor, ui| {
                         setting_name(ui, "Drawn at");
                         ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
                     });
@@ -465,14 +467,19 @@ impl Editor {
                             if technique.is_light != is_light {
                                 continue;
                             }
-                            self.option(ui, index + 3, |editor, ui| {
+                            let used = self.is_used(technique.name);
+                            self.option_if(ui, used, index + 3, |editor, ui| {
                                 let mut on = editor.has(technique.name);
                                 let start = ui.cursor().left();
                                 let can = editor.can(technique.name);
                                 let shown = ui
                                     .add_enabled_ui(can, |ui| check(ui, &mut on, technique.title));
-                                let response =
-                                    shown.inner.on_disabled_hover_text(why_not(technique.name));
+                                let why = if can {
+                                    NOT_TRACED
+                                } else {
+                                    why_not(technique.name)
+                                };
+                                let response = shown.inner.on_disabled_hover_text(why);
                                 if response.changed() {
                                     editor.settings.switch(technique.name, on);
                                 }
@@ -527,9 +534,7 @@ impl Editor {
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
-                    true => {
-                        "These change the picture while Rendering is set to Path Traced or Static."
-                    }
+                    true => "These change the picture while Rendering is set to Path Traced.",
                     false => "Path tracing needs a graphics card with ray queries and timers.",
                 }));
             });
@@ -612,6 +617,22 @@ impl Editor {
         }
         inside(ui, rect.shrink2(vec2(8.0, 0.0)), |ui| {
             ui.horizontal_centered(|ui| content(self, ui));
+        });
+    }
+
+    /// The same, but grayed out if it does nothing in this mode.
+    fn option_if(
+        &mut self,
+        ui: &mut Ui,
+        used: bool,
+        index: usize,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        self.option(ui, index, |editor, ui| {
+            if !used {
+                ui.disable();
+            }
+            content(editor, ui);
         });
     }
 
@@ -840,8 +861,9 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         1 => (
             "Rendering",
             "Realtime is for working and playing.",
-            "Path Traced follows light, and gets better while nothing moves. Static does that for \
-             one moment and pauses the game. Below, only Sun, Lamps, Sky, Automatic exposure and Film look change them.",
+            "Path Traced follows light, and gets better while nothing moves. It only uses Sun, Lamps, \
+             Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
+             game and hardly uses the graphics card until something changes.",
         ),
         2 => (
             "Drawn at",

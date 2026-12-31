@@ -122,11 +122,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var glossy = 0u;
     // How little is known about where the path went, from its most blurred bounce.
     var lowest_density = 1.0e30;
-    // After the last bounce, only light straight from the sky still counts.
-    var only_sky = false;
+    // After the last bounce, only light straight from the sky and from what glows still counts.
+    var is_last = false;
     var hit: Hit;
     for (var i = 0u; ; i++) {
-        // Glowing things are only seen by the camera. Their lamps are counted by `lamplight`.
+        // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
+        // `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
             if i == 0u {
                 return background(direction);
@@ -138,7 +139,13 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             }
             break;
         }
-        if only_sky {
+        // Light from materials that glow. Nothing else looks for it, so it isn't counted twice.
+        if i > 0u {
+            let found = limited(carried * hit.glow, i - 1u);
+            light += found;
+            matte += found * share;
+        }
+        if is_last {
             break;
         }
         if i == 0u {
@@ -181,12 +188,12 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             share = matte_share(hit, direction);
         }
         lowest_density = min(lowest_density, next.density);
-        only_sky = i >= part.paths.bounces;
+        is_last = i >= part.paths.bounces;
         if next.glossy {
-            only_sky = only_sky || glossy >= part.paths.glossy;
+            is_last = is_last || glossy >= part.paths.glossy;
             glossy++;
         } else {
-            only_sky = only_sky || diffuse >= part.paths.diffuse;
+            is_last = is_last || diffuse >= part.paths.diffuse;
             diffuse++;
         }
         // Stop some of the paths that no longer matter, and count the rest for more.

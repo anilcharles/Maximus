@@ -19,7 +19,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Maximus.icns"
 
-# For static pictures. Maximus also works without it: see get-denoiser.sh.
+# For path-traced pictures. Maximus also works without it: see get-denoiser.sh.
 if [ -d "$assets/../target/oidn" ]; then
     rm -rf "$app/Contents/Resources/oidn"
     cp -R "$assets/../target/oidn" "$app/Contents/Resources/"

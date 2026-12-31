@@ -12,7 +12,7 @@ until this runs:
 .claude/skills/update-app/update.sh
 ```
 
-It builds the engine, replaces the one in the app, adds the denoiser for static pictures, signs the app for this Mac and checks the
+It builds the engine, replaces the one in the app, adds the denoiser for path-traced pictures, signs the app for this Mac and checks the
 signature. The app opens the start screen.
 
 - If Maximus is open, the script stops. Ask the user to save and quit; don't close it for them.

@@ -3033,6 +3033,63 @@ mod tests {
         }
     }
 
+    /// A box around everything that glows gives the same light as a sky of that color.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn what_glows_lights_a_path_traced_scene() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let mut graph = Graph::default();
+        let settings = [
+            ("base_color", Value::Color([0.0; 3])),
+            ("emissive_color", Value::Color([0.5, 0.4, 0.3])),
+            ("roughness", Value::Number(1.0)),
+        ];
+        for (name, value) in settings {
+            graph.set(1, name, value).unwrap();
+        }
+        let picture = |sky: [f32; 3], boxed: bool, bounces: u32| {
+            let mut document = with_graph(graph.clone());
+            document.world.fog = 0.0;
+            document.objects[1].material = None;
+            for object in &mut document.objects {
+                object.hidden |= matches!(object.shape, Shape::Sun | Shape::Lamp);
+                if let Some(settings) = &mut object.sky {
+                    settings.source = SkySource::Color;
+                    (settings.zenith, settings.horizon) = (sky, sky);
+                }
+            }
+            if boxed {
+                document.objects.push(Object {
+                    scale: Vec3::splat(100.0),
+                    material: Some(1),
+                    ..Object::new(Shape::Cube)
+                });
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                samples: 64,
+                denoise: false,
+                denoise_static: false,
+                bounces,
+                ..PathSettings::default()
+            };
+            trace_with(&gpu, &mut renderer, &mut live, 0.0, paths)
+        };
+        // Also right after the last bounce that is allowed.
+        for bounces in [0, 8] {
+            let expected = picture([0.5, 0.4, 0.3], false, bounces);
+            let found = picture([0.0; 3], true, bounces);
+            let difference = found.difference(&expected);
+            println!("{bounces} bounces: {difference:.2}");
+            assert!(difference < 3.0, "{bounces} bounces: {difference}");
+        }
+    }
+
     #[test]
     #[ignore = "needs a graphics card, like the test above"]
     fn path_tracing_follows_its_settings() {
