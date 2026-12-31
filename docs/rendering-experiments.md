@@ -369,6 +369,17 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Contact shadows
+
+A shadow map can't show the shadow of a pebble or a coin, because its texels are larger, and it has to look a
+little above each surface. With `contactshadows`, the light is also followed for the last 20 cm to 1.5 m in what the
+picture shows, in 16 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
+In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
+
+It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
+and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset.
+Switch it on in the Render tab, or with `--with high+contactshadows`.
+
 ### Automatic exposure
 
 With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
@@ -600,8 +611,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
 7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
-8. Measure automatic exposure: `--bench --with high,high+autoexposure`.
-9. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+8. Measure contact shadows: `--bench --scene outdoor,night --with high,high+contactshadows`.
+9. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+10. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

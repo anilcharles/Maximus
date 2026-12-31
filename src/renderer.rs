@@ -3199,6 +3199,73 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn contact_shadows_are_like_path_traced_ones() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document
+            .objects
+            .retain(|object| object.shape != Shape::Lamp);
+        document.objects[1].turning = 0.0;
+        // Pebbles, coins and thin plates on the floor.
+        for index in 0..60 {
+            let shape = [Shape::Rock, Shape::Cube, Shape::Sphere][index % 3];
+            let mut object = Object::new(shape);
+            object.scale = [
+                Vec3::splat(0.05),
+                Vec3::new(0.12, 0.02, 0.08),
+                Vec3::splat(0.02),
+            ][index % 3];
+            let (x, z) = ((index % 10) as f32, (index / 10) as f32);
+            object.position = Vec3::new(x * 0.22 - 1.0, object.scale.y * 0.5, 1.0 + z * 0.22);
+            object.rotation.y = index as f32 * 37.0;
+            document.objects.push(object);
+        }
+        // Dark, because only path tracing has light that bounces here.
+        for object in &mut document.objects {
+            object.color = [0.08; 3];
+        }
+        let mut lighting = document.lighting();
+        lighting.sun_height = 25.0;
+        lighting.sun_strength = 12.0;
+        lighting.exposure = 4.0;
+        document.set_lighting(&lighting, |_| true);
+        let camera = Camera::new(Vec3::new(0.0, 0.7, 3.2), Vec3::new(0.0, 0.0, 1.4));
+        let new = || {
+            let scene = library.scene(&document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let looks = |settings: &str| Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&new(), 0.0)
+        };
+        let mut renderer = new();
+        let mut tracer = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+        tracer
+            .draw(&gpu, &mut renderer, &canvas.view, &looks("none+sun"), 64)
+            .unwrap();
+        let expected = canvas.read(&gpu).unwrap();
+        save_for_a_look(&expected, "contact-expected");
+        let mut off = [0.0; 2];
+        for (index, extra) in ["", "+contactshadows"].into_iter().enumerate() {
+            let settings = format!("none+sun+culling+shadows{extra}");
+            let mut fresh = new();
+            fresh.draw(&canvas.view, &looks(&settings), None);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("contact{extra}"));
+            // How many places are too bright, because they should be in the shadow.
+            let errors = picture.coarse_error(&expected, 4);
+            off[index] = errors.iter().filter(|error| **error > 15.0).count() as f32;
+        }
+        println!("contact shadows from the path tracer: {off:?}");
+        assert!(off[1] < off[0] * 0.5, "{off:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn exposure_gets_used_to_the_light() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         let size = SIZE * 4;
