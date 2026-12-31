@@ -151,9 +151,22 @@ enum Part {
 }
 
 /// The settings that are seen in a node, besides those of its inputs. The others are in the details.
-const SEEN: [&str; 14] = [
-    "value", "x", "y", "z", "u_tiling", "v_tiling", "speed_x", "speed_y", "size", "vary", "scale",
-    "levels", "radius", "period",
+const SEEN: [&str; 15] = [
+    "value",
+    "x",
+    "y",
+    "z",
+    "u_tiling",
+    "v_tiling",
+    "speed_x",
+    "speed_y",
+    "size",
+    "vary",
+    "grows_from",
+    "scale",
+    "levels",
+    "radius",
+    "period",
 ];
 
 /// The rows of a node with the middle of each, and how high the node is. The first output is in the

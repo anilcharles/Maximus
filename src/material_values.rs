@@ -506,15 +506,32 @@ fn from_srgb(value: f32) -> f32 {
 
 /// `graph_side` in graph.wgsl.
 fn varied(find: &impl Fn(Vec2) -> Vec4, uv: Vec2) -> Vec4 {
-    let part = 8.0 * noise((uv * 0.31).extend(0.5), 2);
-    let first = part.floor();
-    let moved = |step: f32| (vec2(3.0, 7.0) * step).map(f32::sin);
-    let (a, b) = (find(uv + moved(first)), find(uv + moved(first + 1.0)));
-    let unlike = (a - b).xyz().dot(Vec3::splat(0.1));
-    a.lerp(b, smooth_step(0.2, 0.8, part - first - unlike))
+    let place = uv * 1.7;
+    let leaning = vec2(place.x - place.y * 0.577_350_3, place.y * 1.154_700_5);
+    let start = leaning.floor();
+    let inside = leaning - start;
+    let last = 1.0 - inside.x - inside.y;
+    let (near, first) = match last <= 0.0 {
+        true => (vec3(-last, 1.0 - inside.y, 1.0 - inside.x), ivec3(1, 1, 0)),
+        false => (inside.extend(last).zxy(), IVec3::ZERO),
+    };
+    let mut weights = near.powf(7.0);
+    weights /= weights.element_sum();
+    weights = (weights - 0.04).max(Vec3::ZERO);
+    weights /= weights.element_sum();
+    let start = start.as_ivec2().extend(0);
+    let corners = [first, ivec3(1, 0, 0), ivec3(0, 1, 0)].map(|step| start + step);
+    let parts = weights.to_array().into_iter().zip(corners);
+    (parts.filter(|(weight, _)| *weight > 0.0))
+        .map(|(weight, place)| {
+            let moved = vec2(corner(place), corner(place + ivec3(0, 0, 7)));
+            weight * find(uv + moved)
+        })
+        .sum()
 }
 
-/// `graph_world_image` in graph.wgsl. Bumps are left as the image has them.
+/// `graph_world_image` in graph.wgsl. Bumps are left as the image has them. An image that grows with the
+/// distance keeps its size here, since the shape of a mesh doesn't depend on where the camera is.
 fn around(at: Vec3, normal: Vec3, side: &impl Fn(Vec2) -> Vec4) -> Vec4 {
     let mut weights = normal.abs().powf(6.0);
     weights /= weights.element_sum();

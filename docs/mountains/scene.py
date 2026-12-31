@@ -36,13 +36,15 @@ MODELS = {
     "boulder_01": None,
     "namaqualand_boulder_02": None,
 }
-# The layers of the ground: an image, how many meters wide it is, and how much of its color is left.
+# The layers of the ground: an image, how many meters wide it is, and how much of its color is left. From
+# `GROWS_FROM` times that far away, it gets larger.
+GROWS_FROM = 3.5
 GROUNDS = {
     "grass": ("leafy_grass", 2.6, [0.2, 0.26, 0.1]),
     "soil": ("rocks_ground_09", 3.4, [0.62, 0.6, 0.58]),
     "scree": ("gray_rocks", 3.0, [0.85, 0.87, 0.92]),
-    "rock": ("rock_face_03", 11.0, [0.62, 0.72, 0.88]),
-    "snow": ("snow_02", 4.0, [1.3, 1.28, 1.24]),
+    "rock": ("marble_cliff_05", 20.0, [0.55, 0.55, 0.58]),
+    "snow": ("snow_02", 4.0, [0.95, 0.95, 0.95]),
 }
 # Raw Megascans: what they are called here, and the start of their file's name.
 SCANS = {
@@ -167,7 +169,8 @@ def ground(images):
     layers = {}
     for row, (layer, (_, size, tint)) in enumerate(GROUNDS.items()):
         def image(kind, read_as, shift):
-            settings = {"image": number[f"{layer} {kind}"], "read_as": read_as, "size": size}
+            settings = {"image": number[f"{layer} {kind}"], "read_as": read_as, "size": size,
+                        "grows_from": size * GROWS_FROM}
             return graph.add("WorldAlignedTexture", [-2300, row * 640 + shift], settings)
         color, normal, surface = image("color", "Color", 0), image("normal", "Normal", 200), image("surface", "Linear", 400)
         tint = graph.add("VectorParameter", [-2300, row * 640 - 100], {"name": f"{layer.capitalize()} Tint", "value": tint})
@@ -176,9 +179,9 @@ def ground(images):
             "normal": (normal, "rgb"), "rough": (surface, "g"), "high": (surface, "r"),
         }
 
-    def noise(y, scale, most, least=None):
+    def noise(y, scale, most, least=None, levels=3):
         least = -most if least is None else least
-        return graph.add("Noise", [-2300, y], {"scale": scale, "levels": 3, "output_min": least, "output_max": most})
+        return graph.add("Noise", [-2300, y], {"scale": scale, "levels": levels, "output_min": least, "output_max": most})
 
     def add(y, a, b):
         return graph.add("Add", [-1850, y], a=a, b=b)
@@ -190,12 +193,13 @@ def ground(images):
         return graph.add("Multiply", [-1350, y], a=a, b=b)
 
     slope = graph.add("Slope", [-2300, 3400])
-    slope = add(3400, slope, noise(3500, 0.05, 0.07))
+    # With small spots too, so that the edges of snow and rock don't follow the triangles of the terrain.
+    slope = add(3400, slope, noise(3500, 0.06, 0.13, levels=6))
     height = (graph.add("WorldPosition", [-2300, 3650]), "y")
     # The snow line isn't level: it goes up and down over hundreds of meters, and ends in patches.
     wander = add(3800, noise(3800, 0.0035, 110), noise(3950, 0.09, 45))
     height = add(3650, height, wander)
-    lies = graph.add("OneMinus", [-1600, 4100], input=step(0.40, 0.54, slope, 4100))
+    lies = graph.add("OneMinus", [-1600, 4100], input=step(0.34, 0.64, slope, 4100))
     snow = times(3900, step(1770, 1885, height, 3900), lies)
 
     # Below the tree line the ground far away is as dark as the woods there.
@@ -204,6 +208,23 @@ def ground(images):
         "VectorParameter", [-1600, 4450], {"name": "Woods Tint", "value": [0.34, 0.42, 0.34]}), alpha=woods,
         a=graph.add("Constant3Vector", [-1600, 4600], {"value": [1.0, 1.0, 1.0]}))
     layers["grass"]["color"] = times(0, layers["grass"]["color"], woods)
+
+    # Rock has darker bands that run down, where water does, and lighter and darker parts.
+    down = graph.add("Multiply", [-2300, 4800], a=graph.add("WorldPosition", [-2550, 4800]),
+                     b=graph.add("Constant3Vector", [-2550, 4950], {"value": [1.0, 0.12, 1.0]}))
+    bands = graph.add("Noise", [-2050, 4800], {"scale": 0.12, "levels": 5, "output_min": 0.45, "output_max": 1.35}, position=down)
+    parts = noise(5000, 0.02, 1.25, 0.65, levels=5)
+    # Its photo is bright and has rusty cracks. This makes it the dark gray of granite.
+    gray = graph.add("Desaturation", [-1850, 1920], {"fraction": 0.7}, color=layers["rock"]["color"])
+    gray = graph.add("Power", [-1650, 1920], {"exp": 1.7}, base=gray)
+    layers["rock"]["color"] = times(1920, gray, times(4900, bands, parts))
+    for layer, strength in [("rock", 2.0), ("snow", 2.0)]:
+        layers[layer]["normal"] = graph.add("Multiply", [-1850, 2200 if layer == "rock" else 2900], a=layers[layer]["normal"],
+            b=graph.add("Constant3Vector", [-2050, 2200 if layer == "rock" else 2900], {"value": [strength, strength, 1.0]}))
+
+    # The dark spots of the snow are only good close by. Far away they would be as large as rocks.
+    layers["snow"]["color"] = graph.add("Lerp", [-1850, 2560], {"alpha": 0.7}, a=layers["snow"]["color"],
+        b=graph.add("Constant3Vector", [-2000, 2760], {"value": [0.55, 0.565, 0.59]}))
 
     below = layers["grass"]
     for x, layer, part in [
@@ -230,7 +251,7 @@ def main():
     options.add_argument("--scans", type=Path)
     options = options.parse_args()
     out = options.out
-    if not (out / "heights" / "near.png").exists():
+    if not all((out / "heights" / f"{name}.png").exists() for name in ["near", "peak"]):
         sys.exit("Run docs/mountains/heights.py first, and put its folder heights beside the scene.")
     forest.OUT = valley.OUT = out
     valley.GROUNDS = GROUNDS
@@ -293,6 +314,7 @@ def main():
             {"file": "heights/wide.png", "size": 65536},
             {"file": "heights/mid.png", "size": 24576},
             {"file": "heights/near.png", "size": 4096, "x": 4736, "z": -5376},
+            {"file": "heights/peak.png", "size": 2048, "x": -6272, "z": 7168},
         ]}},
         {"name": "Lake", "shape": "water", "position": LAKE_MIDDLE, "scale": LAKE_SIZE,
          # So that no corner of it sticks out above the valley that the lake flows into.

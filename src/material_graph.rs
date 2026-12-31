@@ -317,7 +317,9 @@ pub const KINDS: [Info; 57] = [
         key: "W",
         words: "triplanar landscape terrain image picture",
         about: "Lays an image over the scene from the top and the sides, so that it is stretched \
-                nowhere. For terrain and rocks. Vary hides that it repeats.",
+                nowhere. For terrain and rocks. Vary hides that it repeats. Grows from is how many \
+                meters away it starts to get larger, so that it doesn't repeat often on a mountain. \
+                With 0 it never does.",
         inputs: &[knows("position", "Position", 3, Free::Position)],
         outputs: &[
             gives("rgb", "RGB", THREE, "xyz"),
@@ -332,6 +334,7 @@ pub const KINDS: [Info; 57] = [
             setting("read_as", "Read as", Usual::Text("Color")),
             setting("size", "Size in meters", Usual::Number(2.0)),
             setting("vary", "Vary", Usual::Flag(true)),
+            setting("grows_from", "Grows from (m)", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -2486,10 +2489,11 @@ impl<'a> Builder<'a> {
 
     fn world_image(&mut self, node: &'a Node, position: &Part) -> Option<Part> {
         self.count_image(node)?;
-        let (image, size) = (self.slot(node, "image").code, self.slot(node, "size").code);
+        let [image, size, grows_from] =
+            ["image", "size", "grows_from"].map(|setting| self.slot(node, setting).code);
         let varies = node.get("vary") == Value::Flag(true);
         let text = format!(
-            "graph_world_image({}u, u32({image}), {}, {size}, {varies}, p)",
+            "graph_growing_image({}u, u32({image}), {}, {size}, {grows_from}, {varies}, p)",
             Self::reading(node),
             position.code
         );

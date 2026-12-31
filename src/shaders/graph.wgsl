@@ -100,8 +100,9 @@ fn graph_image(reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) ->
     return found;
 }
 
-// Reads one side of `graph_world_image`. With `varies`, two copies that are moved by different amounts
-// from place to place are mixed, after "Texture Repetition" (Quilez, 2015).
+// Reads one side of `graph_world_image`. With `varies`, the surface is divided into hexagons, each of
+// which shows another part of the image, and they fade into each other. After "Practical Real-Time
+// Hex-Tiling" (Mikkelsen, 2022), without turning the image.
 fn graph_side(
     reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f, varies: bool,
 ) -> vec4f {
@@ -109,20 +110,58 @@ fn graph_side(
     if !varies || min(dot(uv_x, uv_x), dot(uv_y, uv_y)) > 0.0625 {
         return graph_image(reading, image, uv, uv_x, uv_y);
     }
-    // One smooth level of noise is enough, and this is asked for by every image of a material.
-    let place = uv * 0.31;
-    let corner = vec3i(vec2i(floor(place)), 0);
-    let f = fract(place);
-    let s = f * f * (3.0 - 2.0 * f);
-    let part = 8.0 * mix(
-        mix(graph_corner(corner), graph_corner(corner + vec3i(1, 0, 0)), s.x),
-        mix(graph_corner(corner + vec3i(0, 1, 0)), graph_corner(corner + vec3i(1, 1, 0)), s.x), s.y);
-    let first = floor(part);
-    let a = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * first), uv_x, uv_y);
-    let b = graph_image(reading, image, uv + sin(vec2f(3.0, 7.0) * (first + 1.0)), uv_x, uv_y);
-    // Where they are alike, the change is seen least.
-    let unlike = dot(a.rgb - b.rgb, vec3f(0.1));
-    return mix(a, b, smoothstep(0.2, 0.8, part - first - unlike));
+    // The three nearest middles of hexagons, and how close each is.
+    let place = uv * 1.7;
+    let leaning = vec2f(place.x - place.y * 0.57735027, place.y * 1.1547005);
+    let first = floor(leaning);
+    let inside = leaning - first;
+    let last = 1.0 - inside.x - inside.y;
+    let turned = last <= 0.0;
+    let near = abs(vec3f(last, select(inside, 1.0 - inside.yx, turned)));
+    let start = vec2i(first);
+    var corners = array(start, start + vec2i(1, 0), start + vec2i(0, 1));
+    if turned {
+        corners[0] = start + vec2i(1, 1);
+    }
+    // Most places show only one of them, so that nothing gets blurred.
+    var weights = pow(near, vec3f(7.0));
+    weights /= weights.x + weights.y + weights.z;
+    weights = max(weights - 0.04, vec3f(0.0));
+    weights /= weights.x + weights.y + weights.z;
+    var sum = vec4f(0.0);
+    for (var i = 0; i < 3; i++) {
+        if weights[i] > 0.0 {
+            let corner = vec3i(corners[i], 0);
+            let moved = vec2f(graph_corner(corner), graph_corner(corner + vec3i(0, 0, 7)));
+            sum += weights[i] * graph_image(reading, image, uv + moved, uv_x, uv_y);
+        }
+    }
+    return sum;
+}
+
+// How often an image that grows gets four times as large.
+const GROWS = 3.0;
+
+// `graph_world_image` for an image that gets larger the farther away it is, starting `grows_from` meters
+// from the camera. It then stays about as large on the screen, instead of repeating very often.
+fn graph_growing_image(
+    reading: u32, image: u32, position: vec3f, size: f32, grows_from: f32, varies: bool,
+    p: GraphPlace,
+) -> vec4f {
+    if grows_from <= 0.0 {
+        return graph_world_image(reading, image, position, size, varies, p);
+    }
+    let far = distance(p.position, frame.camera_position.xyz);
+    let step = clamp(0.5 * log2(max(far / grows_from, 1.0)), 0.0, GROWS);
+    let now = floor(step);
+    let wide = size * exp2(2.0 * now);
+    // They fade into each other over about half of the way to the next size.
+    let next = smoothstep(0.5, 1.0, step - now);
+    let near = graph_world_image(reading, image, position, wide, varies, p);
+    if next <= 0.0 {
+        return near;
+    }
+    return mix(near, graph_world_image(reading, image, position, 4.0 * wide, varies, p), next);
 }
 
 // An image that lies on the scene from the top and the sides, `size` meters wide.

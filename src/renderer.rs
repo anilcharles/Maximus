@@ -3270,6 +3270,57 @@ mod tests {
         }
     }
 
+    /// Far away, an image that grows is 64 times as large.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn an_image_that_grows_looks_like_a_larger_one_far_away() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let file = std::env::temp_dir().join(format!("maximus-grows-{}.png", std::process::id()));
+        let spots = image::RgbImage::from_fn(128, 128, |x, y| {
+            image::Rgb([
+                (x * 2) as u8,
+                (y * 2) as u8,
+                if x / 32 == y / 32 { 255 } else { 0 },
+            ])
+        });
+        spots.save(&file).unwrap();
+        library.load_image(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let mut new = |size: f32, grows_from: f32| {
+            let mut graph = Graph::default();
+            let node = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+            for (setting, value) in [("image", 1.0), ("size", size), ("grows_from", grows_from)] {
+                graph.set(node, setting, Value::Number(value)).unwrap();
+            }
+            graph.connect(node, "rgb", 1, "base_color").unwrap();
+            let mut document = with_graph(graph);
+            document.images.push(Arc::new(ImageAsset {
+                id: 1,
+                name: "spots".into(),
+                file: file.clone(),
+                folder: None,
+            }));
+            let scene = library.scene(&document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
+        };
+        let (mut large, mut small) = (new(0.64, 0.0), new(0.01, 0.0));
+        let (mut grown, mut later) = (new(0.01, 0.001), new(0.01, 1000.0));
+        let expected = draw(&gpu, &mut large, 0.0);
+        assert!(draw(&gpu, &mut grown, 0.0).largest_difference(&expected) <= 2);
+        let expected = draw(&gpu, &mut small, 0.0);
+        assert!(draw(&gpu, &mut later, 0.0).largest_difference(&expected) <= 2);
+        assert!(draw(&gpu, &mut grown, 0.0).largest_difference(&expected) > 20);
+        if Live::is_possible(&gpu) {
+            let mut traced = |renderer: &mut Renderer| {
+                let mut live = Live::new(&gpu, renderer).unwrap();
+                trace(&gpu, renderer, &mut live, 0.0)
+            };
+            let expected = traced(&mut large);
+            assert!(traced(&mut grown).largest_difference(&expected) <= 2);
+        }
+    }
+
     /// A box around everything that glows gives the same light as a sky of that color.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
