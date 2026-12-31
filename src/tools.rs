@@ -1117,8 +1117,8 @@ const WORLD: &[Field] = &[
 const PATHS: &[Field] = &[
     field(
         "method",
-        Kind::Choice(&["path_tracing", "restir", "light_cache"]),
-        "How light is followed. path_tracing works like Cycles and is exact. restir lets pixels share \
+        Kind::Choice(&["brute_force", "restir", "light_cache"]),
+        "How light is followed. brute_force follows every path on its own, like Cycles, and is exact. restir lets pixels share \
          bounced light, which is calmer with few samples. \
          light_cache stops paths where light is known, which is faster but less exact.",
     ),

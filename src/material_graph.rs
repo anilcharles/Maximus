@@ -1867,7 +1867,7 @@ pub mod tests {
         ] {
             // Only path_trace.wgsl needs it, and the others don't mind.
             let extra = match shader.contains("//#use rays\n") {
-                true => crate::path_methods::code(crate::path_settings::Method::PathTracing),
+                true => crate::path_methods::code(crate::path_settings::Method::BruteForce),
                 false => "",
             };
             let source = crate::gfx::full_source(&(graphs.shader_code() + extra), shader);

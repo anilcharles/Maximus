@@ -37,12 +37,13 @@ Do these by hand:
    picture should get clean at 4 samples while nothing plays, and turning both off should show the exact one at once.
    With Start at 200 and Denoise off, it should stay noisy until then. Changing Quality, Guides, Prefilter, Strength or
    Use GPU should change the picture soon, without starting it again.
-   Choose each Method in the Render tab, also in a scene with an HDRI: the picture should start again and end up with
+   Choose each Method in the Render tab: the text below it should explain it, and How it works should open its
+   part of the website. Do it also in a scene with an HDRI: the picture should start again and end up with
    the same light. Fly around and play with each: no trails or blocks of light should stay behind.
    With Light Cache, pause a game for some seconds and play on, and switch the sun off: its light should go away soon.
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
-   seconds, also in the full window (View > Frame Rate). Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
+   seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
 5. Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still

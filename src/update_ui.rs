@@ -889,7 +889,7 @@ pub fn megabytes(bytes: u64) -> String {
 }
 
 /// Opens a page in the browser, or a folder.
-fn open_outside(what: &std::ffi::OsStr) {
+pub fn open_outside(what: &std::ffi::OsStr) {
     let mut program = if cfg!(target_os = "macos") {
         Program::new("open")
     } else if cfg!(windows) {

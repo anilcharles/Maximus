@@ -22,6 +22,22 @@ pub struct Picture {
     pub pixels_per_point: f32,
 }
 
+impl Picture {
+    /// True if both look the same, as long as no texture changed.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let same = |a: &ClippedPrimitive, b: &ClippedPrimitive| {
+            let meshes = (&a.primitive, &b.primitive);
+            let (Primitive::Mesh(a_mesh), Primitive::Mesh(b_mesh)) = meshes else {
+                return false;
+            };
+            a.clip_rect == b.clip_rect && a_mesh == b_mesh
+        };
+        self.pixels_per_point == other.pixels_per_point
+            && self.primitives.len() == other.primitives.len()
+            && (self.primitives.iter().zip(&other.primitives)).all(|(a, b)| same(a, b))
+    }
+}
+
 /// Must match the inputs of `vs_main` in ui.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

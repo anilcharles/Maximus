@@ -122,6 +122,8 @@ use window_target::WindowTarget;
 const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 /// The same for a window that isn't drawn.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// How long a static picture waits at least before the interface looks at where the mouse is.
+const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -368,6 +370,11 @@ impl App {
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
         }
+        if target.was_skipped {
+            // The screen didn't slow it down, so it would go around as fast as it can.
+            let soon = now + FOLLOWS_MOUSE;
+            self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
+        }
         self.editor.path_samples = target.path_samples();
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
@@ -379,7 +386,9 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if shown {
+        if shown && target.is_resting {
+            self.editor.frame_rate.rest(passed);
+        } else if shown {
             self.editor.frame_rate.count(passed);
         } else {
             self.editor.frame_rate = FrameRate::default();
@@ -510,7 +519,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        self.sleeps_until = None;
+        // The mouse alone changes nothing in a picture that is finished.
+        let is_hovering = matches!(
+            event,
+            WindowEvent::CursorMoved { .. } | WindowEvent::AxisMotion { .. }
+        ) && !self.interface.input(|input| input.pointer.any_down());
+        let soon = self.last_frame + FOLLOWS_MOUSE;
+        self.sleeps_until = (self.sleeps_until)
+            .filter(|_| is_hovering)
+            .map(|until| until.min(soon));
         let always = matches!(
             event,
             WindowEvent::ModifiersChanged(_)

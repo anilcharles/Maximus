@@ -11,9 +11,11 @@ use crate::{
     demo_ui::{demo_about, demo_command, demo_hint, demo_state},
     demos::V8,
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
+    editor_ui::{
+        COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, method_help, path_value, why_not,
+    },
     icons, mcp,
-    path_settings::{GROUPS, OPTIONS, PathSettings},
+    path_settings::{GROUPS, METHOD, OPTIONS, PathSettings},
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
@@ -596,6 +598,9 @@ impl Editor {
                                 option.put_back(&mut editor.path_settings);
                             }
                         });
+                        if option.name == METHOD {
+                            method_help(ui, self.path_settings.method);
+                        }
                     }
                 }
                 ui.add_space(12.0);

@@ -494,7 +494,7 @@ impl Live {
         }
         if could_remember && !self.reference.memory.fits() {
             let text =
-                "The picture is too large to share light in it. It is made as with Path Tracing.";
+                "The picture is too large to share light in it. It is made as with Brute Force.";
             self.problem = Some(text.into());
         }
         if resized || paths.denoise != self.denoiser.is_some() {
@@ -951,7 +951,7 @@ mod tests {
 
     /// Plays a scene for a while with one path for each `block`, and returns the last picture.
     fn play(gpu: &Gpu, scene: &str, block: u32, frames: Range<u32>, denoise: bool) -> Picture {
-        play_with(gpu, scene, block, frames, denoise, Method::PathTracing)
+        play_with(gpu, scene, block, frames, denoise, Method::BruteForce)
     }
 
     fn play_with(
@@ -1301,7 +1301,7 @@ mod tests {
         }
         for name in ["indoor", "night"] {
             let expected = expected(&gpu, name);
-            let mut method = Method::PathTracing;
+            let mut method = Method::BruteForce;
             for (block, denoise) in [(1, false), (1, true), (4, true)] {
                 let mut usual = 0.0;
                 for index in 0..method.names().len() {
@@ -1330,7 +1330,7 @@ mod tests {
         if !Live::is_possible(&gpu) {
             return;
         }
-        let mut method = Method::PathTracing;
+        let mut method = Method::BruteForce;
         for index in 0..method.names().len() {
             method.choose(index);
             let draw = |parts: &[&str]| {
@@ -1443,7 +1443,7 @@ mod tests {
         }
         let size = UVec2::new(160, 90);
         for (name, most) in [("indoor", 5.0), ("sky", 2.0)] {
-            let mut method = Method::PathTracing;
+            let mut method = Method::BruteForce;
             let mut pictures = Vec::new();
             for index in 0..method.names().len() {
                 method.choose(index);
