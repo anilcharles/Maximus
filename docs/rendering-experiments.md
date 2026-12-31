@@ -552,7 +552,8 @@ every preset. Switch it on in the Render tab, or with `--with high+manylights`.
   and the bright parts of an HDRI at every surface. It is the default, and the reference pictures use it.
 - **ReSTIR GI** lets pixels share the bounced light they find with their neighbors and the next sample
   ([Ouyang et al., 2021](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing)).
-  Corners can be a little too dark until 40 samples. From then on nothing is shared any more.
+  Corners can be a little too dark until 40 samples. From then on nothing is shared any more. The
+  limit for Indirect light also counts for what the first bounce finds.
 - **Light Cache** keeps how bright places are in a table, as NVIDIA's SHaRC does, and ends paths at the
   second surface if the light there is known. Light is only about right near edges and thin walls,
   and can bounce more often than Bounces allows.
@@ -571,9 +572,9 @@ The same while the camera and the lamps move, at 320×180 with one path for each
 
 | Scene | Denoise | Path Tracing | ReSTIR GI | Light Cache |
 |---|---|---|---|---|
-| indoor | off | 48.7 | 30.7 | 44.6 |
+| indoor | off | 48.7 | 29.0 | 43.2 |
 | indoor | on | 15.7 | 16.2 | 15.5 |
-| night | off | 20.9 | 16.1 | 20.6 |
+| night | off | 20.9 | 16.0 | 21.4 |
 | night | on | 9.8 | 9.9 | 9.8 |
 
 - With **Denoise** on, ReSTIR GI gains nothing while something moves: neighbors that share light are

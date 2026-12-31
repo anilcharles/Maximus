@@ -299,7 +299,7 @@ pub const OPTIONS: [PathOption; 20] = [
         group: GROUPS[2],
         name: "Bounces",
         about: "How often light may bounce, in all.",
-        more: "0 is only direct light. Fewer are faster, but rooms get darker.",
+        more: "With Light Cache, known light may have bounced more often. 0 is only direct light. Fewer are faster, but rooms get darker.",
         value: |paths| Value::Whole(&mut paths.bounces, 0..=32),
         used: |_| true,
     },

@@ -446,6 +446,7 @@ impl Live {
         frame: &Frame,
         paths: PathSettings,
     ) {
+        let could_remember = self.reference.memory.fits();
         // More samples go on from the ones that are there.
         if !paths.looks_like(self.paths) {
             self.shown = None;
@@ -466,7 +467,6 @@ impl Live {
         if self.settings.replace(frame.settings) != Some(frame.settings) {
             self.reference.memory.forget();
         }
-        let could_remember = self.reference.memory.fits();
         renderer.fit(frame.settings);
         if self.reference.images != renderer.data().colors {
             self.reference.bind(&gpu.device, renderer);
@@ -601,7 +601,11 @@ impl Live {
                 // All of it at once, or it would show two moments.
                 self.part = Part {
                     block: self.first_block(size),
-                    ..Part::everything(paths.reseeded(self.pictures))
+                    ..Part::everything(match self.denoiser {
+                        // Previews have other numbers already, and the denoiser has to know them.
+                        Some(_) => paths,
+                        None => paths.reseeded(self.pictures),
+                    })
                 };
                 self.pictures = self.pictures.wrapping_add(1);
                 self.preview_block = self.part.block;
