@@ -60,9 +60,18 @@ pub struct Order {
     gone: Vec<u32>,
 }
 
-#[cfg(test)]
 impl Order {
+    /// True if no picture is drawn or thrown away. The one next to the nodes is, while it is seen.
+    pub fn is_empty(&self) -> bool {
+        self.scene.is_none()
+            && self.size.is_none()
+            && self.balls.is_none()
+            && self.changed.is_empty()
+            && self.gone.is_empty()
+    }
+
     /// True if everything stays as it was.
+    #[cfg(test)]
     pub fn draws_nothing_new(&self) -> bool {
         self.scene.is_none() && self.balls.is_none() && self.gone.is_empty()
     }

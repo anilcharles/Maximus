@@ -91,6 +91,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path_settings::Method;
 
     #[test]
     fn the_last_scene_comes_first_and_only_once() {
@@ -110,5 +111,10 @@ mod tests {
             serde_json::from_str::<Preferences>("{}").unwrap(),
             Preferences::default()
         );
+        // Brute Force had another name.
+        let old = r#"{"path_settings":{"method":"path_tracing","samples":7}}"#;
+        let old: Preferences = serde_json::from_str(old).unwrap();
+        assert_eq!(old.path_settings.method, Method::BruteForce);
+        assert_eq!(old.path_settings.samples, 7);
     }
 }

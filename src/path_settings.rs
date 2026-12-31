@@ -44,11 +44,51 @@ choice! {
     /// How light is followed. path_methods.rs has more about each.
     Method {
         /// Every path finds its own way, as in Cycles.
-        PathTracing = "Path Tracing",
+        #[serde(alias = "path_tracing")]
+        BruteForce = "Brute Force",
         /// Pixels share the light they find.
         Restir = "ReSTIR GI",
         /// Paths stop where the light is known.
         LightCache = "Light Cache",
+    }
+}
+
+/// How a method is explained to people. The website has more: site/src/pages/docs.astro.
+pub struct Help {
+    pub does: &'static str,
+    pub expect: &'static str,
+    pub good_for: &'static str,
+    pub page: &'static str,
+}
+
+impl Method {
+    pub fn help(self) -> Help {
+        match self {
+            Self::BruteForce => Help {
+                does: "Follows every path of light on its own, as Cycles in Blender does.",
+                expect: "The most exact picture. It starts noisy, and four times the samples halve \
+                         the noise.",
+                good_for: "final pictures, and to check the other methods.",
+                page: "https://anilcharles.github.io/Maximus/docs/#brute-force",
+            },
+            Self::Restir => Help {
+                does: "Pixels share the bounced light they find with their neighbors and with the \
+                       next sample.",
+                expect: "Less noise after a few samples, mostly indoors and at night. Corners can be \
+                         too dark until 40 samples. It takes more graphics memory, and gains nothing \
+                         while things move with Denoise on.",
+                good_for: "judging the light of a scene early, while nothing moves.",
+                page: "https://anilcharles.github.io/Maximus/docs/#restir-gi",
+            },
+            Self::LightCache => Help {
+                does: "Remembers how bright places are, and ends paths where that is known.",
+                expect: "Often faster and calmer indoors, and much the same outdoors. Light is only \
+                         about right near edges and thin walls, and can take a moment to follow a \
+                         change.",
+                good_for: "working on rooms.",
+                page: "https://anilcharles.github.io/Maximus/docs/#light-cache",
+            },
+        }
     }
 }
 
@@ -134,7 +174,7 @@ pub struct PathSettings {
 impl Default for PathSettings {
     fn default() -> Self {
         Self {
-            method: Method::PathTracing,
+            method: Method::BruteForce,
             samples: 1024,
             noise_threshold: 0.0,
             denoise: true,
@@ -180,6 +220,7 @@ pub struct PathOption {
 
 pub const GROUPS: [&str; 4] = ["Sampling", "Denoising", "Light Paths", "Clamping"];
 
+pub const METHOD: &str = "Method";
 pub const CLEAN_UP: &str = "Clean Up";
 
 fn cleans_up(paths: PathSettings) -> bool {
@@ -190,9 +231,9 @@ fn cleans_up(paths: PathSettings) -> bool {
 pub const OPTIONS: [PathOption; 20] = [
     PathOption {
         group: GROUPS[0],
-        name: "Method",
+        name: METHOD,
         about: "How light is followed.",
-        more: "Path Tracing works like Cycles, and is exact. ReSTIR GI lets pixels share the bounced light they find, which is calmer with few samples. Light Cache stops paths where the light is known, which is faster, but only about right in corners.",
+        more: "All of them aim for the same light. They differ in speed, in noise and in how exact they are. What the chosen one does is below it.",
         value: |paths| Value::Choice(&mut paths.method),
         used: |_| true,
     },
@@ -217,7 +258,7 @@ pub const OPTIONS: [PathOption; 20] = [
         group: GROUPS[0],
         name: "Seed",
         about: "Chooses another pattern of noise.",
-        more: "With Path Tracing, the same number always gives the same picture.",
+        more: "With Brute Force, the same number always gives the same picture.",
         value: |paths| Value::Whole(&mut paths.seed, 0..=9999),
         used: |_| true,
     },
@@ -450,7 +491,7 @@ impl PathSettings {
     /// learn from the same paths each time.
     pub fn reseeded(self, number: u32) -> Self {
         match self.method {
-            Method::PathTracing => self,
+            Method::BruteForce => self,
             _ => Self {
                 seed: self.seed.wrapping_add(number.wrapping_mul(10_000)),
                 ..self
@@ -531,6 +572,18 @@ mod tests {
         for option in &OPTIONS {
             assert!(GROUPS.contains(&option.group), "{}", option.name);
             assert!(!option.is_changed(PathSettings::default()));
+        }
+    }
+
+    #[test]
+    fn every_method_is_explained_on_the_website() {
+        let docs = include_str!("../site/src/pages/docs.astro");
+        let mut method = Method::BruteForce;
+        for (index, name) in method.names().iter().enumerate() {
+            method.choose(index);
+            let (_, place) = method.help().page.split_once('#').unwrap();
+            let heading = format!("<h3 id=\"{place}\">{name}</h3>");
+            assert!(docs.contains(&heading), "{heading}");
         }
     }
 }

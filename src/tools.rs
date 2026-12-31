@@ -523,7 +523,7 @@ const TOOLS: &[Tool] = &[
         Nothing,
         list_scenes,
         "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
-         that were used, and the examples."
+         that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
         "new_scene",
@@ -1117,8 +1117,8 @@ const WORLD: &[Field] = &[
 const PATHS: &[Field] = &[
     field(
         "method",
-        Kind::Choice(&["path_tracing", "restir", "light_cache"]),
-        "How light is followed. path_tracing works like Cycles and is exact. restir lets pixels share \
+        Kind::Choice(&["brute_force", "restir", "light_cache"]),
+        "How light is followed. brute_force follows every path on its own, like Cycles, and is exact. restir lets pixels share \
          bounced light, which is calmer with few samples. \
          light_cache stops paths where light is known, which is faster but less exact.",
     ),
@@ -1804,6 +1804,7 @@ struct NewScene {
 #[serde(deny_unknown_fields)]
 struct OpenScene {
     /// The name of a file in the folder of scenes, or the whole path of one that was used before.
+    /// Also a file from `unsaved_work` in list_scenes: that goes on with it, and it has to be saved.
     file: Option<String>,
     /// The name of an example, instead of a file.
     example: Option<String>,
@@ -3116,6 +3117,9 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         .recent
         .iter()
         .filter(|path| path.exists());
+    // From before Maximus stopped.
+    let unsaved = editor.recovery.found.iter();
+    let unsaved = unsaved.map(|found| json!({ "file": found.scene, "name": found.name() }));
     let mut examples = SCENES
         .map(|(name, about, _)| json!({ "name": name, "about": about }))
         .to_vec();
@@ -3127,6 +3131,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         "models": named(&MODELS),
         "images": named(&["png", "jpg", "jpeg"]),
         "recent": recent.collect::<Vec<_>>(),
+        "unsaved_work": unsaved.collect::<Vec<_>>(),
         "examples": examples,
     })))
 }
@@ -3143,6 +3148,18 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
         (Some(file), None) => {
             if given.edit_copy {
                 return Err("edit_copy is only for examples.".into());
+            }
+            let recovered = PathBuf::from(&file);
+            if editor.recovery.leftover(&recovered).is_some() {
+                may_close(editor, given.discard_changes)?;
+                missing = editor.recover(&recovered)?;
+                for problem in &missing {
+                    editor.say(Level::Warning, problem.clone());
+                }
+                return Ok(Outcome::Done(
+                    format!("Recovered {}", editor.name()),
+                    json!({ "opened": editor.name(), "problems": missing }),
+                ));
             }
             let known = editor.preferences.recent.iter();
             let path = match known.into_iter().find(|path| **path == Path::new(&file)) {
@@ -3257,7 +3274,9 @@ pub mod tests {
     commands! {
         Command::New => "new_scene",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
-        Command::OpenDemo => "open_scene",
+        Command::OpenDemo | Command::Recover(_) => "open_scene",
+        // Only a person gives up unsaved work.
+        Command::DropRecovered(_) => "",
         // Only a person decides about a download.
         Command::StopDemo => "",
         Command::EditCopy => "open_scene",

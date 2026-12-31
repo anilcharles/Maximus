@@ -20,4 +20,5 @@ Go through this for every change to the website before calling it done.
    draws the gallery differently, make it again: see `pictures.mjs`.
 5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
+   Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.
 6. **Say what you did not check.**

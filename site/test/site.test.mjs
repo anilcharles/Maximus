@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
 
 const root = path.join(import.meta.dirname, '..');
 const repo = path.join(root, '..');
@@ -45,14 +46,18 @@ test('every scene has its pictures', () => {
 });
 
 test('the Assets page offers every file of every model, and has what the viewer loads', () => {
-  const { tag, models } = JSON.parse(read('site/src/models.json'));
+  const { tag, viewer, models } = JSON.parse(read('site/src/models.json'));
+  assert.equal(read('site/public/shade/version.txt'), viewer, 'run models/shade.mjs: the shadows belong to another version of the models');
   const page = pages.get(BASE + 'assets/');
   for (const { id, lods } of models) for (const [lod, { files }] of lods.entries()) {
     for (const { file } of Object.values(files)) assert.ok(page.includes(`/releases/download/${tag}/${file}`), file);
     const scene = `${id}/lod${lod}.gltf`;
     assert.ok(isFile(`${BASE}models/${scene}`), scene);
-    const { buffers, images } = JSON.parse(fs.readFileSync(path.join(dist, 'models', scene), 'utf8'));
+    const { buffers, images, meshes, accessors } = JSON.parse(fs.readFileSync(path.join(dist, 'models', scene), 'utf8'));
     for (const { uri } of [...buffers.filter((b) => b.uri), ...images]) assert.ok(isFile(`${BASE}models/${id}/${uri}`), uri);
+    const corners = meshes.reduce((n, { primitives: [part] }) => n + accessors[part.attributes.POSITION].count, 0);
+    assert.equal(gunzipSync(fs.readFileSync(path.join(dist, 'shade', id, `lod${lod}.bin`))).length, corners, `the shade of ${scene}`);
+    assert.ok(isFile(`${BASE}shade/${id}/floor.webp`));
   }
 });
 

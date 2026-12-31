@@ -2,8 +2,30 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTFParser } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+// Half the side of the baked floor picture, in metres, as in models/shade.py.
+const FLOOR = 1.6;
+
+/** Takes away the light that can't reach a place. `shade` is baked for every corner by models/shade.mjs. */
+function shaded(material: THREE.Material) {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float shade;\nvarying float vShade;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvShade = shade;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vShade;')
+      .replace('#include <aomap_fragment>', `
+        float open = clamp(vShade, 0.0, 1.0);
+        // Bright surfaces pass light on to each other in the gaps (Jimenez et al., 2016).
+        vec3 tint = material.diffuseColor + material.specularColor * 0.6;
+        vec3 bounced = max(vec3(open), ((open * (2.0404 * tint - 0.3324) - 4.7951 * tint + 0.6417) * open + 2.7552 * tint + 0.6903) * open);
+        reflectedLight.indirectDiffuse *= bounced;
+        float facing = saturate(dot(geometryNormal, geometryViewDir));
+        reflectedLight.indirectSpecular *= bounced * mix(1.0, computeSpecularOcclusion(facing, open, material.roughness), 0.6);`);
+  };
+}
 
 export class Viewer {
   private renderer: THREE.WebGLRenderer;
@@ -17,10 +39,25 @@ export class Viewer {
   private wire = false;
   private queued = false;
 
-  constructor(private box: HTMLElement, private base: string) {
+  private key = new THREE.DirectionalLight(0xfff1e0, 2.6);
+  private floor?: THREE.Mesh;
+
+  constructor(private box: HTMLElement, private base: string, private shades: string) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // The lamp's shadow is only drawn when the model or its wireframe changes, because nothing moves.
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.key.position.set(1.4, 2.6, 1.0);
+    this.key.castShadow = true;
+    this.key.shadow.mapSize.set(2048, 2048);
+    this.key.shadow.bias = -0.0004;
+    this.key.shadow.normalBias = 0.004;
+    this.key.shadow.radius = 5;
+    this.scene.add(this.key, this.key.target);
+    this.scene.environmentIntensity = 0.95;
     const canvas = this.renderer.domElement;
     canvas.tabIndex = 0;
     canvas.setAttribute('role', 'img');
@@ -35,7 +72,7 @@ export class Viewer {
     canvas.style.touchAction = 'pan-y';
     canvas.addEventListener('pointerdown', () => { this.controls.enableZoom = true; canvas.focus({ preventScroll: true }); });
     canvas.addEventListener('blur', () => { this.controls.enableZoom = matchMedia('(pointer: coarse)').matches; });
-    canvas.addEventListener('keydown', (e) => this.key(e));
+    canvas.addEventListener('keydown', (e) => this.press(e));
     this.controls.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(box);
 
@@ -54,9 +91,15 @@ export class Viewer {
   /** Shows a level of detail of a model. Resolves to false if something else was chosen meanwhile. */
   async show(id: string, name: string, lod: number): Promise<boolean> {
     const wanted = this.wanted = `${id}/lod${lod}`;
-    const [{ scene }] = await Promise.all([this.loader.loadAsync(`${this.base}${wanted}.gltf`), this.light()]);
+    const [{ scene, parser }, shade, floor] = await Promise.all([
+      this.loader.loadAsync(`${this.base}${wanted}.gltf`),
+      this.shade(`${this.shades}${wanted}.bin`),
+      new THREE.TextureLoader().loadAsync(`${this.shades}${id}/floor.webp`),
+      this.light(),
+    ]);
     if (wanted !== this.wanted) {
       this.free(scene);
+      floor.dispose();
       return false;
     }
     if (this.shown) {
@@ -65,9 +108,9 @@ export class Viewer {
     }
     this.shown = scene;
     this.scene.add(scene);
-    scene.traverse((o) => {
-      for (const map of this.maps(o)) map.anisotropy = 8;
-    });
+    this.cover(scene, parser, shade);
+    this.stand(floor);
+    this.fitShadow(scene);
     this.wireframe(this.wire);
     this.renderer.domElement.setAttribute('aria-label', `${name} in 3D. Drag it or use the arrow keys to turn it.`);
     if (id !== this.shownId) this.frame();
@@ -76,9 +119,65 @@ export class Viewer {
     return true;
   }
 
+  private async shade(file: string) {
+    const answer = await fetch(file);
+    if (!answer.ok) throw new Error(`${file}: ${answer.status}`);
+    return new Uint8Array(await new Response(answer.body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+
+  /** Gives every corner its shade. They are in the order of the meshes in the file. */
+  private cover(scene: THREE.Object3D, parser: GLTFParser, shade: Uint8Array) {
+    const meshes: THREE.Mesh[] = [];
+    scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      for (const map of this.maps(o)) map.anisotropy = 8;
+      o.castShadow = o.receiveShadow = true;
+      meshes[parser.associations.get(o)!.meshes!] = o;
+      shaded(o.material as THREE.Material);
+    });
+    let first = 0;
+    for (const { geometry } of meshes) {
+      const { count } = geometry.attributes.position;
+      geometry.setAttribute('shade', new THREE.BufferAttribute(shade.subarray(first, first += count), 1, true));
+    }
+    if (first !== shade.length) throw new Error('The shade belongs to another version of the model');
+  }
+
+  /** A dark floor that fades into the page. From below it can't be seen, so it hides nothing. */
+  private stand(shade: THREE.Texture) {
+    if (!this.floor) {
+      const material = new THREE.MeshStandardMaterial({ color: 0x3c3e42, roughness: 0.62, transparent: true, depthWrite: false });
+      material.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+          'diffuseColor.a = 1.0 - smoothstep(0.35, 1.0, length(vAoMapUv * 2.0 - 1.0));\n#include <opaque_fragment>');
+      };
+      this.floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR * 2, FLOOR * 2).rotateX(-Math.PI / 2), material);
+      this.floor.receiveShadow = true;
+      this.scene.add(this.floor);
+    }
+    const material = this.floor.material as THREE.MeshStandardMaterial;
+    material.aoMap?.dispose();
+    material.aoMap = shade;
+    material.needsUpdate = true;
+  }
+
+  /** Fits the lamp's shadow around the model. */
+  private fitShadow(scene: THREE.Object3D) {
+    const ball = new THREE.Box3().setFromObject(scene).getBoundingSphere(new THREE.Sphere());
+    this.key.target.position.copy(ball.center);
+    const { camera } = this.key.shadow;
+    camera.left = camera.bottom = -ball.radius * 1.1;
+    camera.right = camera.top = ball.radius * 1.1;
+    camera.near = 0.1;
+    camera.far = 6;
+    camera.updateProjectionMatrix();
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
   wireframe(on: boolean) {
     this.wire = on;
     this.shown?.traverse((o) => { if (o instanceof THREE.Mesh) (o.material as THREE.MeshStandardMaterial).wireframe = on; });
+    this.renderer.shadowMap.needsUpdate = true; // Wires cast thin shadows.
     this.draw();
   }
 
@@ -98,7 +197,7 @@ export class Viewer {
     this.controls.update();
   }
 
-  private key(e: KeyboardEvent) {
+  private press(e: KeyboardEvent) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const turn = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     const closer = { '+': 0.85, '=': 0.85, '-': 1.18 }[e.key];

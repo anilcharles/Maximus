@@ -25,13 +25,14 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
-    path_settings::{CLEAN_UP, GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    path_settings::{CLEAN_UP, GROUPS, METHOD, Method, OPTIONS, PathOption, PathSettings, Value},
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
     still_denoiser,
     technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
+    update_ui::open_outside,
     widgets::*,
     window_target::VIEWPORT,
 };
@@ -1719,6 +1720,9 @@ impl Editor {
                     }
                     let about = format!("{} {}", option.about, option.more);
                     row.response.on_hover_text(about);
+                    if option.name == METHOD && !is_searching(ui) {
+                        method_help(ui, self.path_settings.method);
+                    }
                 }
             });
         }
@@ -2242,6 +2246,23 @@ pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
     let size = vec2(shown.min(1.0), (1.0 / shown).min(1.0));
     let part = Rect::from_center_size(pos2(0.5, 0.5), size);
     ui.painter().image(texture.id(), rect, part, Color32::WHITE);
+}
+
+/// What a method of path tracing does, what to expect from it, and where to read more.
+pub fn method_help(ui: &mut Ui, method: Method) {
+    let help = method.help();
+    Frame::new()
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.label(help.does);
+            ui.label(soft(help.expect));
+            ui.label(soft(format!("Good for {}", help.good_for)));
+            let link = ui.link(egui::RichText::new("How it works").color(FOCUS));
+            if link.on_hover_text(help.page).clicked() {
+                open_outside(help.page.as_ref());
+            }
+        });
 }
 
 /// The control for a value of the path tracer.
@@ -2968,6 +2989,11 @@ mod tests {
         // A pause says nothing about the speed.
         editor.frame_rate.count(30.0);
         assert_eq!(editor.frame_rate.text(), None);
+        // The mouse moves over a static picture.
+        for _ in 0..90 {
+            editor.frame_rate.rest(1.0 / 60.0);
+        }
+        assert!(editor.frame_rate.text().unwrap().starts_with("1 fps"));
     }
 
     #[test]

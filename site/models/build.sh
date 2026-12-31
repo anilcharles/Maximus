@@ -8,6 +8,7 @@
 #
 # Then upload target/models/out/* to a release with that tag, marked as a pre-release so that nobody
 # takes it for a version of the app, and commit site/src/models.json. Use a new tag every time.
+# Then bake the viewer's soft shadows again, and commit them too: see shade.mjs.
 set -eu
 : "${1:?Give the tag of the new release, such as assets-2}"
 here=$(cd "$(dirname "$0")" && pwd)

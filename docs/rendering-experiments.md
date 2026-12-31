@@ -591,9 +591,10 @@ every preset. Switch it on in the Render tab, or with `--with high+manylights`.
 
 ### Methods for path tracing
 
-**Method** in the Render tab chooses how **Path Traced** follows light:
+**Method** in the Render tab chooses how **Path Traced** follows light. The
+[website](https://anilcharles.github.io/Maximus/docs/#methods) explains each for people who use the editor:
 
-- **Path Tracing** works like Blender's Cycles: every path finds its own way, and aims at the sun, a lamp
+- **Brute Force** works like Blender's Cycles: every path finds its own way, and aims at the sun, a lamp
   and the bright parts of an HDRI at every surface. It is the default, and the reference pictures use it.
 - **ReSTIR GI** lets pixels share the bounced light they find with their neighbors and the next sample
   ([Ouyang et al., 2021](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing)).
@@ -603,10 +604,10 @@ every preset. Switch it on in the Render tab, or with `--with high+manylights`.
   second surface if the light there is known. Light is only about right near edges and thin walls,
   and can bounce more often than Bounces allows.
 
-The difference from Path Tracing with 384 or 512 samples, from 0 to 255, without a denoiser, at 240×136 on
+The difference from Brute Force with 384 or 512 samples, from 0 to 255, without a denoiser, at 240×136 on
 a software graphics card. The time is for all samples, and varied by up to a fifth between runs:
 
-| Scene | Samples | Path Tracing | ReSTIR GI | Light Cache |
+| Scene | Samples | Brute Force | ReSTIR GI | Light Cache |
 |---|---|---|---|---|
 | indoor | 16 | 24.0 in 0.81 s | 16.1 in 0.91 s | 21.2 in 0.67 s |
 | indoor | 64 | 14.5 in 3.2 s | 12.1 in 3.8 s | 12.3 in 2.5 s |
@@ -615,7 +616,7 @@ a software graphics card. The time is for all samples, and varied by up to a fif
 
 The same while the camera and the lamps move, at 320×180 with one path for each pixel:
 
-| Scene | Denoise | Path Tracing | ReSTIR GI | Light Cache |
+| Scene | Denoise | Brute Force | ReSTIR GI | Light Cache |
 |---|---|---|---|---|
 | indoor | off | 48.7 | 29.0 | 43.2 |
 | indoor | on | 15.7 | 16.2 | 15.5 |
@@ -799,7 +800,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
   until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
 - In **Path Traced**, ReSTIR GI can make corners too dark with few samples, and Light Cache is only about right near edges and
-  thin walls. Path Tracing has neither problem.
+  thin walls. Brute Force has neither problem.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
