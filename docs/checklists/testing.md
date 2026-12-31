@@ -102,6 +102,5 @@ Do these by hand:
      side, each 800 pixels wide
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
      1600 pixels wide
-   - `docs/images/valley.jpg`: run `docs/valley.py`, then `--bench --pictures-only --quick --scene target/valley/valley.json
-     --with cinematic`, 1600 pixels wide
+   - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
    - the website: [site/pictures.mjs](../../site/pictures.mjs)

@@ -2740,6 +2740,10 @@ mod tests {
             for (index, (_, shape)) in SHAPES.into_iter().enumerate() {
                 let mut object = Object::new(shape);
                 object.position = Vec3::new(index as f32 * 0.5 - 2.0, 0.5, -1.0);
+                if shape == Shape::Terrain {
+                    // Otherwise it would hide the others.
+                    object.position.y = -300.0;
+                }
                 document.objects.push(object);
             }
         });
@@ -2762,9 +2766,22 @@ mod tests {
             edit(&|document| document.objects[1].mesh = Some(longer.clone()));
         }
         edit(&|document| document.objects[1].mesh = None);
-        edit(&|document| document.objects.truncate(1));
+        // The ground still has light, so that it can be seen to go.
+        edit(&|document| {
+            let mut index = 0;
+            document.objects.retain(|object| {
+                index += 1;
+                index == 1 || matches!(object.shape, Shape::Sun | Shape::Sky)
+            });
+        });
         edit(&|document| document.objects.clear());
-        edit(&|document| document.objects.push(Object::new(Shape::Cube)));
+        // Without a light, only what glows can be seen.
+        edit(&|document| {
+            document.objects.push(Object {
+                glow: 1.0,
+                ..Object::new(Shape::Cube)
+            });
+        });
         documents
     }
 

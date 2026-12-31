@@ -48,7 +48,7 @@ const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
 /// Frames drawn before each picture, for techniques that build on earlier frames.
 const LEAD_IN: u32 = 60;
 /// The same without a graphics card, which takes seconds for each.
-const SOFTWARE_LEAD_IN: u32 = 8;
+const SOFTWARE_LEAD_IN: u32 = 3;
 const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
