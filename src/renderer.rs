@@ -23,6 +23,7 @@ use crate::{
     materials::Graphs,
     mesh::Vertex,
     occlusion::{self, Pyramid},
+    particles::{self, Particles},
     probes::{self, Probes},
     profiler::Profiler,
     rays::World,
@@ -264,6 +265,8 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
+    /// Made when there is something that makes some.
+    particles: Option<Particles>,
     /// Made when there is some water.
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
@@ -409,6 +412,7 @@ impl Renderer {
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
             water_pipeline: None,
+            particles: None,
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -733,6 +737,7 @@ impl Renderer {
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || other_lens
+            || self.targets.lens.is_some() != lens::is_wanted(settings)
             || known.scale != settings.scale
             || known.has("upscaling") != settings.has("upscaling")
         {
@@ -761,6 +766,9 @@ impl Renderer {
             let pipeline = pipeline.clone();
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
+        }
+        if self.particles.is_none() && !self.scene.emitters.is_empty() {
+            self.particles = Some(Particles::new(&self.device));
         }
         if self.targets.water.is_none() && !self.scene.waters.is_empty() {
             let device = &self.device;
@@ -934,7 +942,11 @@ impl Renderer {
         }
         self.measures = settings.has("autoexposure");
         let now = std::time::Instant::now();
-        let last = self.shown_at.replace(now).filter(|_| self.takes_time);
+        // Previews in between don't count.
+        let last = match self.takes_time {
+            true => self.shown_at.replace(now),
+            false => None,
+        };
         let seconds = last.map(|last| (now - last).as_secs_f32());
         self.targets.exposure.wait(&self.queue, seconds);
         if let Some(lens) = &self.targets.lens {
@@ -987,10 +999,11 @@ impl Renderer {
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
-                // Fog and water look into the usual shadow map.
+                // Fog, water and particles look into the usual shadow map.
                 let has_maps = self.targets.sun.is_none()
                     || self.targets.air.is_some()
-                    || !self.scene.waters.is_empty();
+                    || !self.scene.waters.is_empty()
+                    || !self.scene.emitters.is_empty();
                 Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
         };
@@ -1292,6 +1305,36 @@ impl Renderer {
         }
         if let Some((reflections, pipelines)) = mirrors {
             reflections.remember(encoder, pipelines, &mut profiler);
+        }
+        // After the fog, because that only knows how far away what is behind them is.
+        if let Some(particles) = &self.particles {
+            let air = self.targets.air.as_ref();
+            let inputs = particles::Inputs {
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                views: shared.visibility.views(),
+                shadow_map: &shared.shadows.map,
+                shadow_sampler: &shared.shadows.sampler,
+                linear_sampler: &shared.linear_sampler,
+                environment: &shared.panorama.view,
+                environment_sampler: &shared.panorama.sampler,
+                depth: &self.targets.depth,
+                fog: air.map_or(&shared.cloud_noise.texture, |air| air.fog()),
+                hdr: &self.targets.hdr,
+            };
+            particles.draw(
+                &self.device,
+                &self.queue,
+                encoder,
+                &inputs,
+                &self.scene,
+                (
+                    frame.time,
+                    Vec2::new(uniform.wind.x, uniform.wind.y),
+                    frame.camera.position,
+                ),
+                &mut profiler,
+            );
         }
         if let Some((upscaler, output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
@@ -3509,6 +3552,84 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn smoke_dust_and_sparks_are_seen() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.25, 0.25, 0.25];
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(9.0, 4.0, 0.3);
+        wall.position = Vec3::new(0.0, 2.0, -2.5);
+        wall.color = [0.12, 0.1, 0.1];
+        document.objects.push(wall);
+        let camera = Camera::new(Vec3::new(0.3, 1.8, 6.0), Vec3::new(0.0, 1.5, 0.0));
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let draw = |renderer: &mut Renderer, extra: &str, time: f32| {
+            let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut new(&document), "", 2.0);
+        let mut all = document.clone();
+        for (shape, x) in [
+            (Shape::Smoke, -2.0),
+            (Shape::Dust, 0.0),
+            (Shape::Sparks, 2.0),
+        ] {
+            let mut object = Object::new(shape);
+            object.position = Vec3::new(x, 0.2, 0.0);
+            if shape == Shape::Dust {
+                object.position.y = 1.0;
+                object.scale = Vec3::new(1.4, 2.0, 1.4);
+                object.power = 8.0;
+            }
+            let mut one = document.clone();
+            one.objects.push(object.clone());
+            all.objects.push(object);
+            let mut renderer = new(&one);
+            let picture = draw(&mut renderer, "", 2.0);
+            save_for_a_look(&picture, &format!("particles-{shape:?}"));
+            let change = picture.difference(&clean);
+            let moved = draw(&mut renderer, "", 2.3).difference(&picture);
+            println!("{shape:?} in path tracer: {change}, moves {moved}");
+            assert!(
+                change > 0.01 && moved > 0.01,
+                "{shape:?}: {change}, {moved}"
+            );
+            // Behind the wall, nobody sees it.
+            let hidden = one.objects.last_mut().unwrap();
+            hidden.position = Vec3::new(0.0, 1.2, -4.0);
+            hidden.scale = hidden.scale.min(Vec3::ONE);
+            (hidden.reach, hidden.sway) = (0.5, 0.0);
+            let mut without = document.clone();
+            without.objects.push(Object::new(Shape::Smoke));
+            without.objects.last_mut().unwrap().power = 0.0;
+            assert!(draw(&mut new(&one), "", 2.0) == draw(&mut new(&without), "", 2.0));
+        }
+        let picture = draw(&mut new(&all), "", 2.0);
+        save_for_a_look(&picture, "particles");
+        for extra in ["+virtualshadows", "+volumetrics", "+reflections"] {
+            let other = draw(&mut new(&all), extra, 2.0);
+            save_for_a_look(&other, &format!("particles{extra}"));
+            let difference = other.difference(&picture);
+            println!("particles{extra} in path tracer: {difference}");
+            assert!(difference < 8.0, "{extra}: {difference}");
+        }
     }
 
     #[test]

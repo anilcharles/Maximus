@@ -69,6 +69,9 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Lamp => icons::LAMP,
         Shape::Decal => icons::DECAL,
         Shape::Water => icons::WATER,
+        Shape::Smoke => icons::SMOKE,
+        Shape::Dust => icons::DUST,
+        Shape::Sparks => icons::SPARKS,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1187,6 +1190,45 @@ impl Editor {
                     true,
                 );
             });
+        } else if object.shape.is_particles() {
+            section(ui, object.shape.name(), |ui| {
+                self.mark(ui, Property::Color, &mut key);
+                color(ui, "Color", &mut object.color, usual.color);
+                number(
+                    ui,
+                    "Amount",
+                    &mut object.power,
+                    usual.power,
+                    0.0..=1000.0,
+                    true,
+                );
+                if object.shape != Shape::Dust {
+                    number(
+                        ui,
+                        "Reach",
+                        &mut object.reach,
+                        usual.reach,
+                        0.1..=200.0,
+                        true,
+                    );
+                }
+                number(
+                    ui,
+                    "In wind",
+                    &mut object.sway,
+                    usual.sway,
+                    0.0..=5.0,
+                    false,
+                );
+                ui.label(soft(match object.shape {
+                    Shape::Dust => {
+                        "Fills its box. In the Hierarchy it can be chosen without the things in it. \
+                         Path tracing leaves it out."
+                    }
+                    _ => "Come out of its box, and move while the scene plays. Path tracing leaves \
+                          them out.",
+                }));
+            });
         } else if object.shape == Shape::Water {
             section(ui, "Water", |ui| {
                 self.mark(ui, Property::Color, &mut key);
@@ -1271,7 +1313,8 @@ impl Editor {
                             if menu_item(ui, name, "", chosen, true) {
                                 object.shape = shape;
                                 let new = Object::new(shape);
-                                (object.sway, object.reach) = (new.sway, new.reach);
+                                (object.sway, object.reach, object.power) =
+                                    (new.sway, new.reach, new.power);
                                 object.mesh = None;
                                 new_shape = true;
                             }
@@ -1294,6 +1337,10 @@ impl Editor {
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
+                return;
+            }
+            if object.shape.is_particles() {
+                ui.label(soft("Everything goes through these."));
                 return;
             }
             if object.shape == Shape::Water {
@@ -1340,6 +1387,7 @@ impl Editor {
         let motion = |ui: &mut Ui| {
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
+                && !object.shape.is_particles()
             {
                 ui.label(soft(match object.tracks.is_empty() {
                     true => "Physics moves this object.",
@@ -1361,7 +1409,8 @@ impl Editor {
             ] {
                 number(ui, name, value, 0.0, limits, false);
             }
-            if !matches!(object.shape, Shape::Decal | Shape::Water) {
+            if !matches!(object.shape, Shape::Decal | Shape::Water) && !object.shape.is_particles()
+            {
                 number(ui, "Sway", &mut object.sway, usual.sway, 0.0..=5.0, false);
             }
         };
@@ -2141,7 +2190,7 @@ pub const EXPLAINED: [Technique; 26] = [
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
                something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
-               in fog that light shines through. \
+               on water, smoke and dust, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
         is_light: true,
     },

@@ -369,6 +369,7 @@ pub struct Scene {
     pub decals: Vec<Object>,
     /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
     pub waters: Vec<Object>,
+    pub emitters: Vec<crate::particles::Emitter>,
     pub lights: Vec<Light>,
     pub sky: Box<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
@@ -427,6 +428,7 @@ impl Scene {
             objects: Vec::new(),
             decals: Vec::new(),
             waters: Vec::new(),
+            emitters: Vec::new(),
             lights: Vec::new(),
             sky: Box::new(sky),
             environment: None,
