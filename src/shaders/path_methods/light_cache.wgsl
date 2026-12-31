@@ -66,11 +66,16 @@ fn learn(light: vec3f, count: u32) {
         for (var c = 0u; c < 3u; c++) {
             atomicAdd(&memory[cell + 1u + c], whole[c]);
         }
-        if atomicAdd(&memory[cell], 1u) + 1u == part.most {
-            // What was learned long ago counts less and less. Only one path does this at a time.
-            atomicSub(&memory[cell], part.most / 2u);
-            for (var c = 1u; c < 4u; c++) {
-                atomicSub(&memory[cell + c], atomicLoad(&memory[cell + c]) / 2u);
+        let known = atomicAdd(&memory[cell], 1u) + 1u;
+        if known >= part.most {
+            // What was learned long ago counts less and less. Of all paths that notice it at once, only
+            // the one that changes the number does this.
+            let left = part.most / 2u;
+            if atomicCompareExchangeWeak(&memory[cell], known, left).exchanged {
+                let lost = 1.0 - f32(left) / f32(known);
+                for (var c = 1u; c < 4u; c++) {
+                    atomicSub(&memory[cell + c], u32(f32(atomicLoad(&memory[cell + c])) * lost));
+                }
             }
         }
     }

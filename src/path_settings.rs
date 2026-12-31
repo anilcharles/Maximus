@@ -1,5 +1,5 @@
-//! How a path-traced picture is made. The names and what they do follow Cycles, the path tracer
-//! of Blender: https://docs.blender.org/manual/en/latest/render/cycles/render_settings/
+//! How a path-traced picture is made. But for the method, the names and what they do follow Cycles,
+//! the path tracer of Blender: https://docs.blender.org/manual/en/latest/render/cycles/render_settings/
 
 use std::ops::RangeInclusive;
 
@@ -217,7 +217,7 @@ pub const OPTIONS: [PathOption; 20] = [
         group: GROUPS[0],
         name: "Seed",
         about: "Chooses another pattern of noise.",
-        more: "The same number always gives the same picture.",
+        more: "With Path Tracing, the same number always gives the same picture.",
         value: |paths| Value::Whole(&mut paths.seed, 0..=9999),
         used: |_| true,
     },
@@ -444,6 +444,18 @@ impl PathSettings {
     /// What the random numbers of a sample start from. Must match path_trace.wgsl.
     pub fn seed_of(self, sample: u32) -> u32 {
         sample ^ self.seed.wrapping_mul(0x9e37_79b9)
+    }
+
+    /// The random numbers of a picture that is drawn again and again, if the method would otherwise
+    /// learn from the same paths each time.
+    pub fn reseeded(self, number: u32) -> Self {
+        match self.method {
+            Method::PathTracing => self,
+            _ => Self {
+                seed: self.seed.wrapping_add(number.wrapping_mul(10_000)),
+                ..self
+            },
+        }
     }
 
     pub fn uniform(self) -> PathUniform {

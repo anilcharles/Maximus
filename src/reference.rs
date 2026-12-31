@@ -24,6 +24,7 @@ use crate::{
     rays::World,
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
+    settings::Settings,
     still_denoiser::{self, StillDenoiser},
 };
 
@@ -340,6 +341,8 @@ pub struct Live {
     placed: Option<f32>,
     /// How the picture is made.
     paths: PathSettings,
+    /// Which lights there are in it.
+    settings: Option<Settings>,
     /// Hides noise, if it is turned on.
     denoiser: Option<Denoiser>,
     /// The denoiser was there for all of the picture. It can't start in the middle.
@@ -350,6 +353,8 @@ pub struct Live {
     has_guides: bool,
     /// What went wrong, for the person to know.
     pub problem: Option<String>,
+    /// How many times the picture started again.
+    pictures: u32,
     /// How many whole pictures the denoiser got, to follow other paths in each.
     previews: u32,
     /// How many of them since something changed.
@@ -380,12 +385,14 @@ impl Live {
             shown: None,
             placed: None,
             paths: PathSettings::default(),
+            settings: None,
             denoiser: None,
             is_denoiser_ready: false,
             still: None,
             has_guides: false,
             problem: None,
             previews: 0,
+            pictures: 0,
             settled: 0,
             preview_block: 1,
             part: Part::everything(PathSettings::default()),
@@ -456,6 +463,10 @@ impl Live {
             grid: false,
             ..*frame
         };
+        if self.settings.replace(frame.settings) != Some(frame.settings) {
+            self.reference.memory.forget();
+        }
+        let could_remember = self.reference.memory.fits();
         renderer.fit(frame.settings);
         if self.reference.images != renderer.data().colors {
             self.reference.bind(&gpu.device, renderer);
@@ -480,6 +491,11 @@ impl Live {
             known.total = create_total(&gpu.device, renderer, self.has_guides);
             known.spread = create_spread(&gpu.device, renderer);
             known.memory = Memory::new(&gpu.device, paths.method, renderer.size());
+        }
+        if could_remember && !self.reference.memory.fits() {
+            let text =
+                "The picture is too large to share light in it. It is made as with Path Tracing.";
+            self.problem = Some(text.into());
         }
         if resized || paths.denoise != self.denoiser.is_some() {
             if resized || !self.keeps_samples(paths) {
@@ -518,6 +534,8 @@ impl Live {
         // Time alone changes nothing if nothing moves, so the samples stay right.
         let history = paths.denoise_history as f32;
         let mut longest = AFTER_EDIT.min(history);
+        // Or lamps, or the sun.
+        let mut objects_move = false;
         let frame = match self.shown {
             Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => {
                 longest = history * ONLY_CAMERA;
@@ -528,13 +546,13 @@ impl Live {
             }
             Some(_) => {
                 longest = history;
+                objects_move = true;
                 frame
             }
             None => frame,
         };
         let known = self.shown.filter(|(known, _)| *known == frame);
         let moved = known.is_none();
-        let mut objects_move = false;
         if let Some(still) = &mut self.still {
             if moved {
                 still.restart();
@@ -564,7 +582,6 @@ impl Live {
                 };
                 if self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
-                    objects_move = only_moving;
                     self.reference
                         .world
                         .place(&mut encoder, scene, frame.time, only_moving);
@@ -584,8 +601,9 @@ impl Live {
                 // All of it at once, or it would show two moments.
                 self.part = Part {
                     block: self.first_block(size),
-                    ..Part::everything(paths)
+                    ..Part::everything(paths.reseeded(self.pictures))
                 };
+                self.pictures = self.pictures.wrapping_add(1);
                 self.preview_block = self.part.block;
                 (uniform, size.y)
             }
@@ -908,7 +926,6 @@ mod tests {
         profiler::Profiler,
         scene::{Scene, Sky, SkyMap},
         scenes,
-        settings::Settings,
     };
 
     const SIZE: UVec2 = UVec2::new(320, 180);
@@ -1298,6 +1315,49 @@ mod tests {
                     assert!(off < usual * 1.15, "{name}, {method:?}");
                 }
             }
+        }
+    }
+
+    /// Also what a method remembers of the light has to go when it is switched off.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn no_method_keeps_the_sun_when_it_is_off() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let mut method = Method::PathTracing;
+        for index in 0..method.names().len() {
+            method.choose(index);
+            let draw = |parts: &[&str]| {
+                let mut renderer = Renderer::new(&gpu, scene("indoor"), picture::FORMAT, SIZE);
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                let canvas = Canvas::new(&gpu, SIZE);
+                let paths = PathSettings {
+                    method,
+                    denoise: false,
+                    samples: 32,
+                    ..usual()
+                };
+                for settings in parts {
+                    let mut frame = frame(&renderer, 59);
+                    frame.settings = Settings::parse(settings).unwrap();
+                    for number in 0.. {
+                        live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                        (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                        if number > 0 && live.samples().0 >= 32 {
+                            break;
+                        }
+                    }
+                }
+                canvas.read(&gpu).unwrap()
+            };
+            let [fresh, after] =
+                [&["none+lights"][..], &["none+lights+sun", "none+lights"]].map(draw);
+            let errors = after.coarse_error(&fresh, 20);
+            let off = errors.iter().sum::<f32>() / errors.len() as f32;
+            println!("{method:?}: {off:.2} brighter");
+            assert!(off < 0.5, "{method:?}: {off}");
         }
     }
 

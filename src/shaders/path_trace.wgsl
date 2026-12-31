@@ -408,8 +408,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     learn(light, count);
     if SHARES {
         let found = shared_light(first, first_bounce, light);
-        light = direct + found.light;
-        matte = direct_matte + found.light * matte_share(first, found.direction);
+        let bounced = limited(found.light, 1u);
+        light = direct + bounced;
+        matte = direct_matte + bounced * matte_share(first, found.direction);
     }
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.

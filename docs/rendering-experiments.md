@@ -554,7 +554,8 @@ every preset. Switch it on in the Render tab, or with `--with high+manylights`.
   ([Ouyang et al., 2021](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing)).
   Corners can be a little too dark until 40 samples. From then on nothing is shared any more.
 - **Light Cache** keeps how bright places are in a table, as NVIDIA's SHaRC does, and ends paths at the
-  second surface if the light there is known. Light is only about right near edges and thin walls.
+  second surface if the light there is known. Light is only about right near edges and thin walls,
+  and can bounce more often than Bounces allows.
 
 The difference from Path Tracing with 384 or 512 samples, from 0 to 255, without a denoiser, at 240×136 on
 a software graphics card. The time is for all samples, and varied by up to a fifth between runs:
@@ -751,6 +752,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Ghosting, flicker and light leaking have not been measured.
 - With the denoiser of **Path Traced**, shadows and reflections that move leave a short trail, and edges are not smoothed
   until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
+- In **Path Traced**, ReSTIR GI can make corners too dark with few samples, and Light Cache is only about right near edges and
+  thin walls. Path Tracing has neither problem.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
@@ -789,6 +792,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 13. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
 14. Measure subsurface scattering, which needs a scene with skin: `--with high,high+subsurface`.
 15. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
+16. Measure the methods of path tracing, as described in their section, also with an HDRI.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

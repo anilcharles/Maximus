@@ -66,9 +66,6 @@ impl Memory {
             Method::LightCache => Some(262_144 * 5 * 4),
         };
         let buffer = bytes.map(|bytes| {
-            if bytes > largest {
-                log::warn!("the picture is too large to share light in it");
-            }
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("path memory"),
                 size: if bytes > largest { 64 } else { bytes },
@@ -110,13 +107,16 @@ impl Memory {
         }
     }
 
+    /// False if the graphics card has no buffer that large, so that it remembers nothing.
+    pub fn fits(&self) -> bool {
+        (self.buffer.as_ref()).is_none_or(|buffer| buffer.size() > 64)
+    }
+
     /// The size of the blocks in the half that is read, or 0 if it can't be.
     pub fn previous_block(&self) -> u32 {
-        let fits = self
-            .buffer
-            .as_ref()
-            .is_some_and(|buffer| buffer.size() > 64);
-        self.written.filter(|_| fits).map_or(0, |(block, _)| block)
+        self.written
+            .filter(|_| self.fits())
+            .map_or(0, |(block, _)| block)
     }
 
     /// `sample` is how many samples the picture has, and `moves` if objects do.
