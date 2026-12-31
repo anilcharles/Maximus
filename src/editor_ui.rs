@@ -2597,6 +2597,9 @@ mod tests {
         assert!(seen(&mut editor));
         editor.full_window = true;
         assert!(seen(&mut editor));
+        // A pause says nothing about the speed.
+        editor.frame_rate.count(30.0);
+        assert_eq!(editor.frame_rate.text(), None);
     }
 
     #[test]

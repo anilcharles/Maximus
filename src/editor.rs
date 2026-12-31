@@ -287,6 +287,11 @@ pub struct FrameRate {
 impl FrameRate {
     /// Counts a frame that came `seconds` after the one before.
     pub fn count(&mut self, seconds: f32) {
+        // The window was minimized or the computer asleep.
+        if seconds > 2.0 {
+            *self = Self::default();
+            return;
+        }
         self.frames += 1;
         self.seconds += seconds;
         if self.seconds >= 0.5 {
