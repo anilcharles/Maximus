@@ -2248,7 +2248,6 @@ pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
     ui.painter().image(texture.id(), rect, part, Color32::WHITE);
 }
 
-/// The control for a value of the path tracer.
 /// What a method of path tracing does, what to expect from it, and where to read more.
 pub fn method_help(ui: &mut Ui, method: Method) {
     let help = method.help();
@@ -2266,6 +2265,7 @@ pub fn method_help(ui: &mut Ui, method: Method) {
         });
 }
 
+/// The control for a value of the path tracer.
 pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
     match (option.value)(paths) {
         Value::Whole(value, limits) => {
@@ -2989,6 +2989,11 @@ mod tests {
         // A pause says nothing about the speed.
         editor.frame_rate.count(30.0);
         assert_eq!(editor.frame_rate.text(), None);
+        // The mouse moves over a static picture.
+        for _ in 0..90 {
+            editor.frame_rate.rest(1.0 / 60.0);
+        }
+        assert!(editor.frame_rate.text().unwrap().starts_with("1 fps"));
     }
 
     #[test]

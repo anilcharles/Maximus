@@ -119,6 +119,8 @@ use window_target::WindowTarget;
 /// How long the window stays as it is while nothing happens in a static picture, so about one frame
 /// per second is left. What goes on in the background, such as a download, is noticed after this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(1);
+/// How often the interface looks at where the mouse is meanwhile.
+const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
 struct App {
     window: Option<Arc<Window>>,
@@ -376,7 +378,9 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if shown {
+        if shown && target.is_resting {
+            self.editor.frame_rate.rest(passed);
+        } else if shown {
             self.editor.frame_rate.count(passed);
         } else {
             self.editor.frame_rate = FrameRate::default();
@@ -506,7 +510,13 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        self.sleeps_until = None;
+        // The mouse alone changes nothing in a picture that is finished.
+        let is_hovering = matches!(event, WindowEvent::CursorMoved { .. })
+            && !self.interface.input(|input| input.pointer.any_down());
+        let soon = self.last_frame + FOLLOWS_MOUSE;
+        self.sleeps_until = (self.sleeps_until)
+            .filter(|_| is_hovering)
+            .map(|until| until.min(soon));
         let always = matches!(
             event,
             WindowEvent::ModifiersChanged(_)

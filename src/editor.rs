@@ -294,9 +294,23 @@ pub struct FrameRate {
     seconds: f32,
     /// How long a frame took, in seconds. 0 until it is known.
     each: f32,
+    /// How long the scene has not been drawn, in seconds.
+    rested: f32,
 }
 
 impl FrameRate {
+    /// The scene stayed as it was, because nothing changed. What only the interface does, such as
+    /// lighting up under the mouse, is no frame.
+    pub fn rest(&mut self, seconds: f32) {
+        self.rested += seconds;
+        if self.rested >= 0.95 {
+            *self = Self {
+                each: if self.rested > 2.0 { 0.0 } else { self.rested },
+                ..Self::default()
+            };
+        }
+    }
+
     /// Counts a frame that came `seconds` after the one before.
     pub fn count(&mut self, seconds: f32) {
         // The window was minimized or the computer asleep.
@@ -304,6 +318,7 @@ impl FrameRate {
             *self = Self::default();
             return;
         }
+        self.rested = 0.0;
         self.frames += 1;
         self.seconds += seconds;
         if self.seconds >= 0.5 {

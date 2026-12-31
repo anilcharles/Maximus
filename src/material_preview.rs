@@ -60,6 +60,17 @@ pub struct Order {
     gone: Vec<u32>,
 }
 
+impl Order {
+    /// True if no picture has to be drawn or thrown away.
+    pub fn is_empty(&self) -> bool {
+        self.scene.is_none()
+            && self.size.is_none()
+            && self.balls.is_none()
+            && self.changed.is_empty()
+            && self.gone.is_empty()
+    }
+}
+
 /// What the last pictures were made of.
 #[derive(Default)]
 pub struct Shown {

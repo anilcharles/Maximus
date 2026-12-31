@@ -49,7 +49,12 @@ pub struct WindowTarget {
     rest: Rest,
     /// The last frame didn't draw the scene, because it would look the same.
     pub is_resting: bool,
+    /// The interface in the window, and since when. Nothing if the window has to be drawn again.
+    presented: Option<(Picture, Instant)>,
 }
+
+/// How long the window can stay as it is. After that it is drawn again, in case the system lost it.
+const LONGEST_SHOWN: Duration = Duration::from_millis(950);
 
 /// Tells when a picture that stands still needs no more frames.
 #[derive(Default)]
@@ -163,6 +168,7 @@ impl WindowTarget {
             scene_is_hidden: false,
             rest: Rest::default(),
             is_resting: false,
+            presented: None,
             path_tracer: None,
             painter,
             is_hidden: false,
@@ -178,6 +184,7 @@ impl WindowTarget {
         if size.width == 0 || size.height == 0 {
             return;
         }
+        self.presented = None;
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
@@ -195,6 +202,9 @@ impl WindowTarget {
 
     /// Draws what is new about the materials, for the next frame of the interface.
     pub fn draw_material_previews(&mut self, order: Order) {
+        if !order.is_empty() || self.materials.is_waiting() {
+            self.presented = None;
+        }
         let format = self.config.format;
         (self.materials).draw(&self.gpu, &mut self.painter, format, order);
     }
@@ -283,6 +293,7 @@ impl WindowTarget {
                 known.redraws = if loads { PREVIEW_REDRAWS } else { 0 };
             }
             if known.shown != Some(frame) || known.redraws > 0 {
+                self.presented = None;
                 known.redraws = known.redraws.saturating_sub(1);
                 self.renderer.swap(&mut known.side);
                 self.renderer.draw(&known.view, &frame, None);
@@ -562,11 +573,25 @@ impl WindowTarget {
         self.renderer.keeps_whole_images = self.path_tracer.is_some();
         let device = &self.gpu.device;
         let textures = &mut interface.textures;
+        let has_new_textures = !textures.is_empty();
         self.painter
             .update_textures(device, &self.gpu.queue, textures);
         let paths = path_trace.unwrap_or_default();
+        // Moving the mouse over things that don't react to it changes nothing.
+        let is_finished = rests
+            && self.still.is_none()
+            && (self.scene_is_hidden || self.path_tracer.is_none() && !self.rest.needs(frame));
+        let is_same = !has_new_textures
+            && self.presented.as_ref().is_some_and(|(last, since)| {
+                since.elapsed() < LONGEST_SHOWN && interface.looks_like(last)
+            });
+        if is_finished && is_same {
+            self.is_resting = true;
+            return true;
+        }
         let shown = self.show_picture(frame, &interface, paths, rests);
         self.painter.free_textures(&mut interface.textures);
+        self.presented = (shown && rests).then(|| (interface, Instant::now()));
         shown
     }
 
