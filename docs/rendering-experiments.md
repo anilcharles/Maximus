@@ -261,8 +261,8 @@ reference. They were not taken again since those were added.
 
 `demandprobes` lights 128 probes a frame instead of 512, a quarter of the rays: those that the picture
 depends on most, instead of every probe in turn. After an edit it is 512 until the light has settled. How it
-works, and every measurement, is in
-[Demand-driven light probes](research/demand-driven-light-probes.pdf). A prototype was measured on a
+works, and every measurement of the prototype, is in
+[Demand-driven light probes](research/demand-driven-light-probes.pdf). It was measured on a
 MacBook Pro with an M1 Max, the errors at 640×360 and the times at 2560×1440. Each error is from one run, so
 a few percent can be chance:
 
