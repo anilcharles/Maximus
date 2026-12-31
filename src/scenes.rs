@@ -77,6 +77,29 @@ pub fn picture(name: &str) -> Option<egui::ColorImage> {
         "stress" => include_bytes!("../assets/examples/stress.png"),
         _ => return None,
     };
+    read_picture(bytes)
+}
+
+/// A small picture of a shape, for those that can be seen. `pictures_of_the_shapes` in renderer.rs
+/// makes them.
+pub fn shape_picture(shape: Shape) -> Option<egui::ColorImage> {
+    let bytes: &[u8] = match shape {
+        Shape::Plane => include_bytes!("../assets/shapes/plane.png"),
+        Shape::Cube => include_bytes!("../assets/shapes/cube.png"),
+        Shape::Sphere => include_bytes!("../assets/shapes/sphere.png"),
+        Shape::Torus => include_bytes!("../assets/shapes/torus.png"),
+        Shape::Post => include_bytes!("../assets/shapes/post.png"),
+        Shape::Rock => include_bytes!("../assets/shapes/rock.png"),
+        Shape::Tree => include_bytes!("../assets/shapes/tree.png"),
+        Shape::Grass => include_bytes!("../assets/shapes/grass.png"),
+        Shape::Lamp => include_bytes!("../assets/shapes/lamp.png"),
+        Shape::Water => include_bytes!("../assets/shapes/water.png"),
+        _ => return None,
+    };
+    read_picture(bytes)
+}
+
+fn read_picture(bytes: &[u8]) -> Option<egui::ColorImage> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     // Turns a list of colors into the colors themselves.
     decoder.set_transformations(png::Transformations::EXPAND);

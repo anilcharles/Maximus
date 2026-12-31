@@ -21,6 +21,7 @@ use crate::{
     cameras::Pilot,
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
+    find_ui::Finder,
     folder_ui::Renaming,
     folders::{FolderAct, Kind as FolderKind},
     install::Plan,
@@ -33,8 +34,9 @@ use crate::{
     preferences::Preferences,
     scene::Scene,
     scenes,
-    settings::Settings,
+    settings::{PRESETS, Settings},
     solid::MOST_POINTS,
+    technique_ui::Pointed,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
@@ -118,6 +120,10 @@ pub enum Command {
     InstallUpdate,
     /// The same with the version before this one.
     GoBack,
+    /// Opens the window that finds objects, commands and techniques, or closes it.
+    Find,
+    /// Folds the panel at the bottom up to its tabs, or opens it.
+    FoldBelow,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
@@ -437,6 +443,13 @@ pub struct Editor {
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,
     pub below: Below,
+    pub is_below_folded: bool,
+    /// Finds anything by its name, while it is open.
+    pub finder: Option<Finder>,
+    /// A technique to show in the Render tab.
+    pub pointed: Option<Pointed>,
+    /// The preset that the settings are, or were before one of them was changed.
+    pub base_preset: &'static str,
     pub timeline: Timeline,
     pub materials: MaterialTabs,
     /// Where the nodes of a material are in the window.
@@ -447,6 +460,8 @@ pub struct Editor {
     pub rename: bool,
     /// What the hierarchy, the assets and the console are searched for.
     pub searches: [String; 3],
+    /// What the inspector, the world and the techniques are searched for.
+    pub side_searches: [String; 3],
     /// Which folder of the assets is open.
     pub folder: usize,
     /// The folders of the hierarchy that are shut.
@@ -493,7 +508,15 @@ impl Editor {
         let document = Document::default();
         let library = Library::new();
         let camera = (library.scene(&document, Moves::Game).path)(0.0);
+        let settings_now = settings.or(known).unwrap_or_default();
+        let base = preferences
+            .base_preset
+            .as_deref()
+            .filter(|_| settings.is_none());
+        let base = PRESETS.iter().find(|(name, _)| Some(*name) == base);
+        let base_preset = base.map_or(settings_now.nearest_preset(), |(name, _)| *name);
         let mut editor = Self {
+            base_preset,
             saved: document.clone(),
             last: document.clone(),
             sent: document.clone(),
@@ -509,7 +532,7 @@ impl Editor {
             path_tracing: preferences.path_tracing && settings.is_none(),
             still: preferences.still && settings.is_none(),
             path_settings: preferences.path_settings.checked(),
-            settings: settings.or(known).unwrap_or_default(),
+            settings: settings_now,
             can_path_trace: false,
             can_upscale: false,
             can_bounce_light: false,
@@ -546,6 +569,10 @@ impl Editor {
             frame_rate: FrameRate::default(),
             show_start: false,
             below: Below::Assets,
+            is_below_folded: preferences.folded_below,
+            finder: None,
+            pointed: None,
+            side_searches: Default::default(),
             timeline: Timeline::default(),
             materials: MaterialTabs::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
@@ -619,6 +646,7 @@ impl Editor {
         let mut known = self.preferences.clone();
         known.snapping = self.snapping;
         known.frame_rate = self.show_frame_rate;
+        known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;
@@ -627,6 +655,7 @@ impl Editor {
         known.output.clone_from(&self.pictures.output);
         if self.remember_settings {
             known.rendering = Some(self.settings.to_string());
+            known.base_preset = Some(self.base_preset.into());
             known.path_tracing = self.path_tracing;
             known.still = self.still;
             known.path_settings = self.path_settings;
@@ -895,6 +924,13 @@ impl Editor {
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
             }
             Command::EditCopy => self.edit_copy(),
+            Command::Find => {
+                self.finder = match self.finder {
+                    Some(_) => None,
+                    None => Some(Finder::default()),
+                };
+            }
+            Command::FoldBelow => self.is_below_folded = !self.is_below_folded,
             Command::ShowStart => {
                 self.show_document(Document::default(), None);
                 self.show_start = true;
@@ -1994,6 +2030,8 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::Z) => Command::Undo,
         (true, true, Key::Z) => Command::Redo,
         (true, false, Key::D) => Command::Duplicate,
+        (true, false, Key::K) => Command::Find,
+        (true, false, Key::B) => Command::FoldBelow,
         (true, false, Key::A) => Command::SelectAll,
         (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,

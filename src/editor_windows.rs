@@ -60,6 +60,9 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Import a 3D model or an image, or open a scene",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
+            ("Drag a value, or click it", "Change it, or type a number"),
+            ("Shift while dragging a value", "Small steps"),
+            ("↑ / ↓ in a value", "A step more / less"),
         ],
     ),
     (
@@ -175,6 +178,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ N / ⌘ O", "New / open"),
             ("⌘ S / ⇧ ⌘ S", "Save / save as"),
             ("⌘ ,", "Settings"),
+            ("⌘ K", "Find an object, a command or a technique"),
+            ("⌘ B", "Fold the panel at the bottom, or open it"),
             ("F11", "Fullscreen"),
             ("⌘ + / ⌘ - / ⌘ 0", "Larger / smaller / normal text"),
             ("⌘ Q", "Quit"),
@@ -295,11 +300,9 @@ impl Editor {
 
     fn examples(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 10.0;
-        // As many side by side as there is room for.
+        // Three side by side, or fewer in a small window.
         let room = ui.available_width();
-        let columns = ((room + 10.0) / 170.0)
-            .floor()
-            .clamp(1.0, SCENES.len() as f32);
+        let columns = ((room + 10.0) / 230.0).floor().clamp(1.0, 3.0);
         let width = ((room - 10.0 * (columns - 1.0)) / columns).floor();
         let height = (width * 10.0 / 16.0).round();
         ui.horizontal_wrapped(|ui| {
@@ -327,6 +330,8 @@ impl Editor {
                     self.commands.push(Command::OpenExample(id));
                 }
             }
+            // In the place that is left in the last row.
+            first_keys(ui, vec2(width, height + 42.0));
         });
     }
 
@@ -708,6 +713,40 @@ impl Editor {
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
             || self.pictures.screen.is_some()
+            || self.finder.is_some()
+    }
+}
+
+/// The keys and mouse buttons to start with, on the start screen.
+fn first_keys(ui: &mut Ui, size: Vec2) {
+    let find = format!("{COMMAND}K");
+    let keys = [
+        ("Fly", "Right mouse, W A S D"),
+        ("Move, rotate, scale", "W  E  R"),
+        ("Look at selected", "F"),
+        ("Find anything", &find),
+        ("Play and stop", "F5, Esc"),
+    ];
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    // As high as the pictures next to it, if it all fits.
+    let rect = rect.with_max_y(rect.bottom() - 42.0);
+    let rect = rect.with_max_y(rect.bottom().max(rect.top() + 150.0));
+    let (line, inside) = (Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, 3.0, STRIP, line, inside);
+    let inner = rect.shrink2(vec2(14.0, 8.0));
+    let height = (inner.height() / 6.0).min(26.0);
+    let row = |number: usize| {
+        let top = inner.top() + height * number as f32;
+        Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), height))
+    };
+    let title = "Keys in the editor";
+    text_in(ui, row(0), Align::Min, title, bold(NORMAL), BRIGHT);
+    for (number, (about, keys)) in keys.into_iter().enumerate() {
+        let row = row(number + 1);
+        text_in(ui, row, Align::Max, keys, font(SMALL), TEXT);
+        let room = ui.painter().layout_no_wrap(keys.into(), font(SMALL), TEXT);
+        let row = row.with_max_x(row.right() - room.size().x - 8.0);
+        text_in(ui, row, Align::Min, about, font(SMALL), SOFT);
     }
 }
 

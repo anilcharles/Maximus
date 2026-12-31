@@ -333,7 +333,7 @@ impl Editor {
             let changed = camera.focal_length != usual.focal_length;
             let lens = &mut camera.focal_length;
             let reset = wide_property(ui, "Current Focal Length", NAMES, changed, |ui| {
-                slider(ui, lens, LENSES, true, " mm")
+                value_bar(ui, lens, LENSES, true, " mm", Some(usual.focal_length))
                     .on_hover_text("Small numbers are wide, large numbers zoom in.");
             });
             if reset {
@@ -354,7 +354,15 @@ impl Editor {
             });
             let changed = camera.f_stop != usual.f_stop;
             let reset = wide_property(ui, "Aperture", NAMES, changed, |ui| {
-                slider(ui, &mut camera.f_stop, F_STOPS, true, "").on_hover_text(
+                value_bar(
+                    ui,
+                    &mut camera.f_stop,
+                    F_STOPS,
+                    true,
+                    "",
+                    Some(usual.f_stop),
+                )
+                .on_hover_text(
                     "The f-stop. Small numbers blur more of what is out of focus. Needs Depth of \
                      field in the Render tab.",
                 );
@@ -364,7 +372,15 @@ impl Editor {
             }
             let changed = camera.focus != usual.focus;
             let reset = wide_property(ui, "Focus Distance", NAMES, changed, |ui| {
-                slider(ui, &mut camera.focus, 0.0..=100.0, true, " m").on_hover_text(
+                value_bar(
+                    ui,
+                    &mut camera.focus,
+                    0.0..=100.0,
+                    true,
+                    " m",
+                    Some(usual.focus),
+                )
+                .on_hover_text(
                     "How far away the picture is sharp. 0 is as far as what is in its middle.",
                 );
             });

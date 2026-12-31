@@ -302,8 +302,8 @@ pub const KINDS: [Info; 20] = [
         settings: &[
             setting("name", "Name", Usual::Text("Value")),
             setting("value", "Default", Usual::Number(0.5)),
-            setting("least", "Slider Min", Usual::Number(0.0)),
-            setting("most", "Slider Max", Usual::Number(1.0)),
+            setting("least", "Minimum", Usual::Number(0.0)),
+            setting("most", "Maximum", Usual::Number(1.0)),
             setting("group", "Group", Usual::Text("")),
         ],
     },

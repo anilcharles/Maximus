@@ -16,6 +16,7 @@ mod environment;
 mod exposure;
 mod file_window;
 mod film;
+mod find_ui;
 mod folder_ui;
 mod folders;
 mod foliage;
@@ -70,6 +71,7 @@ mod solid;
 mod still_denoiser;
 mod streaming;
 mod subsurface;
+mod technique_ui;
 mod texture_cache;
 mod timeline;
 mod tools;
@@ -366,9 +368,12 @@ impl App {
         let mut request = None;
         let mut events = input.take_egui_input(&window);
         editor.take_tab(&context, &mut events);
+        // Esc ends typing before the frame starts, and should do nothing else then.
+        let was_typing = context.text_edit_focused();
         let output = context.run_ui(events, |ui| {
-            // A menu closes with Esc, which should do nothing else then.
-            let busy = ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+            // The same goes for a menu.
+            let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let busy = leaves || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }

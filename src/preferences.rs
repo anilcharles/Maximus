@@ -17,12 +17,16 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
+    /// The preset that they were before something was changed.
+    pub base_preset: Option<String>,
     pub path_tracing: bool,
     pub still: bool,
     pub path_settings: PathSettings,
     pub snapping: bool,
     /// Show how many frames are drawn each second.
     pub frame_rate: bool,
+    /// Only the tabs of the bottom panel are shown.
+    pub folded_below: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
     pub ai_tools: bool,
     pub ai_port: Option<u16>,

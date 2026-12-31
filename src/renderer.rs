@@ -2470,6 +2470,66 @@ mod tests {
         }
     }
 
+    /// The pictures of the shapes in the assets, in assets/shapes. Run it again after a change to
+    /// how a shape looks, with `MAXIMUS_TEST_PICTURES` as the folder for them, and see
+    /// docs/checklists/testing.md for how to make them smaller.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn pictures_of_the_shapes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let size = UVec2::new(1312, 864);
+        for (name, shape) in crate::document::SHAPES {
+            if crate::scenes::shape_picture(shape).is_none() {
+                continue;
+            }
+            let mut document = Document::default();
+            document.objects.retain(|object| object.shape.is_far());
+            let sun = document.objects.iter_mut();
+            for sun in sun.filter(|object| object.shape == Shape::Sun) {
+                sun.set_sun(50.0, -20.0);
+                sun.power *= 1.6;
+            }
+            let mut object = Object::new(shape);
+            if object.color == Object::new(Shape::Cube).color {
+                object.color = [0.5, 0.53, 0.57];
+            }
+            object.position = Vec3::ZERO;
+            if shape == Shape::Lamp {
+                object.power = 4.0;
+            }
+            // How much of it there is around its middle.
+            let [low, high] = library.corners(&object);
+            let (low, high) = (low * object.scale, high * object.scale);
+            let (middle, mut radius) = ((low + high) / 2.0, (high - low).length() / 2.0);
+            if shape == Shape::Lamp {
+                radius = 0.1;
+            }
+            document.objects.push(object);
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::for_previews(&gpu, scene, picture::FORMAT, size);
+            let canvas = Canvas::new(&gpu, size);
+            let toward = Vec3::new(0.55, 0.45, 0.8).normalize();
+            // Closer or further away until it fills the picture. A lamp is only a bright dot.
+            let wanted = if shape == Shape::Lamp { 0.4 } else { 0.8 };
+            let mut distance = radius * 2.3;
+            let mut picture = None;
+            for _ in 0..4 {
+                let frame = Frame {
+                    camera: Camera::new(middle + toward * distance, middle),
+                    settings: Settings::parse("none+sun+sky+lights").unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                let drawn = canvas.read(&gpu).unwrap();
+                distance *= drawn.filled() / wanted;
+                picture = Some(drawn);
+            }
+            let picture = picture.expect("it was drawn");
+            save_for_a_look(&picture, &name.to_lowercase());
+        }
+    }
+
     /// Where `MAXIMUS_TEST_PICTURES` says, if it does.
     fn save_for_a_look(picture: &Picture, name: &str) {
         if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
