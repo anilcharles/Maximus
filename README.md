@@ -4,7 +4,7 @@
 
 # Maximus
 
-**A 3D game engine and editor, built in Rust.**
+**A modern Rust game engine, built with AI.**
 
 ![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
