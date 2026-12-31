@@ -62,6 +62,15 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ("wind", "trees and grass sway in the wind"),
     ("occlusion", "skips objects that are hidden behind others"),
     (
+        "contactshadows",
+        "fine shadows where things touch, from what the picture shows",
+    ),
+    (
+        "depthoffield",
+        "blur what is out of focus, as the lens of each camera does",
+    ),
+    ("motionblur", "blur what moves, as in a film"),
+    (
         "autoexposure",
         "show dark places brighter and bright ones darker, like an eye that gets used to the light",
     ),

@@ -98,6 +98,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/air.rs` | Fog that light shines through, and clouds |
 | `src/decals.rs` | Pictures on the surfaces of other objects |
 | `src/exposure.rs` | Automatic exposure |
+| `src/lens.rs` | Depth of field and motion blur |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow and automatic exposure |

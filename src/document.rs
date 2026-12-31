@@ -213,6 +213,10 @@ pub struct Object {
     pub filmback: Filmback,
     /// In millimeters.
     pub focal_length: f32,
+    /// How wide the lens is open: the focal length divided by this.
+    pub f_stop: f32,
+    /// How far away the picture is sharp, in meters. 0 is as far as what is in its middle.
+    pub focus: f32,
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
@@ -262,6 +266,8 @@ impl Default for Object {
             generation: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
+            f_stop: 2.8,
+            focus: 0.0,
             tracks: Vec::new(),
             folder: None,
         }
@@ -363,6 +369,9 @@ impl Object {
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
+        if !cameras::F_STOPS.contains(&self.f_stop) || !cameras::FOCUS.contains(&self.focus) {
+            return Err(format!("{:?} has a wrong aperture or focus", self.name));
+        }
         Ok(())
     }
 
@@ -405,7 +414,7 @@ impl Object {
                 }
             )*};
         }
-        take!(filmback, focal_length, hidden);
+        take!(filmback, focal_length, f_stop, focus, hidden);
         if before.sky != after.sky {
             self.sky.clone_from(&after.sky);
         }

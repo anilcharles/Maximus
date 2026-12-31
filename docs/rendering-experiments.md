@@ -370,6 +370,33 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Depth of field and motion blur
+
+With `depthoffield`, what is out of focus is blurred by as much as a real lens does. Each camera has an `Aperture`
+and a `Focus Distance` in the inspector. At 0 it focuses on what is in the middle of the picture, as the view of the
+editor always does, at f/2.8. Each blurred pixel mixes 48 others, and what is close covers what is behind it.
+
+With `motionblur`, what moves is blurred, and so is everything when the camera moves. The shutter is open for
+half of the time between two pictures. It is "A Reconstruction Filter for Plausible Motion Blur" (McGuire et al., 2012)
+with 16 samples.
+
+Both work on the finished picture after upscaling, and blur at most 31 pixels to each side. They skip squares of
+32×32 pixels where nothing is blurred. They take about 90 MB together at 2560×1440, estimated from the sizes of their
+textures. Path tracing has neither, and pictures that are saved have no motion blur, because nothing moves while
+they are drawn. **The speed on the M1 Max is not measured yet**, so both are off in every preset. Switch them on in the
+Render tab, or with `--with high+depthoffield+motionblur`.
+
+### Contact shadows
+
+A shadow map can't show the shadow of a pebble or a coin, because its texels are larger, and it has to look a
+little above each surface. With `contactshadows`, the light is also followed for the last 20 cm to 1.5 m in what the
+picture shows, in 16 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
+In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
+
+It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
+and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset.
+Switch it on in the Render tab, or with `--with high+contactshadows`.
+
 ### Automatic exposure
 
 With `autoexposure`, dark places are shown brighter and bright ones darker, like an eye that gets used to the
@@ -627,10 +654,12 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
 7. Measure wind: `--bench --scene outdoor --with high,high+wind`.
-8. Measure automatic exposure: `--bench --with high,high+autoexposure`.
-9. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
-10. Measure the film look: `--bench --with high,high-film`, with a saved scene that has a look.
-11. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
+8. Measure contact shadows: `--bench --scene outdoor,night --with high,high+contactshadows`.
+9. Measure the lens: `--bench --scene outdoor --with high,high+depthoffield,high+motionblur`.
+10. Measure automatic exposure: `--bench --with high,high+autoexposure`.
+11. Measure streaming: `--bench --scene outdoor,stress --with high,high+streaming`.
+12. Measure the film look: `--bench --with high,high-film`, with a saved scene that has a look.
+13. Measure GTAO and far shadows again: `--bench --scene outdoor,target/forest/forest.json --with high`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

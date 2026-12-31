@@ -2030,7 +2030,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 2] = ["gi", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 24] = [
+pub const EXPLAINED: [Technique; 27] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2176,6 +2176,31 @@ pub const EXPLAINED: [Technique; 24] = [
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
                picture stays the same. Virtualized geometry doesn't use it.",
+        is_light: false,
+    },
+    Technique {
+        name: "contactshadows",
+        title: "Contact shadows",
+        about: "Fine shadows where things touch.",
+        more: "Looks for small things next to each point that are too fine for the other shadows. \
+               For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
+               the picture.",
+        is_light: true,
+    },
+    Technique {
+        name: "depthoffield",
+        title: "Depth of field",
+        about: "Blurs what is out of focus.",
+        more: "Each camera has its own aperture and focus distance. The view of the editor focuses \
+               on what is in its middle. Path tracing shows everything sharp.",
+        is_light: false,
+    },
+    Technique {
+        name: "motionblur",
+        title: "Motion blur",
+        about: "Blurs what moves, as in a film.",
+        more: "Also when the camera moves. The shutter is open half of the time from one picture to \
+               the next. Path tracing and saved pictures show everything sharp.",
         is_light: false,
     },
     Technique {

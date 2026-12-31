@@ -27,6 +27,7 @@ mod impostors;
 mod install;
 mod lamp_shadows;
 mod last_light;
+mod lens;
 mod many_lights;
 mod material_editor;
 mod material_graph;
