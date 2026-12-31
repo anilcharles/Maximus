@@ -115,6 +115,46 @@ fn used() -> Option<u64> {
     None
 }
 
+/// How much memory the computer has, in bytes.
+#[cfg(target_os = "macos")]
+pub fn of_this_computer() -> Option<u64> {
+    // SAFETY: only asks for two numbers.
+    let [pages, size] =
+        [libc::_SC_PHYS_PAGES, libc::_SC_PAGESIZE].map(|name| unsafe { libc::sysconf(name) });
+    let [pages, size] = [pages, size].map(|number| u64::try_from(number).ok());
+    Some(pages? * size?).filter(|&bytes| bytes > 0)
+}
+
+/// How much memory the computer has, in bytes.
+#[cfg(windows)]
+pub fn of_this_computer() -> Option<u64> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(kilobytes: *mut u64) -> i32;
+    }
+
+    let mut kilobytes = 0;
+    // SAFETY: the number is as the system has it.
+    let works = unsafe { GetPhysicallyInstalledSystemMemory(&raw mut kilobytes) };
+    (works != 0 && kilobytes > 0).then_some(kilobytes * 1024)
+}
+
+/// How much memory the computer has, in bytes.
+#[cfg(target_os = "linux")]
+pub fn of_this_computer() -> Option<u64> {
+    let all = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = all
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+pub fn of_this_computer() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +173,12 @@ mod tests {
             after > before + MORE as u64 / 2
         });
         assert!(grows);
+    }
+
+    #[test]
+    fn the_computer_has_memory() {
+        let bytes = of_this_computer().expect("the system tells");
+        assert!((1 << 29..1 << 45).contains(&bytes), "{bytes}");
     }
 
     #[test]

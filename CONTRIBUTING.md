@@ -103,6 +103,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
 | `src/model/fbx.rs` | Reading FBX models |
+| `src/read_files.rs` | Models, images and HDRIs that stay in memory for when a scene opens again |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
 | `src/scene.rs` | What a scene is made of |
@@ -142,7 +143,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/last_light/rules.rs` | Its rules, which Kani can prove |
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
-| `src/memory.rs` | How much memory Maximus uses |
+| `src/memory.rs` | How much memory Maximus uses, and the computer has |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
