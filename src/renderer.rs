@@ -18,6 +18,7 @@ use crate::{
     many_lights::{self, ManyLights},
     materials::Graphs,
     mesh::Vertex,
+    occlusion::{self, Pyramid},
     probes::{self, Probes},
     profiler::Profiler,
     rays::World,
@@ -146,6 +147,8 @@ struct Targets {
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
     many_lights: Option<ManyLights>,
+    /// Only with occlusion culling.
+    pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
     sun: Option<virtual_shadows::Target>,
     /// Whether `reflections` and `many_lights` know the previous picture.
@@ -154,6 +157,22 @@ struct Targets {
     nothing_known: wgpu::TextureView,
     tonemap: wgpu::BindGroup,
     grid: wgpu::BindGroup,
+}
+
+/// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
+fn hides(settings: Settings) -> bool {
+    settings.has("occlusion") && !settings.has("virtualizedgeometry")
+}
+
+/// What is drawn of the surfaces that the camera sees.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// Everything, or with occlusion culling, what the last frame showed.
+    Seen,
+    /// The rest, with occlusion culling.
+    Late,
+    /// Everything, and also the sides that face away. For path tracing, which has every mesh.
+    FromBehind,
 }
 
 /// Everything for another picture of the same scene, drawn next to the main one. Changing places
@@ -206,6 +225,7 @@ struct Shared {
     /// The same.
     impostors: Option<Impostors>,
     virtual_shadows: Option<VirtualShadows>,
+    occlusion: Option<occlusion::Pipelines>,
 }
 
 pub struct Renderer {
@@ -332,6 +352,7 @@ impl Renderer {
             virtualized: None,
             impostors: None,
             virtual_shadows: None,
+            occlusion: None,
             no_probes: probes::Textures::empty(device),
             data,
             panorama,
@@ -635,6 +656,10 @@ impl Renderer {
         if virtual_shadows && self.shared.virtual_shadows.is_none() {
             self.shared.virtual_shadows = Some(VirtualShadows::new(&self.shadow_inputs()));
         }
+        let hides = hides(settings);
+        if hides && self.shared.occlusion.is_none() {
+            self.shared.occlusion = Some(occlusion::Pipelines::new(&self.device));
+        }
         let reflects = settings.has("reflections");
         if reflects && self.shared.reflections.is_none() {
             self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
@@ -642,6 +667,7 @@ impl Renderer {
         if self.targets.reflections.is_some() != reflects
             || self.targets.many_lights.is_some() != many_lights
             || self.targets.sun.is_some() != virtual_shadows
+            || self.targets.pyramid.is_some() != hides
             || self.targets.has_probes != self.shared.probes.is_some()
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || known.scale != settings.scale
@@ -726,7 +752,7 @@ impl Renderer {
     /// those too. Call `prepare` first.
     pub fn draw_surfaces(&self, encoder: &mut wgpu::CommandEncoder) {
         self.shared.visibility.cull(encoder, &mut None);
-        self.draw_gbuffer(encoder, &mut None, true);
+        self.draw_gbuffer(encoder, &mut None, Part::FromBehind);
     }
 
     pub fn panorama(&self) -> &Panorama {
@@ -783,6 +809,9 @@ impl Renderer {
         if self.targets.sun.is_none() {
             // The shaders then use the other shadow map.
             settings.switch("virtualshadows", false);
+        }
+        if self.targets.pyramid.is_none() {
+            settings.switch("occlusion", false);
         }
         let uniform = FrameUniform {
             view_projection,
@@ -1010,7 +1039,22 @@ impl Renderer {
         if bounce && let Some(probes) = &shared.probes {
             probes.update(encoder, &mut profiler);
         }
-        self.draw_gbuffer(encoder, &mut profiler, false);
+        self.draw_gbuffer(encoder, &mut profiler, Part::Seen);
+        let shared = &self.shared;
+        if let Some((pyramid, pipelines)) =
+            (self.targets.pyramid.as_ref()).zip(shared.occlusion.as_ref())
+        {
+            pyramid.update(encoder, pipelines, &mut profiler);
+            shared.visibility.cull_late(
+                &self.device,
+                encoder,
+                &shared.frame_buffer,
+                &shared.data,
+                &pyramid.all,
+                &mut profiler,
+            );
+            self.draw_gbuffer(encoder, &mut profiler, Part::Late);
+        }
         if uses_tiles {
             gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
         }
@@ -1125,17 +1169,20 @@ impl Renderer {
     fn wait_for_tiles(&mut self, uniform: FrameUniform) {
         let mut complete = 0;
         (self.clustered, self.flat) = (false, false);
+        // What was hidden in the last frame may not be any more.
+        let occlusion = Settings::bit("occlusion").expect("a known technique");
         for round in 0..MOST_TILE_ROUNDS {
             // Every pixel asks for another one of its tiles.
             self.write_frame(&FrameUniform {
                 number: !round,
+                settings: uniform.settings & !occlusion,
                 ..uniform
             });
             let mut encoder = self.device.create_command_encoder(&Default::default());
             if round == 0 {
                 self.shared.visibility.cull(&mut encoder, &mut None);
             }
-            self.draw_gbuffer(&mut encoder, &mut None, false);
+            self.draw_gbuffer(&mut encoder, &mut None, Part::Seen);
             gather_tiles(
                 &mut self.shared.data,
                 &self.targets,
@@ -1235,8 +1282,10 @@ impl Renderer {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         profiler: &mut Option<&mut Profiler>,
-        from_behind: bool,
+        part: Part,
     ) {
+        let (from_behind, late) = (part == Part::FromBehind, part == Part::Late);
+        let name = if late { "gbuffer late" } else { "gbuffer" };
         let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
         let wanted = self.targets.wanted.as_ref().map(|wanted| &wanted.view);
         let views = (self.targets.gbuffer.iter()).chain(glow).chain(wanted);
@@ -1246,29 +1295,35 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: match late {
+                        true => wgpu::LoadOp::Load,
+                        false => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })
         });
         let color_attachments: Vec<_> = color_attachments.collect();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("gbuffer"),
+            label: Some(name),
             color_attachments: &color_attachments,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.targets.depth,
                 depth_ops: Some(wgpu::Operations {
                     // Depth is reversed: 1 is close and 0 is infinitely far away.
-                    load: wgpu::LoadOp::Clear(0.0),
+                    load: match late {
+                        true => wgpu::LoadOp::Load,
+                        false => wgpu::LoadOp::Clear(0.0),
+                    },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("gbuffer")),
+            timestamp_writes: profiler.as_mut().map(|profiler| profiler.render(name)),
             ..Default::default()
         });
         // Those seen from behind belong to path tracing, which has every mesh.
-        let flat = self.flat && !from_behind;
+        let flat = self.flat && part == Part::Seen;
         if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
             impostors.draw(&mut pass);
         }
@@ -1277,6 +1332,11 @@ impl Renderer {
             virtualized.draw(&mut pass);
             return;
         }
+        let view = if late {
+            visibility::LATE
+        } else {
+            visibility::CAMERA
+        };
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -1285,7 +1345,7 @@ impl Renderer {
             let shared = &self.shared;
             shared
                 .visibility
-                .draw(&mut pass, &shared.data, visibility::CAMERA, |batch| {
+                .draw(&mut pass, &shared.data, view, |batch| {
                     let batch_kind = match (batch.cutout, batch.two_sided) {
                         (true, _) => 2,
                         (false, two_sided) => usize::from(two_sided),
@@ -1450,6 +1510,9 @@ impl Targets {
                 let (normal, depth) = (&gbuffer[1], &depth);
                 virtual_shadows::Target::new(device, shadows, size, frame_buffer, normal, depth)
             });
+        let pyramid = (shared.occlusion.as_ref())
+            .filter(|_| hides(settings))
+            .map(|pipelines| Pyramid::new(device, pipelines, size, &depth));
         let sun_part = sun.as_ref().map_or(&nothing_known, |sun| &sun.part);
         let lighting = bind_lighting(
             device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, &hdr,
@@ -1479,6 +1542,7 @@ impl Targets {
             lighting,
             reflections,
             many_lights,
+            pyramid,
             sun,
             has_history: false,
             nothing_known,
@@ -2832,6 +2896,96 @@ mod tests {
         }
     }
 
+    /// 1.2 km of streets between houses, with detailed things in them.
+    fn city() -> Scene {
+        let stress = crate::scenes::by_name("stress").unwrap();
+        let mut scene = Scene::new("city", stress.sky, |time| {
+            let position = Vec3::new(3.0 * time, 1.7, 0.0);
+            Camera::new(position, position + Vec3::new(1.0, 0.02, 0.1))
+        });
+        let ball = scene.mesh(crate::mesh::sphere(40));
+        let cube = scene.mesh(crate::mesh::cube());
+        let plane = scene.mesh(crate::mesh::plane());
+        let gray = scene.material(crate::scene::Material::plain([0.5; 3], 0.8));
+        let mut random = crate::random::Random::new(3);
+        let place = |scale: Vec3, position: Vec3| {
+            Mat4::from_scale_rotation_translation(scale, glam::Quat::IDENTITY, position)
+        };
+        scene.add(plane, gray, place(Vec3::splat(1200.0), Vec3::ZERO));
+        for row in -20..20 {
+            for column in -20..20 {
+                let corner = Vec3::new(column as f32, 0.0, row as f32) * 30.0;
+                let height = random.between(8.0, 30.0);
+                let house = Vec3::new(15.0, height * 0.5, 15.0);
+                scene.add(
+                    cube,
+                    gray,
+                    place(Vec3::new(20.0, height, 20.0), corner + house),
+                );
+                for _ in 0..12 {
+                    let along = random.between(0.0, 30.0);
+                    let across = random.between(-4.0, 4.0);
+                    let (x, z) = if random.unit() < 0.5 {
+                        (along, across)
+                    } else {
+                        (across, along)
+                    };
+                    let size = random.between(0.2, 0.6);
+                    scene.add(
+                        ball,
+                        gray,
+                        place(Vec3::splat(size), corner + Vec3::new(x, size, z)),
+                    );
+                }
+            }
+        }
+        scene
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn hidden_objects_are_not_drawn_and_not_missed() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        for (name, hides_much) in [
+            ("stress", true),
+            ("city", true),
+            ("indoor", false),
+            ("outdoor", false),
+        ] {
+            let scene = || crate::scenes::by_name(name).unwrap_or_else(city);
+            let [mut plain, mut hiding] =
+                [0; 2].map(|_| Renderer::new(&gpu, scene(), picture::FORMAT, size));
+            // The camera also jumps, so what was seen before is of no use.
+            for (step, time) in [1.0f32, 1.02, 1.04, 1.06, 5.0, 5.02, 1.0]
+                .into_iter()
+                .enumerate()
+            {
+                let draw = |renderer: &mut Renderer, on: bool| {
+                    let mut frame = frame(renderer, time);
+                    frame.settings = Settings::parse("none+sun+lod+culling").unwrap();
+                    frame.settings.switch("occlusion", on);
+                    renderer.draw(&canvas.view, &frame, None);
+                    let picture = canvas.read(&gpu).unwrap();
+                    (picture, renderer.shared.visibility.counts(&gpu))
+                };
+                let (expected, all) = draw(&mut plain, false);
+                let (found, some) = draw(&mut hiding, true);
+                let difference = found.difference(&expected);
+                println!("{name} {step} in path tracer: {all:?} to {some:?}, {difference}");
+                save_for_a_look(&expected, "occlusion-off");
+                save_for_a_look(&found, "occlusion-on");
+                assert!(difference < 0.01, "{name} {step}: {difference}");
+                assert!(some[0] <= all[0]);
+                // The first frame draws everything, and the second what that one drew.
+                if hides_much && (2..4).contains(&step) {
+                    assert!(some[1] < all[1] * 3 / 4);
+                }
+            }
+        }
+    }
+
     /// Posts and trees up to 300 m away, and a spinning cube.
     fn long_shadows() -> Document {
         let mut document = Document::default();
@@ -3164,6 +3318,7 @@ mod tests {
             "none+sun+sky+shadows",
             "none+sun+sky+shadows+virtualizedgeometry",
             "none+sun+sky+shadows+virtualshadows",
+            "none+sun+sky+culling+occlusion",
         ] {
             let tiles = format!("{plain}+virtualtexturing");
             let mut first = |settings: &str| {

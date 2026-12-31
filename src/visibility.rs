@@ -10,9 +10,11 @@ use wgpu::BufferUsages as Usage;
 
 use crate::{gfx, lamp_shadows, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
 
-/// The camera, then the parts of the sun's shadow, then the sides of lamps. Must match `VIEWS` in
+/// The camera, then the parts of the sun's shadow, the sides of lamps, and `LATE`. Must match `VIEWS` in
 /// common.wgsl.
-pub const VIEWS: usize = FIRST_LAMP_VIEW + lamp_shadows::VIEWS;
+pub const VIEWS: usize = LATE + 1;
+/// What the camera sees, but didn't in the last frame. Only with occlusion culling.
+pub const LATE: usize = FIRST_LAMP_VIEW + lamp_shadows::VIEWS;
 pub const FIRST_LAMP_VIEW: usize = 1 + CASCADES;
 pub const CAMERA: usize = 0;
 /// The numbers that describe one indirect draw.
@@ -51,6 +53,7 @@ struct MeshInfo {
 pub struct Visibility {
     views: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
+    late: wgpu::ComputePipeline,
     lists: Lists,
 }
 
@@ -63,6 +66,8 @@ struct Lists {
     /// The first draw of each batch, and how many versions its mesh has.
     batch_draws: Vec<(usize, usize)>,
     visible: wgpu::Buffer,
+    /// Which objects the camera saw in the last frame.
+    seen: wgpu::Buffer,
     infos: wgpu::Buffer,
     object_count: u32,
     bindings: wgpu::BindGroup,
@@ -127,11 +132,18 @@ impl Lists {
             device,
             "draws",
             &empty_draws,
-            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST,
+            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC,
         );
         let visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("visible objects"),
             size: (u64::from(slots) * VIEWS as u64 * 4).max(4),
+            usage: Usage::STORAGE,
+            mapped_at_creation: false,
+        });
+        // New buffers are empty: nothing was seen yet.
+        let seen = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("seen objects"),
+            size: (u64::from(data.object_count) * 4).max(4),
             usage: Usage::STORAGE,
             mapped_at_creation: false,
         });
@@ -147,6 +159,7 @@ impl Lists {
                 (5, visible.as_entire_binding()),
                 (6, data.materials.as_entire_binding()),
                 (7, data.stand_ins.as_entire_binding()),
+                (8, seen.as_entire_binding()),
             ],
         );
         let mut lists = Self {
@@ -155,6 +168,7 @@ impl Lists {
             draws_per_view: draws.len(),
             batch_draws,
             visible,
+            seen,
             infos,
             object_count: data.object_count,
             bindings,
@@ -193,6 +207,7 @@ impl Visibility {
             lists: Lists::new(device, &pipeline, &views, frame_buffer, data),
             views,
             pipeline,
+            late: gfx::compute_pipeline(device, "cull late", &module, "find_late"),
         }
     }
 
@@ -274,6 +289,66 @@ impl Visibility {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.lists.bindings, &[]);
         pass.dispatch_workgroups(self.lists.object_count.div_ceil(64), 1, 1);
+    }
+
+    /// Makes the list for `LATE`, once everything that was seen in the last frame is drawn.
+    pub fn cull_late(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        frame_buffer: &wgpu::Buffer,
+        data: &SceneData,
+        pyramid: &wgpu::TextureView,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
+        let lists = &self.lists;
+        let bindings = gfx::bind(
+            device,
+            &self.late.get_bind_group_layout(0),
+            &[
+                (0, frame_buffer.as_entire_binding()),
+                (1, data.objects.as_entire_binding()),
+                (2, lists.infos.as_entire_binding()),
+                (3, self.views.as_entire_binding()),
+                (4, lists.draw_buffer.as_entire_binding()),
+                (5, lists.visible.as_entire_binding()),
+                (7, data.stand_ins.as_entire_binding()),
+                (8, lists.seen.as_entire_binding()),
+                (9, gfx::view(pyramid)),
+            ],
+        );
+        let name = "cull late";
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(name),
+            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
+        });
+        pass.set_pipeline(&self.late);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups(lists.object_count.div_ceil(64), 1, 1);
+    }
+
+    /// How many objects and triangles the camera saw in the last frame that was drawn.
+    #[cfg(test)]
+    pub fn counts(&self, gpu: &crate::gpu::Gpu) -> [u64; 2] {
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: self.lists.draw_buffer.size(),
+            usage: Usage::MAP_READ | Usage::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.lists.draw_buffer, 0, &readback, 0, readback.size());
+        gpu.queue.submit([encoder.finish()]);
+        let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
+        let length = self.lists.draws_per_view * DRAW_LENGTH;
+        let mut counts = [0; 2];
+        for view in [CAMERA, LATE] {
+            for draw in numbers[view * length..][..length].chunks(DRAW_LENGTH) {
+                counts[0] += u64::from(draw[1]);
+                counts[1] += u64::from(draw[1]) * u64::from(draw[0] / 3);
+            }
+        }
+        counts
     }
 
     /// Draws the visible objects of a view. `choose` picks which meshes to draw.

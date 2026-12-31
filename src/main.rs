@@ -36,6 +36,7 @@ mod mesh_edit;
 mod mesh_tools;
 mod mesh_ui;
 mod model;
+mod occlusion;
 mod path_settings;
 mod physics;
 mod picture;

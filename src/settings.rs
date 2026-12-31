@@ -58,6 +58,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "virtualshadows",
         "sharp shadows of the sun at any distance, only drawn where they are seen",
     ),
+    ("occlusion", "skips objects that are hidden behind others"),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -112,7 +113,7 @@ impl Settings {
         scale: 100,
     };
 
-    fn bit(name: &str) -> Option<u32> {
+    pub fn bit(name: &str) -> Option<u32> {
         let index = TECHNIQUES.iter().position(|(known, _)| *known == name)?;
         Some(1 << index)
     }
