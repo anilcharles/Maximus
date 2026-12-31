@@ -220,7 +220,7 @@ Cinematic also has virtual shadow maps, fog that light shines through, clouds, c
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-Every other technique that was measured is on in every preset. Change it with `--with ultra` or in the Render menu. Without
+The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. Without
 MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 

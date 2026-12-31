@@ -203,7 +203,7 @@ impl Look {
         looks.find(|(_, look)| look == self).map(|(name, _)| *name)
     }
 
-    /// Whether each number is within what the inspector and the AI tools allow.
+    /// Whether each number is within the limits in scenery_ui.rs and tools.rs. All have to match.
     pub fn is_possible(&self) -> bool {
         let limits = [
             0.0..=1.0,

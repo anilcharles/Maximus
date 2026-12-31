@@ -553,7 +553,7 @@ impl Object {
         take!(material, color, roughness, metallic, glow, power, reach);
         take!(translucent, subsurface);
         if self.shape == Shape::Terrain {
-            // It neither moves nor falls.
+            // It has no motion of its own and never falls.
             return;
         }
         take!(

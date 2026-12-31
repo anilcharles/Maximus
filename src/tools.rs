@@ -912,7 +912,7 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "bounce",
 ];
 
-/// What does nothing for a terrain, which stays where it is.
+/// What does nothing for a terrain, which only moves with keys.
 const NOT_FOR_TERRAIN: [&str; 12] = [
     "turning",
     "tumbling",

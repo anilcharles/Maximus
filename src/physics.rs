@@ -119,7 +119,7 @@ impl Physics {
             let Some(collider) = collider(object, library, &mut hulls) else {
                 continue;
             };
-            // A terrain stays where it is.
+            // A terrain never falls. It only moves with keys.
             let moves = object.body == Body::Moving && object.shape != Shape::Terrain;
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
