@@ -1803,8 +1803,11 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
-    /// Whether the frame rate is shown over the scene.
+    /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
+    /// for a picture. Only that time tells what a setting costs while `vsync` is on.
     show_frame_rate: Option<bool>,
+    /// Whether every picture waits for the screen, which limits the frame rate. On by default.
+    vsync: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2032,6 +2035,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "snapping": editor.snapping,
             "frame_rate": editor.frame_rate.text(),
             "shows_frame_rate": editor.show_frame_rate,
+            "vsync": editor.vsync,
         },
     });
     if let Err(note) = editable {
@@ -3072,6 +3076,7 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     editor.show_grid = given.grid.unwrap_or(editor.show_grid);
     editor.snapping = given.snapping.unwrap_or(editor.snapping);
     editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
+    editor.vsync = given.vsync.unwrap_or(editor.vsync);
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,

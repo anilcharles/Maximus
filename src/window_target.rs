@@ -20,6 +20,7 @@ use crate::{
     pictures::{Saved, Source, Still},
     processor,
     processor_tracer::ProcessorTracer,
+    profiler::FrameTimer,
     reference::{Live, Reference},
     renderer::{Frame, Renderer, Side},
     scene::Scene,
@@ -59,6 +60,8 @@ pub struct WindowTarget {
     pub was_skipped: bool,
     /// The interface in the window, and since when. Nothing if the window has to be drawn again.
     presented: Option<(Picture, Instant)>,
+    /// Times frames while the frame rate is shown.
+    timer: Option<FrameTimer>,
 }
 
 /// How long the window can stay as it is. After that it is drawn again, in case the system lost it.
@@ -180,6 +183,7 @@ impl WindowTarget {
             is_resting: false,
             was_skipped: false,
             presented: None,
+            timer: None,
             path_tracer: None,
             processor: None,
             ending: Vec::new(),
@@ -201,6 +205,34 @@ impl WindowTarget {
         self.config.width = size.width;
         self.config.height = size.height;
         self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    /// Whether every frame waits for the screen, which can't show more of them anyway.
+    pub fn wait_for_screen(&mut self, waits: bool) {
+        let mode = match waits {
+            true => wgpu::PresentMode::AutoVsync,
+            false => wgpu::PresentMode::AutoNoVsync,
+        };
+        if self.config.present_mode != mode {
+            self.presented = None;
+            self.config.present_mode = mode;
+            self.surface.configure(&self.gpu.device, &self.config);
+        }
+    }
+
+    /// Starts or stops timing frames.
+    pub fn time_frames(&mut self, times: bool) {
+        if !times {
+            self.timer = None;
+        } else if self.timer.is_none() {
+            self.timer = FrameTimer::new(&self.gpu);
+        }
+    }
+
+    /// How long the graphics card worked on a frame, in seconds, once that is known. Each time is
+    /// only told once. The path tracer decides itself how long it works, so it has none.
+    pub fn work_time(&mut self) -> Option<f32> {
+        self.timer.as_mut()?.read(&self.gpu)
     }
 
     /// Lets fewer finished frames wait for the screen, so that what is dragged stays at the mouse.
@@ -743,8 +775,12 @@ impl WindowTarget {
             _ => {
                 self.rest.drawn(frame);
                 self.renderer.takes_time = true;
-                self.renderer.draw(&self.viewport, frame, None);
+                let profiler = self.timer.as_mut().and_then(FrameTimer::profiler);
+                self.renderer.draw(&self.viewport, frame, profiler);
                 self.renderer.takes_time = false;
+                if let Some(timer) = &mut self.timer {
+                    timer.start_reading(&self.gpu);
+                }
             }
         }
         let size = UVec2::new(self.config.width, self.config.height);

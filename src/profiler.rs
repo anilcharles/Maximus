@@ -1,10 +1,13 @@
 //! Times every pass of a frame on the graphics card.
 
-use std::error::Error;
+use std::{
+    error::Error,
+    sync::mpsc::{self, TryRecvError},
+};
 
 use crate::gpu::Gpu;
 
-const MAX_PASSES: u32 = 96;
+const MAX_PASSES: u32 = 256;
 const QUERIES: u32 = MAX_PASSES * 2; // Each pass has a start and an end.
 /// The results of one frame. Also a multiple of 256, as copying them requires.
 const FRAME_BYTES: u64 = QUERIES as u64 * 8;
@@ -149,5 +152,89 @@ impl Profiler {
                     .collect()
             })
             .collect()
+    }
+}
+
+/// Times whole frames while the editor goes on, one after another, without waiting for them.
+pub struct FrameTimer {
+    profiler: Profiler,
+    /// Tells that the times of the last frame have arrived.
+    running: Option<mpsc::Receiver<bool>>,
+}
+
+impl FrameTimer {
+    /// `None` if the graphics card has no timers.
+    pub fn new(gpu: &Gpu) -> Option<Self> {
+        Some(Self {
+            profiler: Profiler::new(gpu, 1)?,
+            running: None,
+        })
+    }
+
+    /// For the next frame. `None` while the times of an earlier one are on their way.
+    pub fn profiler(&mut self) -> Option<&mut Profiler> {
+        self.running.is_none().then_some(&mut self.profiler)
+    }
+
+    /// Call after a frame was drawn with the profiler.
+    pub fn start_reading(&mut self, gpu: &Gpu) {
+        let Profiler {
+            resolved, readback, ..
+        } = &self.profiler;
+        if self.running.is_some() || self.profiler.frames.is_empty() {
+            return;
+        }
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(resolved, 0, readback, 0, resolved.size());
+        gpu.queue.submit([encoder.finish()]);
+        let (sender, receiver) = mpsc::channel();
+        readback.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result.is_ok());
+        });
+        self.running = Some(receiver);
+    }
+
+    /// How long the graphics card worked on the last frame that was timed, in seconds, once that
+    /// is known.
+    pub fn read(&mut self, gpu: &Gpu) -> Option<f32> {
+        let receiver = self.running.as_ref()?;
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        let arrived = match receiver.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            result => result == Ok(true),
+        };
+        self.running = None;
+        let passes = self.profiler.frames.drain(..).next()?.len();
+        if !arrived {
+            return None;
+        }
+        let readback = &self.profiler.readback;
+        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&readback.get_mapped_range(..).ok()?);
+        readback.unmap();
+        let ticks = whole_time(&ticks[..passes * 2])?;
+        Some((ticks as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e9) as f32)
+    }
+}
+
+/// From the start of the first pass to the end of the last. Some graphics cards now and then give
+/// times that make no sense, which don't count.
+fn whole_time(ticks: &[u64]) -> Option<u64> {
+    let passes = ticks.as_chunks::<2>().0;
+    let is_known = |&&[start, end]: &&[u64; 2]| start > 0 && end >= start;
+    let start = passes.iter().filter(is_known).map(|pass| pass[0]).min()?;
+    let end = passes.iter().filter(is_known).map(|pass| pass[1]).max()?;
+    Some(end - start).filter(|time| *time > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_lasts_from_its_first_pass_to_its_last() {
+        // Passes can overlap, and one has no valid time.
+        assert_eq!(whole_time(&[100, 140, 120, 190, 0, 900]), Some(90));
+        assert_eq!(whole_time(&[]), None);
+        assert_eq!(whole_time(&[50, 20]), None);
     }
 }
