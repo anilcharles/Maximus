@@ -551,14 +551,15 @@ fn not_allowed(script: &ScriptAsset) -> Option<Problem> {
         "env",
         "option_env",
     ];
-    let sign = |place: usize| tokens.get(place).map(|(_, token)| *token);
-    let wrong = tokens.iter().enumerate().find_map(|(place, (at, token))| {
-        // `mod other;` would be another file.
-        let is_file = *token == "mod" && sign(place + 2) != Some("{");
+    let wrong = tokens.iter().find_map(|(at, token)| {
+        // It can be another file, and a macro can hide that.
+        let is_file = *token == "mod";
         // `std::env` is also the macro, and there is nothing in the module.
         let reads = words.contains(token);
         let text = match () {
-            () if is_file => "Other code files are there already: use crate::name::*",
+            () if is_file => {
+                "There is no mod here. Make another code file, and write: use crate::its_name::*"
+            }
             () if reads => "Code can't read files or settings of the computer",
             () => return None,
         };
@@ -1043,6 +1044,10 @@ pub mod tests {
                 "macro_rules! m { ($a:item) => { $a } } m!(mod /* { */ a /* { */ ;);",
                 1,
             ),
+            (
+                "macro_rules! m { ($m:tt $n:ident {}) => { #[path = \"/a\"] $m $n; } } m!(mod a {});",
+                1,
+            ),
             ("const A: &str = r#\"\"include\"#; include!(\"a\");", 1),
             (
                 "const A: char = '\"'; const B: &str = env!(\"HOME\"); // \"",
@@ -1057,7 +1062,7 @@ pub mod tests {
             assert_eq!(place, (Some(3), line), "{code}: {problems:?}");
             assert!(!problems[0].text.contains("expected"), "{problems:?}");
         }
-        let code = "// include_str! mod a;\nmod b { pub fn include_all() {} }
+        let code = "// include_str! mod a;\npub fn include_all() {}
             const A: &str = \"env! \\\" include\"; const B: &[u8] = br\"mod\";
             /* /* mod */ include!() */ fn c<'a>(_: &'a str) -> char { 'm' }";
         built(&[asset(3, "fine", code)]);

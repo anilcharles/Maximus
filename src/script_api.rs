@@ -241,7 +241,7 @@ impl Neg for Vec3 {
 
 // ---------------------------------------------------------------- Objects
 
-/// One of the objects of the scene.
+/// One of the objects of the scene. What `Procedural Generation` made can be found, but not changed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Object(u32);
 

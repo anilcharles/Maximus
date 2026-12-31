@@ -606,7 +606,7 @@ const TOOLS: &[Tool] = &[
         Replaces,
         ChangeScenes,
         change_scenes,
-        "A project has one or more scenes, each with its own objects and materials, and a tab for each. \
+        "A project has one or more scenes, each with its own objects, materials and code, and a tab for each. \
          This opens another one, or adds, duplicates, renames or deletes one. A new or duplicated scene is \
          opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
          person first. get_scene lists the scenes."
@@ -1583,7 +1583,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials and images.
+    /// Materials, images and code files.
     Assets,
 }
 
