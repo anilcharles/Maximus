@@ -751,10 +751,15 @@ impl Document {
             let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
             document.add(old.world.objects().into());
         }
-        for object in &mut document.objects {
+        let sways = |object: &mut Object| {
             if object.sway.is_nan() {
                 object.sway = Object::new(object.shape).sway;
             }
+        };
+        for object in &mut document.objects {
+            let things = object.generation.iter_mut();
+            things.flat_map(Generation::objects_mut).for_each(sways);
+            sways(object);
         }
         document.objects.iter().try_for_each(Object::check)?;
         document.version = VERSION;
@@ -1665,6 +1670,22 @@ mod tests {
         let document = Document::parse(text).unwrap();
         let sway: Vec<_> = document.objects.iter().map(|object| object.sway).collect();
         assert_eq!(sway, [1.0, 0.0, 0.0]);
+
+        // What a generator places is saved in the same way.
+        let mut document = Document::default();
+        document.objects.push(Object::new(Shape::Generator));
+        let mut json = serde_json::to_value(&document).unwrap();
+        let generator = json["objects"].as_array_mut().unwrap().last_mut();
+        let layers = generator.unwrap()["generation"]["layers"].as_array_mut();
+        let mut forgotten = 0;
+        for layer in layers.unwrap() {
+            for thing in layer["things"].as_array_mut().unwrap() {
+                let object = thing["object"].as_object_mut().unwrap();
+                forgotten += usize::from(object.remove("sway").is_some());
+            }
+        }
+        assert!(forgotten > 1);
+        assert!(Document::parse(&json.to_string()).unwrap().objects == document.objects);
     }
 
     #[test]
