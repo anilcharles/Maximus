@@ -2260,7 +2260,6 @@ pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
     ui.painter().image(texture.id(), rect, part, Color32::WHITE);
 }
 
-/// What a method of path tracing does, what to expect from it, and where to read more.
 /// Says which device it is, and why there is no choice.
 fn device_help(ui: &mut Ui, devices: &Devices, chosen: Device) {
     let used = devices.used(chosen);
@@ -2281,6 +2280,7 @@ fn device_help(ui: &mut Ui, devices: &Devices, chosen: Device) {
         });
 }
 
+/// What a method of path tracing does, what to expect from it, and where to read more.
 fn method_help(ui: &mut Ui, method: Method) {
     let help = method.help();
     Frame::new()

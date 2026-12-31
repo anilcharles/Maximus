@@ -80,7 +80,7 @@ cargo run --release -- --with high-gtao</code></pre>
     <div class="prose">
       <p><code>Device</code> in the <code>Render</code> tab chooses what follows the light in <code>Path Traced</code>, as in Cycles. The list has the names of what your computer has, such as <code>Apple M1 Max (GPU Compute)</code> and <code>Apple M1 Max (CPU)</code>. It also counts for the Render Queue. The other modes always use the graphics card.</p>
       <p><b>GPU Compute</b> is the graphics card. It is much faster on most computers. It has to have ray queries and timers.</p>
-      <p><b>CPU</b> is the processor. It runs the same code, so the picture is the same, but it takes longer to get clear. It works without a graphics card that can trace rays, and leaves yours free for other work. The largest picture is about 3840 x 2160 pixels.</p>
+      <p><b>CPU</b> is the processor. It runs the same code, so the picture is the same, but it takes longer to get clear. It works without a graphics card that can trace rays, and leaves yours free for other work. Only <code>Clean Up</code> may still use the graphics card: turn off <code>Use GPU</code> below it to change that. The largest picture is about 3840 x 2160 pixels.</p>
       <p>What the processor needs depends on the system. On a Mac, it needs macOS 15 or later, and on Windows a newer version of the system: Windows Server 2025 works, and older ones may not. Releases come with everything else. If you build Maximus yourself, run <code>./get-cpu-renderer.sh</code> once. On Linux, install lavapipe, which is often in the package <code>mesa-vulkan-drivers</code>.</p>
     </div></section>
 
@@ -89,7 +89,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <pre tabindex="0"><code>cargo run --release -- --gpu-info
 cargo run --release -- --bench --quick</code></pre>
       <p><code>--gpu-info</code> lists what the graphics card supports. <code>--bench</code> times all four test scenes and saves a report and pictures in <code>target/bench</code>. Add <code>--scene my-scene.json</code> to time a scene you saved. Leave out <code>--quick</code> for final numbers, and close other apps first.</p>
-      <p>To score the pictures too, make the path-traced ones first. That needs a graphics card with ray queries, and can take 20 minutes or more, even on an M1 Max.</p>
+      <p>To score the pictures too, make the path-traced ones first. That can take 20 minutes or more, even on an M1 Max. It needs a graphics card with ray queries, or <code>--device cpu</code>, which takes longer.</p>
       <pre tabindex="0"><code>cargo run --release --features flip -- --reference --samples 512
 cargo run --release --features flip -- --bench</code></pre>
       <p>To see the frame rate while you work, turn on <code>View &gt; Frame Rate</code> in the editor. <code>--help</code> lists every option.</p>

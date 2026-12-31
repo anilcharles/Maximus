@@ -5,7 +5,8 @@ audit, builds for macOS and Windows with a test that replaces a program there, a
 software graphics card and only checks that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
-graphics card.
+graphics card. The processor also path traces a small picture on Windows, with a program that comes
+with Windows and stands in for a graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an

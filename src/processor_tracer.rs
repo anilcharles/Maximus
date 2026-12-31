@@ -548,22 +548,36 @@ mod tests {
             settings: Settings::default().path_traced(),
             grid: false,
         };
-        let mut processor = ProcessorTracer::new(scene.clone(), picture::FORMAT);
-        let view = Canvas::new(&gpu, SIZE).view;
-        processor.draw(&gpu, &mut scene, &view, &frame, paths());
-        processor.order(Order::Draw(Wanted {
-            size: UVec2::splat(40_000),
-            ..processor.wanted.unwrap()
-        }));
-        for _ in 0..6000 {
+        for saves in [false, true] {
+            let mut processor = ProcessorTracer::new(scene.clone(), picture::FORMAT);
+            let view = Canvas::new(&gpu, SIZE).view;
             processor.draw(&gpu, &mut scene, &view, &frame, paths());
-            if processor.has_failed {
-                let problem = processor.take_problem().unwrap();
-                assert!(problem.contains("too large"), "{problem}");
-                return;
+            processor.order(Order::Draw(Wanted {
+                size: UVec2::splat(40_000),
+                is_still: saves,
+                ..processor.wanted.unwrap()
+            }));
+            let started = Instant::now();
+            loop {
+                processor.draw(&gpu, &mut scene, &view, &frame, paths());
+                if let Some(problem) = processor.take_problem() {
+                    assert!(problem.contains("too large"), "{problem}");
+                    // The viewport can get smaller again, but a picture to save has failed.
+                    assert_eq!(processor.has_failed, saves);
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 60, "it never said so");
+                thread::sleep(Duration::from_millis(10));
             }
-            thread::sleep(Duration::from_millis(10));
+            if !saves {
+                // It goes on with a size that fits.
+                processor.wanted = None;
+                while processor.samples().0 == 0 {
+                    processor.draw(&gpu, &mut scene, &view, &frame, paths());
+                    assert!(started.elapsed().as_secs() < 90, "it did not go on");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
-        panic!("it never said so");
     }
 }

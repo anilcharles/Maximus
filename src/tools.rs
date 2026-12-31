@@ -1463,7 +1463,8 @@ struct TakePicture {
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
-    /// bounces. 64 gives a good idea. Slow, and only possible on some graphics cards.
+    /// bounces. 64 gives a good idea. Slow. Needs a graphics card that can trace
+    /// rays, or the device `cpu`.
     path_traced_samples: Option<u32>,
 }
 

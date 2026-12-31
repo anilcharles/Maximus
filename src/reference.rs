@@ -87,7 +87,9 @@ impl Reference {
     pub fn new(gpu: &Gpu, renderer: &Renderer) -> Result<Self, Box<dyn Error>> {
         let device = &gpu.device;
         if !World::is_possible(device) {
-            return Err("path tracing needs a graphics card with ray queries".into());
+            return Err(
+                "path tracing needs a graphics card with ray queries, or --device cpu".into(),
+            );
         }
         let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
         let paths = PathSettings::default();

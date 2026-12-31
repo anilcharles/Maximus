@@ -12,6 +12,7 @@ fi
 
 cargo build --locked --release
 ./get-denoiser.sh || echo "Going on without a new denoiser for path-traced pictures." >&2
+./get-cpu-renderer.sh || echo "Going on without path tracing on the processor." >&2
 
 # The app of a release has another name for it.
 engine="$app/Contents/MacOS/engine"
@@ -20,11 +21,12 @@ engine="$app/Contents/MacOS/engine"
 # Moved into place, because macOS can refuse a signed program that was written over.
 cp target/release/maximus "$engine.new"
 mv -f "$engine.new" "$engine"
-if [ -d target/oidn ]; then
+for library in oidn cpu-renderer; do
+    [ -d "target/$library" ] || continue
     mkdir -p "$app/Contents/Resources"
-    rm -rf "$app/Contents/Resources/oidn"
-    cp -R target/oidn "$app/Contents/Resources/"
-fi
+    rm -rf "$app/Contents/Resources/$library"
+    cp -R "target/$library" "$app/Contents/Resources/"
+done
 codesign --force --sign - "$engine"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
