@@ -1022,16 +1022,21 @@ impl Graph {
         nodes.map(|node| node.id).collect()
     }
 
-    /// True if at most the places of the nodes differ. Unlike `looks_like`, it is quick enough to
-    /// ask in every frame.
-    pub fn differs_only_in_places(&self, other: &Self) -> bool {
-        let same =
-            |(a, b): (&Node, &Node)| a.id == b.id && a.kind == b.kind && a.settings == b.settings;
-        self.nodes.len() == other.nodes.len()
-            && self.nodes.iter().zip(&other.nodes).all(same)
-            && self.wires == other.wires
-            && (self.masked, self.clip) == (other.masked, other.clip)
-            && (self.translucent, self.subsurface) == (other.translucent, other.subsurface)
+    /// True if at most comments and the places of nodes differ. Unlike `looks_like`, it is quick
+    /// enough to ask in every frame.
+    pub fn differs_only_in_layout(&self, other: &Self) -> bool {
+        let look = |graph: &Self| {
+            (
+                (graph.masked, graph.clip),
+                (graph.translucent, graph.subsurface),
+            )
+        };
+        fn nodes(graph: &Graph) -> impl Iterator<Item = (u32, Kind, &BTreeMap<String, Value>)> {
+            let nodes = graph.nodes.iter();
+            let nodes = nodes.filter(|node| node.kind != Kind::Comment);
+            nodes.map(|node| (node.id, node.kind, &node.settings))
+        }
+        look(self) == look(other) && self.wires == other.wires && nodes(self).eq(nodes(other))
     }
 
     /// True if nobody can tell the two apart in the scene, or in what instances can change.

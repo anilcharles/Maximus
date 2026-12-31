@@ -539,7 +539,7 @@ impl WindowTarget {
     ) -> bool {
         self.is_resting = false;
         self.scene_is_hidden = size.is_none();
-        self.follow_mouse_closely(self.scene_is_hidden);
+        self.follow_mouse_closely(self.scene_is_hidden && !self.is_tracing_still());
         let size = size.map_or_else(
             || self.viewport_size(),
             |size| size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture())),

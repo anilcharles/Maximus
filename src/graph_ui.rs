@@ -570,7 +570,10 @@ impl Editor {
                         continue;
                     };
                     let inside = graph.nodes.iter();
-                    let inside = inside.filter(|node| around.contains_rect(rect_of(node)));
+                    let inside = inside.filter(|node| match node.kind {
+                        Kind::Comment => around.contains_rect(rect_of(node)),
+                        _ => around.contains(rect_of(node).center()),
+                    });
                     moving.extend(inside.map(|node| node.id));
                 }
                 moving.sort_unstable();
@@ -1615,6 +1618,80 @@ mod tests {
         output.textures_delta.clear();
         editor.run_commands();
         editor.finish_frame(context.input(|input| input.pointer.any_down()));
+    }
+
+    /// Drags from one point of the graph by some points of the window, and checks that nothing is
+    /// drawn again but the nodes.
+    fn drag(editor: &mut Editor, context: &egui::Context, from: Pos2, moved: Vec2) {
+        let id = editor.materials.shown.expect("it is open");
+        let start = editor.materials.views[&id].to_window(editor.graph_rect, from);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let press = vec![Event::PointerMoved(start), button(start, true)];
+        draw(editor, context, press);
+        for step in 1..=10 {
+            let at = start + moved * step as f32 / 10.0;
+            draw(editor, context, vec![Event::PointerMoved(at)]);
+            assert!(editor.take_changed_scene().is_none(), "the scene is new");
+            assert!(editor.take_previews().draws_nothing_new());
+        }
+        draw(editor, context, vec![button(start + moved, false)]);
+        draw(editor, context, Vec::new());
+    }
+
+    #[test]
+    fn a_comment_takes_along_what_is_mostly_in_it() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        for (kind, place) in [
+            (Kind::Comment, [-400.0, 0.0]),
+            (Kind::TextureSample, [-380.0, 32.0]),
+        ] {
+            let (settings, wire) = (Vec::new(), None);
+            let edit = Edit::Add {
+                kind,
+                place,
+                settings,
+                wire,
+            };
+            editor.run_now(Command::Material(Act::Edit(id, edit)));
+        }
+        let find = |editor: &Editor, kind: Kind| {
+            let (_, graph) = editor.shown_graph().expect("it is open");
+            let mut nodes = graph.nodes.iter();
+            nodes.find(|node| node.kind == kind).unwrap().clone()
+        };
+        let comment = find(&editor, Kind::Comment).id;
+        // The texture sticks out a little at the bottom.
+        for (setting, value) in [("width", 240.0), ("height", 160.0)] {
+            let edit = Edit::Set(comment, setting.into(), Value::Number(value));
+            editor.run_now(Command::Material(Act::Edit(id, edit)));
+        }
+        editor.materials.rename = false;
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..3 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        editor.materials.nodes.clear();
+        editor.take_changed_scene();
+        editor.take_previews();
+        let zoom = editor.materials.views[&id].zoom;
+        let corner = rect_of(&find(&editor, Kind::Comment)).max - Vec2::splat(4.0);
+        drag(&mut editor, &context, corner, vec2(32.0, 0.0) * zoom);
+        assert_eq!(size_of(&find(&editor, Kind::Comment)), vec2(272.0, 160.0));
+
+        let title = pos2(-300.0, 10.0);
+        drag(&mut editor, &context, title, vec2(-32.0, 16.0) * zoom);
+        assert_eq!(find(&editor, Kind::Comment).place, [-432.0, 16.0]);
+        assert_eq!(find(&editor, Kind::TextureSample).place, [-412.0, 48.0]);
     }
 
     #[test]

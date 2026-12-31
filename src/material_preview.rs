@@ -91,7 +91,7 @@ impl Draft {
     /// True if the picture of both is the same. The places of the nodes are not in it.
     fn looks_like(&self, other: &Self) -> bool {
         self.material == other.material
-            && self.graph.differs_only_in_places(&other.graph)
+            && self.graph.differs_only_in_layout(&other.graph)
             && (self.previewed, self.shape, self.turned)
                 == (other.previewed, other.shape, other.turned)
             && self.images == other.images

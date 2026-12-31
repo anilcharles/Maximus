@@ -743,7 +743,7 @@ impl Editor {
             return Ok(None);
         };
         // Nothing has to be applied if the scene looks the same.
-        if graph.differs_only_in_places(&next) || graph.looks_like(&next) {
+        if graph.differs_only_in_layout(&next) || graph.looks_like(&next) {
             *graph = next;
             *draft = None;
         } else {

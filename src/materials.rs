@@ -110,7 +110,7 @@ impl MaterialAsset {
             && match (&self.source, &other.source) {
                 // Moving nodes must not make the scene again.
                 (Source::Nodes { graph: a, .. }, Source::Nodes { graph: b, .. }) => {
-                    a.differs_only_in_places(b)
+                    a.differs_only_in_layout(b)
                 }
                 (a, b) => a == b,
             }
