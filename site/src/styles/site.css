@@ -23,7 +23,7 @@ a:hover { text-decoration-thickness: 2px; }
 .skip:focus { left: 16px; top: 16px; z-index: 9; background: var(--panel); padding: 8px 16px; }
 
 .top { display: flex; align-items: center; gap: 32px; padding-block: 20px; }
-.brand { color: var(--bright); text-decoration: none; font-weight: 700; font-size: 26px; margin-right: auto; }
+.brand { display: flex; align-items: center; gap: 12px; color: var(--bright); text-decoration: none; font-weight: 700; font-size: 26px; margin-right: auto; }
 .top nav { display: flex; gap: 32px; }
 .top nav a { color: var(--ink); text-decoration: none; font-size: 17px; padding: 10px 0; border-bottom: 2px solid transparent; }
 .top nav a:hover { color: var(--bright); border-color: var(--line); }

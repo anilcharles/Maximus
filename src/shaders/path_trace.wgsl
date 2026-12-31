@@ -5,6 +5,8 @@
 // pictures comes from the engine's techniques. Only `volumetrics`, `subsurface`, `wind`, `depthoffield`,
 // `motionblur`, decals, water and particles show something else than it does.
 
+// The light of every pixel. If Open Image Denoise wants them, then come the colors of all surfaces,
+// and then their normals, one picture after the other.
 @group(0) @binding(8) var<storage, read_write> total: array<vec4f>;
 @group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var<uniform> part: Part;
@@ -106,6 +108,9 @@ struct Parts {
     matte: vec3f,
     glossy: vec3f,
     distance: f32,
+    // For Open Image Denoise: the color without light, and the direction or 0 if there is none.
+    color: vec3f,
+    normal: vec3f,
 }
 var<private> parts: Parts;
 
@@ -130,7 +135,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         // `lamplight`.
         if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
             if i == 0u {
-                return background(direction);
+                let seen = background(direction);
+                parts.color = saturate(seen);
+                return seen;
             }
             if uses(USE_SKY) {
                 let found = limited(carried * sky(direction), i - 1u);
@@ -150,6 +157,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
         if i == 0u {
             first = hit;
+            parts.color = saturate(hit.surface.color);
+            parts.normal = hit.surface.normal;
             if hit.emission > 0.0 {
                 return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
             }
@@ -277,5 +286,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(spread, pixel, vec4f(differences));
     }
     total[index] = sum;
+    let pixels = size.x * size.y;
+    if arrayLength(&total) >= 3u * pixels {
+        var color = vec4f(parts.color, 1.0);
+        var normal = vec4f(parts.normal, 1.0);
+        if frame.sample > 0u {
+            color += total[pixels + index];
+            normal += total[2u * pixels + index];
+        }
+        total[pixels + index] = color;
+        total[2u * pixels + index] = normal;
+    }
     textureStore(output, pixel, vec4f(sum.rgb / sum.w, 1.0));
 }

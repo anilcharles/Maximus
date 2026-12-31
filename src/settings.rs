@@ -99,6 +99,10 @@ pub const PRESETS: &[(&str, &str)] = &[
         "ultra",
         "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+scale80",
     ),
+    (
+        "cinematic",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+scale80",
+    ),
 ];
 
 /// What earlier versions saved for the presets that are different now. Presets are saved by name
@@ -335,7 +339,7 @@ mod tests {
     fn presets_follow_each_other() {
         let mut settings = Settings::default();
         let names: Vec<_> = (0..5).map(|_| settings.next_preset()).collect();
-        assert_eq!(names, ["ultra", "low", "medium", "high", "ultra"]);
+        assert_eq!(names, ["ultra", "cinematic", "low", "medium", "high"]);
         // A choice that is no preset starts from the first.
         settings.toggle(0);
         assert_eq!(settings.next_preset(), "low");

@@ -11,6 +11,8 @@ use egui::{
 use crate::{
     animation::Property,
     camera_ui::note_at,
+    demo_ui::{demo_command, demo_hint, demo_state},
+    demos::V8,
     document::{Body, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
@@ -24,9 +26,9 @@ use crate::{
     mcp::State,
     mesh_edit::MeshCommand,
     path_settings::{CLEAN_UP, GROUPS, OPTIONS, PathOption, PathSettings, Value},
+    scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
     settings::{PRESETS, SCALES, Settings},
-    sky::LOOKS,
     still_denoiser,
     technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
@@ -79,6 +81,8 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
         Shape::Generator => icons::GENERATOR,
+        Shape::Terrain => icons::TERRAIN,
+        Shape::Volume => icons::VOLUME,
         Shape::Model => icons::CUBE,
     }
 }
@@ -1257,8 +1261,15 @@ impl Editor {
                 }
             });
         }
+        if object.shape == Shape::Terrain {
+            self.terrain_section(ui, index, object);
+        }
         if object.shape == Shape::Generator {
             self.generator_sections(ui, index, object);
+        } else if object.shape == Shape::Volume {
+            if let Some(volume) = &mut object.volume {
+                volume_sections(ui, volume);
+            }
         } else if object.shape.is_far() {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
@@ -1416,8 +1427,13 @@ impl Editor {
                 ));
             });
         }
-        let stands =
-            |shape| !matches!(shape, Shape::Camera | Shape::Generator) && !Shape::is_far(shape);
+        let stands = |shape| {
+            let is_other = matches!(
+                shape,
+                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume
+            );
+            !is_other && !Shape::is_far(shape)
+        };
         section(ui, "Object", |ui| {
             if let Some(model) = &object.model {
                 property(ui, "File", false, |ui| {
@@ -1662,42 +1678,7 @@ impl Editor {
             );
         });
         section(ui, "Look", |ui| {
-            let (look, usual) = (&mut world.look, usual.look);
-            let reset = property(ui, "Look", *look != usual, |ui| {
-                let name = look.name().unwrap_or("Your own");
-                Popup::menu(&drop_button(ui, name)).show(|ui| {
-                    for (name, ready) in LOOKS {
-                        if ui.selectable_label(*look == ready, name).clicked() {
-                            *look = ready;
-                        }
-                    }
-                });
-            });
-            if reset {
-                *look = usual;
-            }
-            flag(ui, "Film tones", &mut look.film_tone, usual.film_tone);
-            for (name, value, usual, limits) in [
-                ("Bloom", &mut look.bloom, usual.bloom, 0.0..=1.0),
-                ("Contrast", &mut look.contrast, usual.contrast, 0.5..=2.0),
-                (
-                    "Saturation",
-                    &mut look.saturation,
-                    usual.saturation,
-                    0.0..=2.0,
-                ),
-                (
-                    "Warmth",
-                    &mut look.temperature,
-                    usual.temperature,
-                    -1.0..=1.0,
-                ),
-                ("Tint", &mut look.tint, usual.tint, -1.0..=1.0),
-                ("Vignette", &mut look.vignette, usual.vignette, 0.0..=1.0),
-                ("Grain", &mut look.grain, usual.grain, 0.0..=1.0),
-            ] {
-                number(ui, name, value, usual, limits, false);
-            }
+            look_rows(ui, &mut world.look, &usual.look);
             if !self.settings.has("film") {
                 hint_with_link(ui, "Only seen with Film look on.", "film", &mut linked);
             }
@@ -1728,7 +1709,10 @@ impl Editor {
                     let paths = &mut self.path_settings;
                     let changed = option.is_changed(*paths);
                     let row = ui.scope(|ui| {
-                        property(ui, option.name, changed, |ui| path_value(ui, option, paths))
+                        let used = (option.used)(*paths);
+                        property_if(ui, used, option.name, changed, |ui| {
+                            path_value(ui, option, paths);
+                        })
                     });
                     if row.inner {
                         option.put_back(paths);
@@ -1879,7 +1863,7 @@ impl Editor {
                 let file =
                     sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
                 let skies = usize::from(file.is_some() && self.example.is_none());
-                let (shapes, scenes) = (SHAPES.len(), SCENES.len());
+                let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
                 let all = shapes + materials + images + scenes + skies;
                 let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
@@ -1956,12 +1940,30 @@ impl Editor {
                                 "Procedural Generation: places trees, rocks and other models by \
                                  rules. Click to add, or drag into the scene"
                             }
+                            Shape::Terrain => {
+                                "Hills with a valley and a river bed. Click to add, or drag into the \
+                                 scene"
+                            }
+                            Shape::Volume => {
+                                "Post Process Volume: gives a place its own fog, brightness and \
+                                 colors. Click to add, or drag into the scene"
+                            }
                             _ => "Click to add, or drag into the scene",
                         });
                     }
                     self.material_tiles(ui, &found);
                     if matches!(self.folder, 0 | 5) {
                         self.sky_tiles(ui, &found, editable);
+                    }
+                    let name = scenes::title(V8.id);
+                    if matches!(self.folder, 0 | 4) && found(&name) {
+                        let response = tile(ui, &name, None, true);
+                        let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
+                        example_picture(ui, V8.id, picture);
+                        demo_state(ui, &self.demos, picture);
+                        if response.on_hover_text(demo_hint(&self.demos)).clicked() {
+                            self.commands.push(demo_command(&self.demos));
+                        }
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
@@ -2261,6 +2263,19 @@ pub fn path_value(ui: &mut Ui, option: &PathOption, paths: &mut PathSettings) {
         }
         Value::Number(value, limits) => {
             value_bar(ui, value, limits, true, "", None);
+        }
+        Value::Choice(value) => {
+            let names = value.names();
+            Popup::menu(&drop_button(ui, names[value.chosen()])).show(|ui| {
+                for (index, name) in names.iter().enumerate() {
+                    if ui
+                        .selectable_label(value.chosen() == index, *name)
+                        .clicked()
+                    {
+                        value.choose(index);
+                    }
+                }
+            });
         }
         Value::Switch(on) => {
             let is_missing = option.name == CLEAN_UP && still_denoiser::library().is_none();

@@ -16,6 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
+    demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     folders::{FolderAct, Kind as FolderKind},
@@ -29,6 +30,7 @@ use crate::{
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
     renderer::Frame,
     scene::Scene,
+    scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
     settings::Settings,
     sky::Lighting,
@@ -68,6 +70,11 @@ An object with the shape generator is Procedural Generation: a box in which rule
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
 the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
 A model that it should place has to be in the scene once first, and can be deleted afterwards.
+
+An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
+with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
+shape volume is a Post Process Volume: a box in which the fog, the exposure or the look is different \
+while the camera is inside. Set it with change_volume.
 
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
@@ -230,7 +237,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models and generators keep their shape. If anything \
+         What isn't named stays as it is. Imported models, terrain, volumes and generators keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -244,13 +251,33 @@ const TOOLS: &[Tool] = &[
          also turn them into objects of their own. If anything is wrong, nothing is changed."
     ),
     tool!(
+        "change_terrain",
+        "Change a terrain",
+        Changes,
+        ChangeTerrain,
+        change_terrain,
+        "Changes an object with the shape terrain: hills with a valley and a river bed, made from a few \
+         numbers. What isn't named stays as it is. What generators place on it follows. Answers with \
+         all its numbers. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_volume",
+        "Change a post process volume",
+        Changes,
+        ChangeVolume,
+        change_volume,
+        "Changes an object with the shape volume: a box with its own fog, exposure and look while the \
+         camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
+         it is. If anything is wrong, nothing is changed."
+    ),
+    tool!(
         "get_mesh",
         "Look at a mesh",
         Reads,
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -607,6 +634,8 @@ struct Field {
 enum Kind {
     Text,
     Flag,
+    /// One of these names.
+    Choice(&'static [&'static str]),
     /// A file, or nothing.
     Path,
     Shape,
@@ -637,7 +666,8 @@ const OBJECT: &[Field] = &[
         Kind::Shape,
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
-         changes. Without an image it is a round stain. Water is a level surface with waves. Smoke and sparks \
+         changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. Water is a level surface with waves. Smoke and sparks \
          come out of the object's box, and dust fills it. Path tracing shows none of these.",
     ),
     field(
@@ -660,7 +690,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, water, particles, cameras and generators can't have one.",
+         do nothing while it has one. Lamps, water, particles, cameras, generators and volumes can't have one.",
     ),
     field(
         "color",
@@ -832,7 +862,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let allowed: &[&str] = match shape {
         Shape::Sun => &FOR_SUNS,
         Shape::Sky => &FOR_SKIES,
-        Shape::Generator => &FOR_GENERATORS,
+        Shape::Generator | Shape::Volume => &FOR_GENERATORS,
         _ => return Ok(()),
     };
     let mut names = set.keys().map(String::as_str);
@@ -842,6 +872,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
             "{name} does nothing for {}",
             match shape {
                 Shape::Generator => "a generator".into(),
+                Shape::Volume => "a volume".into(),
                 _ => format!("the {}", shape.name().to_lowercase()),
             }
         )),
@@ -885,11 +916,28 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "bounce",
 ];
 
-/// Refuses what does nothing for a decal, water or particles.
+/// What does nothing for a terrain, which only moves with keys.
+const NOT_FOR_TERRAIN: [&str; 12] = [
+    "turning",
+    "tumbling",
+    "sway",
+    "circling",
+    "circle",
+    "circle_start",
+    "body",
+    "mass",
+    "bounce",
+    "power",
+    "reach",
+    "subsurface",
+];
+
+/// Refuses what does nothing for a decal, water, particles or a terrain.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let useless: &[&str] = match shape {
         Shape::Decal => &NOT_FOR_DECALS,
         Shape::Water => &NOT_FOR_WATER,
+        Shape::Terrain => &NOT_FOR_TERRAIN,
         _ if shape.is_particles() => &NOT_FOR_PARTICLES,
         _ => return Ok(()),
     };
@@ -1092,6 +1140,42 @@ const PATHS: &[Field] = &[
          if that is installed. Pictures of take_picture never use it.",
     ),
     field(
+        "denoise_history",
+        Kind::Whole(1, 32),
+        "How many frames denoise mixes while something moves. More are calmer, but leave trails.",
+    ),
+    field(
+        "denoise_start",
+        Kind::Whole(1, 1024),
+        "After how many samples denoise_static starts.",
+    ),
+    field(
+        "denoise_quality",
+        Kind::Choice(&["high", "balanced", "fast"]),
+        "How carefully denoise_static works.",
+    ),
+    field(
+        "denoise_guides",
+        Kind::Choice(&["none", "albedo", "albedo_and_normal"]),
+        "What denoise_static knows besides the light. It keeps textures and edges sharp.",
+    ),
+    field(
+        "denoise_prefilter",
+        Kind::Choice(&["none", "fast", "accurate"]),
+        "How denoise_static treats noise in the guides: takes them as they are, cleans them with the \
+         light, or cleans them first.",
+    ),
+    field(
+        "denoise_strength",
+        Kind::Number(0.0, 1.0),
+        "How much of the picture of denoise_static is shown. 0 is the exact picture.",
+    ),
+    field(
+        "denoise_on_gpu",
+        Kind::Flag,
+        "Whether denoise_static uses the graphics card, if it can, instead of the processor.",
+    ),
+    field(
         "seed",
         Kind::Whole(0, 9999),
         "Chooses another pattern of noise.",
@@ -1138,6 +1222,7 @@ impl Kind {
         match self {
             Self::Text => json!({ "type": "string" }),
             Self::Flag => json!({ "type": "boolean" }),
+            Self::Choice(names) => json!({ "type": "string", "enum": names }),
             Self::Path => json!({ "type": ["string", "null"] }),
             Self::Shape => {
                 let names: Vec<_> = SHAPES.iter().map(|(_, shape)| shown(shape)).collect();
@@ -1177,6 +1262,10 @@ impl Kind {
                 (filled, "some text".into())
             }
             Self::Flag => (value.is_boolean(), "true or false".into()),
+            Self::Choice(names) => {
+                let known = value.as_str().is_some_and(|name| names.contains(&name));
+                (known, format!("one of {}", names.join(", ")))
+            }
             Self::Path => (
                 value.is_string() || value.is_null(),
                 "a file or null".into(),
@@ -1671,7 +1760,7 @@ impl Drawing {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
-    /// A preset (low, medium, high, ultra), or techniques such as high-sky or none+sun+scale50.
+    /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2043,6 +2132,20 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             value.remove("sky");
+            for name in ["terrain", "volume"] {
+                value.remove(name);
+            }
+            if let Some(scenery) = shown_scenery(object) {
+                let is_volume = object.shape == Shape::Volume;
+                let name = if is_volume { "volume" } else { "terrain" };
+                value.insert(name.into(), scenery);
+                value.retain(|name, _| {
+                    let name = name.as_str();
+                    !is_volume
+                        || ["shape", "volume"].contains(&name)
+                        || FOR_GENERATORS.contains(&name)
+                });
+            }
             if let Some(generation) = shown_generation(editor, object) {
                 value.insert("generation".into(), generation);
                 value.retain(|name, _| {
@@ -2056,6 +2159,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                 Shape::Camera => &NOT_FOR_CAMERAS,
                 Shape::Decal => &NOT_FOR_DECALS,
                 Shape::Water => &NOT_FOR_WATER,
+                Shape::Terrain => &NOT_FOR_TERRAIN,
                 shape if shape.is_particles() => &NOT_FOR_PARTICLES,
                 Shape::Sun => &NOT_FOR_SUNS,
                 Shape::Sky => &NOT_FOR_SKIES,
@@ -2318,6 +2422,9 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
     // Added together, because each call looks at the names of all objects.
     let mut ready = Vec::new();
     for (mut object, properties) in objects.into_iter().zip(&given.objects) {
+        if object.shape == Shape::Terrain && !properties.contains_key("material") {
+            object.material = Some(editor.landscape_material());
+        }
         if !properties.contains_key("position") && !object.shape.is_far() {
             // The place depends on what is there.
             names.extend(add(editor, std::mem::take(&mut ready)));
@@ -2333,7 +2440,7 @@ fn add_objects(editor: &mut Editor, given: AddObjects) -> Result<Outcome, String
             object.position = editor.free_place(&object, None);
             if !matches!(
                 object.shape,
-                Shape::Lamp | Shape::Decal | Shape::Water | Shape::Generator
+                Shape::Lamp | Shape::Decal | Shape::Water | Shape::Generator | Shape::Terrain
             ) {
                 let [low, _] = editor.library.corners(&object);
                 object.position.y = (-low.y * object.scale.y).max(0.0);
@@ -2367,7 +2474,9 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
-        return Err("lamps, water, particles, cameras and generators have no material".into());
+        return Err(
+            "lamps, water, particles, cameras, generators and volumes have no material".into(),
+        );
     }
     Ok(())
 }
@@ -2443,12 +2552,14 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
         if change
             .set
             .get("shape")
-            .is_some_and(|shape| shape == "sun" || shape == "sky" || shape == "generator")
-            || (old.shape.is_far() || old.shape == Shape::Generator)
+            .and_then(Value::as_str)
+            .is_some_and(|shape| ["sun", "sky", "generator", "terrain", "volume"].contains(&shape))
+            || (old.shape.is_far()
+                || matches!(old.shape, Shape::Generator | Shape::Terrain | Shape::Volume))
                 && change.set.contains_key("shape")
         {
             return Err(format!(
-                "{}: the sun, the sky and generators keep their shape, and nothing else becomes one.",
+                "{}: the sun, the sky, generators, terrain and volumes keep their shape, and nothing else becomes one.",
                 change.object
             ));
         }
@@ -2997,7 +3108,11 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         .recent
         .iter()
         .filter(|path| path.exists());
-    let examples = SCENES.map(|(name, about, _)| json!({ "name": name, "about": about }));
+    let mut examples = SCENES
+        .map(|(name, about, _)| json!({ "name": name, "about": about }))
+        .to_vec();
+    let is_here = editor.demos.scene().is_some();
+    examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
         "files": named(&["json"]),
@@ -3032,11 +3147,23 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
                 editor.say(Level::Warning, problem.clone());
             }
         }
+        (None, Some(example)) if example == V8.id => {
+            if editor.demos.scene().is_none() {
+                return Err(
+                    "This example has to be downloaded first. The person can do that: a \
+                            click on V8 in Assets, under Examples."
+                        .into(),
+                );
+            }
+            may_close(editor, given.discard_changes)?;
+            // It always opens as a copy.
+            editor.run_for_tool(Command::OpenDemo);
+        }
         (None, Some(example)) => {
             let mut names = SCENES.iter().map(|(name, ..)| *name);
             let name = names.find(|name| *name == example).ok_or_else(|| {
                 let names = SCENES.map(|(name, ..)| name).join(", ");
-                format!("There is no example {example:?}, only {names}.")
+                format!("There is no example {example:?}, only {}, {names}.", V8.id)
             })?;
             may_close(editor, given.discard_changes)?;
             editor.run_for_tool(Command::OpenExample(name));
@@ -3122,6 +3249,9 @@ pub mod tests {
     commands! {
         Command::New => "new_scene",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
+        Command::OpenDemo => "open_scene",
+        // Only a person decides about a download.
+        Command::StopDemo => "",
         Command::EditCopy => "open_scene",
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",
@@ -3248,6 +3378,9 @@ pub mod tests {
             sky: _,
             // For change_generator.
             generation: _,
+            // For change_terrain and change_volume.
+            terrain: _,
+            volume: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
@@ -3271,6 +3404,8 @@ pub mod tests {
             all.remove("sky");
             // Changed with `change_generator`.
             all.remove("generation");
+            all.remove("terrain");
+            all.remove("volume");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
         let world = Lighting::default();
@@ -3286,6 +3421,7 @@ pub mod tests {
                 let value = match field.kind {
                     Kind::Whole(low, high) => json!(if largest { high } else { low }),
                     Kind::Number(low, high) => json!(if largest { high } else { low }),
+                    Kind::Choice(names) => json!(names[if largest { names.len() - 1 } else { 0 }]),
                     _ => json!(largest),
                 };
                 (field.name.to_string(), value)
@@ -3314,6 +3450,10 @@ pub mod tests {
                             }
                     }
                     path_settings::Value::Switch(value) => *value == largest,
+                    path_settings::Value::Choice(value) => {
+                        let last = value.names().len() - 1;
+                        value.chosen() == if largest { last } else { 0 }
+                    }
                 };
                 assert!(at_end, "{}", option.name);
             }

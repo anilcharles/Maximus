@@ -19,6 +19,7 @@ use crate::{
     animation::{Moves, nearest_angles},
     camera::{Camera, NEAR},
     cameras::Pilot,
+    demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
@@ -26,6 +27,7 @@ use crate::{
     folders::{FolderAct, Kind as FolderKind},
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
+    materials::Source,
     mcp::AiTools,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     path_settings::PathSettings,
@@ -37,6 +39,7 @@ use crate::{
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     technique_ui::Pointed,
+    terrain::Terrain,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
@@ -49,6 +52,9 @@ pub enum Command {
     Open,
     OpenFile(PathBuf),
     OpenExample(&'static str),
+    /// Shows the demo, after downloading it the first time.
+    OpenDemo,
+    StopDemo,
     /// Turns the example into a scene that can be edited.
     EditCopy,
     ShowStart,
@@ -494,6 +500,7 @@ pub struct Editor {
     pub ai_tools: AiTools,
     /// New versions of Maximus.
     pub updates: Updates,
+    pub demos: Demos,
 }
 
 impl Editor {
@@ -597,6 +604,7 @@ impl Editor {
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
             updates: Updates::new(&preferences, preferences_file.as_deref()),
+            demos: Demos::new(preferences_file.as_deref()),
             preferences,
             preferences_file,
         };
@@ -825,6 +833,7 @@ impl Editor {
                 | Command::Open
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
+                | Command::OpenDemo
                 | Command::ShowStart
                 | Command::Quit
                 | Command::InstallUpdate
@@ -832,7 +841,7 @@ impl Editor {
         );
         let works_anywhere = matches!(
             command,
-            Command::ShowSettings(_) | Command::ToggleFullscreen
+            Command::ShowSettings(_) | Command::ToggleFullscreen | Command::StopDemo
         );
         let imports = matches!(
             command,
@@ -844,6 +853,9 @@ impl Editor {
         if self.show_start && !leaves_document && !works_anywhere {
             return None;
         }
+        // The first time, it only starts the download.
+        let leaves_document =
+            leaves_document && (command != Command::OpenDemo || self.demos.scene().is_some());
         if leaves_document && self.is_unsaved() {
             self.waiting = Some(command);
             return None;
@@ -923,6 +935,8 @@ impl Editor {
                 self.reset_view();
                 self.say(Level::Info, format!("Opened the example {}", self.name()));
             }
+            Command::OpenDemo => self.open_demo(),
+            Command::StopDemo => self.demos.cancel(),
             Command::EditCopy => self.edit_copy(),
             Command::Find => {
                 self.finder = match self.finder {
@@ -1089,6 +1103,9 @@ impl Editor {
                     object.lie_on(normal);
                 }
                 object.position = self.free_place(&object, point);
+                if shape == Shape::Terrain {
+                    object.material = Some(self.landscape_material());
+                }
                 self.add(vec![object]);
             }
             Command::TurnIntoObjects(index) => {
@@ -1206,8 +1223,10 @@ impl Editor {
         let all = || {
             let objects = self.document.objects.iter().enumerate();
             objects.filter(|(_, object)| {
-                !matches!(object.shape, Shape::Plane | Shape::Water | Shape::Camera)
-                    && !object.shape.is_far()
+                !matches!(
+                    object.shape,
+                    Shape::Plane | Shape::Water | Shape::Camera | Shape::Terrain | Shape::Volume
+                ) && !object.shape.is_far()
             })
         };
         let indices: Vec<usize> = match self.selected.is_empty() {
@@ -1335,7 +1354,7 @@ impl Editor {
         let above = match shape {
             Shape::Lamp => 2.0,
             // Around the floor, which can go up and down.
-            Shape::Generator => 0.0,
+            Shape::Generator | Shape::Terrain => 0.0,
             // Its middle is on the surface.
             Shape::Decal => 0.0,
             // The floor would hide it.
@@ -1369,7 +1388,9 @@ impl Editor {
                     | Shape::Camera
                     | Shape::Sun
                     | Shape::Sky
-                    | Shape::Generator => {
+                    | Shape::Generator
+                    | Shape::Terrain
+                    | Shape::Volume => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
@@ -1425,6 +1446,20 @@ impl Editor {
             self.say(Level::Warning, *note);
         }
         Ok((objects, notes))
+    }
+
+    /// The material that a new terrain has. The scene keeps it, for others to come.
+    pub fn landscape_material(&mut self) -> u32 {
+        const NAME: &str = "Landscape";
+        let mut known = self.document.materials.iter();
+        if let Some(known) = known.find(|material| material.name == NAME) {
+            return known.id;
+        }
+        let source = Source::Nodes {
+            graph: Terrain::material(),
+            draft: None,
+        };
+        self.document.add_material(NAME, source)
     }
 
     /// Adds objects to the scene and selects them.
@@ -1522,6 +1557,40 @@ impl Editor {
         self.say(Level::Info, text);
     }
 
+    /// Shows the demo as a new scene, so that saving it can't change the download.
+    fn open_demo(&mut self) {
+        let Some(path) = self.demos.scene() else {
+            if !self.demos.is_busy()
+                && let Err(error) = self.demos.load()
+            {
+                self.fail(error.into());
+            }
+            return;
+        };
+        match self.show_file(&path, None) {
+            Ok(missing) if missing.is_empty() => {
+                let name = scenes::title(demos::V8.id);
+                self.say(Level::Info, format!("Opened the demo {name}"));
+            }
+            Ok(missing) => self.fail(missing.join("\n")),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Call once for each frame.
+    pub fn demo_goes_on(&mut self) {
+        match self.demos.go_on() {
+            // Somebody who went on to another scene is not taken away from it.
+            Some(Ok(())) if self.show_start => self.commands.push(Command::OpenDemo),
+            Some(Ok(())) => {
+                let text = "The demo V8 is downloaded. It is in Assets, under Examples.";
+                self.say(Level::Info, text);
+            }
+            Some(Err(error)) => self.fail(error),
+            None => {}
+        }
+    }
+
     /// Starts to look at a scene that was just opened.
     fn reset_view(&mut self) {
         let start = if self.example.is_some() { 0.9 } else { 0.0 };
@@ -1556,15 +1625,21 @@ impl Editor {
 
     /// Returns which of its models could not be read.
     pub fn open_file(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let missing = self.show_file(path, Some(path.into()))?;
+        self.used(path);
+        self.say(Level::Info, format!("Opened {}", path.display()));
+        Ok(missing)
+    }
+
+    /// `saved_in` is where saving puts it.
+    fn show_file(&mut self, path: &Path, saved_in: Option<PathBuf>) -> Result<Vec<String>, String> {
         let mut document = Document::open(path)?;
         let view = document.view.take();
-        let missing = self.show_document(document, Some(path.into()));
+        let missing = self.show_document(document, saved_in);
         if let Some(view) = view {
             self.camera = view.camera();
             self.distance = view.from.distance(view.to);
         }
-        self.used(path);
-        self.say(Level::Info, format!("Opened {}", path.display()));
         Ok(missing)
     }
 

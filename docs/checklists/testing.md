@@ -17,7 +17,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -33,8 +33,10 @@ Do these by hand:
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
    Raise the samples in the Render tab: it should go on from the picture that is there. Any other
-   path tracing setting starts it again, except turning Denoise off, or Clean Up on or off. After `./get-denoiser.sh`, the
+   path tracing setting starts it again, except those in Denoising. Of those, only turning Denoise on, and choosing Guides for the first time, may do it. After `./get-denoiser.sh`, the
    picture should get clean at 4 samples while nothing plays, and turning both off should show the exact one at once.
+   With Start at 200 and Denoise off, it should stay noisy until then. Changing Quality, Guides, Prefilter, Strength or
+   Use GPU should change the picture soon, without starting it again.
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
@@ -71,29 +73,37 @@ Do these by hand:
    on, look from a dark place to a bright one: it gets used to it within a second or so.
    Drag a value by its bar, also with Shift, type one with a comma, and leave one with Esc. Search the Inspector,
    the World tab and the Render tab. Find an object, a command and a technique with Cmd K or Ctrl K, and fold the bottom panel.
-13. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
+13. Add a Terrain. Change each of its numbers, press Next beside the seed, put Water just below 0 and a
+   Procedural Generation over it, and let a Moving object fall on it. Add a Post Process Volume, set its fog, exposure
+   and look, and fly in and out: the picture changes softly. Look at both Path Traced, undo it all, save and open the scene again.
+14. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
-14. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
+15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-15. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+16. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
    folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-16. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+17. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-17. After a change to Last Light, run `python3 docs/last_light_game.py` and
+18. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-18. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
-   scale them down:
-   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 1440 pixels wide
-   - `assets/material-editor.png`: the same window with a material open, 1440 pixels wide
+19. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
+   click it in Assets with a changed scene open.
+20. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+   scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
+   the website's are made:
+   - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
+   - `assets/material-editor.png`: the same window with a material open, 3840×2400. On Linux,
+     `WINIT_X11_SCALE_FACTOR=2.6666667` gives a window of that size the usual layout
    - `assets/examples`: frame 270 of `high`, 480×300 with all colors and no
-     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays
+     transparency. `demo` isn't measured, so it is cut out of the editor's window while it plays.
+     `v8` is cut out of it too, path traced
    - `assets/shapes`: with `MAXIMUS_TEST_PICTURES` set to a folder, run
      `cargo test pictures_of_the_shapes -- --ignored`, then
      `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
@@ -101,4 +111,5 @@ Do these by hand:
      side, each 800 pixels wide
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
      1600 pixels wide
+   - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
    - the website: [site/pictures.mjs](../../site/pictures.mjs)

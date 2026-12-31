@@ -8,7 +8,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::BufferUsages as Usage;
 
-use crate::{gfx, lamp_shadows, profiler::Profiler, scene_data::SceneData, shadows::CASCADES};
+use crate::{
+    gfx, lamp_shadows, mesh::MAX_LODS, profiler::Profiler, scene_data::SceneData, shadows::CASCADES,
+};
 
 /// The camera, then the parts of the sun's shadow, the sides of lamps, and `LATE`. Must match `VIEWS` in
 /// common.wgsl.
@@ -33,6 +35,9 @@ struct ViewData {
     padding: [Vec4; 5],
 }
 
+/// Room for the errors of every version, in steps of 4.
+const ERRORS: usize = (MAX_LODS + 1).next_multiple_of(4);
+
 /// Must match `MeshInfo` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -47,7 +52,7 @@ struct MeshInfo {
     object_count: u32,
     lod_count: u32,
     /// How far each version is from the full mesh.
-    errors: [f32; 8],
+    errors: [f32; ERRORS],
 }
 
 pub struct Visibility {
@@ -104,7 +109,7 @@ impl Lists {
         for batch in &data.batches {
             let mesh = &data.meshes[batch.mesh];
             let object_count = batch.objects.len() as u32;
-            let mut errors = [0.0; 8];
+            let mut errors = [0.0; ERRORS];
             for (error, (_, known)) in errors.iter_mut().zip(&mesh.lods) {
                 *error = *known;
             }

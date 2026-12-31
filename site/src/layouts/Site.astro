@@ -26,7 +26,7 @@ const picture = new URL(url('img/social.jpg'), Astro.site);
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top wrap">
-  <a class="brand" href={url()}>Maximus</a>
+  <a class="brand" href={url()}><img src={url('img/logo.svg')} width="36" height="36" alt="">Maximus</a>
   <nav aria-label="Main">
     {links.map(([path, name]) => <a href={url(path)} aria-current={here === url(path) ? 'page' : undefined}>{name}</a>)}
     <a href={REPO}>GitHub</a>

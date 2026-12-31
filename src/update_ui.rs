@@ -879,7 +879,7 @@ fn waiting_bar(ui: &mut Ui) {
     ui.painter().rect_filled(part, 3.0, FOCUS);
 }
 
-fn megabytes(bytes: u64) -> String {
+pub fn megabytes(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1e6;
     if megabytes < 10.0 {
         format!("{megabytes:.1}")
