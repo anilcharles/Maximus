@@ -38,6 +38,8 @@ pub enum Purpose {
     Copy(PathBuf),
     /// An image for the materials, and the node that asked for it.
     Image(Option<(u32, u32)>),
+    /// A height map for the terrain at this place among the objects.
+    Heights(usize),
 }
 
 pub struct FileWindow {
@@ -63,7 +65,7 @@ impl Editor {
         let (name, endings) = match purpose {
             Purpose::Import => MODELS,
             Purpose::Hdri => SKIES,
-            Purpose::Copy(_) => PICTURES,
+            Purpose::Copy(_) | Purpose::Heights(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
             Purpose::Open | Purpose::Save(_) | Purpose::Folder => SCENES,
         };
@@ -76,7 +78,11 @@ impl Editor {
         }
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
-            Purpose::Open | Purpose::Import | Purpose::Hdri | Purpose::Image(_) => {
+            Purpose::Open
+            | Purpose::Import
+            | Purpose::Hdri
+            | Purpose::Image(_)
+            | Purpose::Heights(_) => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -138,6 +144,12 @@ impl Editor {
             Purpose::Import => self.run_now(Command::ImportFile(path)),
             Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
+            Purpose::Heights(index) => {
+                if let Err(error) = self.add_height_map(index, path) {
+                    self.fail(error);
+                }
+                None
+            }
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
                 None

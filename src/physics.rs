@@ -29,6 +29,8 @@ const STEP: f32 = 1.0 / 60.0;
 const PLANE: f32 = 0.05;
 /// How far the surface that others collide with can be from the one that is seen.
 const SMOOTHED: f32 = 0.01;
+/// The most triangles that the ground of height maps collides with.
+const MOST_TRIANGLES: usize = 2_000_000;
 
 /// Something that falls.
 struct Falling {
@@ -419,7 +421,13 @@ impl Hulls {
         let surface = match known.find(|(a, b, _)| *b == size && *a == look) {
             Some((.., known)) => known.clone(),
             None => {
-                let (points, triangles) = library.surface(object, SMOOTHED / size);
+                let mut error = SMOOTHED / size;
+                let (mut points, mut triangles) = library.surface(object, error);
+                // Ground from height maps can be huge.
+                while triangles.len() > MOST_TRIANGLES && error < 8.0 && object.ground().is_some() {
+                    error *= 2.0;
+                    (points, triangles) = library.surface(object, error);
+                }
                 let points = points.into_iter().map(|point| point.to_array());
                 let points = points.map(Vector::from_array).collect();
                 let surface = TriMesh::new(points, triangles).ok()?;

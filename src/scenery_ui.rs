@@ -1,10 +1,14 @@
 //! How terrain and post process volumes look in the inspector. terrain.rs and volumes.rs have the rest.
 
+use std::path::PathBuf;
+
 use egui::{DragValue, Id, Popup, Ui};
 
 use crate::{
     document::Object,
     editor::Editor,
+    file_window::Purpose,
+    heights::{self, HeightMap},
     sky::{LOOKS, Look},
     terrain::{self, Terrain},
     volumes::{self, VolumeSettings},
@@ -16,6 +20,8 @@ use crate::{
 
 /// Room for the names of a terrain.
 const NAME: f32 = 84.0;
+/// How large a height map is until someone changes that, in meters.
+const USUAL_SIZE: f32 = 4000.0;
 
 fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
     low..=high
@@ -24,7 +30,10 @@ fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
 impl Editor {
     /// The inspector's section for a terrain. `index` is its place among the objects.
     pub fn terrain_section(&mut self, ui: &mut Ui, index: usize, object: &mut Object) {
-        let Some(known) = object.ground().map(|terrain| **terrain) else {
+        let Some(known) = object
+            .ground()
+            .map(|terrain| Terrain::from(terrain.clone()))
+        else {
             return;
         };
         let usual = Terrain::default();
@@ -32,8 +41,11 @@ impl Editor {
         let id = Id::unique(("terrain", index));
         let mut new = ui
             .data(|data| data.get_temp::<Terrain>(id))
-            .unwrap_or(known);
+            .unwrap_or_else(|| known.clone());
         section(ui, "Terrain", |ui| {
+            if self.height_maps(ui, index, &mut new.heights) {
+                return;
+            }
             let reset = property(ui, "Seed", new.seed != usual.seed, |ui| {
                 let width = ui.available_width() - 50.0;
                 number_field(ui, None, width, DragValue::new(&mut new.seed))
@@ -117,7 +129,7 @@ impl Editor {
         let is_held = ui.input(|input| input.pointer.any_down());
         ui.data_mut(|data| {
             if is_held && new != known {
-                data.insert_temp(id, new);
+                data.insert_temp(id, new.clone());
             } else {
                 data.remove::<Terrain>(id);
             }
@@ -125,6 +137,117 @@ impl Editor {
         if !is_held && new != known {
             object.terrain = Some(new.into());
         }
+    }
+
+    /// The height maps of a terrain, and the button to add one. Returns true if there are any, because
+    /// then nothing else counts.
+    fn height_maps(&mut self, ui: &mut Ui, index: usize, maps: &mut Vec<HeightMap>) -> bool {
+        let mut removed = None;
+        for (number, map) in maps.iter_mut().enumerate() {
+            let name = map.file.file_name().unwrap_or_default().to_string_lossy();
+            ui.push_id(number, |ui| {
+                property(ui, "Height map", false, |ui| {
+                    if ui.button("Remove").clicked() {
+                        removed = Some(number);
+                    }
+                    let label = ui.add(egui::Label::new(name.as_ref()).truncate());
+                    label.on_hover_text(map.file.display().to_string());
+                });
+                for (name, value, usual, range, about) in [
+                    (
+                        "Size",
+                        &mut map.size,
+                        USUAL_SIZE,
+                        heights::SIZE,
+                        "How long its sides are, in meters",
+                    ),
+                    (
+                        "Position X",
+                        &mut map.x,
+                        0.0,
+                        heights::PLACE,
+                        "How far its middle is from the middle of the terrain, in meters",
+                    ),
+                    (
+                        "Position Z",
+                        &mut map.z,
+                        0.0,
+                        heights::PLACE,
+                        "How far its middle is from the middle of the terrain, in meters",
+                    ),
+                    (
+                        "Lowest",
+                        &mut map.low,
+                        0.0,
+                        heights::LEVEL,
+                        "The height of black, in meters. Only for gray pictures",
+                    ),
+                    (
+                        "Highest",
+                        &mut map.high,
+                        heights::USUAL_HIGH,
+                        heights::LEVEL,
+                        "The height of white, in meters. Only for gray pictures",
+                    ),
+                ] {
+                    let row = ui.scope(|ui| {
+                        property(ui, name, *value != usual, |ui| {
+                            let width = ui.available_width();
+                            let drag = DragValue::new(value).range(limits(range)).suffix(" m");
+                            number_field(ui, None, width, drag);
+                        })
+                    });
+                    if row.inner {
+                        *value = usual;
+                    }
+                    row.response.on_hover_text(about);
+                }
+            });
+        }
+        if let Some(number) = removed {
+            maps.remove(number);
+        }
+        if maps.len() < heights::MOST_MAPS {
+            let (text, about) = match maps.is_empty() {
+                true => (
+                    "Use a height map…",
+                    "A square PNG picture of how high the ground is, as World Machine and laser scans \
+                     have them. It takes the place of the hills below",
+                ),
+                false => (
+                    "Add a height map…",
+                    "A smaller, more detailed one lies on the others",
+                ),
+            };
+            if ui.button(text).on_hover_text(about).clicked() {
+                self.ask_for_file(Purpose::Heights(index));
+            }
+        }
+        !maps.is_empty()
+    }
+
+    /// Adds a height map to a terrain.
+    pub fn add_height_map(&mut self, index: usize, file: PathBuf) -> Result<(), String> {
+        let object = self.document.objects.get_mut(index);
+        let object = object.filter(|object| object.ground().is_some());
+        let object = object.ok_or("The terrain is gone.")?;
+        let mut terrain = object
+            .ground()
+            .cloned()
+            .map(Terrain::from)
+            .unwrap_or_default();
+        let map = HeightMap {
+            file,
+            size: USUAL_SIZE,
+            x: 0.0,
+            z: 0.0,
+            low: 0.0,
+            high: heights::USUAL_HIGH,
+        };
+        map.check_file()?;
+        terrain.heights.push(map);
+        object.terrain = Some(terrain.into());
+        Ok(())
     }
 }
 

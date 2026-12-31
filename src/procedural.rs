@@ -398,7 +398,11 @@ impl Terrain {
         let mut triangles = Vec::new();
         for (number, object) in surfaces.iter().enumerate() {
             let scale = object.scale.max_element();
-            let (mut points, mut corners) = library.surface(object, 0.0);
+            let reach = around_box(
+                object.transform().inverse(),
+                [low.with_y(-1e6), high.with_y(1e6)],
+            );
+            let (mut points, mut corners) = library.surface_within(object, 0.0, reach);
             for error in SIMPLER {
                 // Things would stand above or below the ground that is seen near the camera.
                 if corners.len() > DETAILED && object.shape != Shape::Terrain {

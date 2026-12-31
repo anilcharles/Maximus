@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     document::outer_points,
+    heights::{self, HeightMap},
     material_graph::{Graph, Kind, Value},
     mesh::Mesh,
     procedural::noise,
@@ -36,7 +37,7 @@ const COARSE: usize = 257;
 const STEPS: usize = 40;
 
 /// What a `Shape::Terrain` looks like.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Terrain {
     /// Another number gives another landscape.
@@ -55,6 +56,9 @@ pub struct Terrain {
     pub roughness: f32,
     /// How far its points are from each other, in meters. A large terrain can't be as detailed.
     pub detail: f32,
+    /// Pictures of how high the ground is. With any, the numbers above don't count.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub heights: Vec<HeightMap>,
 }
 
 impl Default for Terrain {
@@ -68,6 +72,7 @@ impl Default for Terrain {
             erosion: 1.0,
             roughness: 0.5,
             detail: 1.0,
+            heights: Vec::new(),
         }
     }
 }
@@ -92,10 +97,14 @@ impl Terrain {
             (self.detail, DETAIL),
         ];
         let is_right = |(value, [low, high]): &(f32, [f32; 2])| (*low..=*high).contains(value);
-        match numbers.iter().all(is_right) {
-            true => Ok(()),
-            false => Err("has a terrain with a number that is too large or too small".into()),
+        if !numbers.iter().all(is_right) {
+            return Err("has a terrain with a number that is too large or too small".into());
         }
+        if self.heights.len() > heights::MOST_MAPS {
+            let most = heights::MOST_MAPS;
+            return Err(format!("has a terrain with more than {most} height maps"));
+        }
+        self.heights.iter().try_for_each(HeightMap::check)
     }
 
     /// Parts along each side.
@@ -299,6 +308,29 @@ impl Terrain {
 
     fn draw(&self) -> Drawn {
         let start = std::time::Instant::now();
+        let meshes = match self.heights.is_empty() {
+            true => self.carved_meshes(),
+            false => heights::draw(&self.heights),
+        };
+        let corners = meshes.iter().map(|mesh| mesh.corners());
+        let corners = corners.fold(
+            [Vec3::INFINITY, Vec3::NEG_INFINITY],
+            |[low, high], corners| [low.min(corners[0]), high.max(corners[1])],
+        );
+        // A few hundred points are enough to find those furthest out.
+        let count: usize = meshes.iter().map(|mesh| mesh.own_vertices().len()).sum();
+        let some = meshes.iter().flat_map(|mesh| mesh.own_vertices().iter());
+        let outer_points = outer_points(some.step_by(1 + count / 20_000));
+        let (parts, time) = (meshes.len(), start.elapsed());
+        log::debug!("made a terrain of {parts} parts and {count} points in {time:?}");
+        Drawn {
+            meshes,
+            corners,
+            outer_points,
+        }
+    }
+
+    fn carved_meshes(&self) -> Vec<Arc<Mesh>> {
         let (heights, side) = self.heights();
         let step = self.spacing();
         let last = side - 1;
@@ -355,21 +387,7 @@ impl Terrain {
                 });
             }
         });
-        let meshes: Vec<_> = meshes.into_iter().flatten().collect();
-        let corners = meshes.iter().map(|mesh| mesh.corners());
-        let corners = corners.fold(
-            [Vec3::INFINITY, Vec3::NEG_INFINITY],
-            |[low, high], corners| [low.min(corners[0]), high.max(corners[1])],
-        );
-        // A few hundred points are enough to find those furthest out.
-        let some = meshes.iter().flat_map(|mesh| mesh.own_vertices().iter());
-        let outer_points = outer_points(some.step_by(1 + count * PATCH * PATCH / 20_000));
-        log::debug!("made a terrain of {count} parts in {:?}", start.elapsed());
-        Drawn {
-            meshes,
-            corners,
-            outer_points,
-        }
+        meshes.into_iter().flatten().collect()
     }
 
     /// What it is made of until someone changes that: grass on level ground, soil in between, rock
@@ -448,7 +466,7 @@ impl Terrain {
 }
 
 /// From 0 to 1, level at both ends.
-fn smooth(part: f32) -> f32 {
+pub fn smooth(part: f32) -> f32 {
     part * part * (3.0 - 2.0 * part)
 }
 
@@ -526,7 +544,7 @@ impl From<Terrain> for SharedTerrain {
 
 impl From<SharedTerrain> for Terrain {
     fn from(shared: SharedTerrain) -> Self {
-        shared.0.terrain
+        shared.0.terrain.clone()
     }
 }
 
@@ -567,7 +585,7 @@ mod tests {
     #[test]
     fn it_has_mountains_beside_a_level_valley() {
         let terrain = small();
-        let [low, high] = SharedTerrain::from(terrain).drawn().corners;
+        let [low, high] = SharedTerrain::from(terrain.clone()).drawn().corners;
         assert!(high.y > 35.0 && high.y < 80.0, "{high}");
         assert!(low.y < -0.5 && low.y > -5.0, "{low}");
         let (heights, side) = terrain.heights();

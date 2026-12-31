@@ -43,7 +43,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 
@@ -891,6 +891,16 @@ impl Document {
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 change(file);
             }
+            if let Some(terrain) = &mut object.terrain
+                && !terrain.heights.is_empty()
+            {
+                let mut changed = Terrain::from(terrain.clone());
+                (changed.heights.iter_mut()).for_each(|map| change(&mut map.file));
+                // One that stays the same doesn't have to be made again.
+                if changed != **terrain {
+                    *terrain = changed.into();
+                }
+            }
         }
         for image in &mut self.images {
             change(&mut Arc::make_mut(image).file);
@@ -1483,6 +1493,10 @@ impl Library {
         for file in skies {
             errors.extend(self.load_environment(file).err());
         }
+        let grounds = document.objects.iter().filter_map(Object::ground);
+        for map in grounds.flat_map(|ground| &ground.heights) {
+            errors.extend(map.check_file().err());
+        }
         errors
     }
 
@@ -1553,12 +1567,27 @@ impl Library {
     /// Points and triangles, before its own transform. As simple as they can be without moving
     /// the surface further than `error`.
     pub fn surface(&self, object: &Object, error: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        self.surface_within(object, error, [Vec3::NEG_INFINITY, Vec3::INFINITY])
+    }
+
+    /// Only the parts that reach into a box, for a terrain of many.
+    pub fn surface_within(
+        &self,
+        object: &Object,
+        error: f32,
+        [low, high]: [Vec3; 2],
+    ) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        let reaches = |mesh: &&Arc<Mesh>| {
+            let corners = mesh.corners();
+            corners[0].cmple(high).all() && corners[1].cmpge(low).all()
+        };
         let meshes = match &object.mesh {
             Some(edited) => vec![&edited.drawn().mesh],
             None if object.ground().is_some() => {
                 let ground = object.ground().into_iter();
-                ground.flat_map(|ground| &ground.drawn().meshes).collect()
+                let meshes = ground.flat_map(|ground| &ground.drawn().meshes);
+                meshes.filter(reaches).collect()
             }
             None => {
                 let meshes = self.look(object).meshes.iter();

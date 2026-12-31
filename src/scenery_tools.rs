@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use crate::{
     document::Object,
     editor::Editor,
+    heights::HeightMap,
     sky::LOOKS,
-    tools::{Outcome, find, needs_editing, shown},
+    terrain::Terrain,
+    tools::{Outcome, find, folder, needs_editing, shown},
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -34,13 +36,19 @@ pub struct ChangeTerrain {
     roughness: Option<f32>,
     /// How far its points are from each other, in meters, from 0.25 to 16. A side has at most 1024.
     detail: Option<f32>,
+    /// Pictures of how high the ground is, such as laser scans or what World Machine exports. They take
+    /// the place of all numbers above. Smaller, more detailed ones can lie on a large one. An empty list
+    /// goes back to the carved hills.
+    heights: Option<Vec<HeightMap>>,
 }
 
 pub fn change_terrain(editor: &mut Editor, given: ChangeTerrain) -> Result<Outcome, String> {
     needs_editing(editor)?;
     let place = find(editor, &given.object)?;
     let mut object = editor.document.objects[place].clone();
-    let known = object.ground().map(|terrain| **terrain);
+    let known = object
+        .ground()
+        .map(|terrain| Terrain::from(terrain.clone()));
     let mut terrain = known.ok_or_else(|| format!("{:?} is not a terrain.", given.object))?;
     terrain.seed = given.seed.unwrap_or(terrain.seed);
     for (value, new) in [
@@ -53,6 +61,16 @@ pub fn change_terrain(editor: &mut Editor, given: ChangeTerrain) -> Result<Outco
         (&mut terrain.detail, given.detail),
     ] {
         *value = new.unwrap_or(*value);
+    }
+    if let Some(mut heights) = given.heights {
+        for map in &mut heights {
+            if !map.file.is_absolute() {
+                map.file = folder(editor)?.join(&map.file);
+            }
+            map.check()?;
+            map.check_file()?;
+        }
+        terrain.heights = heights;
     }
     object.terrain = Some(terrain.into());
     object.check()?;
@@ -126,7 +144,9 @@ pub fn change_volume(editor: &mut Editor, given: ChangeVolume) -> Result<Outcome
 pub fn shown_scenery(object: &Object) -> Option<Value> {
     if let Some(terrain) = object.ground() {
         let mut value = shown(terrain);
-        value["points_apart"] = shown(&terrain.spacing());
+        if terrain.heights.is_empty() {
+            value["points_apart"] = shown(&terrain.spacing());
+        }
         return Some(value);
     }
     let volume = object.volume.as_ref()?;

@@ -25,6 +25,7 @@ mod foliage;
 mod gfx;
 mod gpu;
 mod graph_ui;
+mod heights;
 mod icons;
 mod impostors;
 mod install;
