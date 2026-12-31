@@ -51,6 +51,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/new_project.rs` | Asking for the name of a new project and where it is stored |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
+| `src/app_icon.rs` | The icon of Maximus in the Dock or the taskbar |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent projects and settings |
 | `src/recovery.rs` | Copies of unsaved work, for after a crash |

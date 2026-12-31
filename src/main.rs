@@ -2,6 +2,7 @@
 
 mod air;
 mod animation;
+mod app_icon;
 mod bench;
 mod camera;
 mod camera_ui;
@@ -571,6 +572,7 @@ impl ApplicationHandler for App {
                 .create_window(attributes)
                 .expect("could not open a window"),
         );
+        app_icon::show(&window);
         let scene = self.editor.scene();
         self.editor.triangles = scene.triangles();
         let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
