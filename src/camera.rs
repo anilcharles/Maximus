@@ -26,7 +26,14 @@ pub struct Camera {
     roll: f32,
     /// How far the top of the picture is from its center, at a distance of 1.
     slope: f32,
+    /// How wide the hole that light comes through is, in meters, and how far away the picture is
+    /// sharp. 0 is as far as what is in its middle. Only with the technique `depthoffield`.
+    pub aperture: f32,
+    pub focus: f32,
 }
+
+/// f/2.8 on a lens that sees as much as `FIELD_OF_VIEW` in front of a film.
+const APERTURE: f32 = 0.0207 / 2.8;
 
 impl Camera {
     pub fn new(position: Vec3, target: Vec3) -> Self {
@@ -37,6 +44,8 @@ impl Camera {
             pitch: direction.y.asin().clamp(-MAX_PITCH, MAX_PITCH),
             roll: 0.0,
             slope: (FIELD_OF_VIEW / 2.0).tan(),
+            aperture: APERTURE,
+            focus: 0.0,
         }
     }
 
@@ -49,6 +58,8 @@ impl Camera {
             pitch: x.clamp(-MAX_PITCH, MAX_PITCH),
             roll: z,
             slope: (FIELD_OF_VIEW / 2.0).tan(),
+            aperture: APERTURE,
+            focus: 0.0,
         }
     }
 
@@ -63,11 +74,21 @@ impl Camera {
         Self { slope, ..self }
     }
 
+    pub fn with_lens(self, aperture: f32, focus: f32) -> Self {
+        Self {
+            aperture,
+            focus,
+            ..self
+        }
+    }
+
     /// Standing upright, with the usual lens.
     pub fn upright(self) -> Self {
         Self {
             roll: 0.0,
-            ..self.with_slope((FIELD_OF_VIEW / 2.0).tan())
+            ..self
+                .with_slope((FIELD_OF_VIEW / 2.0).tan())
+                .with_lens(APERTURE, 0.0)
         }
     }
 
@@ -78,7 +99,8 @@ impl Camera {
 
     /// If both are in the same place and look the same way, whatever their lenses.
     pub fn is_like(&self, other: &Self) -> bool {
-        self.with_slope(1.0) == other.with_slope(1.0)
+        let plain = |camera: &Self| camera.with_slope(1.0).with_lens(0.0, 0.0);
+        plain(self) == plain(other)
     }
 
     pub fn forward(&self) -> Vec3 {

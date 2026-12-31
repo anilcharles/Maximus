@@ -43,6 +43,17 @@ impl Picture {
         (squares as f64 / self.rgb.len() as f64).sqrt() as f32
     }
 
+    /// The same for one of `count` parts next to each other.
+    pub fn part_difference(&self, other: &Self, part: u32, count: u32) -> f32 {
+        let columns = self.size.x * part / count..self.size.x * (part + 1) / count;
+        let pairs = self.rgb.iter().zip(&other.rgb).enumerate();
+        let inside = pairs.filter(|(i, _)| columns.contains(&(*i as u32 / 3 % self.size.x)));
+        let squares = inside.map(|(_, (a, b))| (f32::from(*a) - f32::from(*b)).powi(2));
+        let (sum, number) =
+            squares.fold((0.0, 0), |(sum, number), square| (sum + square, number + 1));
+        (sum / number as f32).sqrt()
+    }
+
     /// How much brighter or darker this picture is than `other`, on average in each square of
     /// `side` pixels, for each color.
     pub fn coarse_error(&self, other: &Self, side: u32) -> Vec<f32> {

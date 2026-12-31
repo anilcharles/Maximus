@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
-    cameras::{FILMBACKS, Filmback, LENSES},
+    cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
     folders::{FolderAct, Kind as FolderKind},
@@ -744,6 +744,18 @@ const OBJECT: &[Field] = &[
         "focal_length",
         Kind::Number(*LENSES.start(), *LENSES.end()),
         "The lens of a camera, in millimeters. A small number shows more, and 35 is usual.",
+    ),
+    field(
+        "f_stop",
+        Kind::Number(*F_STOPS.start(), *F_STOPS.end()),
+        "How wide the lens of a camera is open. A small number blurs more of what is out of focus, and \
+         2.8 is usual. Only seen with the technique depthoffield.",
+    ),
+    field(
+        "focus",
+        Kind::Number(*FOCUS.start(), *FOCUS.end()),
+        "How far from a camera things are sharp, in meters. 0 is as far as what is in the middle of \
+         the picture.",
     ),
 ];
 
@@ -1936,7 +1948,8 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             };
             value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
             if object.shape != Shape::Camera {
-                value.retain(|name, _| name != "filmback" && name != "focal_length");
+                let lens = ["filmback", "focal_length", "f_stop", "focus"];
+                value.retain(|name, _| !lens.contains(&name.as_str()));
             }
         }
         let [low, high] = box_around(editor, object);
@@ -3091,6 +3104,8 @@ pub mod tests {
             reach: _,
             filmback: _,
             focal_length: _,
+            f_stop: _,
+            focus: _,
             tracks: _,
             sky: _,
             // For change_generator.

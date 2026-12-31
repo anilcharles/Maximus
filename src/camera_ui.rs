@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::{
-    cameras::{FILMBACKS, LENSES},
+    cameras::{F_STOPS, FILMBACKS, LENSES},
     document::{Object, Shape},
     editor::{Command, Editor, Play, View},
     editor_ui::{COMMAND, SHIFT, label_at},
@@ -347,8 +347,24 @@ impl Editor {
                 let about = "From left to right. It follows from the sensor and the focal length.";
                 ui.label(soft(text)).on_hover_text(about);
             });
-            for name in ["Aperture", "Focus Distance"] {
-                wide_property(ui, name, NAMES, false, later);
+            let changed = camera.f_stop != usual.f_stop;
+            let reset = wide_property(ui, "Aperture", NAMES, changed, |ui| {
+                slider(ui, &mut camera.f_stop, F_STOPS, true, "").on_hover_text(
+                    "The f-stop. Small numbers blur more of what is out of focus. Needs Depth of \
+                     field in the Render tab.",
+                );
+            });
+            if reset {
+                camera.f_stop = usual.f_stop;
+            }
+            let changed = camera.focus != usual.focus;
+            let reset = wide_property(ui, "Focus Distance", NAMES, changed, |ui| {
+                slider(ui, &mut camera.focus, 0.0..=100.0, true, " m").on_hover_text(
+                    "How far away the picture is sharp. 0 is as far as what is in its middle.",
+                );
+            });
+            if reset {
+                camera.focus = usual.focus;
             }
             ui.add_space(4.0);
             let width = (ui.available_width() - 20.0 - 6.0) / 2.0;
