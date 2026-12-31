@@ -240,12 +240,62 @@ impl Editor {
         let pane = pane.with_max_x(pane.right().min(pane.left() + 1240.0));
         inside(ui, pane, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.unsaved_work(ui);
                 self.recent_scenes(ui);
                 ui.add_space(28.0);
                 heading(ui, "Examples");
                 self.examples(ui);
             });
         });
+    }
+
+    /// What was not saved when an earlier Maximus stopped.
+    fn unsaved_work(&mut self, ui: &mut Ui) {
+        if self.recovery.found.is_empty() {
+            return;
+        }
+        heading(ui, "Unsaved work");
+        ui.label(soft("Maximus stopped before this was saved."));
+        ui.add_space(6.0);
+        for found in &self.recovery.found {
+            let width = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+            let (line, inner) = (Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            ui.painter().rect(rect, 3.0, STRIP, line, inner);
+            let rect = rect.shrink2(vec2(10.0, 6.0));
+            let buttons = rect.with_min_x((rect.right() - 210.0).max(rect.left()));
+            let text = rect.with_max_x(buttons.left() - 10.0);
+            let square = pos2(text.left() + 8.0, text.center().y);
+            let square = Rect::from_center_size(square, Vec2::splat(16.0));
+            icons::FILE.paint(ui.painter(), square, BRIGHT);
+            let middle = text.left() + text.width() * 0.55;
+            let name = text
+                .with_min_x(text.left() + 24.0)
+                .with_max_x(middle - 10.0);
+            text_in(ui, name, Align::Min, &found.name(), font(13.0), BRIGHT);
+            let time = text.with_min_x(middle);
+            text_in(ui, time, Align::Min, &ago(found.changed), font(13.0), SOFT);
+            inside(ui, buttons, |ui| {
+                ui.horizontal(|ui| {
+                    if wide_button(ui, icons::FOLDER, "Recover", true, 96.0).clicked() {
+                        self.commands.push(Command::Recover(found.scene.clone()));
+                    }
+                    // It can't be undone, so it takes two clicks.
+                    let asked = Id::unique(("drop", &found.scene));
+                    let is_asked = ui.data(|data| data.get_temp(asked).unwrap_or(false));
+                    let text = if is_asked { "Really delete" } else { "Delete" };
+                    let button = ui.button(text);
+                    if button.clicked() && is_asked {
+                        self.commands
+                            .push(Command::DropRecovered(found.scene.clone()));
+                    } else if button.clicked() || is_asked && button.clicked_elsewhere() {
+                        ui.data_mut(|data| data.insert_temp(asked, !is_asked));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        ui.add_space(22.0);
     }
 
     fn recent_scenes(&mut self, ui: &mut Ui) {

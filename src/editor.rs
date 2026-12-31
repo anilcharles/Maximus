@@ -34,6 +34,7 @@ use crate::{
     physics::Physics,
     pictures::Pictures,
     preferences::Preferences,
+    recovery::Recovery,
     scene::Scene,
     scenes,
     settings::{PRESETS, Settings},
@@ -52,6 +53,10 @@ pub enum Command {
     Open,
     OpenFile(PathBuf),
     OpenExample(&'static str),
+    /// Goes on with unsaved work from before Maximus stopped, by its file in `Recovery`.
+    Recover(PathBuf),
+    /// Deletes it.
+    DropRecovered(PathBuf),
     /// Shows the demo, after downloading it the first time.
     OpenDemo,
     StopDemo,
@@ -517,6 +522,8 @@ pub struct Editor {
     /// New versions of Maximus.
     pub updates: Updates,
     pub demos: Demos,
+    /// Copies of unsaved work.
+    pub recovery: Recovery,
 }
 
 impl Editor {
@@ -621,11 +628,21 @@ impl Editor {
             ai_tools: AiTools::new(&preferences),
             updates: Updates::new(&preferences, preferences_file.as_deref()),
             demos: Demos::new(preferences_file.as_deref()),
+            recovery: Recovery::new(
+                preferences_file
+                    .as_ref()
+                    .map(|file| file.with_file_name("recovery")),
+            ),
             preferences,
             preferences_file,
         };
         let version = concat!("Maximus ", env!("CARGO_PKG_VERSION"));
         editor.say(Level::Info, version);
+        if !editor.recovery.found.is_empty() {
+            let text = "Maximus stopped before some work was saved. It is on the start screen: \
+                        File > Start Screen.";
+            editor.say(Level::Warning, text);
+        }
         editor
     }
 
@@ -850,6 +867,7 @@ impl Editor {
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
                 | Command::OpenDemo
+                | Command::Recover(_)
                 | Command::ShowStart
                 | Command::Quit
                 | Command::InstallUpdate
@@ -857,7 +875,10 @@ impl Editor {
         );
         let works_anywhere = matches!(
             command,
-            Command::ShowSettings(_) | Command::ToggleFullscreen | Command::StopDemo
+            Command::ShowSettings(_)
+                | Command::ToggleFullscreen
+                | Command::StopDemo
+                | Command::DropRecovered(_)
         );
         let imports = matches!(
             command,
@@ -941,7 +962,14 @@ impl Editor {
                 self.ask_for_file(Purpose::Open);
             }
             Command::OpenFile(path) => self.open(&path),
+            Command::Recover(scene) => match self.recover(&scene) {
+                Ok(missing) if missing.is_empty() => {}
+                Ok(missing) => self.fail(missing.join("\n")),
+                Err(error) => self.fail(error),
+            },
+            Command::DropRecovered(scene) => self.recovery.remove(&scene),
             Command::OpenExample(name) => {
+                self.recovery.forget();
                 self.stop();
                 self.materials = MaterialTabs::default();
                 self.leave_cameras();
@@ -974,13 +1002,16 @@ impl Editor {
                 self.save(true);
             }
             Command::Quit => {
+                self.recovery.close();
                 return Some(Request::Quit);
             }
             Command::InstallUpdate => {
+                self.recovery.close();
                 self.updates.prepare(Plan::Restart, self.arguments());
                 return Some(Request::Quit);
             }
             Command::GoBack => {
+                self.recovery.close();
                 self.updates.prepare(Plan::GoBack, self.arguments());
                 return Some(Request::Quit);
             }
@@ -1528,6 +1559,7 @@ impl Editor {
         self.show_start = false;
         self.example = None;
         self.saved = document.clone();
+        self.recovery.forget();
         self.path = path;
         self.undo.clear();
         self.redo.clear();
@@ -1686,14 +1718,78 @@ impl Editor {
             .is_ok()
     }
 
-    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
+    /// The scene as it is saved, which also says from where it is seen.
+    fn with_view(&self) -> Document {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
             to: self.looks_at(),
         });
-        let kept = file.save(&path)?;
+        file
+    }
+
+    /// Writes a copy of unsaved work from time to time. Call it often.
+    pub fn keep_unsaved(&mut self) {
+        if self.recovery.is_due() {
+            self.keep_copy();
+        }
+    }
+
+    fn keep_copy(&mut self) {
+        if self.is_unsaved() {
+            let scene = self.with_view();
+            if let Err(error) = self.recovery.write(scene, self.path.as_deref()) {
+                let text = format!("Unsaved work can't be kept for after a crash: {error}");
+                self.say(Level::Warning, text);
+            }
+        } else if self.recovery.has_copy() {
+            self.recovery.forget();
+        }
+    }
+
+    /// When the system ends Maximus, nobody was asked about unsaved changes.
+    pub fn keep_before_exit(&mut self) {
+        if !self.recovery.is_over() {
+            self.keep_copy();
+            if let Err(error) = self.recovery.finish() {
+                log::warn!("could not keep unsaved work: {error}");
+            }
+        }
+    }
+
+    /// Goes on with work from before Maximus stopped. It still has to be saved. Returns which of
+    /// its models could not be read.
+    pub fn recover(&mut self, scene: &Path) -> Result<Vec<String>, String> {
+        let Some(found) = self.recovery.leftover(scene) else {
+            return Err("This work is not there any more.".into());
+        };
+        let (name, home) = (found.name(), found.home());
+        let is_elsewhere = found.path.is_some() && home.is_none();
+        let missing = self.show_file(scene, home)?;
+        self.saved = Document::default();
+        self.say(
+            Level::Info,
+            format!("Recovered {name}. Save it to keep it."),
+        );
+        if is_elsewhere {
+            let text = format!(
+                "The file of {name} is gone or was saved again since, so this is a new scene. \
+                 Saving it asks for a name."
+            );
+            self.say(Level::Warning, text);
+        }
+        // The old copy only goes once there is a new one.
+        self.keep_copy();
+        if self.recovery.finish().is_ok() && self.recovery.has_copy() {
+            self.recovery.remove(scene);
+        }
+        Ok(missing)
+    }
+
+    pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
+        let kept = self.with_view().save(&path)?;
         self.saved = self.document.clone();
+        self.recovery.forget();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
         if let Some(copy) = kept.clone() {

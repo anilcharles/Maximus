@@ -60,6 +60,7 @@ mod procedural_ui;
 mod profiler;
 mod random;
 mod rays;
+mod recovery;
 mod reference;
 mod reflections;
 mod renderer;
@@ -119,7 +120,9 @@ use window_target::WindowTarget;
 /// How long the window stays as it is while nothing happens in a static picture, so about one frame
 /// per second is left. What goes on in the background, such as a download, is noticed after this.
 const LONGEST_SLEEP: Duration = Duration::from_secs(1);
-/// How long it waits at least before it looks at where the mouse is meanwhile.
+/// The same for a window that isn't drawn.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// How long a static picture waits at least before the interface looks at where the mouse is.
 const FOLLOWS_MOUSE: Duration = Duration::from_millis(16);
 
 struct App {
@@ -471,6 +474,7 @@ impl ApplicationHandler for App {
     /// Also when macOS ends Maximus itself, from the Dock or when logging out. `run_app` doesn't
     /// return then.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.editor.keep_before_exit();
         self.editor.updates.install_if_chosen();
     }
 
@@ -598,11 +602,13 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
+        self.editor.keep_unsaved();
         if let Some(until) = self.sleeps_until.filter(|until| *until > Instant::now()) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(until));
             return;
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+        // A minimized window may get no events, but unsaved work is kept all the same.
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + LONGEST_WAIT));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
