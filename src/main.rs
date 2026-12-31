@@ -42,6 +42,7 @@ mod material_tools;
 mod material_ui;
 mod materials;
 mod mcp;
+mod memory;
 mod mesh;
 mod mesh_edit;
 mod mesh_tools;
@@ -398,6 +399,9 @@ impl App {
         self.editor.is_cleaning = target.is_cleaning();
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
+        }
+        if self.editor.show_frame_rate {
+            target.follow_memory(&mut self.editor.memory);
         }
         if shown && target.is_resting {
             self.editor.frame_rate.rest(passed);

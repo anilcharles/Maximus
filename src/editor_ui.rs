@@ -144,7 +144,9 @@ impl Editor {
     }
 
     fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
-        if let Some(text) = self.frame_rate.text().filter(|_| self.show_frame_rate) {
+        let texts = [self.frame_rate.text(), self.memory.text()];
+        let text = texts.into_iter().flatten().collect::<Vec<_>>().join("  ");
+        if self.show_frame_rate && !text.is_empty() {
             label_at(ui, place, Align2::LEFT_TOP, &text);
         }
     }
