@@ -536,7 +536,7 @@ impl Model {
                     if !mesh.indices.is_empty() {
                         let material = known.material(&material)?;
                         mesh.cutout = material.images.cutoff > 0.0;
-                        mesh.tile_without_uvs();
+                        mesh.tile_without_uvs(material.images.any());
                         parts.push((mesh, material));
                     }
                 }

@@ -119,16 +119,23 @@ impl Mesh {
 
     /// Repeats images on it every meter if it doesn't say where they go, as with some tree trunks in
     /// files. Without this, all of it would have the color of one corner of the image.
-    pub fn tile_without_uvs(&mut self) {
+    ///
+    /// With `has_images`, all corners of a triangle get the same side of a box, so that no image is
+    /// torn. That takes more vertices and makes simpler versions worse, so others go without.
+    pub fn tile_without_uvs(&mut self, has_images: bool) {
         if !self.uvs.is_empty() {
             return;
         }
         self.tiled = true;
+        if !has_images {
+            return;
+        }
         let old = std::mem::take(&mut self.vertices);
         let mut known = HashMap::new();
         for triangle in self.indices.as_chunks_mut::<3>().0 {
-            let [a, b, c] = triangle.map(|index| Vec3::from(old[index as usize].position));
-            let side = side_of((b - a).cross(c - a).normalize_or_zero());
+            // Not from its own direction, which changes too often on a rough surface.
+            let normals = triangle.map(|index| Vec3::from(old[index as usize].normal));
+            let side = side_of(normals.into_iter().sum());
             for index in triangle {
                 *index = *known.entry((*index, side)).or_insert_with(|| {
                     self.vertices.push(old[*index as usize]);
@@ -558,7 +565,7 @@ mod tests {
         let mut round = sphere(24);
         round.uvs.clear();
         let triangles = round.indices.len();
-        round.tile_without_uvs();
+        round.tile_without_uvs(true);
         assert!(round.tiled);
         assert_eq!(round.indices.len(), triangles);
         assert_eq!(round.uvs.len(), round.vertices.len());
