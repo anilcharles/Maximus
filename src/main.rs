@@ -63,6 +63,7 @@ mod ui_painter;
 mod update;
 mod update_ui;
 mod upscaler;
+mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
 mod widgets;

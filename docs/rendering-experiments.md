@@ -102,8 +102,9 @@ Foundations first, then techniques that others depend on, then the most complex.
    SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes. Built, and off in every preset until they
    are measured on the M1 Max.
-10. **Shader precompilation, ECS, world streaming, virtual texturing.** These need larger content
-    than the engine can load today.
+10. **Shader precompilation, ECS, world streaming.** These need larger content than the engine can
+    load today. [Virtual texturing](virtual-texturing.md) is built, and off by default until it is
+    timed on a graphics card.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
     [Virtualized geometry](virtualized-geometry.md) is built, without 64-bit atomics, and off by
@@ -366,11 +367,12 @@ The usual difference between the two pictures in Realtime was 0.6 of 255. The co
 textures were 41 dB (bumps) to 50 dB (roughness and metal) from the originals. Slower settings of the
 compressor took 3 to 4 times as long and gained less than 1 dB.
 
-All textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
+Without [virtual texturing](virtual-texturing.md), all textures of a scene share 1 GiB. Before, more than 48 of them at 2048×2048 were made smaller. Now
 that starts at more than 192. Without BC7, a graphics card gets plain pixels, so there the limit and the
 graphics memory are as before.
 
-Compressing takes about 0.2 s for each texture with 4 cores. The result is kept in a file, so that only
+Compressing takes about 0.2 s for each texture of 2048×2048 with 4 cores, and about four times as long
+for the largest, 4096×4096. The result is kept in a file, so that only
 happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
@@ -381,7 +383,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   needs extra passes of its own.
 - **Virtualized geometry:** built, off in every preset. Not faster: see
   [virtualized geometry](virtualized-geometry.md#speed).
-- **Impostors, many-light sampling, virtual shadow maps, virtual texturing, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
+- **Virtual texturing:** built, off in every preset. It takes less memory. Its speed was not measured
+  yet: see [virtual texturing](virtual-texturing.md#memory-and-speed).
+- **Impostors, many-light sampling, virtual shadow maps, streaming, ECS, shader precompilation, variable rate shading:** not tested yet.
 
 ## How it is measured
 

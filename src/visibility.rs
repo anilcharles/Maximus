@@ -225,6 +225,11 @@ impl Visibility {
             padding: [Vec4::ZERO; 5],
         });
         queue.write_buffer(&self.views, 0, bytemuck::cast_slice(&views));
+        self.restart(queue);
+    }
+
+    /// Empties the lists, to call `cull` again for the same views.
+    pub fn restart(&self, queue: &wgpu::Queue) {
         queue.write_buffer(
             &self.lists.draw_buffer,
             0,

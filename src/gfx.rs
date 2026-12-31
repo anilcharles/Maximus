@@ -2,7 +2,7 @@
 
 use wgpu::TextureUsages as Usage;
 
-use crate::{profiler::Profiler, settings::Settings};
+use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
@@ -20,6 +20,21 @@ pub fn shader_with(
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(full_source(extra, source).into()),
     })
+}
+
+/// A shader that draws materials. With `tiles`, it reads images as virtual_textures.rs keeps them.
+pub fn material_shader(
+    device: &wgpu::Device,
+    label: &str,
+    graphs: &Graphs,
+    source: &str,
+    tiles: bool,
+) -> wgpu::ShaderModule {
+    if !tiles {
+        return shader_with(device, label, &graphs.shader_code(), source);
+    }
+    let source = virtual_textures::with_tiles(&(graphs.shader_code() + source));
+    shader(device, label, &source)
 }
 
 /// A shader that starts with `//#use rays` or `//#use probes` gets that file too. `extra` is the
@@ -148,7 +163,6 @@ pub fn compute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::materials::Graphs;
 
     /// Also shows what is wrong and where, which `wgpu` leaves out.
     #[test]
@@ -177,6 +191,12 @@ mod tests {
             if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
                 let name = path.display().to_string();
                 panic!("{}", error.emit_to_string_with_path(&source, &name));
+            }
+            if source.contains("//#virtual ") && !source.contains("//#use rays\n") {
+                let source = virtual_textures::with_tiles(&source);
+                if let Err(error) = wgpu::naga::front::wgsl::parse_str(&source) {
+                    panic!("{}", error.emit_to_string_with_path(&source, "with tiles"));
+                }
             }
             count += 1;
         }

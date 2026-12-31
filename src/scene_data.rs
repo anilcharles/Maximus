@@ -11,6 +11,7 @@ use crate::{
     mesh::Mesh,
     model::{Image, decompress},
     scene::{Light, Material, Object, Scene},
+    virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
 /// Must match `Object` in common.wgsl. The transforms are stored as rows.
@@ -87,10 +88,14 @@ pub struct SceneData {
     pub indices: wgpu::Buffer,
     /// Where each vertex is on the images of its material.
     pub uvs: wgpu::Buffer,
-    /// Every image, read as colors and as plain numbers.
+    /// Every image, read as colors and as plain numbers. Small ones until `load_images` is called.
     pub colors: wgpu::TextureView,
     pub values: wgpu::TextureView,
     pub image_sampler: wgpu::Sampler,
+    /// The parts of larger images that can be seen, if that was asked for.
+    pub virtual_textures: Option<VirtualTextures>,
+    /// The most pixels on each side of `colors` and `values`.
+    largest_image: u32,
     pub objects: wgpu::Buffer,
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
@@ -286,7 +291,8 @@ impl SceneData {
             indices,
             meshes,
         } = Geometry::new(device, scene);
-        let [colors, values] = upload_images(device, queue, &scene.images);
+        let largest_image = virtual_textures::TILE;
+        let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
         let batches = batches(scene);
         let Changing {
             objects,
@@ -301,6 +307,8 @@ impl SceneData {
             uvs,
             colors,
             values,
+            virtual_textures: None,
+            largest_image,
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("images"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -308,7 +316,7 @@ impl SceneData {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 8,
+                anisotropy_clamp: virtual_textures::ANISOTROPY,
                 ..Default::default()
             }),
             objects,
@@ -345,6 +353,54 @@ impl SceneData {
             && (self.image_sources.iter().zip(&scene.images)).all(|(a, b)| Arc::ptr_eq(a, b))
     }
 
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let images = &self.image_sources;
+        [self.colors, self.values] = upload_images(device, queue, images, self.largest_image);
+    }
+
+    /// Gets the images ready: `whole` ones, and what can be seen of them as tiles. Returns true if
+    /// they have to be bound again.
+    pub fn load_images(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        whole: bool,
+        tiles: bool,
+    ) -> bool {
+        let mut changed = false;
+        if tiles != self.virtual_textures.is_some() {
+            self.virtual_textures =
+                tiles.then(|| VirtualTextures::new(device, queue, &self.image_sources, None));
+            changed = true;
+        }
+        self.largest_image = if whole {
+            LARGEST_WHOLE
+        } else {
+            virtual_textures::TILE
+        };
+        let size = image_size(device, &self.image_sources, self.largest_image);
+        if size != self.colors.texture().width() {
+            self.upload(device, queue);
+            changed = true;
+        }
+        changed
+    }
+
+    /// What shaders need to read images, at these places. The rest is at the same one everywhere.
+    pub fn image_bindings(
+        &self,
+        [colors, values, sampler]: [u32; 3],
+    ) -> impl Iterator<Item = (u32, wgpu::BindingResource<'_>)> {
+        let tiles = self.virtual_textures.iter();
+        [
+            (colors, gfx::view(&self.colors)),
+            (values, gfx::view(&self.values)),
+            (sampler, wgpu::BindingResource::Sampler(&self.image_sampler)),
+        ]
+        .into_iter()
+        .chain(tiles.flat_map(VirtualTextures::bindings))
+    }
+
     /// Changes to an edited version of the scene. Meshes that didn't change stay where they are.
     pub fn edit(
         &mut self,
@@ -370,8 +426,12 @@ impl SceneData {
         let batches = batches(scene);
         let new_images = !self.has_images_of(scene);
         if new_images {
-            [self.colors, self.values] = upload_images(device, queue, &scene.images);
             self.image_sources = scene.images.clone();
+            self.upload(device, queue);
+            if let Some(last) = &self.virtual_textures {
+                let new = VirtualTextures::new(device, queue, &scene.images, Some(last));
+                self.virtual_textures = Some(new);
+            }
         }
         if !same_meshes
             || new_images
@@ -435,17 +495,27 @@ impl SceneData {
 
 /// The most memory that images may take on the graphics card, in bytes.
 const IMAGE_MEMORY: usize = 1 << 30;
+/// The most pixels on each side of an image that is not cut into tiles.
+const LARGEST_WHOLE: u32 = 2048;
 
 /// The size that all images get: that of the largest one, or less if there are too many.
-fn image_size(images: &[Arc<Image>], pixel_bytes: usize) -> u32 {
+fn image_size(device: &wgpu::Device, images: &[Arc<Image>], largest: u32) -> u32 {
+    let images = shown(device, images);
+    let pixel_bytes = if is_compressed(device) { 1 } else { 4 };
     let mut size = images.iter().map(|image| image.size()).max().unwrap_or(1);
     // Compressed images have at least one block.
-    size = size.max(4);
+    size = size.clamp(4, largest);
     // The smaller versions take a third more.
     while size > 4 && images.len() * (size as usize).pow(2) * pixel_bytes * 4 / 3 > IMAGE_MEMORY {
         size /= 2;
     }
     size
+}
+
+/// The images that there is a layer for.
+fn shown<'a>(device: &wgpu::Device, images: &'a [Arc<Image>]) -> &'a [Arc<Image>] {
+    let most = device.limits().max_texture_array_layers as usize;
+    &images[..images.len().min(most)]
 }
 
 /// Puts all images in one array, because a shader can only choose freely within one. Returns it
@@ -454,22 +524,20 @@ fn upload_images(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     images: &[Arc<Image>],
+    largest: u32,
 ) -> [wgpu::TextureView; 2] {
-    let most = device.limits().max_texture_array_layers as usize;
-    if images.len() > most {
-        log::warn!("only {most} of {} images are shown", images.len());
+    let size = image_size(device, images, largest);
+    let count = images.len();
+    let images = shown(device, images);
+    if images.len() < count {
+        log::warn!("only {} of {count} images are shown", images.len());
     }
-    let images = &images[..images.len().min(most)];
-    // Graphics cards of computers have it. Others get plain pixels.
-    let compressed = device
-        .features()
-        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-    let (color_format, value_format, pixel_bytes) = if compressed {
-        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm, 1)
+    let compressed = is_compressed(device);
+    let (color_format, value_format) = if compressed {
+        (Format::Bc7RgbaUnormSrgb, Format::Bc7RgbaUnorm)
     } else {
-        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm, 4)
+        (Format::Rgba8UnormSrgb, Format::Rgba8Unorm)
     };
-    let size = image_size(images, pixel_bytes);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("images"),
         size: wgpu::Extent3d {

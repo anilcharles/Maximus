@@ -38,6 +38,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "reflections",
         "let smooth surfaces mirror what else is in the picture",
     ),
+    (
+        "virtualtexturing",
+        "only keep the parts of images that can be seen in graphics memory",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.

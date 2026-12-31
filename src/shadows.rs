@@ -77,8 +77,8 @@ pub struct Bindings([wgpu::BindGroup; 2]);
 impl Caster {
     fn new(device: &wgpu::Device, graphs: &Graphs) -> Self {
         Self {
-            pipeline: create_pipeline(device, false, graphs),
-            cutout_pipeline: create_pipeline(device, true, graphs),
+            pipeline: create_pipeline(device, false, graphs, false),
+            cutout_pipeline: create_pipeline(device, true, graphs, false),
         }
     }
 
@@ -101,11 +101,9 @@ impl Caster {
             (0, frame_buffer.as_entire_binding()),
             (4, data.materials.as_entire_binding()),
             (5, data.uvs.as_entire_binding()),
-            (6, gfx::view(&data.colors)),
-            (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-            (8, gfx::view(&data.values)),
             (9, data.parameters.as_entire_binding()),
         ]);
+        cutout.extend(data.image_bindings([6, 8, 7]));
         Bindings([
             gfx::bind(device, &self.pipeline.get_bind_group_layout(0), &solid),
             gfx::bind(
@@ -212,9 +210,10 @@ impl Shadows {
         }
     }
 
-    /// Call when the scene has other graphs, before `objects_replaced`.
-    pub fn graphs_replaced(&mut self, device: &wgpu::Device, graphs: &Graphs) {
-        self.caster.cutout_pipeline = create_pipeline(device, true, graphs);
+    /// Call when the scene has other graphs, or images are cut into tiles or not any more, before
+    /// `objects_replaced`.
+    pub fn graphs_replaced(&mut self, device: &wgpu::Device, graphs: &Graphs, tiles: bool) {
+        self.caster.cutout_pipeline = create_pipeline(device, true, graphs, tiles);
     }
 
     /// Call when `data` and `visibility` have new buffers.
@@ -259,9 +258,14 @@ fn bind(
     std::array::from_fn(|index| caster.bind(device, frame_buffer, data, visibility, index + 1))
 }
 
-fn create_pipeline(device: &wgpu::Device, cutout: bool, graphs: &Graphs) -> wgpu::RenderPipeline {
+fn create_pipeline(
+    device: &wgpu::Device,
+    cutout: bool,
+    graphs: &Graphs,
+    tiles: bool,
+) -> wgpu::RenderPipeline {
     let source = include_str!("shaders/shadow.wgsl");
-    let module = gfx::shader_with(device, "shadow", &graphs.shader_code(), source);
+    let module = gfx::material_shader(device, "shadow", graphs, source, tiles);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: None,

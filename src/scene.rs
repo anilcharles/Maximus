@@ -27,6 +27,10 @@ impl Images {
         cutoff: 0.0,
     };
 
+    pub fn any(&self) -> bool {
+        self.color.is_some() || self.normal.is_some() || self.surface.is_some()
+    }
+
     /// The same images in a list where they start at `first`.
     pub fn moved(self, first: usize) -> Self {
         let place = |image: Option<usize>| image.map(|image| image + first);
