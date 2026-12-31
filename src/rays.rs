@@ -21,6 +21,8 @@ pub struct World {
     pub tlas: wgpu::Tlas,
     /// Where each mesh starts, and whether it is seen from both sides.
     pub meshes: wgpu::Buffer,
+    /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
+    placed: Option<f32>,
 }
 
 impl World {
@@ -40,6 +42,7 @@ impl World {
             blases: create_blases(device, queue, scene, data, &[]),
             tlas: create_tlas(device, scene),
             meshes: create_meshes(device, scene, data),
+            placed: None,
         }
     }
 
@@ -53,6 +56,7 @@ impl World {
         data: &SceneData,
         edit: Edit,
     ) {
+        self.placed = None;
         if edit == Edit::ReplacedMeshes {
             let known = std::mem::take(&mut self.blases);
             self.blases = create_blases(device, queue, scene, data, &known);
@@ -61,6 +65,19 @@ impl World {
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
         }
+    }
+
+    /// Lets rays hit the objects where they are at `time`, if they aren't there already.
+    pub fn follow(&mut self, encoder: &mut wgpu::CommandEncoder, scene: &Scene, time: f32) {
+        let moves = || {
+            !scene.changing_materials.is_empty()
+                || scene.objects.iter().any(|object| object.motion.is_some())
+        };
+        if self.placed.is_none_or(|placed| placed != time && moves()) {
+            let only_moving = self.placed.is_some();
+            self.place(encoder, scene, time, only_moving);
+        }
+        self.placed = Some(time);
     }
 
     /// Puts every object where it is at `time`. With `only_moving`, the others are still right.

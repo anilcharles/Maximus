@@ -102,7 +102,6 @@ struct Buffers {
 pub struct Probes {
     pub textures: Textures,
     buffers: Buffers,
-    world: World,
     /// What follows the rays, and then what takes in what they found.
     pipelines: [wgpu::ComputePipeline; 4],
     /// The code of the materials that the first of them knows.
@@ -110,8 +109,8 @@ pub struct Probes {
     steps: [Step; 4],
     /// The next probes to light.
     turn: u32,
-    /// The moment that the objects were last placed for. `None` if the scene was edited.
-    placed: Option<f32>,
+    /// The moment that the probes were last lit for. `None` if the scene was edited.
+    lit: Option<f32>,
     /// Which lights were on in the last turn.
     lights: Option<Settings>,
     /// For how many more frames an edit is still new to some probes.
@@ -122,6 +121,8 @@ pub struct Probes {
 #[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     pub data: &'a SceneData,
+    /// Its objects have to be placed before the probes are lit.
+    pub world: &'a World,
     pub frame_buffer: &'a wgpu::Buffer,
     pub sampler: &'a wgpu::Sampler,
     /// The HDRI of the sky.
@@ -130,10 +131,9 @@ pub struct Inputs<'a> {
 
 impl Probes {
     /// Only call this if `World::is_possible`.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, inputs: Inputs) -> Self {
+    pub fn new(device: &wgpu::Device, scene: &Scene, inputs: Inputs) -> Self {
         let size = |tile| (COLUMNS * tile, PROBES / COLUMNS * tile);
         let textures = Textures::new(device, size(LIGHT_TILE), size(DISTANCE_TILE), PROBES);
-        let world = World::new(device, queue, scene, inputs.data);
         let known = |tile| storage(device, "known by probes", PROBES * tile * tile, 16);
         let buffers = Buffers {
             rays: storage(device, "probe rays", PER_FRAME * RAYS, 32),
@@ -150,16 +150,15 @@ impl Probes {
         .map(|(name, module, entry)| gfx::compute_pipeline(device, name, module, entry));
         let [light, distance, settle] = pipelines;
         let pipelines = [trace_pipeline(device, &graphs), light, distance, settle];
-        let steps = create_steps(device, &pipelines, &textures, &buffers, &world, inputs);
+        let steps = create_steps(device, &pipelines, &textures, &buffers, inputs);
         Self {
             textures,
             buffers,
-            world,
             pipelines,
             graphs,
             steps,
             turn: 0,
-            placed: None,
+            lit: None,
             lights: None,
             // The first light has not bounced yet, so it should soon be forgotten.
             edited: (FIRST_ROUNDS - 2) * TURNS,
@@ -171,12 +170,10 @@ impl Probes {
     pub fn scene_changed(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         scene: &Scene,
         inputs: Inputs,
         edit: Edit,
     ) {
-        self.world.edit(device, queue, scene, inputs.data, edit);
         // Other graphs never leave everything kept.
         let graphs = scene.graphs.shader_code();
         if self.graphs != graphs {
@@ -185,21 +182,14 @@ impl Probes {
         }
         if edit != Edit::Kept {
             let (textures, buffers) = (&self.textures, &self.buffers);
-            self.steps = create_steps(
-                device,
-                &self.pipelines,
-                textures,
-                buffers,
-                &self.world,
-                inputs,
-            );
+            self.steps = create_steps(device, &self.pipelines, textures, buffers, inputs);
         }
         self.outdate();
     }
 
-    /// Everything has to be placed again, and what is known is old.
+    /// What is known is old.
     fn outdate(&mut self) {
-        self.placed = None;
+        self.lit = None;
         self.edited = EDITED_ROUNDS * TURNS;
     }
 
@@ -213,13 +203,14 @@ impl Probes {
     pub fn follow(&mut self, settings: Settings, time: f32) {
         // Playing goes on in small steps. Stopping goes back to the start at once.
         let jumped = self
-            .placed
-            .is_some_and(|placed| (time - placed).abs() > LONGEST_STEP);
+            .lit
+            .is_some_and(|lit| (time - lit).abs() > LONGEST_STEP);
         let lights = settings.path_traced();
         if jumped || self.lights != Some(lights) {
             self.outdate();
         }
         self.lights = Some(lights);
+        self.lit = Some(time);
     }
 
     /// Call when a frame doesn't use the probes, so that they know that they are out of date.
@@ -249,19 +240,6 @@ impl Probes {
         [first, PER_FRAME, remembered, 0]
     }
 
-    /// Lets rays hit the objects where they are at `time`.
-    pub fn place(&mut self, encoder: &mut wgpu::CommandEncoder, scene: &Scene, time: f32) {
-        let moves = || {
-            !scene.changing_materials.is_empty()
-                || scene.objects.iter().any(|object| object.motion.is_some())
-        };
-        if self.placed.is_none_or(|placed| placed != time && moves()) {
-            let only_moving = self.placed.is_some();
-            self.world.place(encoder, scene, time, only_moving);
-        }
-        self.placed = Some(time);
-    }
-
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
         for step in &self.steps {
             let (pipeline, bindings) = (&step.pipeline, &step.bindings);
@@ -282,9 +260,9 @@ fn create_steps(
     [trace, light, distance, settle]: &[wgpu::ComputePipeline; 4],
     textures: &Textures,
     buffers: &Buffers,
-    world: &World,
     Inputs {
         data,
+        world,
         frame_buffer,
         sampler,
         panorama,

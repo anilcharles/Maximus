@@ -19,6 +19,8 @@
 @group(0) @binding(18) var glow_texture: texture_2d<f32>;
 // What each pixel mirrors of the picture, and how much of that is known. Or a single empty pixel.
 @group(0) @binding(19) var mirrored_texture: texture_2d<f32>;
+// Which part of the light of all lamps arrives. Or a single pixel, if only shadow maps say it.
+@group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
 
 // How much of the sun reaches a point in one part of the shadow map: the average of 16 places
 // in an area of 4 x 4 texels.
@@ -103,6 +105,10 @@ fn lamp_visibility(slot: u32, light: Light, position: vec3f, normal: vec3f) -> f
     return visible * 0.25;
 }
 
+fn knows_lamp_part() -> bool {
+    return uses(USE_MANYLIGHTS) && textureDimensions(lamp_part_texture).x >= u32(frame.size.x);
+}
+
 fn lamp_light(surface: Surface, index: u32) -> vec3f {
     let light = lights[index];
     let to_light = light.position - surface.position;
@@ -111,7 +117,7 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         return vec3f(0.0);
     }
     var color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
-    if uses(USE_LAMPSHADOWS) && any(color > vec3f(0.0)) {
+    if uses(USE_LAMPSHADOWS) && !knows_lamp_part() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
                 color *= lamp_visibility(slot, light, surface.position, surface.normal);
@@ -134,6 +140,7 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
         light += sun;
     }
     if uses(USE_LIGHTS) {
+        var lamps = vec3f(0.0);
         if uses(USE_CLUSTERS) {
             let tile = vec2u(uv * vec2f(CLUSTERS.xy));
             let slice = cluster_slice(view_distance(depth));
@@ -144,14 +151,18 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
                 while bits != 0u {
                     let bit = firstTrailingBit(bits);
                     bits &= bits - 1u;
-                    light += lamp_light(surface, word * 32u + bit);
+                    lamps += lamp_light(surface, word * 32u + bit);
                 }
             }
         } else {
             for (var i = 0u; i < frame.light_count; i++) {
-                light += lamp_light(surface, i);
+                lamps += lamp_light(surface, i);
             }
         }
+        if knows_lamp_part() {
+            lamps *= textureLoad(lamp_part_texture, vec2u(uv * frame.size.xy), 0).rgb;
+        }
+        light += lamps;
     }
     return light;
 }
