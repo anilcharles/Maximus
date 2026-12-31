@@ -19,7 +19,7 @@ use crate::{
     icons,
     material_editor::Asset,
     material_ui::{asset_name, document_tab, text_field},
-    scripts::{Outcome, Setting, Value},
+    scripts::{OWN_CODE, Outcome, Setting, Value},
     widgets::*,
 };
 
@@ -28,6 +28,8 @@ const CODE: f32 = 13.5;
 const NUMBERS: f32 = 52.0;
 /// How far each step to the right is.
 const INDENT: &str = "    ";
+/// How many objects a menu lists.
+const MOST_LISTED: usize = 200;
 /// The room for the names of settings in the inspector.
 const NAMES: f32 = 104.0;
 
@@ -188,6 +190,14 @@ fn colored(code: &str) -> Vec<(&str, Color32)> {
     parts
 }
 
+/// A name that fits into a button.
+fn short(name: &str) -> String {
+    match name.char_indices().nth(24) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name.into(),
+    }
+}
+
 fn code_job(code: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -237,10 +247,11 @@ fn help_typing(event: &mut Event, code: &str, cursor: usize) {
     }
 }
 
-/// Puts a piece of code on lines of its own: below the one with the cursor, or where an object is
-/// updated if there is no cursor. Also returns where the piece ends, in letters.
+/// Puts a piece of code on lines of its own: below the one with the cursor. If there is no cursor,
+/// it goes to the place for own code, or else where an object is updated. Also returns where the piece ends, in letters.
 fn with_piece(code: &str, cursor: Option<usize>, piece: &str) -> (String, usize) {
-    let update = || Some(code[..code.find("fn update(")?].chars().count());
+    let own = || code.find(OWN_CODE).or_else(|| code.find("fn update("));
+    let update = || Some(code[..own()?].chars().count());
     let cursor = cursor.or_else(update).unwrap_or(usize::MAX);
     let at = code.char_indices().nth(cursor);
     let at = at.map_or(code.len(), |(at, _)| at);
@@ -347,9 +358,6 @@ impl Editor {
         let Some(script) = self.document.script(id).cloned() else {
             return;
         };
-        let users = self.document.objects.iter();
-        let users = users.filter(|object| object.scripts.iter().any(|given| given.script == id));
-        let users = count(users.count(), "object");
         bar(ui, 34.0, PANEL, 10.0, |ui| {
             ui.add_enabled_ui(self.can_edit(), |ui| {
                 ui.set_max_width(180.0);
@@ -358,14 +366,100 @@ impl Editor {
                     self.code_act(CodeAct::Rename(id, name));
                 }
             });
-            ui.label(soft(format!("On {users}")));
+            ui.add_enabled_ui(self.can_edit(), |ui| self.code_users(ui, id));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (icon, text, hint, command) = match self.play {
+                    Play::Stopped => (icons::PLAY, "Play  F5", "Starts the game", Command::Play),
+                    _ => {
+                        let hint = "Stops the game and puts everything back";
+                        (icons::STOP, "Stop  Esc", hint, Command::Stop)
+                    }
+                };
+                let button = wide_button(ui, icon, text, true, 112.0);
+                if button.on_hover_text(hint).clicked() {
+                    self.commands.push(command);
+                }
+                ui.add_space(8.0);
                 self.build_state(ui);
             });
+        });
+        bar(ui, 26.0, STRIP, 12.0, |ui| {
+            let (text, color) = self.next_step(id);
+            ui.label(soft(text).color(color));
         });
         let line = Stroke::new(1.0, LINE);
         ui.painter()
             .hline(ui.max_rect().x_range(), ui.cursor().top(), line);
+    }
+
+    /// The objects that a file belongs to, and a menu to give it to more.
+    fn code_users(&mut self, ui: &mut Ui, id: u32) {
+        let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let mut users = self.document.objects.iter().filter(|object| has_it(object));
+        let text = match (users.next(), users.count()) {
+            (None, _) => "Choose Object".into(),
+            (Some(object), 0) => format!("On {}", short(&object.name)),
+            (Some(_), more) => format!("On {}", count(more + 1, "object")),
+        };
+        let button = drop_button(ui, &text)
+            .on_hover_text("The objects that do what this code says while the game plays");
+        Popup::menu(&button).show(|ui| {
+            tall_menu(ui, |ui| {
+                if self.document.objects.is_empty() {
+                    menu_item(ui, "The scene has no objects yet", "", false, false);
+                }
+                // The selected ones first, and no more than anyone would look through.
+                let chosen = self.selected.iter().copied();
+                let others = 0..self.document.objects.len();
+                let others = others.filter(|index| !self.selected.contains(index));
+                let listed: Vec<usize> = chosen.chain(others).take(MOST_LISTED).collect();
+                for index in listed {
+                    let Some(object) = self.document.objects.get(index) else {
+                        continue;
+                    };
+                    let has_it = has_it(object);
+                    let about = match self.selected.contains(&index) {
+                        true => "Selected",
+                        false => "",
+                    };
+                    if menu_item(ui, &short(&object.name), about, has_it, !has_it) {
+                        self.code_act(CodeAct::Attach(vec![index], id));
+                    }
+                }
+                if self.document.objects.len() > MOST_LISTED {
+                    menu_line(ui);
+                    menu_item(ui, "Select others in the scene first", "", false, false);
+                }
+            });
+        });
+    }
+
+    /// What to do next, so that the code does something in the game.
+    fn next_step(&self, id: u32) -> (String, Color32) {
+        let uses = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        if self.play != Play::Stopped {
+            let text = "The game is running. Stop it to change the code.";
+            return (text.into(), SOFT);
+        }
+        let outcome = self.builds.outcome(&self.document.scripts);
+        let text = match outcome {
+            Some(Outcome::Broken(_)) => {
+                "Fix the problems that are listed below the code, then play."
+            }
+            Some(outcome) if outcome.may_be_over() => {
+                let error = outcome.error(&self.document.scripts);
+                return (error.unwrap_or_default().replace('\n', " "), WARNING);
+            }
+            _ if !self.document.objects.iter().any(uses) => {
+                let text = "This code is on no object yet, so it does nothing. Choose one above.";
+                return (text.into(), WARNING);
+            }
+            None => "Maximus compiles the code by itself. There is nothing to press.",
+            Some(_) => {
+                "The code is compiled. Press Play or F5 to start the game, and Esc to stop it."
+            }
+        };
+        (text.into(), SOFT)
     }
 
     /// If the code can run, or what is missing for that. From the right to the left.
@@ -374,7 +468,7 @@ impl Editor {
         let (icon, color, text) = match &outcome {
             _ if self.builds.is_setting_up() => (icons::GET, SOFT, "Downloading".into()),
             None => (icons::STEP, SOFT, "Compiling".into()),
-            Some(Outcome::Ready(_)) => (icons::TICK, GO, "Ready to play".into()),
+            Some(Outcome::Ready(_)) => (icons::TICK, GO, "Compiled".into()),
             Some(Outcome::Broken(problems)) => {
                 (icons::ERROR, HALT, count(problems.len(), "problem"))
             }
@@ -712,7 +806,9 @@ impl Editor {
             let users = objects.filter(uses).count();
             ui.label(soft(count(users, "object")));
             if users == 0 {
-                ui.label(soft("Drag it from the assets onto an object to use it."));
+                ui.label(soft(
+                    "Open it and press Choose Object, or drag it from the assets onto an object.",
+                ));
             }
         });
     }
@@ -910,6 +1006,7 @@ fn setting_row(ui: &mut Ui, script: u32, setting: &Setting, value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Body;
     use crate::{
         editor_ui::tests::{click, draw},
         scripts::PLAYER,
@@ -1017,7 +1114,7 @@ mod tests {
         let has = |texts: &[(String, Pos2)], wanted: &str| {
             texts.iter().any(|(text, _)| text.contains(wanted))
         };
-        assert!(has(&texts, "script.rs") && has(&texts, "Ready to play"));
+        assert!(has(&texts, "script.rs") && has(&texts, "Compiled"));
         editor.document.script_mut(id).unwrap().code = String::new();
         editor.finish_frame(false);
         editor.codes.line = Some(1);
@@ -1041,6 +1138,48 @@ mod tests {
         editor.run_now(Command::Play);
         draw(&mut editor, &context, typed("x"));
         assert_eq!(code(&editor), "pub fn a() {}");
+    }
+
+    #[test]
+    fn a_new_file_leads_to_the_game() {
+        let (mut editor, context, _) = editor();
+        editor.run_now(Command::Code(CodeAct::New(Vec::new())));
+        let id = editor.document.scripts.last().unwrap().id;
+        editor.document.objects[0].scripts.clear();
+        editor.run_now(Command::Code(CodeAct::Open(id)));
+        editor.builds.wait(&editor.document.scripts);
+        let place = |texts: &[(String, Pos2)], wanted: &str| {
+            let found = texts.iter().find(|(text, _)| text.starts_with(wanted));
+            found.unwrap_or_else(|| panic!("{wanted}: {texts:?}")).1
+        };
+        // Playing says what is missing.
+        editor.run_now(Command::Play);
+        assert!(editor.play == Play::Stopped);
+        assert!(editor.alert.take().unwrap().contains("Choose Object"));
+        // What falls needs no code to be played.
+        editor.document.objects[1].body = Body::Moving;
+        editor.run_now(Command::Play);
+        assert!(editor.play == Play::Playing);
+        editor.run_now(Command::Stop);
+        editor.document.objects[1].body = Body::None;
+        editor.run_now(Command::Code(CodeAct::Open(id)));
+        let texts = draw(&mut editor, &context, Vec::new());
+        place(&texts, "This code is on no object");
+        let choose = place(&texts, "Choose Object");
+        click(&mut editor, &context, choose, PointerButton::Primary);
+        let texts = draw(&mut editor, &context, Vec::new());
+        let name = editor.document.objects[1].name.clone();
+        let object = texts.iter().rfind(|(text, _)| *text == name).unwrap().1;
+        click(&mut editor, &context, object, PointerButton::Primary);
+        editor.run_commands();
+        assert_eq!(editor.document.objects[1].scripts[0].script, id);
+        draw(&mut editor, &context, Vec::new());
+        let texts = draw(&mut editor, &context, Vec::new());
+        place(&texts, "The code is compiled");
+        let play = place(&texts, "Play  F5");
+        click(&mut editor, &context, play, PointerButton::Primary);
+        editor.run_commands();
+        assert!(editor.play == Play::Playing && editor.game.is_some());
     }
 
     #[test]

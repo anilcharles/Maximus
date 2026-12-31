@@ -821,12 +821,21 @@ fn type_name(module: &str) -> String {
     }
 }
 
-/// What a new file starts with.
+/// Marks the place for own code in a new file.
+pub const OWN_CODE: &str = "// Write your code here.";
+
+/// What a new file starts with. It already does something, and says how to play it.
 fn new_code(module: &str) -> String {
     let name = type_name(module);
     format!(
-        "use maximus::*;
+        "// How to play it:
+// 1. Choose the object that this code belongs to, above.
+// 2. Press Play, above, or F5. Maximus compiles the code by itself.
+// 3. Esc stops the game and puts everything back.
 
+use maximus::*;
+
+// Settings, which can be changed for each object in the Inspector.
 script! {{
     /// Turns around all the time.
     pub struct {name} {{
@@ -836,14 +845,16 @@ script! {{
 }}
 
 impl Script for {name} {{
-    /// When the game starts.
-    fn start(&mut self, me: Object) {{
-        log(format!(\"{{}} is ready\", me.name()));
-    }}
-
     /// Sixty times a second.
     fn update(&mut self, me: Object, dt: f32) {{
         me.turn(vec3(0.0, self.speed * dt, 0.0));
+
+        {OWN_CODE} The list on the right has lines for it.
+    }}
+
+    /// When the game starts.
+    fn start(&mut self, me: Object) {{
+        log(format!(\"{{}} is ready\", me.name()));
     }}
 
     /// When another object touches this one.

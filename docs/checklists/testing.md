@@ -143,6 +143,8 @@ Do these by hand:
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
+   In a new scene, make a code file with New Code File in Assets and open it: it says that it is on no object, and so does Play. Choose
+   an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
