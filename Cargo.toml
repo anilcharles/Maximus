@@ -43,6 +43,7 @@ tar = { version = "0.4", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 ufbx = "0.11"
 ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 wgpu = "31"
 winit = "0.30"
 
@@ -54,3 +55,10 @@ objc2-metal-fx = "0.3"
 [lints.rust]
 # The rules of the game are proven with Kani, which sets this.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+# Scripts run in it, and would be far too slow while working on the engine.
+[profile.dev.package]
+wasmi = { opt-level = 3 }
+wasmi_core = { opt-level = 3 }
+wasmi_ir = { opt-level = 3 }
+wasmi_collections = { opt-level = 3 }

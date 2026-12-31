@@ -175,8 +175,8 @@ impl Editor {
     }
 
     fn use_hit(&mut self, ui: &mut Ui, goal: Goal) {
-        // Neither is seen while the nodes of a material are in the way.
-        if !matches!(goal, Goal::Entry(_)) && self.is_material_open() {
+        // Neither is seen while a material or code is in the way.
+        if !matches!(goal, Goal::Entry(_)) && self.is_tab_open() {
             self.run_now(Command::Material(Act::ShowScene));
         }
         match goal {

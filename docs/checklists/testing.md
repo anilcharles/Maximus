@@ -124,3 +124,9 @@ Do these by hand:
      1600 pixels wide
    - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
    - the website: [site/pictures.mjs](../../site/pictures.mjs)
+21. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
+   Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. Do it in the full window too.
+   Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
+   marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
+   Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
+   On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.

@@ -64,7 +64,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model or an image, or open a project",
+                "Import a 3D model, an image or a code file, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -128,7 +128,15 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F5", "Play"),
             ("⇧ F5", "Play in the full window"),
-            ("Esc", "Stop"),
+            (
+                "Click the viewport",
+                "Play with the mouse, if the scripts use it",
+            ),
+            ("Esc", "Give the mouse back, then stop"),
+            (
+                "Other keys",
+                "For the scripts of the scene, if it has any. Without any:",
+            ),
             ("P in the full window", "Next quality"),
             (
                 "1 to 9 and 0 in the full window",
@@ -138,6 +146,23 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "M in the full window",
                 "Next of Realtime, Path Traced and Static",
             ),
+        ],
+    ),
+    (
+        "Player",
+        &[
+            ("W A S D, or the arrow keys", "Walk"),
+            ("Shift", "Run"),
+            ("Space", "Jump"),
+            ("Mouse", "Look around"),
+        ],
+    ),
+    (
+        "Code",
+        &[
+            ("Double click a file in Assets", "Open it"),
+            ("⌘ Z / ⇧ ⌘ Z", "Undo / redo what was typed"),
+            ("Tab", "Move to the right"),
         ],
     ),
     (

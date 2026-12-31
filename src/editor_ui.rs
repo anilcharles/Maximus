@@ -11,6 +11,7 @@ use egui::{
 use crate::{
     animation::Property,
     camera_ui::note_at,
+    code_editor::CodeAct,
     demo_ui::{demo_command, demo_hint, demo_state},
     demos::V8,
     document::{Body, Object, SHAPES, Shape, World},
@@ -124,10 +125,15 @@ impl Editor {
     /// What can't be clicked in the full window, because the mouse turns the camera there.
     fn full_window_notes(&self, ui: &Ui, rect: Rect) {
         let (mode, next) = (self.mode().name(), self.mode_after().name());
-        let text = format!("{mode}     M for {next}     Esc to stop");
+        let text = match self.game {
+            // All other keys are for the game.
+            Some(_) => "Esc to stop".into(),
+            None => format!("{mode}     M for {next}     Esc to stop"),
+        };
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
         self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
+        self.paint_game_text(ui, rect);
         if let Some(progress) = self.path_progress() {
             let place = rect.left_bottom() + vec2(12.0, -10.0);
             label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
@@ -172,6 +178,10 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { top: 2, ..none }))
             .show(ui, |ui| self.status(ui));
+        if self.codes.shown.is_some() {
+            self.below_panel(ui);
+            return self.code_workspace(ui);
+        }
         if self.materials.shown.is_some() {
             self.below_panel(ui);
             // The viewport keeps its size, so that nothing has to be made again when the scene
@@ -233,6 +243,7 @@ impl Editor {
         let editable = self.can_edit();
         let selected = editable
             && match self.materials.shown {
+                _ if self.codes.shown.is_some() => false,
                 Some(_) => !self.materials.nodes.is_empty(),
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
@@ -342,6 +353,16 @@ impl Editor {
             self.item(ui, pause, "", playing, Command::Pause);
             self.item(ui, "Step One Frame", "", playing, Command::Step);
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
+            menu_line(ui);
+            let command = Command::Code(CodeAct::AddPlayer);
+            self.item(ui, "Add Player", "", editable, command);
+            let command = Command::Code(CodeAct::New(Vec::new()));
+            self.item(ui, "New Code File", "", editable, command);
+            let command = Command::Code(CodeAct::Import);
+            self.item(ui, "Import Code File…", "", editable, command);
+            let missing = self.builds.can_set_up();
+            let command = Command::Code(CodeAct::SetUp);
+            self.item(ui, "Set Up Rust for Code", "", missing, command);
         });
         menu(ui, "Window", |ui| {
             for (name, below) in BELOW {
@@ -355,7 +376,7 @@ impl Editor {
             menu_line(ui);
             let shown = self.materials.shown;
             for place in 0..self.scenes.count() {
-                let is_shown = shown.is_none() && place == self.scenes.place();
+                let is_shown = !self.is_tab_open() && place == self.scenes.place();
                 if menu_item(ui, &self.scene_tab(place), "", is_shown, true) {
                     self.act(Act::ShowScene);
                     self.commands.push(Command::Scene(SceneAct::Open(place)));
@@ -366,6 +387,13 @@ impl Editor {
                 let name = name.unwrap_or_default();
                 if menu_item(ui, &name, "", shown == Some(id), true) {
                     self.act(Act::Open(id));
+                }
+            }
+            for id in self.codes.open.clone() {
+                let name = self.document.script(id).map(|known| known.file());
+                let is_shown = self.codes.shown == Some(id);
+                if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
+                    self.code_act(CodeAct::Open(id));
                 }
             }
             menu_line(ui);
@@ -808,7 +836,9 @@ impl Editor {
         if self.can_edit() {
             self.select_or_drag(ui, &response);
         }
-        self.navigate(ui, &response);
+        if self.play_with_mouse(ui, &response) {
+            self.navigate(ui, &response);
+        }
         // The camera may have moved since.
         self.follow_pilot();
         self.set_viewport(rect);
@@ -831,6 +861,7 @@ impl Editor {
             self.paint_mesh_warning(ui);
         }
         self.screenshot_window(ui, rect);
+        self.paint_game_text(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, GO);
@@ -841,6 +872,8 @@ impl Editor {
         let (samples, enough) = self.pictures.progress;
         let note = if self.flying {
             Some("W A S D to move, Q and E for down and up, Shift to go faster".into())
+        } else if let Some(note) = self.game_note() {
+            Some(note.into())
         } else if enough > 0 && self.pictures.screen.is_none() {
             Some(format!(
                 "Screenshot: {samples} of {enough} samples. Esc stops it."
@@ -1271,6 +1304,7 @@ impl Editor {
                 }
             });
         }
+        self.script_sections(ui, object);
         if object.shape == Shape::Terrain {
             self.terrain_section(ui, index, object);
         }
@@ -1826,7 +1860,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 6] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 7] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -1840,13 +1874,16 @@ impl Editor {
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 11.0, |ui| {
             // In a small window, the search gets narrower first and then the title is cut off.
-            let room = ui.available_width() - 330.0;
+            let room = ui.available_width() - 440.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 search(ui, &mut self.searches[1], room.clamp(70.0, 200.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(editable, |ui| {
                     if ui.button("Import Image…").clicked() {
                         self.act(Act::Import(None));
+                    }
+                    if ui.button("New Code File").clicked() {
+                        self.code_act(CodeAct::New(Vec::new()));
                     }
                     if ui.button("New Material").clicked() {
                         self.act(Act::New(Vec::new()));
@@ -1868,17 +1905,22 @@ impl Editor {
         inside(ui, left.shrink2(vec2(0.0, 4.0)), |ui| {
             ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let (materials, images) = match self.example {
-                    Some(_) => (0, 0),
-                    None => (self.document.materials.len(), self.document.images.len()),
+                let document = &self.document;
+                let (materials, images, codes) = match self.example {
+                    Some(_) => (0, 0, 0),
+                    None => (
+                        document.materials.len(),
+                        document.images.len(),
+                        document.scripts.len(),
+                    ),
                 };
                 let sky = self.far_object(Shape::Sky);
                 let file =
                     sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
                 let skies = usize::from(file.is_some() && self.example.is_none());
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
-                let all = shapes + materials + images + scenes + skies;
-                let sizes: [usize; 6] = [all, shapes, materials, images, scenes, skies];
+                let all = shapes + materials + images + scenes + skies + codes;
+                let sizes = [all, shapes, materials, images, scenes, skies, codes];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
                         icon: Some(icons::FOLDER),
@@ -1893,7 +1935,7 @@ impl Editor {
                         self.folder = index;
                     }
                     // Dropped here, it leaves its folder.
-                    if matches!(index, 0 | 2 | 3) {
+                    if matches!(index, 0 | 2 | 3 | CODE_FOLDER) {
                         self.drop_asset(&response, None, editable);
                     }
                     // The person's own folders come first, where a new one is seen at once.
@@ -1905,7 +1947,7 @@ impl Editor {
         });
         let wanted = self.searches[1].to_lowercase();
         let found = |name: &str| name.to_lowercase().contains(&wanted);
-        let adds = editable && self.materials.shown.is_none();
+        let adds = editable && !self.is_tab_open();
         inside(ui, rect.with_min_x(left.right() + 1.0).shrink(8.0), |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(6.0);
@@ -1965,6 +2007,7 @@ impl Editor {
                         });
                     }
                     self.material_tiles(ui, &found);
+                    self.code_tiles(ui, &found);
                     if matches!(self.folder, 0 | 5) {
                         self.sky_tiles(ui, &found, editable);
                     }
@@ -2001,11 +2044,15 @@ impl Editor {
         self.new_folder_item(ui, "New Folder", folder, editable);
         let command = Command::Material(Act::New(Vec::new()));
         self.item(ui, "New Material", "", editable, command);
+        let command = Command::Code(CodeAct::New(Vec::new()));
+        self.item(ui, "New Code File", "", editable, command);
         menu_line(ui);
         let keys = format!("{SHIFT}{COMMAND}I");
         let command = Command::Material(Act::Import(None));
         self.item(ui, "Import Image…", &keys, editable, command);
         self.item(ui, "Import 3D Model…", "", editable, Command::Import);
+        let command = Command::Code(CodeAct::Import);
+        self.item(ui, "Import Code File…", "", editable, command);
     }
 
     fn console(&mut self, ui: &mut Ui) {
@@ -2117,6 +2164,8 @@ impl Editor {
             }
             Play::Stopped => {
                 let selected = match self.selected_object() {
+                    _ if self.waits_to_play.is_some() => "Compiling the code".into(),
+                    _ if self.codes.shown.is_some() => self.code_status(),
                     _ if self.materials.shown.is_some() => self.graph_status().unwrap_or_default(),
                     Some(_) if self.selected.len() > 1 => {
                         count(self.selected.len(), "object") + " selected"
@@ -2158,7 +2207,17 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 6] = ["All", "Shapes", "Materials", "Images", "Examples", "Skies"];
+pub const ASSET_FOLDERS: [&str; 7] = [
+    "All",
+    "Shapes",
+    "Materials",
+    "Images",
+    "Examples",
+    "Skies",
+    "Code",
+];
+/// Which of them has the code files.
+pub const CODE_FOLDER: usize = 6;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()
@@ -2656,12 +2715,12 @@ pub fn count(number: usize, name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::settings::TECHNIQUES;
 
     /// Draws one frame of the editor, and returns where each text is.
-    fn draw(editor: &mut Editor, context: &egui::Context, events: Vec<egui::Event>) -> Texts {
+    pub fn draw(editor: &mut Editor, context: &egui::Context, events: Vec<egui::Event>) -> Texts {
         draw_in(editor, context, events, vec2(1280.0, 800.0))
     }
 
@@ -2691,9 +2750,9 @@ mod tests {
         output.shapes.iter().filter_map(text).collect()
     }
 
-    type Texts = Vec<(String, Pos2)>;
+    pub type Texts = Vec<(String, Pos2)>;
 
-    fn click(editor: &mut Editor, context: &egui::Context, at: Pos2, button: PointerButton) {
+    pub fn click(editor: &mut Editor, context: &egui::Context, at: Pos2, button: PointerButton) {
         for pressed in [true, false] {
             let event = egui::Event::PointerButton {
                 pos: at,
