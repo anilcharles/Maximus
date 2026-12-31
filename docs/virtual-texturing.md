@@ -60,11 +60,11 @@ Five models from Poly Haven with 15 images of 4096 x 4096 pixels, drawn at 1280 
 
 This was measured with the processor standing in for a graphics card, which changes the speed but not
 the memory. **How fast it is on a real graphics card was not measured yet.** `--bench` can't tell, because
-its scenes have no images. Compare the frame times that the editor shows for the forest, which
-`docs/forest.py` makes:
+its scenes have no images. On a Mac, open the forest, which `docs/forest.py` makes, with Apple's display of
+frame times, and switch virtual texturing on and off:
 
 ```sh
-cargo run --release -- --open target/forest/forest.json
+MTL_HUD_ENABLED=1 cargo run --release -- --open target/forest/forest.json
 ```
 
 Images with more than 2048 pixels cost more than before, **also with virtual texturing off**: about 21
