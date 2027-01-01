@@ -4,7 +4,7 @@
 //! here: both must match. The scripts run in the steps of physics.rs, so they are the same on every
 //! computer. They change a copy of the document, which is gone when the game stops.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Quat, Vec3, vec3};
 use wasmi::{
@@ -27,7 +27,7 @@ const FUEL: u64 = if cfg!(test) { 20_000_000 } else { 400_000_000 };
 /// The first step may prepare a lot.
 const FUEL_AT_START: u64 = 5 * FUEL;
 const MOST_MEMORY: usize = 256 << 20;
-/// Copies are never used again, so a script that makes them without end has to stop at some point.
+/// How many copies there are at once. A script that makes them without end has to stop at some point.
 const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
 /// Lines in the console for each step, and letters in each.
 const MOST_LINES: usize = 20;
@@ -38,6 +38,8 @@ const MOST_REMEMBERED: usize = 1 << 20;
 const WALL: f32 = 0.2;
 /// `NOTHING` in script_api.rs.
 const NOTHING: u32 = u32::MAX;
+/// The part of an object's number that is its place in the list. `PLACE` in script_api.rs.
+const PLACE: u32 = (1 << 20) - 1;
 
 /// What each `Key` in script_api.rs is, in the same order.
 #[rustfmt::skip]
@@ -176,6 +178,12 @@ struct Host {
     characters: Characters,
     /// The objects that were taken out of the game.
     removed: HashSet<usize>,
+    /// Places in the list whose copy is gone, for the next ones. Without that, a game in which
+    /// something is shot all the time would get slower and slower.
+    free: Vec<usize>,
+    /// How often each place was used again. It is part of the number that scripts know an object by, so
+    /// that they don't take a new one for the one that is gone.
+    uses: HashMap<usize, u32>,
     crowd: Crowd,
     /// What `nearby` found, until the script takes it.
     nearby: Vec<u32>,
@@ -235,6 +243,8 @@ impl Module {
             document,
             characters: Characters::default(),
             removed: HashSet::new(),
+            free: Vec::new(),
+            uses: HashMap::new(),
             crowd: Crowd::default(),
             nearby: Vec::new(),
             changed: false,
@@ -502,6 +512,7 @@ impl Game {
         let host = self.host_mut();
         host.input = input;
         host.crowd.is_fresh = false;
+        host.free_places();
         host.lines = 0;
         let unsaid = std::mem::take(&mut host.unsaid);
         if unsaid > 0 {
@@ -530,7 +541,9 @@ impl Game {
         self.with(physics, |running| {
             running.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
             for (one, other) in touched {
-                running.call::<(u32, u32), ()>("maximus_touched", (one as u32, other as u32))?;
+                let host = running.store.data();
+                let pair = (host.number(one), host.number(other));
+                running.call::<(u32, u32), ()>("maximus_touched", pair)?;
             }
             Ok(())
         });
@@ -620,12 +633,13 @@ impl Host {
             let mut found = Vec::new();
             self.crowd().around(at, far, |index, _, place| {
                 if index != own {
-                    found.push((place.distance_squared(at), index as u32));
+                    found.push((place.distance_squared(at), index));
                 }
             });
-            found.retain(|(_, index)| self.object(*index).is_some());
+            found.retain(|(_, index)| !self.removed.contains(index));
             found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            self.nearby = found.into_iter().map(|(_, index)| index).collect();
+            let numbers = found.into_iter().map(|(_, index)| self.number(index));
+            self.nearby = numbers.collect();
         }
         self.nearby.len() as u32
     }
@@ -666,8 +680,33 @@ impl Host {
 
     /// An object that is still in the game.
     fn object(&self, object: u32) -> Option<usize> {
-        let index = object as usize;
-        (index < self.document.objects.len() && !self.removed.contains(&index)).then_some(index)
+        let index = (object & PLACE) as usize;
+        let is_it = index < self.document.objects.len()
+            && !self.removed.contains(&index)
+            && self.number(index) == object;
+        is_it.then_some(index)
+    }
+
+    /// What scripts know an object by.
+    fn number(&self, index: usize) -> u32 {
+        let uses = self.uses.get(&index).copied().unwrap_or_default();
+        index as u32 | uses << PLACE.count_ones()
+    }
+
+    /// Copies that were taken out of the game make room for new ones, but not before the step is over.
+    fn free_places(&mut self) {
+        // The objects of the scene keep their places.
+        let copies = self.models.end;
+        let mut gone: Vec<_> = self.removed.extract_if(|index| *index >= copies).collect();
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        for index in gone {
+            self.crowd.members.remove(&index);
+            self.characters.remove(index);
+            if self.following.is_some_and(|known| known.object == index) {
+                self.following = None;
+            }
+            self.free.push(index);
+        }
     }
 
     /// The scene draws some shapes only as they are in the document.
@@ -855,22 +894,31 @@ impl Host {
     }
 
     fn copy(&mut self, index: usize) -> Result<u32, wasmi::Error> {
-        let new = self.document.objects.len();
-        if new >= MOST_OBJECTS {
-            let text = format!("Scripts made too many objects: there are {new} now.");
+        let count = self.document.objects.len();
+        let new = self.free.pop().unwrap_or(count);
+        let made = new.saturating_sub(self.models.end);
+        if made >= MOST_OBJECTS {
+            let text = format!("Scripts made too many objects: there are {made} now.");
             self.say(Level::Error, &text);
             return Err(wasmi::Error::new(text));
         }
         if let Some(physics) = &mut self.physics {
-            physics.copy(index);
+            physics.copy(index, new);
         }
         let mut object = self.document.objects[index].clone();
         object.hidden = false;
         let animator = object.animator.clone().unwrap_or_default();
         self.characters.copy(index, new, &animator, self.time);
-        self.document.objects.push(object);
+        if new == count {
+            self.document.objects.push(object);
+        } else {
+            self.document.objects[new] = object;
+            let uses = self.uses.entry(new).or_default();
+            // It starts again long after everybody forgot the first one.
+            *uses = (*uses + 1) % (u32::MAX >> PLACE.count_ones());
+        }
         self.changed = true;
-        Ok(new as u32)
+        Ok(self.number(new))
     }
 
     fn say(&mut self, level: Level, text: &str) {
@@ -1062,7 +1110,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 }),
                 _ => host.models.clone().find(is_it),
             };
-            Ok(found.map_or(NOTHING, |index| index as u32))
+            Ok(found.map_or(NOTHING, |index| host.number(index)))
         },
     )?;
     linker.func_wrap(
@@ -1103,11 +1151,12 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             else {
                 return Ok(NOTHING);
             };
+            let number = object.map(|index| host.number(index));
             let at = from + way * distance;
             let found = [at.x, at.y, at.z, normal.x, normal.y, normal.z, distance];
             write(&mut caller, out, &found)?;
             // One that a generator placed is no object, so it says nothing about it.
-            Ok(object.map_or(NOTHING - 1, |index| index as u32))
+            Ok(number.unwrap_or(NOTHING - 1))
         },
     )?;
     linker.func_wrap(M, "key", |caller: Of, key: u32, pressed: u32| {
@@ -1182,7 +1231,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "time", |caller: Of| caller.data().time)?;
     linker.func_wrap(M, "random", |mut caller: Of| caller.data_mut().random())?;
     linker.func_wrap(M, "runs", |mut caller: Of, object: u32| {
-        caller.data_mut().runs = object as usize;
+        caller.data_mut().runs = (object & PLACE) as usize;
     })?;
     linker.func_wrap(M, "join", |mut caller: Of, object: u32, what: u32| {
         let host = caller.data_mut();
@@ -2230,5 +2279,144 @@ impl Game for Rules {
         test.play(60.0);
         assert_eq!(test.game().take_error(), None);
         assert!(test.game().restarts(), "{}", test.game().shown());
+    }
+
+    #[test]
+    fn what_is_gone_makes_room_for_new_objects() {
+        // One each step, far more than there can be at once.
+        let update = "self.count += 1;
+            if self.count == 1 { me.copy(); let old = me.copy(); old.remove(); remember(\"old\", format!(\"{old:?}\")); return; }
+            let new = me.copy();
+            if self.count == 2 { log(format!(\"{new:?}\") == recall::<String>(\"old\")); }
+            new.remove();
+            if self.count == 900 { log(new.exists()); log(Object::find_all(\"One\").len()); }";
+        let update = format!("if me.position().x == 0.0 {{ {update} }}");
+        let one = object("One", Body::None, vec3(0.0, 5.0, 0.0));
+        let start =
+            "if Object::find_all(\"One\").len() > 1 { me.set_position(vec3(3.0, 5.0, 0.0)); }";
+        let mut test = Test::new(vec![one], &script(start, &update, ""));
+        test.play(20.0);
+        assert_eq!(test.game().take_error(), None);
+        assert_eq!(test.said(), ["false", "false", "2"]);
+        assert!(test.game().document().objects.len() < 6);
+    }
+
+    /// Walks from light to light and shoots at what is close, instead of the keys.
+    const PILOT: &str = "use crate::blaster::Blaster;
+use maximus::*;
+script! { pub struct Pilot { goal: i32 = 1, fall: f32 = 0.0, wait: f32 = 0.0, stuck: f32 = 0.0, last: Vec3 = Vec3::ZERO, } }
+impl Script for Pilot {
+    fn update(&mut self, me: Object, dt: f32) {
+        let at = me.position();
+        self.wait -= dt;
+        for other in me.nearby(10.0) {
+            let name = other.name();
+            let is_enemy = [\"Grunt\", \"Drone\", \"Warden\"].iter().any(|kind| name.contains(kind)) && name != \"Drone Bolt\";
+            let way = other.position() - at;
+            if self.wait <= 0.0 && is_enemy && ray(at, way, 10.0, Some(me)).is_some_and(|hit| hit.object == other) {
+                self.wait = 0.2;
+                shoot(\"Bolt\", me, at, way);
+            }
+        }
+        let Some(goal) = Object::find(&format!(\"Guide {}\", self.goal)) else { return };
+        let to = (goal.position() - at).with_y(0.0);
+        if to.length() < 0.15 { self.goal += 1; }
+        // Goes around what is in the way.
+        self.stuck = if at.distance(self.last) < 0.02 { self.stuck + dt } else { (self.stuck - dt * 0.5).max(0.0) };
+        self.last = at;
+        let mut way = to.normalize() * 6.0;
+        if self.stuck > 0.3 { way = vec3(-way.z, 0.0, way.x) * if time() % 4.0 < 2.0 { 1.0 } else { -1.0 }; }
+        self.fall -= 20.0 * dt;
+        if me.walk(way.with_y(self.fall)) { self.fall = -2.0; }
+    }
+}
+";
+
+    /// A game of six levels and an ending, played by somebody who only walks and shoots.
+    fn play_outposts(levels: usize) {
+        let first = Document::parse(include_str!("../docs/outposts.json")).unwrap();
+        let mut scenes = vec![first];
+        let others = std::mem::take(&mut scenes[0].others);
+        scenes.extend(others);
+        let names: Vec<_> = scenes.iter().map(|scene| scene.name.clone()).collect();
+        assert_eq!(names.len(), 7);
+        let pilot = scenes[0].add_script("pilot", Some(PILOT));
+        let first = scenes[0].clone();
+        for scene in &mut scenes {
+            scene.take_shared(&first);
+            scene.check_scripts().unwrap();
+            let player = scene.objects.iter_mut().find(|one| one.name == "Player");
+            player.unwrap().scripts[1].script = pilot;
+            for own in &mut scene
+                .objects
+                .iter_mut()
+                .find(|one| one.name == "Player")
+                .unwrap()
+                .scripts
+            {
+                own.values.insert("health".into(), Value::Number(5000.0));
+            }
+        }
+        let (mut place, mut memories) = (0, Memories::default());
+        let mut passed = vec![];
+        while passed.len() < levels {
+            let stage = Stage {
+                scenes: names.clone(),
+                place,
+                memories,
+            };
+            let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
+            let went_on = (1..240).find_map(|second| {
+                test.play(second as f32);
+                assert_eq!(test.game().take_error(), None);
+                assert!(!test.game().restarts(), "{} after {second} s", names[place]);
+                test.game().goes_to().map(|next| (second, next))
+            });
+            let Some((seconds, next)) = went_on else {
+                let index = test
+                    .document
+                    .objects
+                    .iter()
+                    .position(|one| one.name == "Player");
+                panic!(
+                    "stuck in {} at {}: {}",
+                    names[place],
+                    test.at(index.unwrap()),
+                    test.game().shown()
+                );
+            };
+            passed.push((names[place].clone(), seconds));
+            (place, memories) = next;
+        }
+        assert_eq!(place, levels, "{passed:?}");
+        if levels < 6 {
+            return;
+        }
+        let stage = Stage {
+            scenes: names.clone(),
+            place,
+            memories,
+        };
+        let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
+        test.play(0.5);
+        let shown = test.game().shown().to_string();
+        assert!(shown.starts_with("You made it out!"), "{shown}");
+        assert!(
+            !shown.contains("Coins: 0") && !shown.contains("Beaten: 0"),
+            "{shown}"
+        );
+        println!("{passed:?} {shown}");
+    }
+
+    #[test]
+    fn the_first_level_of_a_larger_game_leads_to_the_next() {
+        play_outposts(1);
+    }
+
+    /// Takes half a minute with --release, and several without.
+    #[test]
+    #[ignore = "takes long"]
+    fn a_game_with_many_levels_can_be_played_to_its_end() {
+        play_outposts(6);
     }
 }

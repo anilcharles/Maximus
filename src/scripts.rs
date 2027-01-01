@@ -999,7 +999,7 @@ impl Start {
             Self::Script => new_code(module),
             Self::Enemy => format!(
                 "// How to play it:
-// 1. Choose the object that is this enemy, above. Game > Add > Enemy makes one.
+// 1. Choose the object that is this enemy, above. Game > Add Ready-Made Object > Add Enemy makes one.
 // 2. The scene needs someone to hunt: Game > Add Player.
 // 3. Press Play, above, or F5. Esc stops the game and puts everything back.
 
@@ -1033,7 +1033,7 @@ impl Enemy for {name} {{
             ),
             Self::Character => format!(
                 "// How to play it:
-// 1. Choose the object that is this character, above. Game > Add > Character makes one.
+// 1. Choose the object that is this character, above. Game > Add Ready-Made Object > Add Character makes one.
 // 2. Press Play, above, or F5. Esc stops the game and puts everything back.
 
 use maximus::*;
@@ -1064,7 +1064,7 @@ impl Character for {name} {{
             ),
             Self::Pickup => format!(
                 "// How to play it:
-// 1. Choose the object to pick up, above. Game > Add > Pickup makes one.
+// 1. Choose the object to pick up, above. Game > Add Ready-Made Object > Add Pickup makes one.
 // 2. The scene needs someone to take it: Game > Add Player.
 // 3. Press Play, above, or F5. Esc stops the game and puts everything back.
 
@@ -1131,7 +1131,7 @@ impl Projectile for {name} {{
             ),
             Self::Door => format!(
                 "// How to play it:
-// 1. Choose the object that is the door, above. Game > Add > Door makes one.
+// 1. Choose the object that is the door, above. Game > Add Ready-Made Object > Add Door makes one.
 // 2. The scene needs someone to open it for: Game > Add Player.
 // 3. Press Play, above, or F5. Esc stops the game and puts everything back.
 
@@ -1159,7 +1159,7 @@ impl Door for {name} {{
             ),
             Self::Trigger => format!(
                 "// How to play it:
-// 1. Choose the box that is this place, above. Game > Add > Trigger makes one.
+// 1. Choose the box that is this place, above. Game > Add Ready-Made Object > Add Trigger makes one.
 // 2. The scene needs someone to go in: Game > Add Player.
 // 3. Press Play, above, or F5. Esc stops the game and puts everything back.
 
@@ -1200,7 +1200,7 @@ impl Trigger for {name} {{
             ),
             Self::Spawner => format!(
                 "// How to play it:
-// 1. Choose the object that shows the place, above. Game > Add > Spawner makes one.
+// 1. Choose the object that shows the place, above. Game > Add Ready-Made Object > Add Spawner makes one.
 // 2. Press Play, above, or F5. Esc stops the game and puts everything back.
 
 use maximus::*;

@@ -1751,7 +1751,7 @@ impl Object {
         let mut from = 0;
         while let Some(object) = find(name, from) {
             found.push(object);
-            from = object.0 + 1;
+            from = (object.0 & PLACE) + 1;
         }
         found
     }
@@ -2204,6 +2204,8 @@ fn say(level: u32, text: &str) {
 }
 
 const NOTHING: u32 = u32::MAX;
+/// The part of an object's number that is its place in the list of the engine.
+const PLACE: u32 = (1 << 20) - 1;
 
 mod host {
     #[link(wasm_import_module = "maximus")]
