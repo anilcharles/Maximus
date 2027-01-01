@@ -384,8 +384,9 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeMaterial,
         change_material,
-        "Renames a material, gives it holes, or changes the parent and the values of a Material \
-         Instance. What isn't named stays as it is."
+        "Renames a material, gives it holes, says how light acts on it and how far Displacement moves \
+         it, or changes the parent and the values of a Material Instance. What isn't named stays as \
+         it is."
     ),
     tool!(
         "change_material_nodes",
@@ -804,7 +805,7 @@ const OBJECT: &[Field] = &[
         "subsurface",
         Kind::Number(0.0, FURTHEST),
         "How far light gets inside, in millimeters, as in skin, which has about 4. Then nothing shines \
-         through. Only seen with the technique subsurface.",
+         through. Seen path traced, and in realtime with the technique subsurface.",
     ),
     field(
         "glow",

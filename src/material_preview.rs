@@ -406,7 +406,8 @@ impl Compiled {
 }
 
 fn draw(renderer: &mut Renderer, view: &wgpu::TextureView, center: Vec3, time: f32) {
-    let settings = Settings::parse("none+sun+sky+culling").expect("these techniques exist");
+    let settings =
+        Settings::parse("none+sun+sky+culling+subsurface").expect("these techniques exist");
     let frame = Frame {
         camera: Camera::new(center + Vec3::Z * DISTANCE, center),
         time,

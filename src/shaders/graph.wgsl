@@ -69,6 +69,57 @@ struct GraphResult {
     normal: vec3f,
     // Only the color is shown, without light.
     is_flat: bool,
+    // As much as most things is 0.5.
+    specular: f32,
+    // How much of what the material lets through or in there is here, and what color that light gets.
+    // With fuzz, the color is that of the fuzz.
+    inner: f32,
+    tint: vec3f,
+    // The rest only counts if it is `special`.
+    special: bool,
+    occlusion: f32,
+    anisotropy: f32,
+    coat: f32,
+    coat_roughness: f32,
+    cloth: f32,
+}
+
+// Before the inputs of the Material node are known.
+fn graph_plain() -> GraphResult {
+    var out: GraphResult;
+    out.normal = vec3f(0.0, 0.0, 1.0);
+    out.specular = 0.5;
+    out.inner = 1.0;
+    out.tint = vec3f(1.0);
+    out.occlusion = 1.0;
+    return out;
+}
+
+// Puts what a graph says on a surface.
+fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
+    var surface = plain;
+    surface.color = saturate(made.color);
+    surface.roughness = clamp(made.roughness, 0.03, 1.0);
+    surface.metallic = saturate(made.metallic);
+    surface.dull = saturate(1.0 - 2.0 * made.specular);
+    let inner = saturate(made.inner);
+    surface.translucent *= inner;
+    surface.scatter *= inner;
+    let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
+    surface.normal = bumpy_normal(plain.normal, bump.xy * 0.5 + 0.5, place);
+    if made.special {
+        surface.special = true;
+        surface.shiny = saturate(2.0 * made.specular - 1.0);
+        surface.occluded = 1.0 - saturate(made.occlusion);
+        // In the steps that the G-buffer has, so that it isn't 0 in only one of both.
+        surface.coat = round(saturate(made.coat) * 63.0) / 63.0;
+        surface.coat_roughness = clamp(made.coat_roughness, 0.03, 1.0);
+        surface.stretch = clamp(made.anisotropy, -1.0, 1.0) * 0.95;
+        surface.along = image_lies(plain.normal, place)[0];
+        surface.fuzz = saturate(made.cloth);
+        surface.tint = saturate(made.tint);
+    }
+    return surface;
 }
 
 fn graph_beside_x(place: GraphPlace) -> GraphPlace {

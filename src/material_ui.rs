@@ -17,7 +17,7 @@ use crate::{
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{
-        Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Value,
+        Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Shading, Value,
     },
     material_preview::{PREVIEW, ball},
     materials::Source,
@@ -29,7 +29,7 @@ const WHOLE: Rect = Rect {
     max: pos2(1.0, 1.0),
 };
 /// The room for the names of values in the details.
-const NAMES: f32 = 88.0;
+const NAMES: f32 = 116.0;
 
 /// A text that only counts once the keyboard goes somewhere else.
 pub fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
@@ -331,13 +331,21 @@ impl Editor {
         });
         let main = graph.main();
         let mut edits = Vec::new();
+        let mut turn_on = false;
         section(ui, "Material", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             wide_property(ui, "Blend Mode", NAMES, false, |ui| {
-                let chosen = Some(usize::from(graph.masked));
-                if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
-                    edits.push(Edit::Blend(clicked == 1, graph.clip));
-                }
+                let blends = [
+                    (false, "Opaque", "solid things"),
+                    (true, "Masked", "with holes"),
+                ];
+                Popup::menu(&drop_button(ui, blends[usize::from(graph.masked)].1)).show(|ui| {
+                    for (masked, name, about) in blends {
+                        if menu_item(ui, name, about, masked == graph.masked, true) {
+                            edits.push(Edit::Blend(masked, graph.clip));
+                        }
+                    }
+                });
             });
             if graph.masked {
                 let usual = Graph::default().clip;
@@ -352,39 +360,50 @@ impl Editor {
                     edits.push(Edit::Blend(true, clip));
                 }
             }
+            wide_property(ui, "Shading Model", NAMES, false, |ui| {
+                Popup::menu(&drop_button(ui, graph.shading.name())).show(|ui| {
+                    for shading in Shading::ALL {
+                        let on = shading == graph.shading;
+                        if menu_item(ui, shading.name(), shading.about(), on, true) {
+                            edits.push(Edit::Shade(shading));
+                        }
+                    }
+                });
+            });
             let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
-            let reset = wide_property(ui, "Light Through", NAMES, translucent != 0.0, |ui| {
-                value_bar(ui, &mut translucent, 0.0..=1.0, false, "", Some(0.0))
-                    .on_hover_text("How much light shines through to the other side, as in a leaf");
-            });
-            if reset {
-                translucent = 0.0;
+            if graph.shading == Shading::Foliage {
+                let hint = "How much light shines through to the other side, as in a leaf";
+                wide_property(ui, "Light Through", NAMES, false, |ui| {
+                    value_bar(ui, &mut translucent, 0.01..=1.0, false, "", Some(0.4))
+                        .on_hover_text(hint);
+                });
             }
-            let reset = wide_property(ui, "Subsurface", NAMES, subsurface != 0.0, |ui| {
-                value_bar(
-                    ui,
-                    &mut subsurface,
-                    0.0..=crate::subsurface::FURTHEST,
-                    false,
-                    " mm",
-                    Some(0.0),
-                )
-                .on_hover_text(
-                    "How far light gets inside, as in skin, which has about 4 mm. Seen with the \
-                         technique Subsurface scattering",
-                );
-            });
-            if reset {
-                subsurface = 0.0;
+            if graph.shading == Shading::Subsurface {
+                let hint = "How far light gets inside. Skin has about 4 mm";
+                wide_property(ui, "Scatter Radius", NAMES, false, |ui| {
+                    let limits = 0.1..=crate::subsurface::FURTHEST;
+                    value_bar(ui, &mut subsurface, limits, false, " mm", Some(4.0))
+                        .on_hover_text(hint);
+                });
+                let is_off = !self.settings.has("subsurface");
+                if is_off {
+                    ui.label(soft(
+                        "Realtime doesn't show this yet, because Subsurface scattering is off.",
+                    ));
+                    turn_on = ui.button("Turn On in Render").clicked();
+                }
             }
             if (translucent, subsurface) != (graph.translucent, graph.subsurface) {
                 edits.push(Edit::Inside(translucent, subsurface));
             }
         });
+        if turn_on {
+            self.settings.switch("subsurface", true);
+        }
         section(ui, "When Nothing Is Connected", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for setting in main.kind.info().settings {
-                if setting.id == "opacity_mask" && !graph.masked {
+                if graph.why_idle(setting.id).is_some() {
                     continue;
                 }
                 edits.extend(node_value(ui, graph, main, setting.id, setting.name));
@@ -1482,7 +1501,8 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
         }
         Value::Color(color) => color_and_parts(ui, color),
         Value::Number(number) if node.kind == Kind::Material => {
-            value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
+            let [least, most] = crate::graph_ui::bounds_of(node, id);
+            value_bar(ui, number, least..=most, false, "", usual_number);
         }
         Value::Number(number) => {
             let [least, most] = crate::graph_ui::bounds_of(node, id);

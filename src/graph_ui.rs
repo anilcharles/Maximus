@@ -241,6 +241,9 @@ fn number_edit(node: &Node, id: &'static str, number: f32) -> Edit {
 pub fn width_of(kind: Kind) -> f32 {
     if kind == Kind::Reroute {
         REROUTE.x
+    } else if kind == Kind::Material {
+        // Its inputs have long names.
+        WIDTH + 26.0
     } else {
         WIDTH
     }
@@ -388,7 +391,11 @@ fn fields_of(graph: &Graph, node: &Node) -> Vec<(&'static str, Rect)> {
             _ => continue,
         };
         if info.settings.iter().any(|setting| setting.id == id) {
-            let at = own + vec2(WIDTH - 10.0 - FIELD_SIZE.x, y - FIELD_SIZE.y / 2.0);
+            let at = own
+                + vec2(
+                    width_of(node.kind) - 10.0 - FIELD_SIZE.x,
+                    y - FIELD_SIZE.y / 2.0,
+                );
             fields.push((id, Rect::from_min_size(at, FIELD_SIZE)));
         }
     }
@@ -401,6 +408,7 @@ fn limits_of(node: &Node, id: &'static str) -> Option<[f32; 2]> {
         (Kind::ScalarParameter, "value") => ["least", "most"].map(|id| node.get(id).number()),
         (_, "red" | "green" | "blue") => [0.0, 1.0],
         (_, "fraction" | "hardness" | "shift") => [0.0, 1.0],
+        (Kind::Material, "anisotropy") => [-1.0, 1.0],
         (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
         (_, "base_reflect") => [0.0, 1.0],
         _ => return None,
@@ -420,6 +428,7 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
         };
     }
     match id {
+        "anisotropy" => [-1.0, 1.0],
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
         "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
@@ -898,7 +907,7 @@ impl Editor {
             return;
         }
         let place = Pos2::from(node.place) + vec2(6.0, 4.0);
-        let size = vec2(WIDTH - 20.0, HEAD - 8.0) * view.zoom;
+        let size = vec2(width_of(node.kind) - 20.0, HEAD - 8.0) * view.zoom;
         let kind = MenuKind::Name(id, size.max(vec2(120.0, 20.0)));
         let mut menu = Menu::new(view.to_window(self.graph_rect, place), kind);
         menu.search = node.title();
@@ -1564,8 +1573,9 @@ impl Editor {
             let Some(input) = info.input(&pin.id) else {
                 return;
             };
-            if node.kind == Kind::Material && pin.id == "opacity_mask" && !graph.masked {
-                "Opacity Mask: only used when Blend Mode is Masked".into()
+            let idle = (node.kind == Kind::Material).then(|| graph.why_idle(&pin.id));
+            if let Some(when) = idle.flatten() {
+                format!("{}: only counts if {when}", input.name)
             } else {
                 match input.takes() {
                     Some(width) => format!("{}: {}", input.name, values(width)),
@@ -2012,7 +2022,7 @@ impl NodeLook<'_> {
         let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
         painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
         painter.rect_filled(area, round, NODE);
-        let head = Rect::from_min_max(area.min, at(WIDTH, HEAD));
+        let head = Rect::from_min_max(area.min, at(width_of(node.kind), HEAD));
         let top = CornerRadius {
             nw: round,
             ne: round,
@@ -2127,7 +2137,12 @@ impl NodeLook<'_> {
             None => node.get(id),
         };
         match value {
-            Value::Color(color) => paint_color(painter, field, color),
+            Value::Color(color) => {
+                paint_color(painter, field, color);
+                if faint {
+                    painter.rect_filled(field, 4.0 * zoom, NODE.gamma_multiply(0.75));
+                }
+            }
             Value::Flag(on) if node.kind == Kind::ComponentMask => {
                 painter.rect_filled(field, round, if on { ACCENT } else { FIELD });
                 let color = if on { BRIGHT } else { SOFT };
@@ -2166,7 +2181,7 @@ impl NodeLook<'_> {
 
     /// Whether an input changes nothing, because of how the material is set.
     fn is_idle(&self, node: &Node, id: &str) -> bool {
-        node.kind == Kind::Material && id == "opacity_mask" && !self.graph.masked
+        node.kind == Kind::Material && self.graph.why_idle(id).is_some()
     }
 
     fn paint_pin(&self, painter: &Painter, node: &Node, pin: &Pin) {

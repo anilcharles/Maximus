@@ -14,6 +14,8 @@
 // rgb: the part of each color that arrives, or -1 if no lamp shines here.
 @group(0) @binding(12) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(13) var<uniform> views: array<View, VIEWS>;
+// See `pack_traits`. Or a single pixel.
+@group(0) @binding(14) var traits_texture: texture_2d<u32>;
 
 fn lamp_light(surface: Surface, index: u32) -> vec3f {
     let light = lights[index];
@@ -77,6 +79,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let leaf = unpack_leaf(normal.w);
     surface.translucent = leaf.x;
     surface.dull = leaf.y;
+    if all(pixel < textureDimensions(traits_texture)) {
+        surface = unpack_traits(textureLoad(traits_texture, pixel, 0).rg, surface);
+    }
 
     seed_random(pixel, frame.number);
     var chosen: Chosen;

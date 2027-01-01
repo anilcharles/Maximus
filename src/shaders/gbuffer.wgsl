@@ -66,8 +66,10 @@ struct FragmentOutput {
     @location(2) motion: vec2f,
     // Light that it gives off, in addition to what it reflects. Only if a material does that.
     //#glow @location(3) glow: vec4f,
+    // See `pack_traits`. Only if a material has some.
+    //#traits @location(4) traits: vec2u,
     // The tile of an image that it asks for. Only with virtual texturing.
-    //#virtual @location(4) wanted: u32,
+    //#virtual @location(5) wanted: u32,
 }
 
 fn graph_place(in: VertexOutput, normal: vec3f, place: Place) -> GraphPlace {
@@ -85,18 +87,17 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     surface.color = material.color;
     surface.roughness = material.roughness;
     surface.metallic = material.metallic;
+    surface.translucent = translucency(material);
+    surface.dull = material.dull;
+    surface.scatter = material.scatter;
     var emission = material.emission;
     var glow = vec3f(0.0);
     if material.graph != 0u {
         let made = run_graph(
             material.graph, material.parameters, graph_place(in, surface.normal, place));
-        surface.color = saturate(made.color);
-        surface.roughness = clamp(made.roughness, 0.03, 1.0);
-        surface.metallic = saturate(made.metallic);
+        surface = graph_surface(surface, made, place);
         emission = select(0.0, 1.0, made.is_flat);
         glow = max(made.glow, vec3f(0.0));
-        let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
-        surface.normal = bumpy_normal(surface.normal, bump.xy * 0.5 + 0.5, place);
     } else if any(material.images != vec2u(0u)) {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(surface, material, place, sizes);
@@ -106,14 +107,17 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         let shade = vec3u(number >> 8u, number >> 16u, number >> 24u) & vec3u(0xffu);
         surface.color = vec3f(0.1) + 0.8 * vec3f(shade) / 255.0;
         surface.metallic = 0.0;
+        surface.special = false;
+        surface.coat = 0.0;
         glow = vec3f(0.0);
         emission = 0.0;
     }
     var out: FragmentOutput;
     out.color = vec4f(surface.color, surface.metallic);
-    out.normal = vec4f(encode_direction(surface.normal), surface.roughness,
-        select(pack_leaf(translucency(material), material.dull, material.scatter), emission, emission > 0.0));
+    out.normal = vec4f(encode_direction(surface.normal), outer_roughness(surface),
+        select(pack_leaf(surface.translucent, surface.dull, surface.scatter), emission, emission > 0.0));
     //#glow out.glow = vec4f(glow, 0.0);
+    //#traits out.traits = pack_traits(surface);
     //#virtual out.wanted = wanted_tile;
     let now = in.now.xy / in.now.z - frame.jitter.xy;
     out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);

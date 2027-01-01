@@ -10,7 +10,9 @@ use crate::{
     document::Document,
     editor::Editor,
     material_editor::{Act, Edit, is_image},
-    material_graph::{Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Value as Setting},
+    material_graph::{
+        Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Shading, Value as Setting,
+    },
     materials::Source,
     tools::{
         Nothing, Outcome, all_or_nothing, find_all, folder, named, needs_editing, needs_list, shown,
@@ -55,10 +57,16 @@ pub struct ChangeMaterial {
     masked: Option<bool>,
     /// From which value of the opacity mask on there is something. 0.333 is usual.
     clip: Option<f32>,
-    /// How much light shines through to the other side, from 0 to 1. 0.4 is usual for leaves.
+    /// How light acts on it. Some inputs of the Material node only count for one of them:
+    /// Subsurface Color and Subsurface for Subsurface and Foliage, Clear Coat and Coat Roughness for
+    /// ClearCoat, and Fuzz Color and Cloth for Cloth.
+    shading: Option<Shading>,
+    /// How much light shines through to the other side, from 0 to 1. More than 0 makes the shading
+    /// Foliage, unless it is something special. 0.4 is usual for leaves.
     translucent: Option<f32>,
     /// How far light gets inside, from 0 to 20 millimeters. Skin has about 4. Only seen with the
-    /// technique subsurface. With it, nothing shines through.
+    /// technique subsurface, and in Path Traced. More than 0 makes the shading Subsurface. With it,
+    /// nothing shines through.
     subsurface: Option<f32>,
     /// How the Displacement of its Material node moves the surface.
     displacement: Option<ChangeDisplacement>,
@@ -346,6 +354,7 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     answer["wires"] = shown(&graph.wires);
     answer["masked"] = graph.masked.into();
     answer["clip"] = shown(&graph.clip);
+    answer["shading"] = json!(graph.shading);
     answer["translucent"] = shown(&graph.translucent);
     answer["subsurface"] = shown(&graph.subsurface);
     answer["displacement"] = shown(&graph.displacement);
@@ -432,19 +441,24 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
     }
-    if acts.is_empty() && !blend && !inside && given.displacement.is_none() {
+    if acts.is_empty()
+        && !blend
+        && !inside
+        && given.shading.is_none()
+        && given.displacement.is_none()
+    {
         return Err("Say what to change.".into());
     }
     all_or_nothing(editor, |editor| {
         for act in acts {
             editor.act_quietly(act)?;
         }
-        if blend || inside || given.displacement.is_some() {
+        if blend || inside || given.shading.is_some() || given.displacement.is_some() {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
             let graph = material
                 .draft()
-                .ok_or("Only its parent can be masked, let light in or be displaced.")?;
+                .ok_or("Only its parent can be masked, shaded another way or displaced.")?;
             let known = graph.displacement;
             let masked = given.masked.unwrap_or(graph.masked);
             let clip = given.clip.unwrap_or(graph.clip);
@@ -455,6 +469,9 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
             }
             if inside {
                 editor.act_quietly(Act::Edit(id, Edit::Inside(translucent, subsurface)))?;
+            }
+            if let Some(shading) = given.shading {
+                editor.act_quietly(Act::Edit(id, Edit::Shade(shading)))?;
             }
             if let Some(given) = given.displacement {
                 let displacement = Displacement {

@@ -35,6 +35,8 @@ struct Hit {
     inside: bool,
     // Without its reflections, which would be caustics.
     only_matte: bool,
+    // Without the rest, which went in somewhere else.
+    only_glossy: bool,
 }
 
 fn load_vertex(index: u32, offset: u32) -> vec3f {
@@ -164,7 +166,15 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.metallic = material.metallic;
     (*hit).surface.translucent = translucency(material);
     (*hit).surface.dull = material.dull;
+    (*hit).surface.scatter = material.scatter;
+    (*hit).surface.special = false;
+    (*hit).surface.shiny = 0.0;
+    (*hit).surface.occluded = 0.0;
+    (*hit).surface.coat = 0.0;
+    (*hit).surface.stretch = 0.0;
+    (*hit).surface.fuzz = 0.0;
     (*hit).glow = vec3f(0.0);
+    (*hit).only_glossy = false;
     if material.graph != 0u || any(material.images != vec2u(0u)) {
         let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
         let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
@@ -175,13 +185,9 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             let made = run_graph(
                 material.graph, material.parameters,
                 graph_place(image_lies(normal, place), place.uv, (*hit).surface.position, normal, -direction));
-            (*hit).surface.color = saturate(made.color);
-            (*hit).surface.roughness = clamp(made.roughness, 0.03, 1.0);
-            (*hit).surface.metallic = saturate(made.metallic);
+            (*hit).surface = graph_surface((*hit).surface, made, place);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));
-            let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
-            (*hit).surface.normal = bumpy_normal(normal, bump.xy * 0.5 + 0.5, place);
             return true;
         }
         // Many samples of the largest images look better than smaller ones.
@@ -238,27 +244,20 @@ fn leave_round(hit: Hit, direction: vec3f, rise: vec3f) -> vec3f {
     return leave(hit, hit.flat_normal) + rise;
 }
 
-// How much light from `light` goes on to where the ray came from, including the cosine.
+// How much light from `light` goes on to where the ray came from, including the cosine. Shaders become
+// much larger with everything that asks for it again, so this asks only once.
 fn reflected(hit: Hit, light: vec3f) -> vec3f {
-    if !hit.only_matte {
-        return brdf(hit.surface, light);
-    }
-    let surface = hit.surface;
-    let n_l = dot(surface.normal, light);
-    if n_l <= 0.0 {
-        // Light that shines through is always matte.
-        return brdf(surface, light);
-    }
-    let f = fresnel(surface, saturate(dot(surface.view, normalize(light + surface.view))));
-    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
-        * (1.0 - surface.translucent) * n_l;
+    let sent = sent_on(hit.surface, light);
+    return select(sent.matte, vec3f(0.0), hit.only_glossy) + select(sent.glossy, vec3f(0.0), hit.only_matte);
 }
 
 // How much of the light from `light` that a surface sends on is matte, not glossy.
 fn matte_share(hit: Hit, light: vec3f) -> vec3f {
-    var matte = hit;
-    matte.only_matte = true;
-    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
+    if hit.only_matte || hit.only_glossy {
+        return vec3f(f32(hit.only_matte));
+    }
+    let sent = sent_on(hit.surface, light);
+    return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
 // Where the light came from that `sunlight` or `lamplight` found last.

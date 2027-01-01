@@ -8,6 +8,7 @@ use std::{
     fmt::Write,
 };
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// What the graphics card can tell apart in one material without getting slow.
@@ -273,10 +274,19 @@ pub const KINDS: [Info; 57] = [
         inputs: &[
             takes("base_color", "Base Color", THREE),
             takes("metallic", "Metallic", ONE),
+            takes("specular", "Specular", ONE),
             takes("roughness", "Roughness", ONE),
+            takes("anisotropy", "Anisotropy", ONE),
             takes("emissive_color", "Emissive Color", THREE),
             takes("opacity_mask", "Opacity Mask", ONE),
             knows("normal", "Normal", 3, Free::Flat),
+            takes("ambient_occlusion", "Ambient Occlusion", ONE),
+            takes("subsurface_color", "Subsurface Color", THREE),
+            takes("subsurface", "Subsurface", ONE),
+            takes("clear_coat", "Clear Coat", ONE),
+            takes("clear_coat_roughness", "Coat Roughness", ONE),
+            takes("fuzz_color", "Fuzz Color", THREE),
+            takes("cloth", "Cloth", ONE),
             // Without a connection, the surface stays where it is.
             takes("displacement", "Displacement", ONE),
         ],
@@ -284,9 +294,22 @@ pub const KINDS: [Info; 57] = [
         settings: &[
             setting("base_color", "Base Color", Usual::Color([0.32; 3])),
             setting("metallic", "Metallic", Usual::Number(0.0)),
+            setting("specular", "Specular", Usual::Number(0.5)),
             setting("roughness", "Roughness", Usual::Number(0.5)),
+            setting("anisotropy", "Anisotropy", Usual::Number(0.0)),
             setting("emissive_color", "Emissive Color", Usual::Color([0.0; 3])),
             setting("opacity_mask", "Opacity Mask", Usual::Number(1.0)),
+            setting("ambient_occlusion", "Ambient Occlusion", Usual::Number(1.0)),
+            setting(
+                "subsurface_color",
+                "Subsurface Color",
+                Usual::Color([1.0; 3]),
+            ),
+            setting("subsurface", "Subsurface", Usual::Number(1.0)),
+            setting("clear_coat", "Clear Coat", Usual::Number(1.0)),
+            setting("clear_coat_roughness", "Coat Roughness", Usual::Number(0.1)),
+            setting("fuzz_color", "Fuzz Color", Usual::Color([0.5; 3])),
+            setting("cloth", "Cloth", Usual::Number(1.0)),
         ],
     },
     Info {
@@ -1241,6 +1264,62 @@ pub struct Wire {
     pub input: String,
 }
 
+/// How light and a surface act on each other.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize, JsonSchema)]
+pub enum Shading {
+    /// Most things: metal, stone, wood, plastic.
+    #[default]
+    DefaultLit,
+    /// Only shows its Emissive Color. No light or shadow falls on it.
+    Unlit,
+    /// Light gets inside and comes out nearby, as in skin, wax and marble.
+    Subsurface,
+    /// Light shines through to the other side, as in leaves and paper.
+    Foliage,
+    /// A second, clear layer that mirrors, as on car paint and lacquered wood.
+    ClearCoat,
+    /// Soft fibers that are bright at the edges, as on velvet and wool.
+    Cloth,
+}
+
+impl Shading {
+    pub const ALL: [Self; 6] = [
+        Self::DefaultLit,
+        Self::Unlit,
+        Self::Subsurface,
+        Self::Foliage,
+        Self::ClearCoat,
+        Self::Cloth,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DefaultLit => "Default Lit",
+            Self::Unlit => "Unlit",
+            Self::Subsurface => "Subsurface",
+            Self::Foliage => "Two Sided Foliage",
+            Self::ClearCoat => "Clear Coat",
+            Self::Cloth => "Cloth",
+        }
+    }
+
+    /// What it is for, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::DefaultLit => "most things",
+            Self::Unlit => "only its own light",
+            Self::Subsurface => "skin, wax, marble",
+            Self::Foliage => "leaves, paper",
+            Self::ClearCoat => "car paint, lacquer",
+            Self::Cloth => "velvet, wool",
+        }
+    }
+
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// How the Displacement of a material moves its surface.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -1290,8 +1369,10 @@ pub struct Graph {
     /// There is nothing where the opacity mask is less than `clip`.
     pub masked: bool,
     pub clip: f32,
+    #[serde(skip_serializing_if = "Shading::is_usual")]
+    pub shading: Shading,
     /// How much of the light shines through to the other side, and how far it gets inside, in
-    /// millimeters. As in `Object`.
+    /// millimeters. As in `Object`. The first only counts for `Foliage`, the second for `Subsurface`.
     pub translucent: f32,
     pub subsurface: f32,
     #[serde(skip_serializing_if = "Displacement::is_usual")]
@@ -1312,6 +1393,7 @@ impl Default for Graph {
         Self {
             masked: false,
             clip: 0.333,
+            shading: Shading::default(),
             translucent: 0.0,
             subsurface: 0.0,
             displacement: Displacement::default(),
@@ -1599,7 +1681,7 @@ impl Graph {
     pub fn differs_only_in_layout(&self, other: &Self) -> bool {
         let look = |graph: &Self| {
             (
-                (graph.masked, graph.clip),
+                (graph.masked, graph.clip, graph.shading),
                 (graph.translucent, graph.subsurface),
                 graph.displacement,
             )
@@ -1625,7 +1707,7 @@ impl Graph {
             (
                 slots.collect::<Vec<_>>(),
                 parameters.collect::<Vec<_>>(),
-                (graph.masked, graph.clip),
+                (graph.masked, graph.clip, graph.shading),
                 (graph.translucent, graph.subsurface, graph.displacement),
                 graph.displacing().map(|graph| {
                     let nodes = graph.nodes.into_iter();
@@ -1777,6 +1859,81 @@ impl Graph {
         Some(part)
     }
 
+    /// Why an input of the Material node changes nothing, because of how the material is set.
+    pub fn why_idle(&self, input: &str) -> Option<String> {
+        use Shading::{ClearCoat, Cloth, Foliage, Subsurface, Unlit};
+        let only = |known: &[Shading]| {
+            let names: Vec<_> = known.iter().map(|shading| shading.name()).collect();
+            let text = format!("Shading Model is {}", names.join(" or "));
+            (!known.contains(&self.shading)).then_some(text)
+        };
+        let lit = || (self.shading == Unlit).then(|| "Shading Model isn't Unlit".into());
+        match input {
+            "opacity_mask" => (!self.masked).then(|| "Blend Mode is Masked".into()),
+            "subsurface_color" | "subsurface" => only(&[Subsurface, Foliage]),
+            "clear_coat" | "clear_coat_roughness" => only(&[ClearCoat]),
+            "fuzz_color" | "cloth" => only(&[Cloth]),
+            "emissive_color" | "displacement" => None,
+            _ => lit(),
+        }
+    }
+
+    /// How much light shines through, and how far it gets inside in millimeters, as it counts.
+    pub fn inside(&self) -> (f32, f32) {
+        match self.shading {
+            Shading::Foliage => (self.translucent, 0.0),
+            Shading::Subsurface => (0.0, self.subsurface),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Changes how light acts on it. What that needs gets a usual value if it has none.
+    pub fn shade(&mut self, shading: Shading) {
+        self.shading = shading;
+        // What is left of another choice would count again with `let_in`, or with the file.
+        if shading != Shading::Foliage {
+            self.translucent = 0.0;
+        }
+        if shading != Shading::Subsurface {
+            self.subsurface = 0.0;
+        }
+        if shading == Shading::Foliage && self.translucent == 0.0 {
+            self.translucent = 0.4;
+        }
+        if shading == Shading::Subsurface && self.subsurface == 0.0 {
+            self.subsurface = 4.0;
+        }
+    }
+
+    /// Changes how much light gets through or inside, and with it the shading that this needs.
+    pub fn let_in(&mut self, translucent: f32, subsurface: f32) {
+        (self.translucent, self.subsurface) = (translucent, subsurface);
+        let is_inside = matches!(self.shading, Shading::Foliage | Shading::Subsurface);
+        if is_inside || self.shading == Shading::DefaultLit {
+            // As it was before there was a choice: with both, nothing shines through.
+            self.shading = match (translucent > 0.0, subsurface > 0.0) {
+                (_, true) => Shading::Subsurface,
+                (true, false) => Shading::Foliage,
+                (false, false) => Shading::DefaultLit,
+            };
+        }
+    }
+
+    /// Whether the G-buffer needs more than usual for it.
+    fn has_traits(&self) -> bool {
+        let main = self.main();
+        let differs = |id: &str| {
+            let is_set = main.settings.contains_key(id);
+            self.why_idle(id).is_none() && (is_set || self.wire_to(main.id, id).is_some())
+        };
+        let coats = matches!(self.shading, Shading::ClearCoat | Shading::Cloth);
+        // Less than the usual specular has room elsewhere.
+        let shines = self.wire_to(main.id, "specular").is_some() && differs("specular")
+            || differs("specular") && main.get("specular").number() > 0.5;
+        let more = ["anisotropy", "ambient_occlusion", "subsurface_color"];
+        coats || shines || more.into_iter().any(differs)
+    }
+
     /// Repairs what a file says, or tells what is wrong with it.
     pub fn repair(&mut self) -> Result<(), String> {
         let mut ids = HashSet::new();
@@ -1796,6 +1953,11 @@ impl Graph {
             return Err("it has a number that is too large".into());
         }
         self.displacement = self.displacement.limited();
+        if self.shading == Shading::DefaultLit && (self.translucent > 0.0 || self.subsurface > 0.0)
+        {
+            // From before there was a choice.
+            self.let_in(self.translucent, self.subsurface);
+        }
         for node in &mut self.nodes {
             let info = node.kind.info();
             node.settings.retain(|id, value| {
@@ -1866,6 +2028,10 @@ impl Graph {
                 if input.id == "displacement" {
                     continue;
                 }
+                let is_idle = self.why_idle(input.id).is_some();
+                if is_idle && self.wire_to(main.id, input.id).is_none() {
+                    continue;
+                }
                 if let Some(found) = builder.input(main, input) {
                     results.push((input.id, found));
                 }
@@ -1886,14 +2052,20 @@ impl Graph {
                 });
             }
         }
-        if !self.masked && self.wire_to(main.id, "opacity_mask").is_some() {
-            builder.problems.push(Problem {
-                node: main.id,
-                text: "Opacity Mask does nothing while Blend Mode is Opaque. Choose Masked in \
-                       Details."
-                    .into(),
-                is_error: false,
-            });
+        for input in main.kind.info().inputs {
+            if self.wire_to(main.id, input.id).is_some()
+                && let Some(when) = self.why_idle(input.id)
+            {
+                let text = format!(
+                    "{} only counts if {when}. Choose that in Details.",
+                    input.name
+                );
+                builder.problems.push(Problem {
+                    node: main.id,
+                    text,
+                    is_error: false,
+                });
+            }
         }
         if builder.slots.len() > MOST_VALUES {
             builder.error(
@@ -1904,7 +2076,7 @@ impl Graph {
         let masked = self.masked && shown.is_none();
         let is_right = !builder.problems.iter().any(|problem| problem.is_error);
         let code = if is_right {
-            builder.code(&results, masked)
+            builder.code(&results, masked, shown.is_none() && self.has_traits())
         } else {
             String::new()
         };
@@ -1914,6 +2086,7 @@ impl Graph {
             masked,
             glows: self.wire_to(main.id, "emissive_color").is_some()
                 || main.get("emissive_color").color() != [0.0; 3],
+            traits: shown.is_none() && self.has_traits(),
             changes: builder.changes,
             used: builder.used,
             problems: builder.problems,
@@ -1996,6 +2169,9 @@ pub struct Compiled {
     pub masked: bool,
     /// It has an emissive color.
     pub glows: bool,
+    /// It has something that only few materials have, such as clear varnish: see `pack_traits` in
+    /// common.wgsl.
+    pub traits: bool,
     /// It looks different as time passes.
     pub changes: bool,
     pub used: Vec<u32>,
@@ -2512,8 +2688,11 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    fn code(&self, results: &[(&str, Part)], masked: bool) -> String {
-        let find = |id: &str| results.iter().find(|(known, _)| *known == id);
+    fn code(&self, results: &[(&str, Part)], masked: bool, traits: bool) -> String {
+        let find = |id: &str| {
+            let is_used = id == "shown" || self.graph.why_idle(id).is_none();
+            results.iter().find(|(known, _)| is_used && *known == id)
+        };
         let mut out = self.places.concat();
         let start = |out: &mut String, name: &str, result: &str| {
             let _ = writeln!(
@@ -2525,13 +2704,29 @@ impl<'a> Builder<'a> {
             }
         };
         start(&mut out, "", "GraphResult");
-        out += "var out: GraphResult;\n";
+        out += "var out = graph_plain();\n";
+        if self.graph.shading == Shading::Unlit {
+            // Black, and mirrors nothing.
+            out += "out.roughness = 1.0;\nout.specular = 0.0;\n";
+        }
+        if traits {
+            out += "out.special = true;\n";
+        }
         for (field, id) in [
             ("color", "base_color"),
             ("metallic", "metallic"),
             ("roughness", "roughness"),
             ("glow", "emissive_color"),
             ("normal", "normal"),
+            ("specular", "specular"),
+            ("anisotropy", "anisotropy"),
+            ("occlusion", "ambient_occlusion"),
+            ("tint", "subsurface_color"),
+            ("inner", "subsurface"),
+            ("coat", "clear_coat"),
+            ("coat_roughness", "clear_coat_roughness"),
+            ("tint", "fuzz_color"),
+            ("cloth", "cloth"),
             ("color", "shown"),
         ] {
             if let Some((_, part)) = find(id) {
@@ -2726,13 +2921,74 @@ pub mod tests {
                 true => crate::path_methods::code(crate::path_settings::Method::BruteForce),
                 false => "",
             };
-            let source = crate::gfx::full_source(&(graphs.shader_code() + extra), shader);
+            graphs.scatters = true;
+            let source = crate::gfx::full_source(&(graphs.path_code() + extra), shader);
             let module = wgpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
             let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
             if let Err(error) = validator.validate(&module) {
                 panic!("{}", error.emit_to_string(&source));
             }
+        }
+    }
+
+    #[test]
+    fn a_shading_model_says_which_inputs_count() {
+        let inputs = Kind::Material.info().inputs;
+        for shading in Shading::ALL {
+            let mut graph = Graph::default();
+            graph.shade(shading);
+            // A file keeps it, also if it needs nothing else.
+            let text = serde_json::to_string(&graph).unwrap();
+            let mut again: Graph = serde_json::from_str(&text).unwrap();
+            again.repair().unwrap();
+            assert_eq!((again.shading, again.inside()), (shading, graph.inside()));
+            // The rest is as if nothing were connected.
+            let given = |graph: &Graph| {
+                let code = graph.compile(None).code;
+                let lines = code.lines().filter(|line| line.starts_with("out."));
+                // Where the values are changes with every node.
+                let known = lines.map(|line| line.replace(|c: char| c.is_ascii_digit(), ""));
+                known.collect::<Vec<_>>()
+            };
+            graph.masked = true;
+            let plain = given(&graph);
+            let noise = graph.add(Kind::Noise, [0.0; 2]).unwrap();
+            for input in inputs
+                .iter()
+                .filter(|i| !["displacement", "opacity_mask"].contains(&i.id))
+            {
+                let mut graph = graph.clone();
+                graph.connect(noise, "out", 1, input.id).unwrap();
+                let counts = given(&graph) != plain;
+                let is_idle = graph.why_idle(input.id).is_some();
+                assert_eq!(counts, !is_idle, "{shading:?} {}", input.id);
+            }
+        }
+        // One that was let go of doesn't come back with the file.
+        let mut graph = Graph::default();
+        graph.shade(Shading::Subsurface);
+        graph.shade(Shading::DefaultLit);
+        graph.repair().unwrap();
+        assert_eq!(graph.shading, Shading::DefaultLit);
+        graph.shade(Shading::Subsurface);
+        graph.shade(Shading::Foliage);
+        graph.let_in(0.6, graph.subsurface);
+        assert_eq!(graph.shading, Shading::Foliage);
+        // Files from before there was a choice.
+        for (text, shading) in [
+            (
+                r#"{"nodes":[{"id":1,"kind":"Material"}],"translucent":0.4}"#,
+                Shading::Foliage,
+            ),
+            (
+                r#"{"nodes":[{"id":1,"kind":"Material"}],"subsurface":4.0}"#,
+                Shading::Subsurface,
+            ),
+        ] {
+            let mut graph: Graph = serde_json::from_str(text).unwrap();
+            graph.repair().unwrap();
+            assert_eq!(graph.shading, shading);
         }
     }
 

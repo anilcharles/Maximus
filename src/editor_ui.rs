@@ -1471,9 +1471,17 @@ impl Editor {
                     object.subsurface != usual.subsurface,
                     |ui| {
                         let limits = 0.0..=crate::subsurface::FURTHEST;
-                        value_bar(ui, &mut object.subsurface, limits, false, " mm", Some(usual.subsurface)).on_hover_text(
-                            "How far light gets inside, as in skin, which has about 4 mm. Seen with \
-                             the technique Subsurface scattering, and not for what glows",
+                        value_bar(
+                            ui,
+                            &mut object.subsurface,
+                            limits,
+                            false,
+                            " mm",
+                            Some(usual.subsurface),
+                        )
+                        .on_hover_text(
+                            "How far light gets inside, as in skin, which has about 4 mm. Realtime \
+                             needs the technique Subsurface scattering. Not for what glows",
                         );
                     },
                 );
@@ -2714,9 +2722,9 @@ pub const EXPLAINED: [Technique; 29] = [
         name: "subsurface",
         title: "Subsurface scattering",
         about: "Light gets into skin and wax, which makes them soft.",
-        more: "For objects and materials whose Subsurface is above 0. Light comes out next to \
-               where it went in, red light the furthest. Only sees what is in the picture. Path \
-               tracing leaves it out.",
+        more: "For objects whose Subsurface is above 0, and materials with the Shading Model \
+               Subsurface. Light comes out next to where it went in, red light the furthest. Only \
+               sees what is in the picture. Path tracing always shows it.",
         is_light: true,
     },
     Technique {
