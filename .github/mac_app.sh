@@ -7,6 +7,7 @@ assets=$(dirname "$0")/../assets
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$program" "$app/Contents/MacOS/maximus"
+cp "$(dirname "$0")/../LICENSE" "$app/Contents/Resources/"
 sed "s/VERSION/$version/" "$assets/macos/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
