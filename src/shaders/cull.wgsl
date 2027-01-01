@@ -43,6 +43,18 @@ fn in_view(view: u32, center: vec3f, radius: f32) -> bool {
     return true;
 }
 
+// True if a part of the sun's shadow map has all of it from the last frame.
+fn is_kept(view: u32, center: vec3f, radius: f32) -> bool {
+    if view == 0u || view >= FIRST_LAMP_VIEW {
+        return false;
+    }
+    let from_sun = views[view].view_projection;
+    let place = (from_sun * vec4f(center, 1.0)).xy;
+    let across = radius * length(vec3f(from_sun[0].x, from_sun[1].x, from_sun[2].x));
+    let kept = views[view].kept;
+    return all(place - across > kept.xy) && all(place + across < kept.zw);
+}
+
 // The simplest version that looks the same in this view.
 fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
     let detail = views[view].detail;
@@ -92,6 +104,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             continue;
         }
         if uses(USE_CULLING) && !in_view(view, center, radius) {
+            continue;
+        }
+        if is_kept(view, center, radius) {
             continue;
         }
         // Smaller than what may be wrong. Only shadows have this for every distance.

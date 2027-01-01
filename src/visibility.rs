@@ -9,7 +9,11 @@ use glam::{Mat4, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{
-    gfx, lamp_shadows, mesh::MAX_LODS, profiler::Profiler, scene_data::SceneData, shadows::CASCADES,
+    gfx, lamp_shadows,
+    mesh::MAX_LODS,
+    profiler::Profiler,
+    scene_data::SceneData,
+    shadows::{self, CASCADES},
 };
 
 /// The camera, then the parts of the sun's shadow, the sides of lamps, and `LATE`. Must match `VIEWS` in
@@ -32,7 +36,9 @@ struct ViewData {
     planes: [Vec4; 6],
     /// The largest error that can't be seen: x for each meter from the camera, plus y.
     detail: Vec4,
-    padding: [Vec4; 5],
+    /// See `shadows::kept`. What is completely in there isn't drawn.
+    kept: Vec4,
+    padding: [Vec4; 4],
 }
 
 /// Room for the errors of every version, in steps of 4.
@@ -278,13 +284,22 @@ impl Visibility {
 
     /// Each view has the largest error that can't be seen in it: for each meter from the
     /// camera, and in addition to that.
-    pub fn update(&self, queue: &wgpu::Queue, views: [(Mat4, [f32; 2]); VIEWS]) {
-        let views = views.map(|(view_projection, [per_meter, always])| ViewData {
+    pub fn update(
+        &self,
+        queue: &wgpu::Queue,
+        views: [(Mat4, [f32; 2]); VIEWS],
+        kept: [Vec4; CASCADES],
+    ) {
+        let mut views = views.map(|(view_projection, [per_meter, always])| ViewData {
             view_projection,
             planes: planes(view_projection),
             detail: Vec4::new(per_meter, always, 0.0, 0.0),
-            padding: [Vec4::ZERO; 5],
+            kept: shadows::kept(None),
+            padding: [Vec4::ZERO; 4],
         });
+        for (view, kept) in views[1..].iter_mut().zip(kept) {
+            view.kept = kept;
+        }
         queue.write_buffer(&self.views, 0, bytemuck::cast_slice(&views));
         self.restart(queue);
     }

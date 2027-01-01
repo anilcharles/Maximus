@@ -5,7 +5,7 @@
 //! earlier frames, and turned into colors for the screen.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
+use glam::{IVec2, Mat4, UVec2, Vec2, Vec3, Vec4, vec2};
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
@@ -33,7 +33,7 @@ use crate::{
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
     settings::Settings,
-    shadows::{self, Shadows},
+    shadows::{self, Cascade, Shadows},
     sky::Look,
     streaming,
     subsurface::{self, Subsurface},
@@ -116,16 +116,31 @@ impl FrameUniform {
     }
 }
 
+/// Ways to do less that look about the same. All are on, except to compare.
+#[derive(Clone, Copy)]
+pub struct Savings {
+    /// A part of the sun's shadow map keeps what it has when it moves.
+    pub shadows: bool,
+}
+
+impl Default for Savings {
+    fn default() -> Self {
+        Self { shadows: true }
+    }
+}
+
 /// The sun's shadow map. Its distant parts take turns: each is drawn in every second frame, and stays
 /// as it was in between. So does every part while nothing in it changes.
 #[derive(Clone, Copy)]
 struct FarShadows {
     /// The view from the sun of every part, and the size of its texels, as it was last drawn.
-    views: [(Mat4, f32); shadows::CASCADES],
+    views: [Cascade; shadows::CASCADES],
     /// Which parts this frame draws.
     drawn: [bool; shadows::CASCADES],
     /// Which parts show everything where it is now. One that waits for its turn may not.
     fresh: [bool; shadows::CASCADES],
+    /// How far the parts that only need something new at their edges moved.
+    moved: [Option<IVec2>; shadows::CASCADES],
     camera: Camera,
     time: f32,
     settings: Settings,
@@ -344,6 +359,8 @@ pub struct Renderer {
     planned_shadows: Option<FarShadows>,
     /// What the shadow map holds. `None` if any part of it has to be drawn again.
     known_shadows: Option<FarShadows>,
+    /// Only switched off to compare.
+    pub savings: Savings,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
     /// Whether this frame draws impostors.
@@ -494,6 +511,7 @@ impl Renderer {
             glows: false,
             planned_shadows: None,
             known_shadows: None,
+            savings: Savings::default(),
             clustered: false,
             flat: false,
             detail: 0.0,
@@ -1223,8 +1241,8 @@ impl Renderer {
         } else {
             2.0
         };
-        for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
-            *view = (from_sun, [0.0, texel * coarser]);
+        for (view, part) in views[1..].iter_mut().zip(shadows.views) {
+            *view = (part.view, [0.0, part.texel * coarser]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
         for (sides, lamp) in sides.zip(shadowed_lamps) {
@@ -1235,7 +1253,8 @@ impl Renderer {
                 }
             }
         }
-        self.shared.visibility.update(&self.queue, views);
+        let kept = shadows.moved.map(shadows::kept);
+        self.shared.visibility.update(&self.queue, views, kept);
         self.detail = mesh_error;
         self.previous = Some(Previous {
             view_projection: clean,
@@ -1248,11 +1267,12 @@ impl Renderer {
     }
 
     /// Chooses the parts of the sun's shadow map that this frame draws. `new` is where each would be.
-    fn plan_shadows(&mut self, frame: &Frame, new: [(Mat4, f32); shadows::CASCADES]) -> FarShadows {
+    fn plan_shadows(&mut self, frame: &Frame, new: [Cascade; shadows::CASCADES]) -> FarShadows {
         let mut plan = FarShadows {
             views: new,
             drawn: [true; shadows::CASCADES],
             fresh: [true; shadows::CASCADES],
+            moved: [None; shadows::CASCADES],
             camera: frame.camera,
             time: frame.time,
             settings: frame.settings,
@@ -1297,6 +1317,9 @@ impl Renderer {
                 // The sun would see exactly the same again.
                 plan.drawn[part] &= !(stays && *view == new[part]);
                 plan.fresh[part] = plan.drawn[part] || stays;
+                if plan.drawn[part] && stays && self.savings.shadows {
+                    plan.moved[part] = new[part].moved_from(view);
+                }
             }
         }
         self.planned_shadows = Some(plan);
@@ -1557,9 +1580,12 @@ impl Renderer {
             virtualized.cull(device, queue, encoder, &mut profiler, &choice, hidden);
         }
         if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
-            let drawn = (self.planned_shadows).map_or([true; _], |plan| plan.drawn);
-            let (data, visibility) = (&shared.data, &shared.visibility);
-            (shared.shadows).draw(encoder, data, visibility, drawn, &mut profiler);
+            let plan = self.planned_shadows;
+            let drawn = plan.map_or([true; _], |plan| plan.drawn);
+            let moved = plan.map_or([None; _], |plan| plan.moved);
+            let inputs = (&shared.data, &shared.visibility);
+            let gpu = (&self.device, &self.queue);
+            (shared.shadows).draw(gpu, encoder, inputs, drawn, moved, &mut profiler);
             self.known_shadows = self.planned_shadows;
         }
         let shadow_maps = frame.settings.has("lampshadows") && !many_lights;

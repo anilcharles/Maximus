@@ -16,7 +16,7 @@ use crate::{
     mesh::Mesh,
     picture::Canvas,
     profiler::Profiler,
-    renderer::{Frame, Renderer},
+    renderer::{Frame, Renderer, Savings},
     settings::Settings,
 };
 
@@ -31,6 +31,8 @@ const SPEED: f32 = 60.0;
 const TURN: f32 = 2.0;
 /// After techniques: upscaling without MetalFX.
 const OWN: &str = "~own";
+/// The same, without one of `Savings`.
+const NO_SHADOWS_KEPT: &str = "~redrawn";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -248,7 +250,7 @@ fn round(number: f64) -> f64 {
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let settings = (options.settings.iter())
         .map(|text| {
-            let plain = text.strip_suffix(OWN).unwrap_or(text);
+            let plain = text.split('~').next().unwrap_or(text);
             Ok((text.as_str(), Settings::parse(plain)?))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -283,7 +285,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     if good[place] == RUNS {
                         continue;
                     }
-                    test.renderer.allow_metal_fx(!name.ends_with(OWN));
+                    test.renderer.allow_metal_fx(!name.contains(OWN));
+                    test.renderer.savings = Savings {
+                        shadows: !name.contains(NO_SHADOWS_KEPT),
+                    };
                     let (mut result, picture) = test.run(camera, moves, *settings)?;
                     let is_good = result["wrong"].as_array().is_some_and(Vec::is_empty);
                     good[place] += usize::from(is_good);

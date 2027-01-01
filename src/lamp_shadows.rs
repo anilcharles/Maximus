@@ -146,7 +146,7 @@ impl LampShadows {
             caster.draw(
                 encoder,
                 "lamp shadows",
-                &self.parts[index],
+                (&self.parts[index], None),
                 &self.bindings[index],
                 (data, visibility, FIRST_LAMP_VIEW + index),
                 timer,

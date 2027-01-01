@@ -91,7 +91,9 @@ struct View {
     planes: array<vec4f, 6>,
     // The largest error that can't be seen: x for each meter from the camera, plus y.
     detail: vec4f,
-    padding: array<vec4f, 5>,
+    // The lowest and highest corner of what a part of the sun's shadow map already shows.
+    kept: vec4f,
+    padding: array<vec4f, 4>,
 }
 
 // Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
