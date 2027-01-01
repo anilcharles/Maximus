@@ -196,6 +196,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/memory.rs` | How much memory Maximus uses, and the computer has |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
+| `src/metal_denoiser.rs` | The same with MetalFX, on an M3 or later. Only with `MAXIMUS_METALFX_DENOISER=1` so far |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
 | `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh` | Downloading Open Image Denoise, what the processor needs to follow light, and Steam Audio |

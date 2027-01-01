@@ -33,6 +33,9 @@
 @group(0) @binding(17) var sharp_matte: texture_2d<f32>;
 @group(0) @binding(18) var sharp_glossy: texture_2d<f32>;
 
+// Only for MetalFX, see metal_denoiser.rs.
+@group(0) @binding(19) var roughness_output: texture_storage_2d<rgba16float, write>;
+
 // The light that surfaces give off, or a single pixel if none does.
 @group(0) @binding(16) var glow_texture: texture_2d<f32>;
 
@@ -423,6 +426,92 @@ fn smooth_light(@builtin(global_invocation_id) id: vec3u) {
         glossy_output, place, glossy_sum * vec4f(vec3f(glossy_part), glossy_part * glossy_part));
 }
 
+// What a pixel shows, for the colors of its light.
+fn load_surface(place: vec2i, view: vec3f) -> Surface {
+    let color = textureLoad(color_texture, place, 0);
+    let normal = textureLoad(normal_texture, place, 0);
+    var surface: Surface;
+    surface.normal = decode_direction(normal.xy);
+    surface.view = view;
+    surface.color = color.rgb;
+    surface.roughness = normal.z;
+    surface.metallic = color.a;
+    surface.dull = unpack_leaf(normal.w).y;
+    return surface;
+}
+
+fn direction_to_camera(place: vec2i, depth: f32) -> vec3f {
+    let uv = (vec2f(place) + 0.5) * frame.size.zw;
+    return normalize(frame.camera_position.xyz - world_position(uv, max(depth, 1e-4)));
+}
+
+// The new samples on their surfaces with all their noise, for MetalFX.
+@compute @workgroup_size(8, 8)
+fn noisy_picture(@builtin(global_invocation_id) id: vec3u) {
+    let place = vec2i(id.xy);
+    if !is_inside(place) {
+        return;
+    }
+    let depth = textureLoad(depth_texture, place, 0);
+    let view = direction_to_camera(place, depth);
+    var light = background(-view);
+    if depth > 0.0 {
+        let normal = textureLoad(normal_texture, place, 0);
+        light = textureLoad(color_texture, place, 0).rgb * normal.w;
+        if normal.w <= 0.0 {
+            let surface = load_surface(place, view);
+            let found = new_light(place, load_pixel(place));
+            light = found.matte * matte_color(surface) + found.glossy * glossy_color(surface);
+            if all(vec2u(place) < textureDimensions(glow_texture)) {
+                light += textureLoad(glow_texture, place, 0).rgb;
+            }
+        }
+        let far = world_position((vec2f(place) + 0.5) * frame.size.zw, depth);
+        light = fog(light, -view, distance(frame.camera_position.xyz, far));
+    }
+    textureStore(matte_output, place, vec4f(min(light, vec3f(BRIGHTEST)), 1.0));
+}
+
+// What the surfaces look like, also for MetalFX.
+@compute @workgroup_size(8, 8)
+fn plain_surfaces(@builtin(global_invocation_id) id: vec3u) {
+    let place = vec2i(id.xy);
+    if !is_inside(place) {
+        return;
+    }
+    let depth = textureLoad(depth_texture, place, 0);
+    var matte = vec3f(0.0);
+    var glossy = vec3f(0.0);
+    var normal = vec3f(0.0);
+    var roughness = 1.0;
+    if depth > 0.0 {
+        let surface = load_surface(place, direction_to_camera(place, depth));
+        matte = matte_color(surface);
+        glossy = glossy_color(surface);
+        normal = surface.normal;
+        roughness = surface.roughness;
+    }
+    textureStore(matte_output, place, vec4f(matte, 1.0));
+    textureStore(glossy_output, place, vec4f(glossy, 1.0));
+    textureStore(surface_output, place, vec4f(normal, 0.0));
+    textureStore(roughness_output, place, vec4f(roughness));
+}
+
+// Mixes what MetalFX made with the exact picture.
+@compute @workgroup_size(8, 8)
+fn mix_with_exact(@builtin(global_invocation_id) id: vec3u) {
+    let place = vec2i(id.xy);
+    if !is_inside(place) {
+        return;
+    }
+    var light = textureLoad(matte_texture, place, 0).rgb;
+    if work.exact > 0.0 {
+        let sum = total[id.y * u32(frame.size.x) + id.x];
+        light = mix(light, sum.rgb / max(sum.w, 1.0), work.exact);
+    }
+    textureStore(matte_output, place, vec4f(light, 1.0));
+}
+
 struct Found {
     matte: vec3f,
     glossy: vec3f,
@@ -504,13 +593,7 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
         let normal = textureLoad(normal_texture, place, 0);
         light = color.rgb * normal.w;
         if normal.w <= 0.0 {
-            var surface: Surface;
-            surface.normal = decode_direction(normal.xy);
-            surface.view = view;
-            surface.color = color.rgb;
-            surface.roughness = normal.z;
-            surface.metallic = color.a;
-            surface.dull = unpack_leaf(normal.w).y;
+            let surface = load_surface(place, view);
             var found: Found;
             if spacing() > 1 {
                 found = whole_size(place, load_pixel(place));

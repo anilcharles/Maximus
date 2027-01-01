@@ -6,8 +6,10 @@ use wgpu::{BufferUsages, TextureUsages};
 
 use crate::{
     gfx::{self, view},
+    gpu::Gpu,
+    metal_denoiser::{self, MetalDenoiser},
     profiler::Profiler,
-    renderer::{HDR_FORMAT, Renderer},
+    renderer::{self, FrameUniform, HDR_FORMAT, Renderer},
 };
 
 /// The gaps between the pixels that each pass blurs with. For a picture that starts from blocks of
@@ -64,12 +66,28 @@ pub struct Denoiser {
     compose_bindings: [wgpu::BindGroup; 2],
     /// The half of the history that is written next.
     next: usize,
+    /// Does all of it instead, if it was asked for.
+    metal: Option<Metal>,
+}
+
+/// What MetalFX needs around it.
+struct Metal {
+    denoiser: MetalDenoiser,
+    picture: wgpu::ComputePipeline,
+    picture_bindings: wgpu::BindGroup,
+    surfaces: wgpu::ComputePipeline,
+    surface_bindings: wgpu::BindGroup,
+    finish: wgpu::ComputePipeline,
+    finish_bindings: wgpu::BindGroup,
+    /// The noisy picture, the two colors of surfaces, their normal and roughness, and the result.
+    textures: [wgpu::TextureView; 6],
+    has_history: bool,
 }
 
 impl Denoiser {
     /// `total` is the exact picture so far, as in path_trace.wgsl.
     pub fn new(
-        device: &wgpu::Device,
+        Gpu { device, queue, .. }: &Gpu,
         renderer: &Renderer,
         samples: &Samples,
         total: &wgpu::Buffer,
@@ -193,21 +211,27 @@ impl Denoiser {
             estimate,
             smooth,
             compose,
+            metal: Metal::new(device, queue, renderer, samples, total, &work, &module),
             work,
             next: 0,
         }
     }
 
-    /// Adds the new samples, and leaves a smooth picture in the renderer's `hdr`.
+    /// Adds the new samples, and leaves a smooth picture in the renderer's `hdr`. Returns commands
+    /// that must be submitted before those in `encoder`.
     pub fn draw(
         &mut self,
-        queue: &wgpu::Queue,
+        Gpu { device, queue, .. }: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         renderer: &Renderer,
+        uniform: &FrameUniform,
         work: Work,
         profiler: &mut Option<&mut Profiler>,
-    ) {
+    ) -> Vec<wgpu::CommandBuffer> {
         queue.write_buffer(&self.work, 0, bytemuck::bytes_of(&work));
+        if let Some(metal) = &mut self.metal {
+            return metal.draw(device, encoder, renderer, uniform, profiler);
+        }
         let size: (u32, u32) = renderer.size().into();
         // As `spacing` in denoise.wgsl.
         let first = usize::from(work.preview_block > 1);
@@ -232,6 +256,7 @@ impl Denoiser {
         }
         run("compose", &self.compose, &self.compose_bindings[next], size);
         self.next = 1 - next;
+        Vec::new()
     }
 
     /// Leaves the exact picture in the renderer's `hdr` instead.
@@ -250,5 +275,146 @@ impl Denoiser {
         let (pipeline, bindings) = (&self.compose, &self.compose_bindings[0]);
         let size = renderer.size().into();
         gfx::compute(encoder, &mut None, "compose", pipeline, bindings, size);
+    }
+}
+
+impl Metal {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &Renderer,
+        samples: &Samples,
+        total: &wgpu::Buffer,
+        work: &wgpu::Buffer,
+        module: &wgpu::ShaderModule,
+    ) -> Option<Self> {
+        if !metal_denoiser::is_wanted(device) {
+            return None;
+        }
+        let denoiser = MetalDenoiser::new(device, renderer.size())?;
+        let size = renderer.size().into();
+        let usage = TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT;
+        let textures = [
+            "noisy picture",
+            "matte color",
+            "glossy color",
+            "plain normal",
+            "roughness",
+            "MetalFX picture",
+        ]
+        .map(|label| gfx::texture(device, label, size, HDR_FORMAT, usage));
+        renderer::clear_through_wgpu(device, queue, &textures[5]);
+        let [picture, surfaces, finish] = ["noisy_picture", "plain_surfaces", "mix_with_exact"]
+            .map(|entry| gfx::compute_pipeline(device, entry, module, entry));
+        let frame = (0, renderer.frame_buffer().as_entire_binding());
+        let work = (1, work.as_entire_binding());
+        let ([color, normal, _], depth) = renderer.surfaces();
+        let sky = renderer.panorama();
+        let picture_bindings = gfx::bind(
+            device,
+            &picture.get_bind_group_layout(0),
+            &[
+                frame.clone(),
+                work.clone(),
+                (3, view(color)),
+                (4, view(normal)),
+                (5, view(depth)),
+                (7, view(&samples[0])),
+                (8, view(&samples[1])),
+                (12, view(&textures[0])),
+                (16, view(renderer.glow())),
+                (20, view(&sky.view)),
+                (21, wgpu::BindingResource::Sampler(&sky.sampler)),
+            ],
+        );
+        let surface_bindings = gfx::bind(
+            device,
+            &surfaces.get_bind_group_layout(0),
+            &[
+                frame.clone(),
+                (3, view(color)),
+                (4, view(normal)),
+                (5, view(depth)),
+                (12, view(&textures[1])),
+                (13, view(&textures[2])),
+                (14, view(&textures[3])),
+                (19, view(&textures[4])),
+            ],
+        );
+        let finish_bindings = gfx::bind(
+            device,
+            &finish.get_bind_group_layout(0),
+            &[
+                frame,
+                work,
+                (9, view(&textures[5])),
+                (12, view(renderer.hdr())),
+                (15, total.as_entire_binding()),
+            ],
+        );
+        Some(Self {
+            denoiser,
+            picture,
+            picture_bindings,
+            surfaces,
+            surface_bindings,
+            finish,
+            finish_bindings,
+            textures,
+            has_history: false,
+        })
+    }
+
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+        uniform: &FrameUniform,
+        profiler: &mut Option<&mut Profiler>,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let size = renderer.size().into();
+        let (pipeline, bindings) = (&self.picture, &self.picture_bindings);
+        gfx::compute(encoder, profiler, "noisy picture", pipeline, bindings, size);
+        let (pipeline, bindings) = (&self.surfaces, &self.surface_bindings);
+        gfx::compute(
+            encoder,
+            profiler,
+            "plain surfaces",
+            pipeline,
+            bindings,
+            size,
+        );
+        // Its commands don't go through `wgpu`, so they need an encoder of their own.
+        let next = device.create_command_encoder(&Default::default());
+        let before = std::mem::replace(encoder, next).finish();
+        let ([_, _, motion], depth) = renderer.surfaces();
+        let [color, matte_color, glossy_color, normal, roughness, output] = &self.textures;
+        let [view, projection] = uniform.camera();
+        let input = metal_denoiser::Input {
+            color,
+            depth,
+            motion,
+            matte_color,
+            glossy_color,
+            normal,
+            roughness,
+            output,
+            size: renderer.size(),
+            view,
+            projection,
+            reset: !std::mem::replace(&mut self.has_history, true),
+        };
+        let denoised = self.denoiser.encode(device, &input);
+        let (pipeline, bindings) = (&self.finish, &self.finish_bindings);
+        gfx::compute(
+            encoder,
+            profiler,
+            "mix with exact",
+            pipeline,
+            bindings,
+            size,
+        );
+        vec![before, denoised]
     }
 }
