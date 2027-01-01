@@ -91,12 +91,14 @@ struct GivenSection {
     /// (of the section that plays).
     #[serde(default = "bar")]
     starts: String,
-    /// How many beats it takes to get loud, while the one before gets silent.
+    /// How many beats it takes to get loud, while the one before gets silent. After the end of a section, the
+    /// next one is loud at once.
     #[serde(default = "one")]
     fade: f32,
     #[serde(default = "one")]
     volume: f32,
     /// What plays in it, by the name of the layer: the name of a sound, or an object with sound and volume.
+    /// A shorter one repeats, and one that is longer than the section is cut at its end.
     #[serde(default)]
     loops: BTreeMap<String, Value>,
 }

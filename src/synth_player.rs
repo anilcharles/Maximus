@@ -998,6 +998,11 @@ mod tests {
         );
         put(&mut cue, OUTPUT, &[(0, Err(both))]);
         assert_eq!(cue.lasts(&mut |_| 0.0), None);
+        // Also if it is used twice.
+        let lines = [(0, Err(both)), (1, Err(loud))];
+        let twice = add(&mut cue, SynthKind::Multiply, &lines);
+        put(&mut cue, OUTPUT, &[(0, Err(twice))]);
+        assert_eq!(cue.lasts(&mut |_| 0.0), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The nodes of a Sound Cue and the wires between them, drawn and used like those of a material.
+//! The nodes of a Sound Cue or a synth and the wires between them, drawn and used like those of a material.
 
 use std::{
     collections::{HashMap, HashSet},

@@ -55,7 +55,8 @@ pub struct Section {
     pub then: Then,
     /// How long the music waits before it goes here.
     pub starts: Starts,
-    /// How many beats it takes to get loud, while the one before gets silent.
+    /// How many beats it takes to get loud, while the one before gets silent. After the end of a section, the next
+    /// one is loud at once.
     pub fade: f32,
     pub volume: f32,
 }

@@ -1334,7 +1334,7 @@ impl Editor {
                 let wanted = (bars * music.beats) as f32 * 60.0 / music.tempo;
                 if bars > whole {
                     let text = format!(
-                        "It is longer than its section, so only {} of it are heard.",
+                        "It is longer than its section, so it is cut after {}.",
                         bars_text(whole)
                     );
                     ui.label(egui::RichText::new(text).color(WARNING));

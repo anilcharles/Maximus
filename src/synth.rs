@@ -608,7 +608,9 @@ impl Cue {
         let node = self.node(id);
         let Some((_, kind, inputs)) = node.and_then(CueNode::made) else {
             // The number of a parameter is always there.
-            return node.map_or(Some(0.0), |_| None);
+            let length = node.map_or(Some(0.0), |_| None);
+            known.insert(id, length);
+            return length;
         };
         let mut first = |of_file: &mut dyn FnMut(u32) -> f32| match inputs.first()?.from {
             Some(from) => self.node_lasts(from, of_file, known),

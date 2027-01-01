@@ -1,4 +1,4 @@
-//! What is around the nodes of a Sound Cue: the preview with its parameters, the details, the
+//! What is around the nodes of a Sound Cue or a synth: the preview with its parameters, the details, the
 //! palette, and how cues look in the assets.
 
 use egui::{

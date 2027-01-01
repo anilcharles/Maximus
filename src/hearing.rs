@@ -19,7 +19,7 @@ use crate::{
     document::Document,
     editor::{Editor, Level, Play},
     game::Game,
-    made::{BLOCK, Engine as _},
+    made::{AGAIN, BLOCK, Engine as _},
     mixer::{MASTER, Mixer, Off, VOLUME, WhenFull},
     moments::Moments,
     music::{self, SECTION},
@@ -1037,8 +1037,10 @@ impl Hearing {
             self.playing.push(playing);
             // Others have its place until then, and it goes on from where it would be.
             if told.repeats && (full.is_some() || playing.fate == Fate::TooFar) {
-                live.played += passed * told.pitch;
-                if let Some(asset) = document.sound(told.sound)
+                let asset = document.sound(told.sound);
+                let passed = asset.map_or(passed, |asset| passed_for(asset)) * told.pitch;
+                live.played += passed;
+                if let Some(asset) = asset
                     && let Some(music) = &asset.music
                 {
                     let nothing = Values::new();
@@ -1047,14 +1049,18 @@ impl Hearing {
                     let known = known.filter(|silent| Arc::ptr_eq(&silent.asset, asset));
                     let mut silent =
                         known.unwrap_or_else(|| Silent::new(asset, music, values, live.music));
-                    live.music = Some(silent.go_on(music, values, passed * told.pitch));
+                    live.music = Some(silent.go_on(music, values, passed));
                     let place = live.music.map(|place| (live.told_as(), told.sound, place));
                     self.beats.extend(place);
-                    if silent.engine.is_over() {
+                    if !silent.engine.is_over() {
+                        live.silent = Some(silent);
+                    } else if live.said.repeats.unwrap_or(asset.repeats) {
+                        // From the start, as if somebody heard it.
+                        (live.music, live.played) = (None, AGAIN);
+                    } else {
                         live.is_over = true;
                         self.news.push((live.script, false));
                     }
-                    live.silent = Some(silent);
                 }
                 continue;
             }
@@ -1558,6 +1564,11 @@ impl Unheard {
             let own = document.sound(music.sound)?.music.as_ref()?;
             let passed = (now - music.time).max(0.0);
             (music.time, music.has_started) = (now, true);
+            if music.silent.engine.is_over() && !self.ends.contains_key(number) {
+                // It repeats.
+                let asset = document.sound(music.sound)?;
+                music.silent = Silent::new(asset, own, &music.values, None);
+            }
             let place = (music.silent).go_on(own, &music.values, passed * music.pitch);
             Some((*number, music.sound, place))
         });
@@ -2006,6 +2017,26 @@ mod tests {
         let told = test.one(0.02);
         let place = told.music.unwrap();
         assert!(place.section == third && place.start == 8.0, "{place:?}");
+
+        // One that ends and repeats starts again out there.
+        let own = Arc::make_mut(&mut test.document.sounds[0]);
+        let music = own.music.as_mut().unwrap();
+        music.sections[2].then = music::Then::Ends;
+        (own.repeats, own.plays_in_pause) = (true, true);
+        let length = own.music.as_ref().unwrap().sections[2].bars as f32 * 2.0;
+        test.camera.position = Vec3::Y;
+        test.orders = vec![Order::Start(OWN), go];
+        test.after(length + 1.0);
+        test.camera.position = Vec3::new(0.0, 1.0, -199.0);
+        let place = test.one(0.02).music.unwrap();
+        assert!((place.beat - 2.0).abs() < 0.2, "{place:?}");
+        // And it goes on in a pause.
+        test.camera.position = Vec3::Y;
+        (test.paused, test.stands_still) = (true, true);
+        test.after(1.0);
+        test.camera.position = Vec3::new(0.0, 1.0, -199.0);
+        let place = test.one(0.02).music.unwrap();
+        assert!((place.beat - 4.0).abs() < 0.2, "{place:?}");
     }
 
     #[test]
