@@ -818,7 +818,9 @@ impl Editor {
                 let menu = icon_button(ui, icons::SOUND, hint, Look::Plain, selected);
                 Popup::menu(&menu).show(|ui| {
                     if self.document.sounds.is_empty() {
-                        ui.label(soft("Import a sound first, with File > Import Sound."));
+                        ui.label(soft(
+                            "Import a sound first, with File > Import > Import Sound.",
+                        ));
                     }
                     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for sound in &self.document.sounds {
@@ -867,7 +869,7 @@ impl Editor {
                     return;
                 };
                 let hint = "The clip starts when the game does";
-                check(ui, &mut clip.in_game, "In game").on_hover_text(hint);
+                check(ui, &mut clip.in_game, "In Game").on_hover_text(hint);
                 ui.add_space(10.0);
                 let hint = "The clip starts again at its end";
                 check(ui, &mut clip.repeats, "Repeat").on_hover_text(hint);

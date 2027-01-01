@@ -163,7 +163,7 @@ impl Editor {
                         self.listen_to_cue();
                     }
                     let on = self.cues.again;
-                    let button = egui::Button::new("Again and Again").selected(on);
+                    let button = egui::Button::new("Loop").selected(on);
                     let hint = "Starts it again each time it is over";
                     // Many synths never are.
                     if (!is_synth || length.is_some())
@@ -366,7 +366,7 @@ impl Editor {
             if let CueKind::Random { no_repeat } = node.kind {
                 let mut on = no_repeat;
                 let hint = "Never the same sound twice in a row";
-                check_row(ui, "No repeat", NAMES, &mut on, true, hint);
+                check_row(ui, "No Repeat", NAMES, &mut on, true, hint);
                 if on != no_repeat {
                     self.edit_cue(|cue| {
                         set_field(cue, id, Field::NoRepeat, f32::from(u8::from(on)));
@@ -500,7 +500,7 @@ impl Editor {
         }
         let length = self
             .sound_length(known.id)
-            .map_or("Repeats".into(), length_text);
+            .map_or("Loops".into(), length_text);
         wide_property(ui, "Length", NAMES, false, |ui| {
             ui.label(soft(length));
         });

@@ -214,7 +214,7 @@ impl Editor {
             }
             SoundAct::Listen(id) => {
                 let plays = self.hearing.previews(id);
-                // Otherwise Again and Again would take it for one that came to its end.
+                // Otherwise Loop would take it for one that came to its end.
                 self.cues.played = None;
                 self.hearing.preview((!plays).then_some(id));
             }

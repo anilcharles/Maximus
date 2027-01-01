@@ -1364,7 +1364,7 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 8.0;
         let mut by = None;
         let text = layer.by.as_deref().unwrap_or("Always heard");
-        wide_property(ui, "Loudness by", NAMES, false, |ui| {
+        wide_property(ui, "Loudness By", NAMES, false, |ui| {
             let button = drop_button(ui, text);
             let hint = "A parameter that scripts change, such as how dangerous it is";
             Popup::menu(&button.on_hover_text(hint)).show(|ui| {
@@ -1417,7 +1417,7 @@ impl Editor {
         let hint = "Up to this, nothing of the layer is heard";
         bar_row(
             ui,
-            "Silent at",
+            "Silent At",
             NAMES,
             &mut new.silent_at,
             0.3,
@@ -1426,9 +1426,9 @@ impl Editor {
             hint,
         );
         let hint = "From this on, it is as loud as it gets";
-        bar_row(ui, "Full at", NAMES, &mut new.full_at, 0.7, LEVEL, "", hint);
+        bar_row(ui, "Full At", NAMES, &mut new.full_at, 0.7, LEVEL, "", hint);
         let hint = "What the parameter is until a script says something else";
-        bar_row(ui, "At first", NAMES, &mut first, 0.0, LEVEL, "", hint);
+        bar_row(ui, "At First", NAMES, &mut first, 0.0, LEVEL, "", hint);
         ui.label(soft(format!(
             "A script changes it with sound.set({:?}, 0.5).",
             parameter.name

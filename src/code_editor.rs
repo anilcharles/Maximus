@@ -80,7 +80,7 @@ impl Document {
     /// Gives objects a script, with everything as the code says. Those that have it keep theirs.
     pub fn attach(&mut self, objects: &[usize], script: u32) -> Result<(), String> {
         let file = self.script(script);
-        let file = file.ok_or_else(|| format!("There is no code file {script}."))?;
+        let file = file.ok_or_else(|| format!("There is no script {script}."))?;
         if file.is_game() {
             return Err(format!(
                 "{} has the rules of the game. They run by themselves and go on no object.",
@@ -313,7 +313,7 @@ impl Editor {
                 self.document.make_player(index)?;
             }
             CodeAct::SetUp => {
-                self.say(Level::Info, "Downloading what Rust needs for code files");
+                self.say(Level::Info, "Downloading what Rust needs for scripts");
                 self.builds.set_up();
             }
             CodeAct::TryAgain => self.builds.forget(),
@@ -330,7 +330,7 @@ impl Editor {
 
     fn open_code(&mut self, id: u32) -> Result<(), String> {
         if self.document.script(id).is_none() {
-            return Err("There is no such code file.".into());
+            return Err("There is no such script.".into());
         }
         if !self.codes.open.contains(&id) {
             self.codes.open.push(id);
@@ -432,7 +432,7 @@ impl Editor {
             self.builds.go_on(&self.document.scripts, waits);
         }
         match self.builds.take_setup() {
-            Some(Ok(())) => self.say(Level::Info, "Rust is ready for code files"),
+            Some(Ok(())) => self.say(Level::Info, "Rust is ready for scripts"),
             Some(Err(error)) => self.fail(format!("Rust could not be set up: {error}")),
             None => {}
         }

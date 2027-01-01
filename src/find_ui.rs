@@ -27,7 +27,7 @@ const USUAL: [&str; 5] = [
     "Play",
     "Render Queue…",
     "Import 3D Model…",
-    "Show or Hide the Bottom Panel",
+    "Bottom Panel",
     "Start Screen",
 ];
 
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn the_best_name_comes_first() {
-        assert_eq!(fit("Lamp shadows", "", "lamp"), 4);
+        assert_eq!(fit("Lamp Shadows", "", "lamp"), 4);
         assert_eq!(fit("Add Lamp", "Object", "lamp"), 3);
         assert_eq!(fit("Clamp", "", "lamp"), 2);
         assert_eq!(fit("Add Lamp", "Object", "object add"), 1);

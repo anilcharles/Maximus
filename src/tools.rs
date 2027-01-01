@@ -581,21 +581,21 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "get_code",
-        "Read code files",
+        "Read scripts",
         Reads,
         GetCode,
         get_code,
-        "Gives the Rust code files of the project: the settings of each script, the objects that have \
+        "Gives the Rust scripts of the project: the settings of each script, the objects that have \
          it, whether everything compiles, and the code of the files that are named. \
          what_scripts_can_use gives all that code can call."
     ),
     tool!(
         "change_code",
-        "Write a code file",
+        "Write a script",
         Changes,
         ChangeCode,
         change_code,
-        "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
+        "Writes a Rust script, renames it or deletes it, and compiles. The answer has the \
          problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
@@ -604,7 +604,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeScripts,
         change_scripts,
-        "Gives the script of a code file to objects, with values for its settings, or takes it \
+        "Gives a script to objects, with values for its settings, or takes it \
          from them."
     ),
     tool!(
@@ -1712,7 +1712,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images, models, HDRIs, code files, reusable objects, sounds and attenuations.
+    /// Materials, images, models, HDRIs, scripts, reusable objects, sounds and attenuations.
     Assets,
 }
 
@@ -1735,7 +1735,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and code files such as door.rs.
+    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and scripts such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }

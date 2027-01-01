@@ -235,7 +235,7 @@ impl Editor {
         section(ui, "Reusable Object", |ui| {
             let base = known.base.and_then(|base| self.document.reusable(base));
             if let Some(base) = base.cloned() {
-                property(ui, "Variant of", false, |ui| {
+                property(ui, "Variant Of", false, |ui| {
                     if ui.button(&base.name).clicked() {
                         self.show_reusable(base.id);
                     }
@@ -391,7 +391,7 @@ impl Editor {
     /// New code files for kinds of objects.
     pub fn new_kind_items(&mut self, ui: &mut Ui, editable: bool) {
         for kind in Start::KINDS {
-            let name = format!("New {} Code", kind.label());
+            let name = format!("New {} Script", kind.label());
             let command = Command::Code(CodeAct::New(Vec::new(), kind));
             let before = ui.cursor();
             self.item(ui, &name, "", editable, command);
