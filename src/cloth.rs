@@ -29,6 +29,8 @@ use crate::{
 const STEPS: f32 = 480.0;
 /// After how many of them the air finds out again how everything faces and moves.
 const FACING: usize = 4;
+/// After how many it finds out again what comes near the body, which is once in a picture at 60 a second.
+const TOUCHING: usize = 8;
 /// The longest time between two pictures that is followed. What is slower lags behind.
 const LONGEST: f32 = 0.1;
 /// Time that goes by before a picture at any other moment, so that the cloth hangs as it would by then.
@@ -66,21 +68,12 @@ impl Kind {
 
     /// What a part most likely is, going by its name. None if it doesn't look loose.
     pub fn of_name(name: &str) -> Option<Self> {
-        // Whole words or the start of one, so that a chair isn't hair and a landscape no cape.
-        let mut spaced = String::new();
-        let mut was_small = false;
-        for letter in name.chars() {
-            if letter.is_uppercase() && was_small {
-                spaced.push(' ');
-            }
-            was_small = letter.is_lowercase();
-            spaced.extend(letter.to_lowercase());
+        let mut name = name.to_lowercase();
+        // These have such a word in them, but aren't one.
+        for other in ["chair", "scape", "brown"] {
+            name = name.replace(other, " ");
         }
-        let names: Vec<&str> = (spaced.split(|letter: char| !letter.is_alphabetic())).collect();
-        let has = |words: &[&str]| {
-            let starts = |name: &&str| words.iter().any(|word| name.starts_with(word));
-            names.iter().any(starts)
-        };
+        let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
         // Hair that is too short to swing.
         if has(&["eyebrow", "eyelash", "brow", "lash"]) {
             None
@@ -804,17 +797,24 @@ impl Hanging {
         loose: &Loose,
         sticks: &[([Vec3; 2], f32)],
         size: f32,
+        soon: f32,
     ) -> Vec<Touch> {
         let mut touches = Vec::new();
+        let fastest = self
+            .speeds
+            .iter()
+            .fold(0.0_f32, |most, speed| most.max(speed.length_squared()));
         for (number, ((ends, radius), (before, _))) in sticks.iter().zip(&self.sticks).enumerate() {
             let moved = ends[0].distance(before[0]).max(ends[1].distance(before[1]));
-            let reach = radius + loose.gap + 0.05 + moved;
+            let ahead = |speed: f32| 0.05 + speed * soon * 1.5;
+            let reach = radius + loose.gap + moved;
             let middle = (ends[0] + ends[1]) / 2.0;
-            let far = (reach + ends[0].distance(ends[1]) / 2.0).powi(2);
+            let far = (reach + ahead(fastest.sqrt()) + ends[0].distance(ends[1]) / 2.0).powi(2);
             for (point, place) in self.places.iter().enumerate() {
                 if net.held[point] || place.distance_squared(middle) > far {
                     continue;
                 }
+                let reach = reach + ahead(self.speeds[point].length());
                 if nearest_on(*ends, *place).0.distance(*place) < reach {
                     let modelled = net.room[number * net.len() + point] * size;
                     touches.push(Touch {
@@ -861,7 +861,7 @@ impl Hanging {
             .collect();
         let steps = (passed * STEPS).ceil().max(1.0);
         let h = passed / steps;
-        let touches = self.touches(net, loose, sticks, size);
+        let mut touches = Vec::new();
         // Springs are given by how often they would swing in a second, so that no mesh is stiffer for being
         // finer.
         let spring = |often: f32| (TAU * often * h).powi(2);
@@ -894,6 +894,10 @@ impl Hanging {
         for step in 1..=steps as usize {
             let part = step as f32 / steps;
             before.copy_from_slice(&self.places);
+            if step % TOUCHING == 1 {
+                // What is fast gets to the body before the next look.
+                touches = self.touches(net, loose, sticks, size, h * TOUCHING as f32);
+            }
             // From how it moved over several steps, because the small corrections of each would push it around.
             if step % FACING == 1 {
                 for at in 0..net.len() {
@@ -1284,6 +1288,19 @@ mod tests {
         });
         println!("{moments:?} in the wind");
         assert!(moments.iter().sum::<f32>() / 6.0 > still + 0.06);
+        // A storm presses it against the body, but not into it, also with few pictures.
+        for (rate, wind) in [(60.0, 20.0), (10.0, 12.0), (10.0, 20.0)] {
+            let storm = Breeze {
+                wind: Vec2::new(0.0, -wind),
+                ..CALM
+            };
+            let mut one = swinging(&mesh, &loose);
+            for _ in 0..4 {
+                let places = after(&mut one, 0.5, rate, |_| Mat4::IDENTITY, &storm);
+                println!("{} inside in a storm", inside(&places));
+                assert!(inside(&places) < 0.02);
+            }
+        }
     }
 
     #[test]
@@ -1440,6 +1457,7 @@ mod tests {
         assert_eq!(Kind::of_name("Eyelashes"), None);
         assert_eq!(Kind::of_name("Skin"), None);
         assert_eq!(Kind::of_name("Chair"), None);
+        assert_eq!(Kind::of_name("Brown longhair"), Some(Kind::Hair));
         assert_eq!(Kind::of_name("landscape"), None);
     }
 }

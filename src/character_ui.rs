@@ -422,7 +422,7 @@ fn loose_section(ui: &mut Ui, cast: &Cast, loose: &mut Vec<Loose>) {
                 let width = ui.available_width() - 12.0;
                 let button = wide_button(ui, icons::PLUS, "Let a Part Swing", false, width);
                 let button = button.on_hover_text(
-                    "Lets a cloak, a skirt or hair swing while the character moves. Parts are told apart \
+                    "Lets a cloak, a skirt or hair swing as the character moves and in the wind. Parts are told apart \
                      by their materials in the file of the model. To see it, press Preview or Play",
                 );
                 Popup::menu(&button).show(|ui| {

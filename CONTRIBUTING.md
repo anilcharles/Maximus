@@ -133,7 +133,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
 | `src/character_ui.rs` | How they look in the inspector |
 | `src/character_tools.rs` | What AI tools can do with them |
-| `src/cloth.rs` | Cloaks, skirts and hair that swing while a character moves |
+| `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
 | `src/skinning.rs` | Bending their meshes on the graphics card |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
