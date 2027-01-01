@@ -7,7 +7,7 @@ use glam::{Mat4, UVec2};
 
 /// What it reads, all as large as the picture, and where it writes.
 #[cfg_attr(
-    not(target_os = "macos"),
+    not(all(target_os = "macos", target_arch = "aarch64")),
     expect(dead_code, reason = "only MetalFX reads it")
 )]
 pub struct Input<'a> {
@@ -35,10 +35,10 @@ pub fn is_wanted(device: &wgpu::Device) -> bool {
         && MetalDenoiser::is_possible(device)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use metal::MetalDenoiser;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal {
     use glam::Mat4;
     use objc2::{
@@ -175,10 +175,10 @@ mod metal {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub struct MetalDenoiser(std::convert::Infallible);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 impl MetalDenoiser {
     pub fn is_possible(_: &wgpu::Device) -> bool {
         false
