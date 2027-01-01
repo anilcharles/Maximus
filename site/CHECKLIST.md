@@ -29,6 +29,8 @@ Go through this for every change to the website before calling it done.
    - the yard: the scenes of `docs/yard.py`. `editor-yard.jpg`, `editor-models.jpg`, `editor-animation.jpg`,
      `editor-cameras.jpg` and `editor-cue.jpg` show Old Yard in the editor at a scale of 2.4, `editor-mixer.jpg`
      and `editor-physics.jpg` while it plays, and `editor-physics-after.jpg` once all has landed, switched to Path Traced
+   - `city.jpg` is the camera Promenade of `docs/city/compose.py`, path traced with 24 samples and cleaned with
+     `docs/denoise.py`
    - `fire.jpg` is Yard by Night, `harbor.jpg` and the `look-*.jpg` the scene of `docs/harbor.py`, drawn with
      `--bench --pictures-only --quick --with none+sun+lights+sky+shadows+culling+lod+gtao+film+volumetrics+lampshadows+contactshadows`.
      Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
