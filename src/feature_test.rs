@@ -43,6 +43,7 @@ const NO_SHADOWS_KEPT: &str = "~redrawn";
 /// The same, with another number in `Savings`, such as `high~shadows4`.
 const SHADOW_ERROR: &str = "~shadows";
 const GROUND_ERROR: &str = "~ground";
+const IMPOSTOR_PIXELS: &str = "~flat";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -358,6 +359,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                         shadows: !name.contains(NO_SHADOWS_KEPT),
                         shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
                         ground_error: number(name, GROUND_ERROR, usual.ground_error)?,
+                        impostor_pixels: number(name, IMPOSTOR_PIXELS, usual.impostor_pixels)?,
                     };
                     let (mut result, picture) =
                         test.run(camera, moves.then_some(&ground[..]), *settings)?;

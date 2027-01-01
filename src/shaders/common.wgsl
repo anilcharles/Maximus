@@ -56,6 +56,7 @@ struct Frame {
     previous_jitter: vec4f,
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
+    // w: how many more pixels than one each pixel of an impostor may cover
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
     // previous frame
@@ -313,9 +314,9 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     if !uses(USE_IMPOSTORS) || stand_in == 0u {
         return false;
     }
-    // Every pixel of the pictures then covers at most one of the finished picture.
+    // Every pixel of the pictures then covers at most one of the finished picture, or `air.w` more.
     let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
-    return pixels < 0.5 * f32(IMPOSTOR_TILE);
+    return pixels < 0.5 * f32(IMPOSTOR_TILE) * (1.0 + frame.air.w);
 }
 
 // True if the camera sees the whole mesh of an object, and not its clusters. From this far away, a
