@@ -643,7 +643,8 @@ where
             .persist_until_sounds_finish(true)
             .with_send(&device.echo, decibels(now.place.echo));
         let [low, high] = sound.cut;
-        let filter = (sound.place.is_some() || high < CLEAR)
+        // A cut has both, so that each can be changed while it plays.
+        let filter = (sound.place.is_some() || high < CLEAR || low > 0.0)
             .then(|| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to))));
         let low_cut = (low > 0.0).then(|| {
             let filter = FilterBuilder::new().mode(FilterMode::HighPass);
@@ -1015,7 +1016,7 @@ pub mod tests {
     #[test]
     fn low_and_high_tones_are_cut_also_without_a_place() {
         let file = write_tone("cut.wav", 1.0);
-        for cut in [[8000.0, CLEAR], [0.0, 60.0]] {
+        for cut in [[8000.0, CLEAR], [20.0, 60.0]] {
             let mut speakers = Speakers::<Recorder>::default();
             let mut sound = Heard {
                 place: None,
@@ -1025,11 +1026,13 @@ pub mod tests {
             speakers.settle(&[sound], Echo::NONE);
             let [left, _] = speakers.listen();
             assert!(left < 0.05, "{left}");
-            // It is changed while it plays.
-            sound.cut = [20.0, CLEAR];
-            speakers.update(&[sound], Echo::NONE);
-            let [left, _] = speakers.listen();
-            assert!((left - 0.5).abs() < 0.05, "{left}");
+            // Both are changed while it plays.
+            for (cut, loud) in [([20.0, CLEAR], 0.5), ([20.0, 60.0], 0.0)] {
+                sound.cut = cut;
+                speakers.update(&[sound], Echo::NONE);
+                let [left, _] = speakers.listen();
+                assert!((left - loud).abs() < 0.05, "{left}");
+            }
         }
         std::fs::remove_file(file).unwrap();
     }

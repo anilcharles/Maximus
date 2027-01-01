@@ -142,7 +142,7 @@ impl Editor {
                 new.name = free_name(&new.name, &others);
                 let (id, is_cue) = (new.id, new.cue.is_some());
                 let known = std::mem::replace(self.document.sound_mut(id)?, new);
-                if is_cue && let Err(error) = self.document.check_cue(id) {
+                if is_cue && let Err(error) = self.document.check_cues_with(id) {
                     let text = format!("{} can't be like this: {error}.", known.name);
                     *self.document.sound_mut(id)? = known;
                     return Err(text);
@@ -184,6 +184,8 @@ impl Editor {
             }
             SoundAct::Listen(id) => {
                 let plays = self.hearing.previews(id);
+                // Otherwise Again and Again would take it for one that came to its end.
+                self.cues.played = None;
                 self.hearing.preview((!plays).then_some(id));
             }
             SoundAct::Give(objects, sound) => self.give_sound(&objects, sound)?,

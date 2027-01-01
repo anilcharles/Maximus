@@ -9,6 +9,9 @@ use crate::{
     sounds::CLEAR,
 };
 
+/// How many nodes of a cue play at the same time. One that is heard through two others counts twice.
+pub const MOST_RUNS: usize = 1000;
+
 /// What a cue remembers from one time to the next: what a node chose last, by the sound and the node.
 pub type Memory = HashMap<(u32, u32), usize>;
 
@@ -50,6 +53,11 @@ pub struct Part {
 
 /// What a cue needs to know.
 pub struct Around<'a> {
+    /// How many more nodes may play. A node can be in the way of many others, so that without an end to
+    /// it, a few nodes would be thousands of sounds.
+    pub room: usize,
+    /// How many play.
+    pub runs: usize,
     pub document: &'a Document,
     /// Since the last time, in seconds.
     pub passed: f32,
@@ -117,6 +125,8 @@ enum Act {
 pub struct Playback {
     run: Option<Run>,
     has_started: bool,
+    /// How many nodes play.
+    runs: usize,
     /// The nodes that are heard now, each with the cue that it is in.
     pub seen: HashSet<(u32, u32)>,
 }
@@ -139,13 +149,17 @@ impl Playback {
         parts: &mut Vec<Part>,
     ) -> bool {
         self.seen.clear();
+        around.room = MOST_RUNS.saturating_sub(self.runs);
+        around.runs = 0;
         if !self.has_started {
             self.has_started = true;
             self.run = start((sound, OUTPUT), 0, around);
         }
+        let alive = &mut self.runs;
         let mut step = |run: &mut Option<Run>, around: &mut Around| {
             let Some(known) = run else { return false };
             let plays = known.go_on(Change::NONE, 0, around, parts, &mut self.seen);
+            *alive = around.runs;
             if !plays {
                 *run = None;
             }
@@ -165,6 +179,7 @@ impl Playback {
 }
 
 fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
+    around.room = around.room.checked_sub(1)?;
     let node = node_of(around.document, place)?.clone();
     let inputs: Vec<(usize, u32)> = (node.inputs.iter().enumerate())
         .filter_map(|(index, input)| Some((index, input.from?)))
@@ -245,7 +260,11 @@ fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
         }
         CueKind::Loop { times } => {
             let run = begin(around, first?.1);
-            Some(Act::Loop(times.checked_sub(1), Some(run?.into())))
+            if times > 0 && run.is_none() {
+                return None;
+            }
+            // One without an end waits, such as for a Switch that has nothing now.
+            Some(Act::Loop(times.checked_sub(1), run.map(Box::new)))
         }
         CueKind::Series => {
             let (index, from) = first?;
@@ -302,6 +321,7 @@ impl Run {
         parts: &mut Vec<Part>,
         seen: &mut HashSet<(u32, u32)>,
     ) -> bool {
+        around.runs += 1;
         // It was deleted while it plays.
         let Some(node) = node_of(around.document, self.place) else {
             return false;
@@ -407,7 +427,7 @@ impl Run {
                         // What is over at once gets its next turn in the next frame.
                         run.go_on(change, deep, around, parts, seen);
                     }
-                    run.is_some()
+                    run.is_some() || left.is_none() && from.is_some()
                 }
             }
             Act::Fade(age, run) => {
@@ -457,14 +477,18 @@ impl Run {
 /// How long a sound takes, as far as that can be known: a cue takes its longest way. Nothing if it has no
 /// end by itself.
 pub fn length(document: &Document, sound: u32, of_file: &mut dyn FnMut(u32) -> f32) -> Option<f32> {
-    length_of(document, sound, 0, of_file)
+    length_of(document, sound, 0, of_file, &mut HashMap::new())
 }
+
+/// How long the nodes take that were already looked at, by the cue and the node.
+type Lengths = HashMap<(u32, u32), Option<f32>>;
 
 fn length_of(
     document: &Document,
     sound: u32,
     deep: usize,
     of_file: &mut dyn FnMut(u32) -> f32,
+    lengths: &mut Lengths,
 ) -> Option<f32> {
     let Some(known) = document.sound(sound) else {
         return Some(0.0);
@@ -475,31 +499,48 @@ fn length_of(
     let all = match &known.cue {
         None => of_file(sound),
         Some(_) if deep > MOST_DEEP => 0.0,
-        Some(cue) => node_length(document, cue, OUTPUT, deep, of_file)?,
+        Some(cue) => node_length(document, (sound, cue), OUTPUT, deep, of_file, lengths)?,
     };
     Some(all / known.pitch.max(0.01))
 }
 
 fn node_length(
     document: &Document,
-    cue: &Cue,
+    (place, cue): (u32, &Cue),
     id: u32,
     deep: usize,
     of_file: &mut dyn FnMut(u32) -> f32,
+    known: &mut Lengths,
+) -> Option<f32> {
+    if let Some(length) = known.get(&(place, id)) {
+        return *length;
+    }
+    let length = new_length(document, (place, cue), id, deep, of_file, known);
+    known.insert((place, id), length);
+    length
+}
+
+fn new_length(
+    document: &Document,
+    (place, cue): (u32, &Cue),
+    id: u32,
+    deep: usize,
+    of_file: &mut dyn FnMut(u32) -> f32,
+    known: &mut Lengths,
 ) -> Option<f32> {
     let Some(node) = cue.node(id) else {
         return Some(0.0);
     };
     if let CueKind::Sound { sound } = node.kind {
         return match sound {
-            Some(sound) => length_of(document, sound, deep + 1, of_file),
+            Some(sound) => length_of(document, sound, deep + 1, of_file, known),
             None => Some(0.0),
         };
     }
     // Those without an end count only once it is clear that nothing ends them.
     let inputs = node.inputs.iter().filter_map(|input| input.from);
     let lengths: Vec<_> = inputs
-        .map(|id| node_length(document, cue, id, deep, of_file))
+        .map(|id| node_length(document, (place, cue), id, deep, of_file, known))
         .collect();
     let most = (lengths.iter()).try_fold(0f32, |most, length| Some(most.max((*length)?)));
     match node.kind {
@@ -580,6 +621,8 @@ mod tests {
             let (time, started) = (self.time, &self.started);
             let mut parts = Vec::new();
             let mut around = Around {
+                room: 0,
+                runs: 0,
                 document: &self.document,
                 passed: 0.1,
                 distance: self.distance,
@@ -805,5 +848,53 @@ mod tests {
         assert_eq!(doppler(0.0, 1.0), 1.0);
         assert!(doppler(34.3, 1.0) > 1.1 && doppler(-34.3, 1.0) < 0.92);
         assert_eq!(doppler(50.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_node_that_many_get_has_an_end() {
+        let mut cue = Cue::of_sounds(&[1]);
+        let mut from = cue.nodes[0].inputs[0].from;
+        for _ in 0..60 {
+            let mix = cue.add(CueKind::Mix, [0.0; 2]).unwrap();
+            let inputs = &mut cue.node_mut(mix).unwrap().inputs;
+            inputs.resize(2, crate::cues::CueInput::EMPTY);
+            cue.connect(mix, 0, from).unwrap();
+            cue.connect(mix, 1, from).unwrap();
+            from = Some(mix);
+        }
+        cue.connect(OUTPUT, 0, from).unwrap();
+        let mut test = Test::new(cue);
+        assert_eq!(length(&test.document, CUE, &mut |_| 2.0), Some(2.0));
+        for _ in 0..5 {
+            let count = test.step().unwrap().len();
+            assert!((100..MOST_RUNS).contains(&count), "{count}");
+        }
+    }
+
+    #[test]
+    fn a_loop_waits_for_a_switch_that_has_nothing() {
+        let mut cue = Cue::of_sounds(&[1]);
+        let sound = cue.nodes[0].inputs[0].from;
+        let ground = CueKind::Parameter {
+            name: "Ground".into(),
+            choices: vec!["Stone".into(), "Grass".into()],
+            value: 0.0,
+        };
+        let ground = cue.add(ground, [0.0; 2]);
+        let switch = cue.add(CueKind::Switch, [0.0; 2]).unwrap();
+        cue.connect_by(switch, ground).unwrap();
+        cue.connect(switch, 1, sound).unwrap();
+        let again = cue.add(CueKind::Loop { times: 0 }, [0.0; 2]).unwrap();
+        cue.connect(again, 0, Some(switch)).unwrap();
+        cue.connect(OUTPUT, 0, Some(again)).unwrap();
+        let mut test = Test::new(cue);
+        assert_eq!(test.step().unwrap().len(), 0);
+        (test.values).insert(word("Ground"), Value::Word(word("grass")));
+        assert_eq!(test.step().unwrap().len(), 1);
+        test.values.clear();
+        for _ in 0..15 {
+            test.step().unwrap();
+        }
+        assert_eq!(test.step().unwrap().len(), 0);
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     document::Document,
     material_editor::free_name,
-    sounds::{PITCH, VOLUME},
+    sounds::{Attenuation, PITCH, VOLUME},
 };
 
 /// The id of the node with what is heard. It is always there.
@@ -494,7 +494,7 @@ impl CueKind {
                 choices,
                 value,
             } => {
-                let different: HashSet<_> = choices.iter().collect();
+                let different: HashSet<_> = choices.iter().map(|name| word(name)).collect();
                 if name.trim().is_empty() || choices.iter().any(|name| name.trim().is_empty()) {
                     return Err("a parameter needs a name, and so does each of its choices");
                 }
@@ -733,7 +733,7 @@ impl Cue {
                 *value = 0.0;
             }
             let known: Vec<_> = choices.iter().map(String::as_str).collect();
-            let name = free_name(name, &known);
+            let name = free_word(name, &known);
             choices.push(name);
         }
         self.fill_switches();
@@ -807,7 +807,7 @@ impl Cue {
             CueKind::Parameter { name, .. } => Some(name.as_str()),
             _ => None,
         });
-        free_name(name, &names.collect::<Vec<_>>())
+        free_word(name, &names.collect::<Vec<_>>())
     }
 
     /// What an input is called. Those of a Switch have the names of the choices.
@@ -875,7 +875,7 @@ impl Cue {
                 mine.connect_by(node.id, node.by)?;
             }
             if let CueKind::Parameter { name, .. } = &node.kind
-                && !names.insert(name)
+                && !names.insert(word(name))
             {
                 return Err(format!("two parameters are called {name}"));
             }
@@ -889,6 +889,20 @@ impl Cue {
 pub enum Value {
     Number(f32),
     Word(u64),
+}
+
+/// A name that scripts can tell from those that are taken.
+fn free_word(name: &str, taken: &[&str]) -> String {
+    let mut taken: Vec<_> = taken.iter().map(|name| name.to_string()).collect();
+    loop {
+        let known: Vec<_> = taken.iter().map(String::as_str).collect();
+        let free = free_name(name, &known);
+        if known.iter().all(|known| word(known) != word(&free)) {
+            return free;
+        }
+        // It differs only in its large letters.
+        taken.push(free);
+    }
 }
 
 /// A number for a name or a word, in which large and small letters are the same.
@@ -947,7 +961,7 @@ impl Document {
             let cue = self.sound(id).and_then(|sound| sound.cue.as_ref());
             for node in cue.into_iter().flat_map(|cue| &cue.nodes) {
                 if let CueKind::Parameter { name, .. } = &node.kind
-                    && names.insert(name)
+                    && names.insert(word(name))
                 {
                     found.push(&node.kind);
                 }
@@ -973,6 +987,14 @@ impl Document {
         all
     }
 
+    /// The attenuations that are used in a cue, and in those in it.
+    pub fn attenuations_within(&self, sound: u32) -> impl Iterator<Item = &Attenuation> {
+        let cues = self.sounds_within(sound).into_iter();
+        let cues = cues.filter_map(|id| self.sound(id)?.cue.as_ref());
+        let all = cues.flat_map(|cue| cue.attenuations());
+        all.filter_map(|id| self.attenuation(id).map(|known| &known.settings))
+    }
+
     /// The names of the cues that play a sound.
     pub fn cues_with(&self, sound: u32) -> impl Iterator<Item = &str> {
         let sounds = self.sounds.iter().filter(move |known| {
@@ -983,7 +1005,15 @@ impl Document {
     }
 
     /// How deep cues are in a sound, or nothing if one plays itself.
-    fn cue_depth(&self, sound: u32, above: &mut Vec<u32>) -> Option<usize> {
+    fn cue_depth(
+        &self,
+        sound: u32,
+        above: &mut Vec<u32>,
+        known: &mut HashMap<u32, usize>,
+    ) -> Option<usize> {
+        if let Some(depth) = known.get(&sound) {
+            return Some(*depth);
+        }
         if above.contains(&sound) || above.len() > MOST_DEEP {
             return None;
         }
@@ -993,9 +1023,10 @@ impl Document {
         above.push(sound);
         let mut most = 0;
         for inside in cue.sounds().collect::<HashSet<_>>() {
-            most = most.max(self.cue_depth(inside, above)?);
+            most = most.max(self.cue_depth(inside, above, known)?);
         }
         above.pop();
+        known.insert(sound, most + 1);
         Some(most + 1)
     }
 
@@ -1008,10 +1039,23 @@ impl Document {
             return Ok(());
         };
         cue.check()?;
-        match self.cue_depth(sound, &mut Vec::new()) {
+        match self.cue_depth(sound, &mut Vec::new(), &mut HashMap::new()) {
             Some(deep) if deep <= MOST_DEEP => Ok(()),
             _ => Err("it plays itself, or has too many cues inside each other".into()),
         }
+    }
+
+    /// The same, also for the cues that it is in.
+    pub fn check_cues_with(&self, sound: u32) -> Result<(), String> {
+        self.check_cue(sound)?;
+        for known in self.sounds.iter().filter(|known| known.cue.is_some()) {
+            let depth = self.cue_depth(known.id, &mut Vec::new(), &mut HashMap::new());
+            if depth.is_none_or(|depth| depth > MOST_DEEP) {
+                let name = &known.name;
+                return Err(format!("{name} would have too many cues inside each other"));
+            }
+        }
+        Ok(())
     }
 }
 

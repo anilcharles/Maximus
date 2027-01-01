@@ -880,7 +880,7 @@ fn rename_node(cue: &mut Cue, id: u32, name: &str) -> Result<(), String> {
         let CueKind::Parameter { name: known, .. } = &node.kind else {
             return false;
         };
-        node.id != id && known == name
+        node.id != id && word(known) == word(name)
     });
     let taken = other.is_some();
     let node = cue.node_mut(id).ok_or("There is no such node.")?;
@@ -908,7 +908,7 @@ fn rename_choice(cue: &mut Cue, id: u32, place: usize, name: &str) -> Result<(),
     if choices
         .iter()
         .enumerate()
-        .any(|(other, known)| other != place && known == name)
+        .any(|(other, known)| other != place && word(known) == word(name))
     {
         return Err(format!("There already is a choice called {name}."));
     }

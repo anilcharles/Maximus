@@ -39,7 +39,8 @@ pub struct ChangeSounds {
     /// pitch (0.1 to 4, 2 is twice as fast), repeats, streams (read from the disk while it plays, for
     /// music and other long ones), plays_in_pause, group (the name of one of the Mixer: see change_mixer),
     /// priority (1 to 10, those with more stay when a group is full), and attenuation (a name or null),
-    /// for when a script plays it in a place.
+    /// for when a script plays it in a place. The volume and pitch of a cue are in its output, and it
+    /// repeats with a loop, so it has only name, group, priority, plays_in_pause and attenuation.
     #[serde(default)]
     sounds: Vec<Changed>,
     /// Objects that play a sound, or stop doing so. What can be set: sound (the name of one), volume, pitch,

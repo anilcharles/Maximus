@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    sync::OnceLock,
     time::Instant,
 };
 
@@ -163,6 +164,8 @@ pub struct Around<'a> {
     pub camera: Camera,
     /// In seconds since the scene started to play.
     pub time: f32,
+    /// In seconds, also while the scene is paused.
+    pub clock: f32,
     /// What the camera follows. It is between the camera and everything, and blocks nothing.
     pub following: Option<usize>,
 }
@@ -325,6 +328,12 @@ fn make_room(mixer: &Mixer, mut wishes: Vec<Wish>) -> HashMap<usize, u32> {
     full
 }
 
+/// Seconds since the first time that somebody asked.
+fn clock() -> f32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
 /// A sound that plays without a scene.
 struct Preview {
     sound: u32,
@@ -345,6 +354,8 @@ pub struct Hearing {
     own: HashMap<u32, (Option<bool>, Said)>,
     last: u64,
     time: f32,
+    /// The same as in `Around`.
+    clock: f32,
     /// What scripts said about the volume of groups.
     groups: HashMap<u32, Said>,
     /// The same when this scene started, for starting it again.
@@ -448,6 +459,12 @@ impl Hearing {
 
     pub fn previews(&self, sound: u32) -> bool {
         (self.preview.as_ref()).is_some_and(|preview| preview.sound == sound)
+    }
+
+    /// For another scene.
+    pub fn forget_preview(&mut self) {
+        self.preview = None;
+        self.try_values.clear();
     }
 
     pub fn is_previewing(&self) -> bool {
@@ -581,6 +598,16 @@ impl Hearing {
         self.follow_objects(document);
         let passed = (around.time - self.time).max(0.0);
         self.time = around.time;
+        // What goes on in a pause has no other time.
+        let in_pause = match paused {
+            true => (around.clock - self.clock).clamp(0.0, 0.25),
+            false => passed,
+        };
+        self.clock = around.clock;
+        let passed_for = |asset: &crate::sounds::SoundAsset| match asset.plays_in_pause {
+            true => in_pause,
+            false => passed,
+        };
         // Also while it doesn't play, for when it starts.
         for (_, said) in self.own.values_mut() {
             said.go_on(passed);
@@ -599,7 +626,11 @@ impl Hearing {
         }
         let news = &mut self.news;
         self.live.retain_mut(|live| {
-            live.said.go_on(passed);
+            live.said.go_on(
+                document
+                    .sound(live.sound)
+                    .map_or(passed, |asset| passed_for(asset)),
+            );
             let stays = !live.said.ends || live.said.volume > 0.0;
             let is_there = document.sound(live.sound).is_some();
             if !stays || !is_there {
@@ -644,14 +675,24 @@ impl Hearing {
             let mut is_far = false;
             let mut volume = asset.volume * live.said.volume * own.map_or(1.0, |own| own.volume);
             plain.push(volume);
+            // At its loudest part, for when its group is full.
+            let mut most = volume;
             let placed = attenuation.map(|attenuation| {
                 live.look_for_walls(around, attenuation.walls, passed);
                 let outside = muffled_by(&volumes, ear, live.place.0);
                 let (reaches, placed) = live.placed(attenuation, outside, &around.camera);
+                let mut loudest = reaches;
                 volume *= reaches;
                 // Another one in a cue can reach farther.
-                let others = (asset.cue.as_ref()).is_some_and(|cue| cue.attenuations().count() > 0);
-                is_far = attenuation.at(live.place, ear).volume <= 0.0 && !others;
+                let mut farthest = attenuation.at(live.place, ear).volume;
+                if asset.cue.is_some() {
+                    for other in document.attenuations_within(live.sound) {
+                        farthest = farthest.max(other.at(live.place, ear).volume);
+                        loudest = loudest.max(live.placed(other, outside, &around.camera).0);
+                    }
+                }
+                is_far = farthest <= 0.0;
+                most *= loudest;
                 live.follow_speed(live.place.0.distance(ear), passed);
                 placed
             });
@@ -675,7 +716,7 @@ impl Hearing {
                     live: index,
                     group,
                     priority: asset.priority,
-                    volume,
+                    volume: most,
                     distance: if placed.is_some() { distance } else { 0.0 },
                     number: live.number,
                     was_heard: live.has_room == Some(true),
@@ -741,8 +782,10 @@ impl Hearing {
             let speakers = &self.speakers;
             let nothing = Values::new();
             let mut needs = cue_player::Around {
+                room: 0,
+                runs: 0,
                 document,
-                passed: if told.paused { 0.0 } else { passed },
+                passed: if told.paused { 0.0 } else { passed_for(asset) },
                 distance: playing.distance.unwrap_or(0.0),
                 values: self.values.get(&live.script).unwrap_or(&nothing),
                 is_over: &|number| speakers.is_over(number),
@@ -824,6 +867,8 @@ impl Hearing {
                 let plays = if asset.cue.is_some() {
                     let speakers = &self.speakers;
                     let mut needs = cue_player::Around {
+                        room: 0,
+                        runs: 0,
                         document,
                         passed,
                         distance: self.try_distance,
@@ -1056,6 +1101,7 @@ impl Editor {
             physics: self.physics.as_ref(),
             camera: self.camera,
             time: self.time,
+            clock: clock(),
             following: self.game.as_ref().and_then(Game::following),
         });
         let paused = self.play == Play::Paused;
@@ -1090,6 +1136,9 @@ mod tests {
         hearing: Hearing,
         camera: Camera,
         time: f32,
+        clock: f32,
+        /// As in a pause.
+        stands_still: bool,
         orders: Vec<Order>,
         paused: bool,
     }
@@ -1120,6 +1169,8 @@ mod tests {
                 hearing: Hearing::default(),
                 camera: Camera::new(Vec3::Y, Vec3::new(0.0, 1.0, -1.0)),
                 time: 0.0,
+                clock: 0.0,
+                stands_still: false,
                 orders: Vec::new(),
                 paused: false,
             }
@@ -1130,13 +1181,17 @@ mod tests {
             let steps = (seconds * 50.0).round().max(1.0);
             let mut heard = None;
             for _ in 0..steps as usize {
-                self.time += seconds / steps;
+                self.clock += seconds / steps;
+                if !self.stands_still {
+                    self.time += seconds / steps;
+                }
                 let around = Around {
                     document: &self.document,
                     mixer: &self.document.mixer,
                     physics: self.physics.as_ref(),
                     camera: self.camera,
                     time: self.time,
+                    clock: self.clock,
                     following: None,
                 };
                 let orders = std::mem::take(&mut self.orders);
@@ -1562,9 +1617,30 @@ mod tests {
         test.document.attenuations.push(Arc::new(shared));
         Arc::make_mut(&mut test.document.sounds[1]).cue = Some(hum_through(far));
         test.document.objects[0].position = Vec3::new(0.0, 1.0, -200.0);
+        test.physics = Physics::new(&test.document, &Library::new());
         let told = test.one(0.1);
         assert!(told.volume > 0.7, "{}", told.volume);
+        assert_eq!(test.hearing.playing()[0].distance, Some(200.0));
         assert_eq!(test.hearing.playing()[0].fate, Fate::Heard);
+        // Also in a cue that is in another.
+        let mut outer = (*test.document.sounds[1]).clone();
+        (outer.id, outer.cue) = (9, Some(Cue::of_sounds(&[8])));
+        test.document.sounds.push(Arc::new(outer));
+        test.orders = vec![Order::Play(5, 9, At::Object(0))];
+        let (told, _) = test.after(0.1);
+        assert_eq!(told.len(), 2);
+        assert!(told.iter().all(|told| told.volume > 0.7), "{told:?}");
+    }
+
+    #[test]
+    fn a_cue_that_plays_in_a_pause_goes_on() {
+        let delay = CueKind::Delay { from: 0.5, to: 0.5 };
+        let mut test = with_cue(hum_through(delay));
+        test.after(0.1);
+        (test.paused, test.stands_still) = (true, true);
+        assert!(test.after(1.0).0.is_empty());
+        Arc::make_mut(&mut test.document.sounds[1]).plays_in_pause = true;
+        assert_eq!(test.after(1.0).0.len(), 1);
     }
 
     #[test]

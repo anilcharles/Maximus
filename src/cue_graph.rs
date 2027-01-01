@@ -1902,4 +1902,78 @@ mod tests {
             [CueInput { value: 20.0, ..new }, new]
         );
     }
+
+    #[test]
+    fn tabs_belong_to_their_scene() {
+        use crate::scene_tabs::SceneAct;
+        let mut test = Test::new();
+        test.editor.cues.again = true;
+        test.editor.run_now(Command::Scene(SceneAct::Add));
+        assert!(!test.editor.is_tab_open() && test.editor.cues.open.is_empty());
+        test.editor.run_now(Command::Scene(SceneAct::Open(0)));
+        assert!(!test.editor.is_tab_open() && test.editor.cues.open == [3]);
+    }
+
+    #[test]
+    fn stop_also_stops_what_plays_again_and_again() {
+        let mut test = Test::new();
+        test.editor.cues.again = true;
+        test.editor.listen_to_cue();
+        test.editor.run_commands();
+        test.editor.follow_cue_preview();
+        assert!(test.editor.hearing.is_previewing());
+        test.editor.listen_to_cue();
+        test.editor.run_commands();
+        test.editor.follow_cue_preview();
+        assert!(!test.editor.hearing.is_previewing());
+    }
+
+    #[test]
+    fn cues_are_not_too_deep_in_each_other() {
+        let mut test = Test::new();
+        for inside in 3..10 {
+            let made = test.editor.sound_act_now(SoundAct::NewCue(vec![inside]));
+            assert_eq!(made, Ok(Some(inside + 1)));
+        }
+        let made = test.editor.sound_act_now(SoundAct::NewCue(vec![1]));
+        let more = made.unwrap();
+        // The innermost one would make the outermost too deep.
+        test.editor.run_now(Command::Sound(SoundAct::OpenCue(3)));
+        test.editor.edit_cue(|cue| {
+            cue.add(CueKind::Sound { sound: more }, [0.0; 2]);
+            Ok(())
+        });
+        assert!(test.editor.cues.note.take().unwrap().is_error);
+        test.editor.document.check_sounds().unwrap();
+    }
+
+    #[test]
+    fn names_differ_in_more_than_large_letters() {
+        let mut test = Test::new();
+        let ground = test.node(GROUND).kind.clone();
+        test.editor.edit_cue(|cue| {
+            let CueKind::Parameter { choices, value, .. } = ground else {
+                unreachable!()
+            };
+            let name = "GROUND".into();
+            cue.add(
+                CueKind::Parameter {
+                    name,
+                    choices,
+                    value,
+                },
+                [0.0; 2],
+            );
+            cue.add_choice(GROUND, "grass");
+            Ok(())
+        });
+        let CueKind::Parameter { name, .. } = &test.cue().nodes.last().unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(name, "GROUND 2");
+        let CueKind::Parameter { choices, .. } = &test.node(GROUND).kind else {
+            unreachable!()
+        };
+        assert_eq!(choices[2], "grass 2");
+    }
 }

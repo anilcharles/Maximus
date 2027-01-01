@@ -107,7 +107,7 @@ with change_terrain, put water just below 0 to fill the river, and a generator o
 shape volume is a Post Process Volume: a box in which the fog, the exposure, the look or the echo of sounds \
 is different while the camera is inside. Set it with change_volume.
 
-Sounds are files in the assets. change_sounds imports them, lets an object play one while the scene \
+Sounds are in the assets, most of them as files. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
 is only a place that a sound comes from, such as a stream. A Sound Cue is a sound that plays others by rules: one \
 of several by chance, a little different each time, or what fits the ground. Scripts play sounds by their name, and try_game tells \

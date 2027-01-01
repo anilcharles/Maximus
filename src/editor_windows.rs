@@ -229,6 +229,8 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag / click a value in a node", "Change it / type it"),
             ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
             ("C", "Put a comment around the selected nodes"),
+            ("F2, or double click a node", "Give it a name"),
+            ("Double click a cue in a node", "Open it"),
             ("F", "Show what is selected, or everything"),
         ],
     ),

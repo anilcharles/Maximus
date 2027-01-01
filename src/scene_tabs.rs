@@ -44,6 +44,8 @@ struct Parked {
     materials: Vec<u32>,
     /// The code files with a tab.
     codes: Vec<u32>,
+    /// The Sound Cues with a tab.
+    cues: Vec<u32>,
     /// Nothing if it was never looked at.
     seen: Option<(Camera, f32, View)>,
 }
@@ -63,6 +65,7 @@ impl Parked {
             selected: Vec::new(),
             materials: Vec::new(),
             codes: Vec::new(),
+            cues: Vec::new(),
             seen,
         }
     }
@@ -397,6 +400,7 @@ impl Editor {
             selected: self.selected.clone(),
             materials: self.materials.open.clone(),
             codes: self.codes.open.clone(),
+            cues: self.cues.open.clone(),
             seen: Some((self.camera, self.distance, self.view)),
         };
         // Without the next one, the scenes behind the open one move up.
@@ -416,6 +420,8 @@ impl Editor {
         self.selected = scene.selected;
         self.materials.open = scene.materials;
         self.codes.open = scene.codes;
+        self.cues.open = scene.cues;
+        self.cues.check(&self.document);
         if let Some(seen) = scene.seen {
             (self.camera, self.distance, self.view) = seen;
         }
@@ -468,7 +474,7 @@ impl Editor {
         self.scene_item(ui, "Delete Scene…", "", several, SceneAct::AskDelete(place));
     }
 
-    /// The tabs of all scenes, a button for another one, and the tabs of open materials and code files.
+    /// The tabs of all scenes, a button for another one, and the tabs of open materials, code files and Sound Cues.
     pub fn document_tabs(&mut self, ui: &mut Ui) {
         bar(ui, 26.0, STRIP, 0.0, |ui| {
             ui.style_mut().always_scroll_the_only_direction = true;

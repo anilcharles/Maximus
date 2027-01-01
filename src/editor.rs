@@ -1125,6 +1125,7 @@ impl Editor {
                 self.stop();
                 self.materials = MaterialTabs::default();
                 self.codes = CodeTabs::default();
+                self.cues = CueTabs::default();
                 self.scenes = SceneTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
@@ -1844,6 +1845,8 @@ impl Editor {
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
         self.codes = CodeTabs::default();
+        self.cues = CueTabs::default();
+        self.hearing.forget_preview();
         self.leave_cameras();
         self.go_to(document);
         self.selected.clear();
