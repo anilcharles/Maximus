@@ -13,6 +13,7 @@ use crate::{
     camera::Camera,
     gfx,
     gpu::Gpu,
+    mesh::Mesh,
     picture::Canvas,
     profiler::Profiler,
     renderer::{Frame, Renderer},
@@ -38,6 +39,8 @@ const TOO_SLOW: &str = "a frame took too long";
 const FIRST: u32 = 8;
 /// How long one of those may take, in seconds.
 const LONGEST: f64 = 5.0;
+/// A scene with more triangles isn't drawn without culling.
+const MOST_TRIANGLES: usize = 100_000_000;
 /// Rays in each direction, to see if there is anything that they can hit.
 const RAYS: u32 = 16;
 
@@ -144,6 +147,17 @@ struct Test<'a> {
 }
 
 impl Test<'_> {
+    /// How many triangles a frame without culling draws.
+    fn triangles(&self, settings: Settings) -> usize {
+        let scene = &self.renderer.scene;
+        let count = |mesh: &Mesh| match mesh.lods.last() {
+            Some(lod) if settings.has("lod") => lod.indices.len() / 3,
+            _ => mesh.indices.len() / 3,
+        };
+        let counts: Vec<_> = scene.meshes.iter().map(|mesh| count(mesh)).collect();
+        scene.objects.iter().map(|object| counts[object.mesh]).sum()
+    }
+
     /// Draws the frames of one run, and returns what it found with the picture of the last one.
     fn run(
         &mut self,
@@ -152,6 +166,11 @@ impl Test<'_> {
         settings: Settings,
     ) -> Result<(Value, crate::picture::Picture), Box<dyn Error>> {
         let (warm_up, count) = LENGTH;
+        // Without culling, one frame of a large landscape took 68 seconds, and nothing can stop it.
+        if !settings.has("culling") && self.triangles(settings) > MOST_TRIANGLES {
+            let result = json!({"wall": null, "wrong": [TOO_SLOW]});
+            return Ok((result, self.canvas.read(self.gpu)?));
+        }
         let (mut wall, mut cpu) = (Vec::new(), Vec::new());
         let mut camera = *start;
         for number in 0..warm_up + count {
@@ -166,6 +185,9 @@ impl Test<'_> {
                 grid: false,
             };
             let is_timed = number >= warm_up;
+            // The first frame waits for everything. Later ones bring meshes little by little, as in a
+            // window.
+            self.renderer.builds_in_background = number > 0;
             let before = Instant::now();
             self.renderer.stream(settings.has("streaming"));
             let profiler = is_timed.then_some(&mut self.profiler);
