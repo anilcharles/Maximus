@@ -220,6 +220,10 @@ pub const FIT: Icon = Icon(
     "M2.5 6L2.5 2.5L6 2.5M10 2.5L13.5 2.5L13.5 6M13.5 10L13.5 13.5L10 13.5 \
      M6 13.5L2.5 13.5L2.5 10M5.5 5.5L10.5 5.5L10.5 10.5L5.5 10.5Z",
 );
+/// Nothing, where something else is drawn.
+pub const NONE: Icon = Icon("M8 8");
+pub const AGENT: Icon = Icon("M2 3L14 3L14 13L2 13ZM4.6 6L6.8 8L4.6 10M8.4 10.4L11.4 10.4");
+pub const SHELL: Icon = Icon("M3 4.5L6.5 8L3 11.5M8 11.5L13 11.5");
 pub const CLOSE: Icon = Icon("M4 4L12 12M12 4L4 12");
 pub const GEAR: Icon = Icon(
     "M5.8 8C5.8 6.78 6.78 5.8 8 5.8C9.22 5.8 10.2 6.78 10.2 8 \

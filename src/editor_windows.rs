@@ -256,6 +256,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ ,", "Settings"),
             ("⌘ K", "Find an object, a command or a technique"),
             ("⌘ B", "Fold the panel at the bottom, or open it"),
+            ("⇧ ⌘ B", "Open or close the panel where AI agents run"),
             ("F11", "Fullscreen"),
             ("⌘ + / ⌘ - / ⌘ 0", "Larger / smaller / normal text"),
             ("⌘ Q", "Quit"),
@@ -694,7 +695,7 @@ impl Editor {
                     }
                     return;
                 }
-                mcp::State::On { address, key } => (address, key),
+                mcp::State::On { address, key, .. } => (address, key),
             };
             heading(ui, "Claude Code");
             ui.label(soft(
@@ -779,7 +780,8 @@ impl Editor {
                     ui.label("An open-source game engine, written in Rust.");
                     ui.label(soft("Maximus is under the MIT License."));
                     ui.label(soft(
-                        "The fonts Lato and Poppins are under the SIL Open Font License.",
+                        "The fonts Lato and Poppins are under the SIL Open Font License, Hack and \
+                         DejaVu Sans Mono under the Bitstream Vera and MIT Licenses.",
                     ));
                     ui.add_space(8.0);
                     ui.button("Close").clicked()
@@ -821,6 +823,7 @@ impl Editor {
         self.closing_dialog(ctx);
         self.shader_window(ctx);
         self.delete_scene_dialog(ctx);
+        self.end_agent_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -864,6 +867,7 @@ impl Editor {
             || self.settings_page.is_some()
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
+            || self.agents.closing.is_some()
             || self.scenes.deleting.is_some()
             || self.pictures.screen.is_some()
             || self.finder.is_some()

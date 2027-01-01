@@ -35,6 +35,8 @@ pub struct Preferences {
     pub scroll_speed: Option<f32>,
     /// Only the tabs of the bottom panel are shown.
     pub folded_below: bool,
+    /// The panel where AI agents run is open.
+    pub agents: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
     pub ai_tools: bool,
     pub ai_port: Option<u16>,

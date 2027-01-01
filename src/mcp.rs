@@ -5,13 +5,14 @@
 //! tools.rs has what can be called.
 
 use std::{
+    collections::HashSet,
     convert::Infallible,
     fmt::Write as _,
     fs,
     io::{ErrorKind, Write as _},
     net::{Ipv4Addr, TcpListener},
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread::JoinHandle,
     time::Duration,
 };
@@ -48,6 +49,8 @@ type Body = BoxBody<Bytes, Infallible>;
 /// What the settings show and change. The main loop starts and stops the server to match.
 pub struct AiTools {
     pub on: bool,
+    /// Agents run in the editor, and need the server even if no other tool may connect.
+    pub for_agents: bool,
     pub port: u16,
     /// Goes up to start the server again.
     pub attempt: u32,
@@ -58,14 +61,42 @@ pub struct AiTools {
 
 pub enum State {
     Off,
-    On { address: String, key: String },
+    On {
+        address: String,
+        key: String,
+        agents: Connected,
+    },
     Failed(String),
+}
+
+/// The agents in the editor that have connected, by their numbers.
+#[derive(Clone, Default)]
+pub struct Connected(Arc<Mutex<HashSet<u32>>>);
+
+impl Connected {
+    pub fn has(&self, agent: u32) -> bool {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.contains(&agent)
+    }
+
+    /// Remembers who asks. Returns true if it is a new one.
+    fn note(&self, request: &Request<Incoming>) -> bool {
+        let query = request.uri().query().unwrap_or_default();
+        let number = query
+            .strip_prefix("agent=")
+            .and_then(|text| text.parse().ok());
+        number.is_some_and(|number| {
+            let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            known.insert(number)
+        })
+    }
 }
 
 impl AiTools {
     pub fn new(preferences: &Preferences) -> Self {
         Self {
             on: preferences.ai_tools,
+            for_agents: false,
             port: preferences.ai_port.unwrap_or(PORT),
             attempt: 0,
             new_key: false,
@@ -79,7 +110,7 @@ impl AiTools {
 
     /// Describes the server that is needed now, or `None` if it should be off.
     pub fn wanted(&self) -> Option<(u16, u32)> {
-        self.on.then_some((self.port, self.attempt))
+        (self.on || self.for_agents).then_some((self.port, self.attempt))
     }
 }
 
@@ -132,6 +163,7 @@ impl Call {
 pub struct Server {
     pub address: String,
     pub key: String,
+    pub agents: Connected,
     calls: mpsc::Receiver<Call>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -169,10 +201,12 @@ impl Server {
         };
         let (stop, stopped) = oneshot::channel();
         let expected = format!("Bearer {key}");
+        let agents = Connected::default();
+        let known = agents.clone();
         let thread = std::thread::Builder::new()
             .name("mcp".into())
             .spawn(move || {
-                runtime.spawn(listen(listener, editor, expected.into()));
+                runtime.spawn(listen(listener, editor, expected.into(), known));
                 // Dropping the runtime ends every connection.
                 let _ = runtime.block_on(stopped);
             })
@@ -180,6 +214,7 @@ impl Server {
         Ok(Self {
             address: format!("http://127.0.0.1:{port}/mcp"),
             key,
+            agents,
             calls,
             stop: Some(stop),
             thread: Some(thread),
@@ -201,7 +236,7 @@ impl Drop for Server {
     }
 }
 
-async fn listen(listener: TcpListener, editor: Remote, expected: Arc<str>) {
+async fn listen(listener: TcpListener, editor: Remote, expected: Arc<str>, agents: Connected) {
     let listener = match tokio::net::TcpListener::from_std(listener) {
         Ok(listener) => listener,
         Err(error) => return log::error!("the MCP server can't listen: {error}"),
@@ -212,6 +247,7 @@ async fn listen(listener: TcpListener, editor: Remote, expected: Arc<str>) {
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .enforce_origin_validation();
+    let wake = editor.wake.clone();
     let sessions = Arc::new(LocalSessionManager::default());
     let service = StreamableHttpService::new(move || Ok(editor.clone()), sessions, config);
     loop {
@@ -224,12 +260,19 @@ async fn listen(listener: TcpListener, editor: Remote, expected: Arc<str>) {
             }
         };
         let (service, expected) = (service.clone(), expected.clone());
+        let (agents, wake) = (agents.clone(), wake.clone());
         let answer = service_fn(move |request: Request<Incoming>| {
             let (service, expected) = (service.clone(), expected.clone());
+            let (agents, wake) = (agents.clone(), wake.clone());
             async move {
                 Ok::<_, Infallible>(match refusal(&request, &expected) {
                     Some(refusal) => refusal,
-                    None => service.handle(request).await,
+                    None => {
+                        if agents.note(&request) {
+                            wake();
+                        }
+                        service.handle(request).await
+                    }
                 })
             }
         });
