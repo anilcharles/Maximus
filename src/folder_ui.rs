@@ -215,7 +215,7 @@ impl Editor {
         });
     }
 
-    /// The same for something in the assets.
+    /// The same for what is in the assets.
     pub fn asset_folder_menu(&mut self, ui: &mut Ui, asset: Asset, editable: bool) {
         let folders = self.document.asset_folders.clone();
         ui.add_enabled_ui(editable && !folders.is_empty(), |ui| {
@@ -248,12 +248,15 @@ impl Editor {
             let codes = codes.filter(|known| known.folder.as_ref() == Some(name));
             let reusables = self.document.reusables.iter();
             let reusables = reusables.filter(|known| known.folder.as_ref() == Some(name));
+            let files = self.document.files.iter();
+            let files = files.filter(|known| known.folder.as_ref() == Some(name));
             let sounds = self.document.sounds.iter();
             let sounds = sounds.filter(|known| known.folder.as_ref() == Some(name));
             let others = self.document.attenuations.iter();
             let others = others.filter(|known| known.folder.as_ref() == Some(name));
             let number = materials.count() + images.count() + codes.count();
-            let number = number + reusables.count() + sounds.count() + others.count();
+            let number =
+                number + reusables.count() + files.count() + sounds.count() + others.count();
             let number = number.to_string();
             let row = Row {
                 icon: Some(icons::FOLDER),
@@ -279,7 +282,7 @@ impl Editor {
         }
     }
 
-    /// Moves something from the assets that is let go on a folder.
+    /// Moves an asset that is let go on a folder.
     pub fn drop_asset(&mut self, response: &Response, folder: Option<String>, editable: bool) {
         let dragged = response.dnd_hover_payload::<Asset>();
         let fits = matches!(
@@ -288,6 +291,7 @@ impl Editor {
                 Asset::Material(_)
                     | Asset::Image(_)
                     | Asset::Code(_)
+                    | Asset::File(_)
                     | Asset::Reusable(_)
                     | Asset::Sound(_)
                     | Asset::Attenuation(_)

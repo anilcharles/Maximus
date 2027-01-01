@@ -584,6 +584,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::document::Shape;
+    use crate::file_assets::FileAct;
     use crate::model::tests::write_square;
     use std::sync::Arc;
 
@@ -736,6 +737,8 @@ mod tests {
         let path = write_square("tab-files", [0, 1, 2, 0, 2, 3]);
         let mut editor = editor();
         editor.run_now(Command::ImportFile(path.clone()));
+        let model = editor.document.files[0].id;
+        editor.run_now(Command::File(FileAct::Place(model, None)));
         let parts = |editor: &mut Editor| {
             let scene = editor.take_changed_scene().unwrap();
             let own = scene.objects.iter().map(|object| object.mesh).max();

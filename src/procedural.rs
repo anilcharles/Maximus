@@ -948,6 +948,7 @@ mod tests {
             model: Some(folder.join("fir.glb")),
             ..Object::new(Shape::Model)
         };
+        with_model.register_files();
         with_model.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(r#""model": "fir.glb""#) && text.len() < 10_000);

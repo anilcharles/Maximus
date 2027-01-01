@@ -1,7 +1,7 @@
 //! How characters look in the inspector, and what the editor does with their animations while nothing
 //! plays. characters.rs has the rest.
 
-use std::path::{Path, PathBuf, absolute};
+use std::path::{Path, PathBuf};
 
 use egui::{Frame, Margin, Popup, ScrollArea, Ui};
 
@@ -10,6 +10,7 @@ use crate::{
     code_editor::CodeAct,
     document::Object,
     editor::{Command, Editor, Level, Play},
+    file_assets::{FileKind, full_path},
     icons,
     widgets::{
         Look, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number, property,
@@ -47,9 +48,10 @@ impl Editor {
         objects: &[usize],
         path: &Path,
     ) -> Result<Vec<String>, String> {
-        let path = absolute(path).map_err(|error| error.to_string())?;
+        let path = full_path(path)?;
         self.library.load_animations(&path)?;
         let mut document = self.document.clone();
+        document.add_file(FileKind::Model, &path);
         let mut added = Vec::new();
         for &index in objects {
             let object = document.objects.get_mut(index).ok_or("No such object.")?;
@@ -106,7 +108,16 @@ impl Editor {
             self.fail("Select a character first, then add animations to it.".into());
             return;
         }
-        match self.add_animations(&characters, path) {
+        // Like every other file, it is in the assets from now on.
+        match self.import_file(path) {
+            Ok(_) => self.give_animations(&characters, path),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Adds a file in the assets to characters.
+    pub fn give_animations(&mut self, characters: &[usize], path: &Path) {
+        match self.add_animations(characters, path) {
             Ok(names) => {
                 let text = format!("Added {} from {}", names.join(", "), path.display());
                 self.say(Level::Info, text);
@@ -263,9 +274,21 @@ impl Editor {
                 "Adds the animations of another .glb, .gltf or .fbx file with the same bones, such as \
                  one from Mixamo",
             );
-            if button.clicked() {
-                self.commands.push(Command::ChooseAnimations);
-            }
+            Popup::menu(&button).show(|ui| {
+                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for known in self.document.files_of_kind(FileKind::Model) {
+                        let read = self.library.asset(&known.file);
+                        let moves = read.is_some_and(|read| !read.animations.is_empty());
+                        if moves && menu_item(ui, &known.name, "From Assets", false, true) {
+                            let add = Command::AddAnimations(known.file.clone());
+                            self.commands.push(add);
+                        }
+                    }
+                    if menu_item(ui, "Import…", "", false, true) {
+                        self.commands.push(Command::ChooseAnimations);
+                    }
+                });
+            });
         });
     }
 }

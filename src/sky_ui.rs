@@ -1,7 +1,6 @@
 //! The sun and the sky in the editor: adding them, their inspectors, the sun's arrow in the
-//! viewport and the skies in Assets.
+//! viewport.
 
-use crate::material_editor::Asset;
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Color32, Painter, Popup, Pos2, Stroke, Ui, vec2};
@@ -12,7 +11,7 @@ use crate::{
     animation::Property,
     document::{Object, Shape},
     editor::{Command, Editor, Level},
-    editor_ui::tile,
+    file_assets::{FileAct, FileKind},
     file_window::Purpose,
     sky::{SkySettings, SkySource},
     widgets::*,
@@ -39,11 +38,16 @@ impl Editor {
         }
     }
 
-    /// Makes the sky show an HDRI, adding a sky if there is none.
+    /// Makes the sky show an HDRI, adding a sky if there is none. The file is imported first.
     pub fn set_hdri(&mut self, path: &Path) {
-        if let Err(error) = self.library.load_environment(path) {
-            return self.fail(error);
-        }
+        let file = self.import_file(path).and_then(|id| {
+            let file = self.document.file(id).ok_or("It is gone.")?;
+            Ok(file.file.clone())
+        });
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => return self.fail(error),
+        };
         let index = match self.far_object(Shape::Sky) {
             Some(index) => index,
             None => {
@@ -55,7 +59,7 @@ impl Editor {
         object.hidden = false;
         let sky = object.sky.get_or_insert_default();
         sky.source = SkySource::Hdri;
-        sky.file = Some(path.to_path_buf());
+        sky.file = Some(file);
         self.selected = vec![index];
     }
 
@@ -176,11 +180,27 @@ impl Editor {
                         .map(|name| name.to_string_lossy().into_owned());
                     property(ui, "File", false, |ui| {
                         let name = name.unwrap_or_else(|| "None".into());
-                        ui.add(egui::Label::new(soft(name)).truncate());
+                        let width = ui.available_width();
+                        let button = drop_button_with(
+                            ui,
+                            None,
+                            &crate::procedural_ui::shortened(&name),
+                            width,
+                        );
+                        Popup::menu(&button).show(|ui| {
+                            for known in self.document.files_of_kind(FileKind::Hdri) {
+                                let chosen = sky.file.as_ref() == Some(&known.file);
+                                if menu_item(ui, &known.name, "", chosen, true) {
+                                    let place = FileAct::Place(known.id, None);
+                                    self.commands.push(Command::File(place));
+                                }
+                            }
+                            menu_line(ui);
+                            if menu_item(ui, "Import…", "", false, true) {
+                                self.commands.push(Command::ChooseHdri);
+                            }
+                        });
                     });
-                    if ui.button("Choose File…").clicked() {
-                        self.commands.push(Command::ChooseHdri);
-                    }
                     number(ui, "Rotation", &mut sky.turn, 0.0, 0.0..=360.0, false);
                     property(ui, "Background", false, |ui| {
                         check(ui, &mut sky.background, "");
@@ -245,40 +265,6 @@ impl Editor {
             font(SMALL),
             color,
         );
-    }
-
-    /// The tiles of the Skies folder: the HDRI that is used, and one to choose another.
-    pub fn sky_tiles(&mut self, ui: &mut Ui, found: &dyn Fn(&str) -> bool, enabled: bool) {
-        if let Some(file) = self.sky_file().filter(|_| self.example.is_none()) {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            if found(&name) {
-                let response = tile(ui, &name, Some(crate::icons::SKY), enabled);
-                if enabled {
-                    response.dnd_set_drag_payload(Asset::Hdri);
-                }
-                if response.dragged()
-                    && let Some(point) = ui.ctx().pointer_latest_pos()
-                {
-                    let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
-                    let square = egui::Rect::from_center_size(point, egui::Vec2::splat(28.0));
-                    let painter = ui.ctx().layer_painter(layer);
-                    crate::icons::SKY.paint(&painter, square, egui::Color32::WHITE);
-                }
-                if response
-                    .on_hover_text("Click, or drag into the scene, to light it with this")
-                    .clicked()
-                {
-                    self.commands.push(Command::SetHdri(file));
-                }
-            }
-        }
-        let name = "Import…";
-        if self.folder == 5
-            && found(name)
-            && tile(ui, name, Some(crate::icons::PLUS), enabled).clicked()
-        {
-            self.commands.push(Command::ChooseHdri);
-        }
     }
 
     /// The HDRI file of the sky, whether the sky shows it now or not.

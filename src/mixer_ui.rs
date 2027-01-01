@@ -276,9 +276,11 @@ impl Editor {
         }
     }
 
-    /// The group that Delete and F2 are for while the scene plays, when nothing else can be changed.
+    /// The group that Delete and F2 are for while the scene plays, when nothing else can be changed. Only
+    /// with the Mixer in sight, so that no key meant for the game takes a group away.
     pub fn group_in_play(&self) -> Option<u32> {
-        let is_seen = self.play != Play::Stopped && !self.is_tab_open();
+        let is_seen = self.below == Below::Mixer && !self.is_below_folded && !self.full_window;
+        let is_seen = is_seen && self.play != Play::Stopped && !self.is_tab_open();
         self.chosen_group().filter(|_| is_seen)
     }
 
@@ -1612,6 +1614,10 @@ mod tests {
         window.editor.stop();
         assert!(window.group("Music").muted, "a mix stays");
         window.editor.start(false);
+        window.editor.is_below_folded = true;
+        window.editor.run_now(Command::Delete);
+        assert_eq!(window.group("Music").id, id, "the Mixer isn't seen");
+        window.editor.is_below_folded = false;
         window.editor.run_now(Command::Delete);
         assert!(window.editor.document.mixer.called("Music").is_none());
     }

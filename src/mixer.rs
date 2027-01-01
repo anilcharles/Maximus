@@ -3,7 +3,7 @@
 //! mixer_ui.rs shows it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -234,6 +234,10 @@ pub struct Mixer {
     /// in other scenes can still have.
     #[serde(default)]
     last: u32,
+    /// The group that was around each deleted one, for what still has that one: other scenes, and a game
+    /// that plays.
+    #[serde(default)]
+    gone: BTreeMap<u32, u32>,
 }
 
 impl Default for Mixer {
@@ -246,6 +250,7 @@ impl Default for Mixer {
         Self {
             groups: vec![master],
             last: MASTER,
+            gone: BTreeMap::new(),
         }
     }
 }
@@ -284,7 +289,19 @@ impl Mixer {
 
     /// The group, or the one with everything if it is gone.
     pub fn known(&self, id: Option<u32>) -> u32 {
-        id.filter(|id| self.group(*id).is_some()).unwrap_or(MASTER)
+        id.and_then(|id| self.left_of(id)).unwrap_or(MASTER)
+    }
+
+    /// This group, or what is left around it if it was deleted.
+    fn left_of(&self, id: u32) -> Option<u32> {
+        let mut id = id;
+        for _ in 0..=self.gone.len() {
+            if self.group(id).is_some() {
+                return Some(id);
+            }
+            id = *self.gone.get(&id)?;
+        }
+        None
     }
 
     /// A group and all around it, from the inside. The last is `MASTER`.
@@ -475,10 +492,10 @@ impl Document {
         Ok(())
     }
 
-    /// Sounds whose group is gone belong to all others again.
+    /// What has a deleted group gets the one that was around it, and none if that isn't known.
     pub fn forget_groups(&mut self) {
         let mixer = self.mixer.clone();
-        self.regroup(|group| mixer.group(group).is_some().then_some(group));
+        self.regroup(|group| mixer.left_of(group));
     }
 
     /// Gives everything that is in a group another one, or none.
@@ -501,8 +518,8 @@ impl Document {
         }
     }
 
-    /// Deletes a group. What was in it is in the one around it then. In other scenes, objects with this
-    /// group of their own get that of their sound when the scene is opened.
+    /// Deletes a group. What was in it is in the one around it then. In other scenes, too, once
+    /// they are opened.
     pub fn delete_group(&mut self, id: u32) -> Result<(), String> {
         if id == MASTER {
             return Err("The Master is for everything, so it can't be deleted.".into());
@@ -511,6 +528,7 @@ impl Document {
         let around = group.inside;
         let mixer = Arc::make_mut(&mut self.mixer);
         mixer.last = mixer.last.max(id);
+        mixer.gone.insert(id, around);
         mixer.groups.retain(|group| group.id != id);
         for group in &mut mixer.groups {
             if group.inside == id {
@@ -602,11 +620,22 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(document.group_users().get(&effects), Some(&1));
+        let mut other = document.clone();
         document.delete_group(steps).unwrap();
         let own = document.objects[1].sound.as_ref().unwrap();
         assert_eq!(own.group, Some(effects));
         assert_eq!(document.mixer.group(music).unwrap().make_way.group, None);
         assert!(document.delete_group(MASTER).is_err());
+        // Another scene, which still has it.
+        other.mixer = document.mixer.clone();
+        assert_eq!(other.mixer.known(Some(steps)), effects);
+        document.delete_group(effects).unwrap();
+        assert_eq!(document.mixer.known(Some(steps)), MASTER);
+        other.forget_groups();
+        assert_eq!(
+            other.objects[1].sound.as_ref().unwrap().group,
+            Some(effects)
+        );
         let new = Arc::make_mut(&mut document.mixer)
             .add("Radio", MASTER)
             .unwrap();

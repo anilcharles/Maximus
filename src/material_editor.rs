@@ -14,13 +14,18 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
-    editor_ui::{CODE_FOLDER, REUSABLE_FOLDER, SOUND_FOLDER},
+    editor_ui::{
+        CODE_FOLDER, IMAGE_FOLDER, MATERIAL_FOLDER, MODEL_FOLDER, REUSABLE_FOLDER, SKY_FOLDER,
+        SOUND_FOLDER,
+    },
+    file_assets::FileKind,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
     material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
+    read_files::ReadModel,
 };
 
 /// Everything that can be done with materials. Materials, images, nodes, inputs and outputs are
@@ -133,8 +138,8 @@ pub enum Asset {
     Reusable(u32),
     /// A group of the Mixer, which isn't in a folder.
     Group(u32),
-    /// The HDRI of the sky.
-    Hdri,
+    /// A 3D model or an HDRI.
+    File(u32),
 }
 
 /// A short message below the nodes.
@@ -150,7 +155,7 @@ pub struct MaterialTabs {
     pub open: Vec<u32>,
     /// The one that is seen instead of the scene.
     pub shown: Option<u32>,
-    /// The material or image that was chosen in the assets.
+    /// What was chosen in the assets.
     pub asset: Option<Asset>,
     /// To be scrolled to when it is next drawn.
     pub reveal: Option<Asset>,
@@ -180,6 +185,10 @@ pub struct MaterialTabs {
     /// How far it was turned, in radians.
     pub turned: [f32; 2],
     pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
+    /// Each with what it was drawn of, by the file. None if there is nothing to see.
+    pub model_pictures: HashMap<PathBuf, (Arc<ReadModel>, Option<TextureHandle>)>,
+    /// The frame in which the last one was drawn.
+    pub drew_model: Option<u64>,
     pub previews: Shown,
     /// The person goes on with something else, so nothing opens and nothing is chosen.
     pub quiet: bool,
@@ -200,7 +209,8 @@ impl MaterialTabs {
             Asset::Attenuation(id) => document.attenuation(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
             Asset::Group(id) => document.mixer.group(*id).is_some(),
-            Asset::Shape(_) | Asset::Hdri => true,
+            Asset::File(id) => document.file(*id).is_some(),
+            Asset::Shape(_) => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());
         let has_node = |id: &u32| shown.is_some_and(|graph| graph.node(*id).is_some());
@@ -750,7 +760,7 @@ impl Editor {
             && self.document.asset_folder(Asset::Material(id))
                 == self.seen_asset_folder().as_deref();
         if !self.materials.quiet && !in_it {
-            self.folder = 2;
+            self.folder = MATERIAL_FOLDER;
         }
         let given = self.document.assign(objects, Some(id));
         if given.is_err() {
@@ -1052,13 +1062,20 @@ impl Editor {
             // Its own folder shows it.
             _ if self.seen_asset_folder().as_deref() == self.document.asset_folder(asset)
                 && self.seen_asset_folder().is_some() => {}
-            Asset::Material(_) if self.folder != 0 => self.folder = 2,
-            Asset::Image(_) if self.folder != 0 => self.folder = 3,
+            Asset::Material(_) if self.folder != 0 => self.folder = MATERIAL_FOLDER,
+            Asset::Image(_) if self.folder != 0 => self.folder = IMAGE_FOLDER,
             Asset::Code(_) if self.folder != 0 => self.folder = CODE_FOLDER,
             Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
                 self.folder = SOUND_FOLDER;
             }
             Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
+            Asset::File(id) if self.folder != 0 => {
+                let kind = self.document.file(id).map(|file| file.kind);
+                self.folder = match kind {
+                    Some(FileKind::Hdri) => SKY_FOLDER,
+                    _ => MODEL_FOLDER,
+                };
+            }
             _ => {}
         }
     }
@@ -1096,7 +1113,7 @@ impl Editor {
         if !self.materials.quiet {
             self.choose(Asset::Image(id));
             if self.seen_asset_folder().is_none() {
-                self.folder = 3;
+                self.folder = IMAGE_FOLDER;
             }
         }
         Ok(id)
@@ -1157,7 +1174,7 @@ mod tests {
         let id = editor.document.materials.last().unwrap().id;
         assert_eq!(editor.materials.asset, Some(Asset::Material(id)));
         assert!(editor.is_scene_seen() && !editor.materials.open.contains(&id));
-        assert_eq!(editor.folder, 2);
+        assert_eq!(editor.folder, MATERIAL_FOLDER);
         // It is seen in the assets, whatever was there, and also from the nodes of another.
         run(&mut editor, Command::Select(Some(0)));
         act(&mut editor, Act::Open(id));

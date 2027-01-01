@@ -66,15 +66,18 @@ Do these by hand:
    With large models and images in one of them, going back to it takes well under a second. Export a model again
    while another scene is open: it is new when you go back.
    Code and reusable objects are in all of them, and still there after one is deleted.
+   Save an imported model as a reusable object: the other scene has its model in Assets, and can place it.
    Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
+   Both only put it into Models in Assets, with a picture. Drag it into the scene, double click it, and place it from its menu. Rename it,
+   and try to delete it while something uses it: that is refused. Open a scene from an older version: its models and its HDRI are in Assets.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
    seen from the same place.
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
-   smoothly, to orange and then dark. Choose Color: the colors from before should be back. Choose HDRI
-   with a `.hdr` file, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
+   smoothly, to orange and then dark. Choose Color: the colors from before should be back. Import a `.hdr` file
+   and drag it from Assets into the scene, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
@@ -172,8 +175,8 @@ Do these by hand:
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
-   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Drop a file with only an
-   animation for the same bones on the window while the character is selected: it is in the list. Save and open the scene again.
+   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Import a file with only an
+   animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

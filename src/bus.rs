@@ -47,6 +47,9 @@ impl Number {
 /// What the editor says about a group, and what the sound device tells it.
 #[derive(Default)]
 struct Slot {
+    /// The number of the last track with this slot. The one before it can still fade out, or hold paused
+    /// sounds, and says nothing anymore.
+    newest: Number,
     volume: Number,
     /// In hertz, or 0 without one.
     low_cut: Number,
@@ -207,6 +210,7 @@ impl Cut {
 pub struct Bus {
     board: Arc<Board>,
     slot: usize,
+    number: f32,
     low_cut: Cut,
     high_cut: Cut,
     volume: Option<f32>,
@@ -223,9 +227,12 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(board: Arc<Board>, slot: usize) -> Self {
+        let number = board.0[slot].newest.get() + 1.0;
+        board.0[slot].newest.set(number);
         Self {
             board,
             slot,
+            number,
             low_cut: Cut::default(),
             high_cut: Cut::default(),
             volume: None,
@@ -330,6 +337,9 @@ impl Effect for Bus {
         self.left = left.max(self.left * falls);
         self.right = right.max(self.right * falls);
         self.key = left.max(right).max(self.key * gain(-KEY_FALLS * passed));
+        if self.number != own.newest.get() {
+            return;
+        }
         own.left.set(self.left);
         own.right.set(self.right);
         own.key.set(self.key);
@@ -479,6 +489,20 @@ mod tests {
         effects.limiter = crate::mixer::Effect { on: true, at: -6.0 };
         let loud = desk.play(1, 440.0, 2.0, 1.0);
         assert!(loud <= gain(-6.0) + 1e-4 && loud > gain(-7.0), "{loud}");
+    }
+
+    #[test]
+    fn only_the_newest_track_of_a_group_tells_how_loud_it_is() {
+        let mut desk = Desk::new();
+        desk.play(1, 440.0, 0.5, 0.5);
+        let old = std::mem::replace(&mut desk.buses[1], Bus::new(desk.board.clone(), 1));
+        desk.buses.push(old);
+        desk.play(1, 440.0, 0.5, 0.5);
+        let before = desk.board.meter(1).left;
+        let mut silence = vec![Frame::ZERO; 48_000];
+        let info = MockInfoBuilder::new().build();
+        desk.buses[2].process(&mut silence, 1.0 / f64::from(RATE), &info);
+        assert_eq!(desk.board.meter(1).left, before);
     }
 
     #[test]

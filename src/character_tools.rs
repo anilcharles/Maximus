@@ -10,7 +10,8 @@ use crate::{
     character_ui::file_names,
     document::Object,
     editor::Editor,
-    tools::{Outcome, find_all, folder, needs_editing, shown},
+    file_assets::FileKind,
+    tools::{Outcome, asset_file, find_all, needs_editing, shown},
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -18,8 +19,9 @@ use crate::{
 pub struct ChangeCharacters {
     /// The names of objects with a character in get_objects.
     objects: Vec<String>,
-    /// More .glb, .gltf or .fbx files with animations for the same bones. They are added first, so that
-    /// plays can name one of their animations.
+    /// More files with animations for the same bones: their names in the assets, or their paths. They
+    /// have to be imported first, with import_model. They are added first, so that plays can name one of
+    /// their animations.
     #[serde(default)]
     add_files: Vec<PathBuf>,
     /// Files that were added before, as get_objects has them.
@@ -63,10 +65,7 @@ pub fn change_characters(editor: &mut Editor, given: ChangeCharacters) -> Result
 
 fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Result<(), String> {
     for file in &given.add_files {
-        let file = match file.is_absolute() {
-            true => file.clone(),
-            false => folder(editor)?.join(file),
-        };
+        let file = asset_file(editor, FileKind::Model, file)?;
         editor.add_animations(places, &file)?;
     }
     for &place in places {
@@ -140,6 +139,7 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_assets::FileAct;
     use crate::{
         document::Document,
         editor::Command,
@@ -153,6 +153,8 @@ mod tests {
         editor.run_for_tool(Command::New);
         let file = crate::model::tests::write_pillar("characters");
         let added = call(&mut editor, "import_model", json!({ "file": file })).unwrap();
+        let place = json!({ "model": added["added"] });
+        let added = call(&mut editor, "place_model", place).unwrap();
         let name = added["added"][0].as_str().unwrap().to_owned();
         let animations = added["characters"][&name].as_array().unwrap();
         assert_eq!(animations.len(), 2);
@@ -165,6 +167,8 @@ mod tests {
             "objects": [name], "add_files": [wave], "plays": "wave", "speed": -0.5, "start": 0.25,
             "repeats": false, "preview": true
         });
+        assert!(call(&mut editor, "change_characters", change.clone()).is_err());
+        call(&mut editor, "import_model", json!({ "file": wave })).unwrap();
         let answer = call(&mut editor, "change_characters", change).unwrap();
         let character = &answer[0]["character"];
         assert_eq!(character["plays"], "wave");
@@ -221,13 +225,20 @@ mod tests {
         let wave = file.with_file_name("wave.gltf");
         editor.run_for_tool(Command::Select(None));
         let objects = editor.document.objects.len();
-        assert!(call(&mut editor, "import_model", json!({ "file": wave })).is_err());
+        let imported = call(&mut editor, "import_model", json!({ "file": wave })).unwrap();
+        assert_eq!(imported["animations"], json!(["wave"]));
+        let place = json!({ "model": imported["added"] });
+        assert!(call(&mut editor, "place_model", place).is_err());
         editor.run_for_tool(Command::ImportFile(file.clone()));
+        let pillar = editor.document.files.last().unwrap().id;
+        editor.run_for_tool(Command::File(FileAct::Place(pillar, None)));
         assert_eq!(editor.document.objects.len(), objects + 1);
+        // As in the window, where the inspector shows the object now.
+        editor.materials.asset = None;
         // A second one, which takes it at the same time.
         editor.run_for_tool(Command::Duplicate);
         editor.run_for_tool(Command::ToggleSelected(objects));
-        editor.run_for_tool(Command::ImportFile(wave.clone()));
+        editor.run_for_tool(Command::AddAnimations(wave.clone()));
         assert_eq!(editor.document.objects.len(), objects + 2);
         for object in &editor.document.objects[objects..] {
             let animator = object.animator.as_ref().unwrap();
