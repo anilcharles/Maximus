@@ -271,16 +271,16 @@ frames of Ultra are just over it.
 
 ### On an RTX 5070 Ti
 
-Drawn with Vulkan on Linux on 1 January 2027, at 2560×1440, in milliseconds of graphics card time. **Quick runs only**, made before the fast path for
-tiny triangles was added. The M1 Max column has the full runs above, and 47 ms for the forest is from [virtual-texturing.md](virtual-texturing.md).
+Drawn with Vulkan on Linux on 1 January 2027, at 2560×1440, in milliseconds of graphics card time. The presets are full runs, and the forest and the second table
+**quick runs only**, all made before the fast path for tiny triangles was added. The M1 Max column has the full runs above, and 47 ms for the forest is from [virtual-texturing.md](virtual-texturing.md).
 
-| Scene | Low | Medium | High | High on the M1 Max | Cinematic |
-|---|---|---|---|---|---|
-| indoor | 0.35 | 0.43 | 0.94 | 7.45 | 2.41 |
-| outdoor | 1.59 | 1.67 | 2.16 | 13.26 | 6.79 |
-| night | 0.50 | 0.58 | 1.20 | 8.88 | 3.08 |
-| stress | 0.79 | 0.85 | 1.17 | 7.03 | 2.73 |
-| forest of `docs/forest.py` | not measured | not measured | 11.49 | about 47 | 14.04 |
+| Scene | Low | Medium | High | High on the M1 Max | Ultra | Cinematic |
+|---|---|---|---|---|---|---|
+| indoor | 0.36 | 0.44 | 0.95 | 7.45 | 1.17 | 2.42 |
+| outdoor | 1.81 | 1.87 | 2.26 | 13.26 | 2.62 | 7.70 |
+| night | 0.50 | 0.58 | 1.19 | 8.88 | 1.43 | 3.01 |
+| stress | 0.75 | 0.81 | 1.13 | 7.03 | 1.27 | 2.72 |
+| forest of `docs/forest.py` | not measured | not measured | 11.49 | about 47 | not measured | 14.04 |
 
 Every technique works there. This is what the ones for large scenes do to High:
 
