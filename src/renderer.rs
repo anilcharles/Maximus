@@ -3101,6 +3101,52 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn shadows_are_not_black_where_probes_still_wait() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let canvas = Canvas::new(&gpu, SIZE);
+        let light = |picture: &Picture| -> Vec<u32> {
+            let pixels = picture.pixels().iter();
+            pixels.map(|rgb| rgb.map(u32::from).iter().sum()).collect()
+        };
+        for name in ["outdoor", "indoor"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut there = frame(&renderer, 0.0);
+            there.settings.switch("upscaling", false);
+            let mut draw = |frame: &Frame| {
+                renderer.draw(&canvas.view, frame, None);
+                light(&canvas.read(&gpu).unwrap())
+            };
+            // Far enough away that no probe is in the same place.
+            let mut away = there;
+            away.camera.position += Vec3::X * 500.0;
+            for _ in 0..3 {
+                draw(&away);
+            }
+            let pictures: Vec<_> = (0..400).map(|_| draw(&there)).collect();
+            let (first, last) = (&pictures[0], &pictures[399]);
+            let sum = |picture: &[u32]| picture.iter().sum::<u32>() as f32;
+            for (number, picture) in pictures.iter().enumerate() {
+                let both = picture.iter().zip(last);
+                let black = both.filter(|(now, last)| **now < 6 && **last > 40).count();
+                let black = black as f32 / last.len() as f32;
+                let bright = sum(picture) / sum(last);
+                if number < 20 || number % 50 == 0 {
+                    println!("{name} {number}: {black} black, {bright} as bright as in the end");
+                }
+                assert!(black < 0.002, "{name} {number}: {black}");
+                // Until any probe is lit, a room has the light of the sky. Waiting makes that no worse.
+                let most = (sum(first) / sum(last)).max(1.0) * 1.05;
+                assert!(bright < most, "{name} {number}: {bright}, not {most}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn probes_lit_by_demand_end_at_the_same_light() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !World::is_possible(&gpu.device) {
