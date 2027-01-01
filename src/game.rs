@@ -1825,6 +1825,230 @@ impl Enemy for Wolf {
         (document, wolf)
     }
 
+    /// A player who only does this, at the start of the list of objects, and one object of a kind with
+    /// this code, 6 m in front of it. Both stand on the floor.
+    fn with_kind(kind: crate::scripts::Start, code: &str, update: &str) -> Document {
+        let mut document = Document::default();
+        let floor = Object {
+            scale: vec3(60.0, 1.0, 60.0),
+            ..object("Floor", Body::Fixed, vec3(0.0, -0.5, 0.0))
+        };
+        document.objects = vec![object("Player", Body::Moving, vec3(0.0, 0.9, 6.0)), floor];
+        document.objects[0].scale = vec3(0.6, 1.8, 0.6);
+        let player = format!(
+            "use maximus::*;
+script! {{ pub struct Someone {{ count: i32 = 0, }} }}
+impl Script for Someone {{
+    fn update(&mut self, me: Object, dt: f32) {{ self.count += 1; {update} }}
+    fn hurt(&mut self, _me: Object, damage: f32, by: Object) {{
+        log(format!(\"hurt {{damage}} by {{}}\", by.name()));
+    }}
+}}"
+        );
+        let script = document.add_script("someone", Some(&player));
+        document.attach(&[0], script).unwrap();
+        document.add_script("kind", Some(code));
+        document.add_kind(kind, Vec3::ZERO).unwrap();
+        document
+    }
+
+    const AHEAD: &str = "me.walk(vec3(0.0, -1.0, -4.0));";
+
+    #[test]
+    fn every_ready_made_object_plays() {
+        use crate::scripts::Start;
+        for kind in Start::KINDS {
+            let document = with_kind(kind, &kind.code("kind"), AHEAD);
+            let mut test = Test::of(document);
+            test.play(4.0);
+            let error = test.game().take_error();
+            assert_eq!(error, None, "{kind:?}");
+            let shown = test.game().shown().to_owned();
+            let objects = &test.game().document().objects;
+            let is_gone = objects.get(2).is_some_and(|object| object.hidden);
+            match kind {
+                Start::Character => assert!(shown.contains("Hello!"), "{shown}"),
+                Start::Pickup => assert!(is_gone),
+                Start::Trigger | Start::Spawner => assert!(is_gone, "{kind:?} is seen"),
+                Start::Door => assert!(test.at(0).z < -3.0, "{}", test.at(0)),
+                _ => {}
+            }
+            if kind == Start::Spawner {
+                // The one from the assets, and what came of it.
+                let objects = &test.game().document().objects;
+                let enemies = objects.iter().filter(|object| object.name == "Enemy");
+                assert_eq!(enemies.filter(|object| !object.hidden).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_picked_up_is_counted_and_opens_doors() {
+        use crate::scripts::Start;
+        let key = "use maximus::*;
+pickup! { pub struct Key {} }
+impl Pickup for Key {
+    fn item() -> Item { Item::new().counts(\"keys\") }
+    fn taken(&mut self, _me: Object, by: Object) { log(format!(\"{} has {}\", by.name(), recall::<i32>(\"keys\"))); }
+}";
+        let gate = "use maximus::*;
+door! { pub struct Gate {} }
+impl Door for Gate {
+    fn leaf() -> Leaf { Leaf::new().needs(\"keys\") }
+    fn opened(&mut self, _me: Object) { log(\"opened\"); }
+    fn refused(&mut self, _me: Object, who: Object) { log(format!(\"not {}\", who.name())); }
+}";
+        let mut document = with_kind(Start::Pickup, key, AHEAD);
+        let gate = document.add_script("gate", Some(gate));
+        let mut door = crate::figures::figure(Start::Door, vec3(0.0, 0.0, -6.0));
+        door.scripts.push(AttachedScript::new(gate));
+        document.objects.push(door);
+        let mut test = Test::of(document.clone());
+        test.play(4.0);
+        assert_eq!(test.said(), ["Player has 1", "opened"]);
+        assert!(test.at(0).z < -8.0, "{}", test.at(0));
+        // Without the key, nobody gets through.
+        document.objects.remove(2);
+        let mut test = Test::of(document);
+        test.play(4.0);
+        assert_eq!(test.said(), ["not Player"]);
+        assert!(test.at(0).z > -6.0, "{}", test.at(0));
+    }
+
+    #[test]
+    fn shots_hit_what_is_in_front_and_not_who_shot() {
+        use crate::scripts::Start;
+        let shoots = "if self.count == 10 {
+                shoot(\"Projectile\", me, me.position(), vec3(0.0, 0.0, -1.0));
+                shoot(\"Projectile\", me, me.position(), vec3(0.0, 1.0, 0.0));
+            }";
+        let target = "use maximus::*;
+script! { pub struct Target { shots: i32 = 0, } }
+impl Script for Target {
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {
+        log(format!(\"{} {damage} {}\", me.name(), by.name()));
+    }
+}";
+        let code = Start::Projectile.code("shot");
+        let mut document = with_kind(Start::Projectile, &code, shoots);
+        // It is no object of the scene.
+        assert_eq!((document.objects.len(), document.reusables.len()), (2, 1));
+        let script = document.add_script("target", Some(target));
+        document.objects.push(Object {
+            scale: vec3(2.0, 2.0, 0.02),
+            scripts: vec![AttachedScript::new(script)],
+            ..object("Target", Body::Fixed, vec3(0.0, 1.0, -6.0))
+        });
+        let mut test = Test::of(document);
+        test.play(3.0);
+        assert_eq!(test.said(), ["Target 20 Player"]);
+        let seen = |test: &mut Test| {
+            let objects = test.game().document().objects.iter();
+            let shots = objects.filter(|object| object.name == "Projectile" && !object.hidden);
+            shots.count()
+        };
+        assert_eq!(seen(&mut test), 1);
+        test.play(6.0);
+        assert_eq!(seen(&mut test), 0);
+    }
+
+    #[test]
+    fn a_reusable_object_is_made_again_and_again() {
+        let mut document = Document::default();
+        let crates = object("Crate", Body::Moving, vec3(0.0, 5.0, 0.0));
+        document.objects = vec![crates];
+        let noisy = "use maximus::*;
+script! { pub struct Noisy { pub word: String = \"?\".to_string(), } }
+impl Script for Noisy {
+    fn start(&mut self, me: Object) { log(format!(\"{} {}\", self.word, me.name())); }
+}";
+        let noisy = document.add_script("noisy", Some(noisy));
+        let mut given = AttachedScript::new(noisy);
+        given
+            .values
+            .insert("word".into(), Value::Text("new".into()));
+        document.objects[0].scripts.push(given);
+        document.save_reusable(0).unwrap();
+        document.objects[0].name = "First".into();
+        let rules = "use maximus::*;
+game! { pub struct Rules { all: i32 = 0, } }
+impl Game for Rules {
+    fn start(&mut self) {
+        for side in 0..3 { spawn(\"Crate\", vec3(side as f32 * 3.0, 8.0, 5.0)); }
+        // What they are made from is nowhere.
+        log(format!(\"{} {:?}\", Object::find_all(\"Crate\").len(), spawn(\"Barrel\", Vec3::ZERO)));
+    }
+}";
+        document.add_script("rules", Some(rules));
+        let mut test = Test::of(document);
+        test.play(1.0);
+        let said = test.said();
+        assert!(said.contains(&"3 None".to_string()), "{said:?}");
+        assert!(said.iter().any(|line| line.contains("Barrel")), "{said:?}");
+        let new = said.iter().filter(|line| *line == "new Crate").count();
+        assert_eq!(
+            (new, said.contains(&"new First".to_string())),
+            (3, true),
+            "{said:?}"
+        );
+        let seen = test
+            .game()
+            .document()
+            .objects
+            .iter()
+            .filter(|object| !object.hidden);
+        assert_eq!(seen.count(), 4);
+        // They fall like the first one.
+        assert!(
+            test.at(2).y < 8.0 && test.at(3).x == 3.0,
+            "{} {}",
+            test.at(2),
+            test.at(3)
+        );
+    }
+
+    #[test]
+    fn scripts_go_to_other_scenes_and_remember() {
+        let code = "use maximus::*;
+game! { pub struct Rules { all: i32 = 0, } }
+impl Game for Rules {
+    fn start(&mut self) {
+        log(format!(\"{} {} {} {:?}\", scene_name(), recall::<i32>(\"coins\"), knows(\"won\"), recall::<String>(\"said\")));
+        if scene_name() == \"End\" { return; }
+        count(\"coins\", 2);
+        remember(\"said\", \"ä b\".to_string());
+        if scene_name() == \"One\" { next_scene(); } else { load_scene(\"Nowhere\"); load_scene(\"End\"); }
+    }
+}";
+        let mut document = Document::default();
+        document.add_script("rules", Some(code));
+        let scenes: Vec<String> = ["One", "Two", "End"].map(String::from).into();
+        let mut stage = Stage {
+            scenes,
+            ..Stage::default()
+        };
+        let library = Library::new();
+        let mut all = Vec::new();
+        loop {
+            let mut test = Test::on(document.clone(), &library, stage.clone());
+            test.play(0.5);
+            all.extend(test.said());
+            let Some((place, memories)) = test.game().goes_to() else {
+                break;
+            };
+            assert!(test.game().has_ended());
+            stage.place = place;
+            stage.memories = memories;
+        }
+        let right = [
+            "One 0 false \"\"",
+            "Two 2 false \"ä b\"",
+            "There is no scene called Nowhere. There is: One, Two, End.",
+            "End 4 false \"ä b\"",
+        ];
+        assert_eq!(all, right);
+    }
+
     #[test]
     fn enemies_see_chase_attack_and_die() {
         let someone = "use maximus::*;

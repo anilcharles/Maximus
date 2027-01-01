@@ -933,6 +933,7 @@ impl Flight {
     pub fn fly(&mut self, me: Object, dt: f32) -> Flying {
         let mut velocity = *self.velocity.get_or_insert_with(|| {
             self.by = SHOTS.with_borrow_mut(|shots| shots.remove(&me.0));
+            FLYING.with_borrow_mut(|all| all.insert(me.0));
             me.forward() * self.speed
         });
         self.life -= dt;
@@ -945,11 +946,12 @@ impl Flight {
         // It looks ahead, so that nothing is too thin to be hit. It starts inside of who shot it.
         let (mut at, mut left) = (from, step.length());
         let mut without = self.by.unwrap_or(me);
-        for _ in 0..4 {
+        for _ in 0..16 {
             let Some(hit) = ray(at, step, left, Some(without)) else {
                 break;
             };
-            if hit.object != me && Some(hit.object) != self.by {
+            let flies = FLYING.with_borrow(|all| all.contains(&hit.object.0));
+            if !flies && hit.object != me && Some(hit.object) != self.by {
                 me.set_position(hit.position);
                 return Flying::Hit(hit);
             }
@@ -985,6 +987,7 @@ pub fn shoot(name: &str, by: Object, from: Vec3, way: Vec3) -> Option<Object> {
     let new = spawn(name, from)?;
     new.look_along(way);
     SHOTS.with_borrow_mut(|shots| shots.insert(new.0, by));
+    FLYING.with_borrow_mut(|all| all.insert(new.0));
     Some(new)
 }
 
@@ -2384,6 +2387,8 @@ thread_local! {
     static ENEMIES: RefCell<HashSet<u32>> = RefCell::default();
     /// Who shot what, until that flies.
     static SHOTS: RefCell<HashMap<u32, Object>> = RefCell::default();
+    /// Everything that was shot. Those don't hit each other.
+    static FLYING: RefCell<HashSet<u32>> = RefCell::default();
     /// What `seek` found, and when it looks again for what it didn't.
     static SOUGHT: RefCell<HashMap<String, (Option<Object>, f32)>> = RefCell::default();
     static LATER: RefCell<Vec<Later>> = const { RefCell::new(Vec::new()) };

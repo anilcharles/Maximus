@@ -405,11 +405,8 @@ fn rename_twins<T: Named>(all: &mut [Arc<T>], shared: &HashSet<u32>) {
         .filter(|known| shared.contains(&known.id()))
         .map(|known| known.is_called().to_string())
         .collect();
-    for place in 0..all.len() {
-        if shared.contains(&all[place].id()) {
-            continue;
-        }
-        let name = all[place].is_called().to_string();
+    for known in all.iter_mut().filter(|known| !shared.contains(&known.id())) {
+        let name = known.is_called().to_string();
         let mut free = name.clone();
         let mut number = 2;
         while taken.contains(&free) {
@@ -417,7 +414,7 @@ fn rename_twins<T: Named>(all: &mut [Arc<T>], shared: &HashSet<u32>) {
             number += 1;
         }
         if free != name {
-            Arc::make_mut(&mut all[place]).name().clone_from(&free);
+            Arc::make_mut(known).name().clone_from(&free);
         }
         taken.insert(free);
     }
@@ -488,4 +485,169 @@ fn with_module(code: &str, old: &str, new: &str) -> String {
         }
     }
     changed + &code[from..]
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+
+    use super::*;
+    use crate::document::Shape;
+
+    const RULES: &str = "use maximus::*;\ngame! { pub struct Rules {} }\nimpl Game for Rules {}";
+
+    fn plain(shine: f32) -> Source {
+        let mut graph = Graph::default();
+        graph.set(1, "roughness", Value::Number(shine)).unwrap();
+        Source::Nodes { graph, draft: None }
+    }
+
+    /// A scene with a reusable crate that has a material, and one that follows it.
+    fn with_crate() -> (Document, u32) {
+        let mut document = Document::default();
+        let wood = document.add_material("Wood", plain(0.8));
+        document.add(vec![Object {
+            name: "Crate".into(),
+            material: Some(wood),
+            ..Object::new(Shape::Cube)
+        }]);
+        let id = document.save_reusable(document.objects.len() - 1).unwrap();
+        (document, id)
+    }
+
+    #[test]
+    fn a_change_in_one_scene_reaches_the_others() {
+        let (mut first, id) = with_crate();
+        let mut second = Document::default();
+        // Its own material has the same number and the same name.
+        let own = second.add_material("Wood", plain(0.1));
+        second.objects[1].material = Some(own);
+        assert!(second.take_shared(&first));
+        assert!(!second.take_shared(&first));
+        let name = |document: &Document, object: usize| {
+            let id = document.objects[object].material.unwrap();
+            document.material(id).unwrap().name.clone()
+        };
+        assert_eq!(name(&second, 1), "Wood 2");
+        assert_eq!(second.materials.len(), 2);
+
+        let mut placed = second.one_of(id, Vec3::X).unwrap();
+        placed.mass = 3.0;
+        second.add(vec![placed]);
+        let last = second.objects.len() - 1;
+        assert_eq!(name(&second, last), "Wood");
+        let changed = first.objects.len() - 1;
+        first.objects[changed].glow = 4.0;
+        first.objects[changed].mass = 9.0;
+        first.update_reusable(changed).unwrap();
+        let wood = first.objects[changed].material.unwrap();
+        first.material_mut(wood).unwrap().name = "Oak".into();
+        assert!(second.take_shared(&first));
+        let there = &second.objects[last];
+        assert_eq!(
+            (there.glow, there.mass, there.position),
+            (4.0, 3.0, Vec3::X)
+        );
+        assert_eq!(name(&second, last), "Oak");
+        assert_eq!(name(&second, 1), "Wood 2");
+
+        // And back. What nobody needs any more is gone, and the rest is as before.
+        second.delete_reusable(id).unwrap();
+        second.objects.pop();
+        assert!(first.take_shared(&second));
+        assert!(first.reusables.is_empty());
+        assert_eq!(first.objects[changed].reusable, None);
+        assert_eq!(name(&first, changed), "Oak");
+    }
+
+    #[test]
+    fn a_material_is_shared_with_what_it_needs() {
+        let mut first = Document::default();
+        let parent = first.add_material("Paint", plain(0.5));
+        let values = Default::default();
+        let red = first.add_material("Red", Source::Instance { parent, values });
+        first.add_material("Other", plain(0.2));
+        first.material_mut(red).unwrap().shared = true;
+        let mut second = Document::default();
+        second.take_shared(&first);
+        let names: Vec<_> = second.materials.iter().map(|known| &known.name).collect();
+        assert_eq!(names, ["Paint", "Red"]);
+        second.objects[1].material = Some(red);
+        // Not shared any more, the scene that uses it keeps it.
+        first.material_mut(red).unwrap().shared = false;
+        second.take_shared(&first);
+        assert!(second.material(red).is_some_and(|known| !known.shared));
+        assert!(!second.take_shared(&first));
+    }
+
+    #[test]
+    fn the_code_of_older_projects_becomes_one_list() {
+        let scene = |rules: &str, code: &str| {
+            let mut scene = Document::default();
+            let door = scene.add_script("door", Some(code));
+            let same = scene.add_script("same", Some("pub fn one() {}"));
+            scene.add_script(rules, Some(RULES));
+            for script in [door, same] {
+                let given = crate::scripts::AttachedScript::new(script);
+                scene.objects[1].scripts.push(given);
+            }
+            scene
+        };
+        let mut file = scene("points", "use crate::same::one;");
+        let other = "use crate::door; // crate::same\nuse crate::same::one; fn door() {}";
+        file.others = vec![scene("waves", other)];
+        file.others[0].scripts.reverse();
+        let text = serde_json::to_string(&file).unwrap();
+        let version = |number: u32| format!("\"version\":{number},");
+        let text = text.replace(&version(WITH_SHARED), &version(WITH_SHARED - 1));
+        let read = Document::parse(&text).unwrap();
+        let names = |document: &Document| -> Vec<String> {
+            document
+                .scripts
+                .iter()
+                .map(|known| known.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&read), ["door", "same", "points", "waves", "door_2"]);
+        let second = &read.others[0];
+        assert_eq!(names(second), names(&read));
+        let given = second.objects[1].scripts.iter();
+        let given = given.map(|given| second.script(given.script).unwrap().name.as_str());
+        assert_eq!(given.collect::<Vec<_>>(), ["door_2", "same"]);
+        let code = &second.scripts[4].code;
+        assert!(
+            code.starts_with("use crate::door_2; // crate::same\nuse crate::same::one; fn door")
+        );
+        // Each scene goes on having its own rules.
+        let runs = |document: &Document| -> Vec<String> {
+            let rules = document.scripts.iter().filter(|script| script.is_game());
+            let rules = rules.filter(|script| document.runs_rules(script.id));
+            rules.map(|script| script.name.clone()).collect()
+        };
+        assert_eq!(
+            (runs(&read), runs(second)),
+            (vec!["points".into()], vec!["waves".into()])
+        );
+    }
+
+    #[test]
+    fn a_file_has_everything_once() {
+        let (mut first, id) = with_crate();
+        first.add_script("rules", Some(RULES));
+        let mut second = Document::default();
+        second.name = "Second".into();
+        second.take_shared(&first);
+        let mut placed = second.one_of(id, Vec3::X).unwrap();
+        placed.color = [1.0, 0.0, 0.0];
+        second.add(vec![placed, second.one_of(id, Vec3::Y).unwrap()]);
+        first.others = vec![second.clone()];
+        let folder = std::env::temp_dir();
+        let text = serde_json::to_string(&first.for_file(&folder.join("a.json"))).unwrap();
+        assert_eq!(text.matches("struct Rules").count(), 1);
+        assert_eq!(text.matches(r#""own":["color"]"#).count(), 1, "{text}");
+        let read = Document::parse(&text).unwrap();
+        assert!(read.others[0].objects == second.objects);
+        assert!(read.others[0].reusables == first.reusables);
+        assert!(read.objects == first.objects && read.scripts == first.scripts);
+    }
 }

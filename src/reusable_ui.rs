@@ -407,7 +407,7 @@ pub fn explain(ui: &Ui, before: Rect, text: &str) {
 
 /// A small picture of an object.
 fn paint_object(ui: &Ui, area: Rect, object: &Object) {
-    let solid = object.mesh.as_ref().map(|mesh| &**mesh);
+    let solid = object.mesh.as_deref();
     if let Some(solid) = solid.filter(|solid| solid.faces.len() <= MOST_FACES) {
         paint_solid(ui.painter(), area.shrink(5.0), solid, object);
         return;
@@ -481,4 +481,76 @@ fn paint_solid(painter: &Painter, area: Rect, solid: &Solid, object: &Object) {
         }
     }
     painter.add(mesh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{document::Shape, editor_ui::tests::draw};
+
+    fn editor() -> (Editor, egui::Context) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        crate::widgets::apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        (editor, context)
+    }
+
+    fn texts(editor: &mut Editor, context: &egui::Context) -> Vec<String> {
+        draw(editor, context, Vec::new());
+        let texts = draw(editor, context, Vec::new());
+        texts.into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn a_reusable_object_is_in_the_assets_and_the_inspector() {
+        let (mut editor, context) = editor();
+        editor.run_now(Command::Add(Shape::Rock, None));
+        let first = editor.document.objects.len() - 1;
+        editor.run_now(Command::Reuse(ReuseAct::Save(first)));
+        editor.folder = REUSABLE_FOLDER;
+        let name = editor.document.reusables[0].name.clone();
+        let seen = texts(&mut editor, &context);
+        for wanted in [&name, "Reusable Object", "Save as Variant", "Unlink"] {
+            assert!(seen.iter().any(|text| text == wanted), "{wanted}: {seen:?}");
+        }
+        editor.document.objects[first].glow = 1.0;
+        let seen = texts(&mut editor, &context);
+        assert!(seen.iter().any(|text| text == "Only here"), "{seen:?}");
+        let id = editor.document.reusables[0].id;
+        editor.choose(Asset::Reusable(id));
+        let seen = texts(&mut editor, &context);
+        for wanted in ["Add to Scene", "New Variant", "1 object in this scene"] {
+            assert!(seen.iter().any(|text| text == wanted), "{wanted}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_can_be_added_from_the_menu() {
+        let (mut editor, context) = editor();
+        for kind in Start::KINDS {
+            editor.run_now(Command::Code(CodeAct::Add(kind)));
+            editor.finish_frame(false);
+            assert_eq!(editor.alert, None);
+            texts(&mut editor, &context);
+        }
+        // What is shot, and what the spawner brings if there was no enemy before.
+        let names: Vec<_> = editor
+            .document
+            .reusables
+            .iter()
+            .map(|known| &known.name)
+            .collect();
+        assert_eq!(names, ["Projectile"]);
+        assert_eq!(editor.document.scripts.len(), Start::KINDS.len());
+        let last = editor.document.objects.last().unwrap();
+        assert_eq!(last.name, "Spawner");
+        assert!((last.position.y - 0.9).abs() < 0.01, "{}", last.position);
+        // Each is one step.
+        for _ in Start::KINDS {
+            editor.run_now(Command::Undo);
+        }
+        assert!(editor.document.scripts.is_empty() && editor.document.reusables.is_empty());
+    }
 }

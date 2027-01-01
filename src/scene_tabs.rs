@@ -742,4 +742,148 @@ mod tests {
         assert!(Arc::ptr_eq(&mesh, &parts(&mut editor).0));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+
+    /// Ends the first step of a game in each scene, and goes on to the next one.
+    const WALKS_ON: &str = "use maximus::*;
+game! { pub struct Rules { steps: i32 = 0, } }
+impl Game for Rules {
+    fn start(&mut self) { show(format!(\"{} {}\", scene_name(), count(\"scenes\", 1))); }
+    fn update(&mut self, _dt: f32) {
+        self.steps += 1;
+        if self.steps == 3 && scene_name() != \"Third\" { next_scene(); }
+    }
+}";
+
+    #[test]
+    fn a_game_goes_from_scene_to_scene_and_back() {
+        let mut editor = editor();
+        act(&mut editor, SceneAct::Rename(0, "First".into()));
+        editor.document.add_script("rules", Some(WALKS_ON));
+        for (place, name) in [(1, "Second"), (2, "Third")] {
+            act(&mut editor, SceneAct::Add);
+            act(&mut editor, SceneAct::Rename(place, name.into()));
+            editor.finish_frame(false);
+            // Code is in every scene.
+            assert_eq!(editor.document.scripts.len(), 1);
+        }
+        editor.builds.wait(&editor.document.scripts);
+        let before = (
+            editor.document.clone(),
+            editor.camera,
+            editor.scenes.place(),
+        );
+        let play = |editor: &mut Editor, command| {
+            editor.run_now(command);
+            assert_eq!(editor.play, Play::Playing, "{:?}", editor.alert);
+            let mut seen = Vec::new();
+            for _ in 0..12 {
+                editor.time += 1.0 / 60.0;
+                editor.go_on_playing();
+                editor.finish_frame(false);
+                let text = editor.game.as_ref().unwrap().shown().to_owned();
+                if seen.last() != Some(&text) && !text.is_empty() {
+                    seen.push(text);
+                }
+            }
+            seen
+        };
+        let seen = play(&mut editor, Command::PlayFromFirst);
+        assert_eq!(seen, ["First 1", "Second 2", "Third 3"]);
+        assert_eq!(editor.document.name, "Third");
+        editor.run_now(Command::Stop);
+        assert!(
+            (
+                editor.document.clone(),
+                editor.camera,
+                editor.scenes.place()
+            ) == before
+        );
+        act(&mut editor, SceneAct::Open(1));
+        let seen = play(&mut editor, Command::Play);
+        assert_eq!(seen, ["Second 1", "Third 2"]);
+        // Someone who opens another scene stays there.
+        act(&mut editor, SceneAct::Open(0));
+        editor.run_now(Command::Stop);
+        assert_eq!(
+            (editor.document.name.as_str(), editor.play),
+            ("First", Play::Stopped)
+        );
+        act(&mut editor, SceneAct::Open(1));
+        play(&mut editor, Command::Play);
+        editor.run_now(Command::Stop);
+        assert_eq!(editor.document.name, "Second");
+        assert!(!editor.can_undo() || editor.undo.iter().all(|step| step.name != "Third"));
+    }
+
+    #[test]
+    fn scenes_change_places() {
+        let mut editor = editor();
+        for name in ["A", "B", "C"] {
+            act(&mut editor, SceneAct::Add);
+            let place = editor.scenes.place();
+            act(&mut editor, SceneAct::Rename(place, name.into()));
+        }
+        act(&mut editor, SceneAct::Open(1));
+        act(&mut editor, SceneAct::Move(0, 3));
+        assert_eq!(names(&editor), ["A", "B", "C", "Scene"]);
+        assert_eq!(editor.document.name, "A");
+        act(&mut editor, SceneAct::Move(0, 2));
+        assert_eq!(names(&editor), ["B", "C", "A", "Scene"]);
+        assert_eq!(
+            (editor.document.name.as_str(), editor.scenes.place()),
+            ("A", 2)
+        );
+        act(&mut editor, SceneAct::Move(3, 1));
+        assert_eq!(names(&editor), ["B", "Scene", "C", "A"]);
+        assert_eq!(editor.document.name, "A");
+        act(&mut editor, SceneAct::Move(1, 9));
+        act(&mut editor, SceneAct::Open(1));
+        assert_eq!(editor.document.name, "Scene");
+    }
+
+    #[test]
+    fn what_scenes_share_is_the_same_after_undo_and_saving() {
+        use crate::reusable::ReuseAct;
+        let folder = std::env::temp_dir().join(format!("maximus-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Levels.json");
+        let mut editor = editor();
+        let run = |editor: &mut Editor, command| {
+            editor.run_now(command);
+            editor.finish_frame(false);
+        };
+        run(&mut editor, Command::Add(Shape::Cube, None));
+        let cube = editor.document.objects.len() - 1;
+        run(&mut editor, Command::Reuse(ReuseAct::Save(cube)));
+        let id = editor.document.reusables[0].id;
+        act(&mut editor, SceneAct::Add);
+        run(&mut editor, Command::Reuse(ReuseAct::Place(id, None)));
+        editor.save_file(file.clone()).unwrap();
+        assert!(!editor.is_unsaved());
+        act(&mut editor, SceneAct::Open(0));
+        assert!(!editor.is_unsaved());
+        editor.document.objects[cube].glow = 3.0;
+        editor.finish_frame(false);
+        run(&mut editor, Command::Reuse(ReuseAct::Update(cube)));
+        // Saved from here, the scene that isn't open has the change too.
+        editor.save_file(file.clone()).unwrap();
+        let read = Document::open(&file).unwrap();
+        assert_eq!(read.others[0].objects.last().unwrap().glow, 3.0);
+        act(&mut editor, SceneAct::Open(1));
+        assert_eq!(editor.document.objects.last().unwrap().glow, 3.0);
+        assert!(!editor.is_unsaved());
+        // A step of this scene takes nothing back that was changed in the other one.
+        run(&mut editor, Command::Undo);
+        assert!(
+            editor
+                .document
+                .objects
+                .iter()
+                .all(|object| object.reusable.is_none())
+        );
+        assert_eq!(editor.document.reusables[0].object.glow, 3.0);
+        run(&mut editor, Command::Redo);
+        assert_eq!(editor.document.objects.last().unwrap().glow, 3.0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

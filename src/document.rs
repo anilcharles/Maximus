@@ -1202,7 +1202,7 @@ impl Document {
 
     /// How it is written to a file. Models and images near the file are named relative to it, so that a
     /// folder with both can be moved.
-    fn for_file(&self, path: &Path) -> Self {
+    pub fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.engine = Some(env!("CARGO_PKG_VERSION").into());

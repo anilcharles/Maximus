@@ -48,7 +48,7 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 6] = [
+const PIECES: [(&str, &[(&str, &str)]); 7] = [
     (
         "Keys and mouse",
         &[
@@ -111,13 +111,30 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
                 "for other in me.nearby(5.0) {\n    \n}\n",
             ),
             (
-                "Bring a copy of an object",
+                "Bring a reusable object",
                 "spawn(\"Enemy\", vec3(0.0, 1.0, -8.0));\n",
             ),
             (
-                "Shoot where the camera looks",
+                "Shoot a projectile",
+                "shoot(\"Projectile\", me, me.position(), camera::forward());\n",
+            ),
+            (
+                "Hit what the camera looks at",
                 "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
             ),
+        ],
+    ),
+    (
+        "Levels",
+        &[
+            ("Go on to the next scene", "next_scene();\n"),
+            ("Go to a scene", "load_scene(\"Cellar\");\n"),
+            ("Count, also for later scenes", "count(\"coins\", 1);\n"),
+            (
+                "How much is counted",
+                "if recall::<i32>(\"coins\") >= 10 {\n    \n}\n",
+            ),
+            ("Remember something", "remember(\"level\", 2);\n"),
         ],
     ),
     (
