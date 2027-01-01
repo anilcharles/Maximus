@@ -781,7 +781,8 @@ impl Editor {
                     let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
                     text_in(ui, bottom, Align::Min, version, font(SMALL), SOFT);
                     ui.add_space(8.0);
-                    ui.label("A 3D game engine in Rust.");
+                    ui.label("An open-source game engine, written in Rust.");
+                    ui.label(soft("Maximus is under the MIT License."));
                     ui.label(soft(
                         "The fonts Lato and Poppins are under the SIL Open Font License.",
                     ));

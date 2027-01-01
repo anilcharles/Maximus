@@ -92,7 +92,7 @@ jobs:
       - name: Pack and attach to the release
         run: |
           mkdir -p "$NAME"
-          cp README.md "$NAME/"
+          cp README.md LICENSE "$NAME/"
           case "$RUNNER_OS" in
             Windows)
               cp "target/$TARGET/release/maximus.exe" "$NAME/"
