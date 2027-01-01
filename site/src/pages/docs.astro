@@ -172,7 +172,7 @@ cargo run --release</code></pre>
         <tr><td><code>count("coins", 1)</code></td><td>Adds to a number that later scenes know too, and says how many there are</td></tr>
         <tr><td><code>remember("name", …)</code>, <code>recall("name")</code></td><td>Keeps a value for later scenes, and reads it</td></tr>
         <tr><td><code>ray(from, direction, far, None)</code></td><td>The first thing in a direction</td></tr>
-        <tr><td><code>camera::follow(me, 5.0, 0.7)</code></td><td>The camera follows it. <code>camera::follow_beside(me, 2.0, 1.5, 0.5)</code> looks over its shoulder</td></tr>
+        <tr><td><code>camera::follow(me, 5.0, 0.7)</code></td><td>The camera follows it. <code>camera::follow_beside(me, 2.0, 0.6, 0.6)</code> looks over its shoulder</td></tr>
         <tr><td><code>sound("Click")</code>, <code>me.sound("Steps")</code>, <code>sound_at("Bang", place)</code></td><td>Plays a sound of the assets: equally loud everywhere, where the object is, or in a place</td></tr>
         <tr><td><code>sound("Theme").repeat().volume(0.5)</code></td><td>Changes it. Keep what it gives to <code>fade</code>, <code>pitch</code>, <code>stop</code> or <code>fade_out</code> it later</td></tr>
         <tr><td><code>me.sound("Steps").set("Ground", "Grass")</code></td><td>Changes a parameter of a <a href="#sound">Sound Cue, a Synth or Music</a>: a number, or one of its choices</td></tr>

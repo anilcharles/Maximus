@@ -188,6 +188,10 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
                 "Put it somewhere",
                 "camera::place(vec3(0.0, 3.0, 8.0), me.position());\n",
             ),
+            (
+                "Look over its shoulder",
+                "camera::follow_beside(me, 2.0, 0.6, 0.6);\n",
+            ),
         ],
     ),
     (

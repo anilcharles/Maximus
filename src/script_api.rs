@@ -2188,7 +2188,7 @@ pub mod camera {
     /// from one view to another.
     ///
     /// ```
-    /// camera::follow_beside(me, 2.0, 1.5, 0.5);
+    /// camera::follow_beside(me, 2.0, 0.6, 0.6);
     /// ```
     pub fn follow_beside(object: Object, distance: f32, height: f32, side: f32) {
         unsafe { host::follow(object.0, distance, height, side) }
