@@ -42,6 +42,7 @@ use crate::{
     virtual_textures::{WANTED_FORMAT, Wanted},
     virtualized_geometry::{self, VirtualizedGeometry},
     visibility::{self, Visibility},
+    voxels::{self, VoxelTrees},
     water::{self, Water},
 };
 
@@ -284,6 +285,7 @@ struct Shared {
     virtualized: Option<VirtualizedGeometry>,
     /// The same.
     impostors: Option<Impostors>,
+    voxels: Option<VoxelTrees>,
     virtual_shadows: Option<VirtualShadows>,
     occlusion: Option<occlusion::Pipelines>,
     air: Option<air::Pipelines>,
@@ -340,6 +342,8 @@ pub struct Renderer {
     clustered: bool,
     /// Whether this frame draws impostors.
     flat: bool,
+    /// Whether this frame draws distant leaves as voxels.
+    voxelized: bool,
     /// The half a pixel of the last frame, as a length for each meter from the camera.
     detail: f32,
     /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
@@ -446,6 +450,7 @@ impl Renderer {
             world: None,
             virtualized: None,
             impostors: None,
+            voxels: None,
             virtual_shadows: None,
             occlusion: None,
             air: None,
@@ -488,6 +493,7 @@ impl Renderer {
             known_shadows: None,
             clustered: false,
             flat: false,
+            voxelized: false,
             detail: 0.0,
             builds_in_background: false,
             loads_in_background: false,
@@ -588,6 +594,14 @@ impl Renderer {
             impostors.scene_changed(&self.impostor_inputs());
             self.shared.impostors = Some(impostors);
         }
+        if let Some(mut voxels) = self.shared.voxels.take() {
+            let inputs = self.voxel_inputs();
+            if extra_changed {
+                voxels.replace_pipelines(&inputs);
+            }
+            voxels.scene_changed(&inputs);
+            self.shared.voxels = Some(voxels);
+        }
         if let Some(mut shadows) = self.shared.virtual_shadows.take() {
             let replaced = edit != Edit::Kept;
             shadows.scene_changed(&self.shadow_inputs(), &old_scene, replaced, new_graphs);
@@ -615,6 +629,10 @@ impl Renderer {
                 impostors.replace_pipelines(&inputs);
                 impostors.scene_changed(&inputs);
                 self.shared.impostors = Some(impostors);
+            }
+            if let Some(mut voxels) = self.shared.voxels.take() {
+                voxels.replace_pipelines(&self.voxel_inputs());
+                self.shared.voxels = Some(voxels);
             }
         }
         self.bind_images();
@@ -1389,8 +1407,15 @@ impl Renderer {
         if self.flat {
             self.take_pictures();
         }
+        self.voxelized = frame.settings.has("voxeltrees");
+        if self.voxelized {
+            self.prepare_voxels();
+        }
         let shared = &mut self.shared;
         shared.visibility.cull(encoder, &mut profiler);
+        if let Some(voxels) = shared.voxels.as_ref().filter(|_| self.voxelized) {
+            voxels.choose(&self.device, &self.queue, encoder, &mut profiler);
+        }
         if let Some(impostors) = shared.impostors.as_ref().filter(|_| self.flat) {
             impostors.choose(&self.queue, encoder, &mut profiler);
         }
@@ -1408,7 +1433,8 @@ impl Renderer {
         if frame.settings.has("shadows") && uniform.lens.z > 0.0 {
             let drawn = (self.planned_shadows).map_or([true; _], |plan| plan.drawn);
             let (data, visibility) = (&shared.data, &shared.visibility);
-            (shared.shadows).draw(encoder, data, visibility, drawn, &mut profiler);
+            let voxels = shared.voxels.as_ref().filter(|_| self.voxelized);
+            (shared.shadows).draw(encoder, data, visibility, voxels, drawn, &mut profiler);
             self.known_shadows = self.planned_shadows;
         }
         // Fog doesn't know what rays found.
@@ -1720,6 +1746,34 @@ impl Renderer {
         }
     }
 
+    fn voxel_inputs(&self) -> voxels::Inputs<'_> {
+        let (graphs, tiles) = (&self.scene.graphs, self.shared.data.has_tiles());
+        let mut source = with_extra(graphs, include_str!("shaders/voxels.wgsl"));
+        if tiles {
+            source = source.replace("//#tiles ", "");
+        }
+        voxels::Inputs {
+            device: &self.device,
+            queue: &self.queue,
+            scene: &self.scene,
+            data: &self.shared.data,
+            formats: gbuffer_formats(graphs, tiles),
+            depth_format: DEPTH_FORMAT,
+            source,
+            frame_buffer: &self.shared.frame_buffer,
+            visibility: &self.shared.visibility,
+        }
+    }
+
+    /// Makes the voxels that distant leaves are drawn as.
+    fn prepare_voxels(&mut self) {
+        let known = self.shared.voxels.take();
+        let inputs = self.voxel_inputs();
+        let mut voxels = known.unwrap_or_else(|| VoxelTrees::new(&inputs));
+        voxels.prepare(&inputs, !self.builds_in_background);
+        self.shared.voxels = Some(voxels);
+    }
+
     /// Takes the pictures that impostors need.
     fn take_pictures(&mut self) {
         let known = self.shared.impostors.take();
@@ -1829,6 +1883,10 @@ impl Renderer {
         let flat = self.flat && part == Part::Seen;
         if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
             impostors.draw(&mut pass);
+        }
+        let voxelized = self.voxelized && part == Part::Seen;
+        if let Some(voxels) = self.shared.voxels.as_ref().filter(|_| voxelized) {
+            voxels.draw(&mut pass);
         }
         if let Some(glass) = self.targets.glass.as_ref().filter(|_| from_behind) {
             glass.draw_surfaces(&mut pass, &self.scene, &self.shared.data);
@@ -4098,6 +4156,50 @@ mod tests {
             assert!(tiles.difference(&flat) < 1.0);
             assert!(look(base).0 == meshes);
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn voxels_look_like_the_leaves() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let name = "outdoor";
+        let scene = crate::scenes::by_name(name).unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut look = |settings: &str| {
+            let mut camera = (renderer.scene.path)(0.0);
+            camera.position.y += 6.0;
+            renderer.previous = None;
+            renderer.number = 0;
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            let count = renderer.shared.voxels.as_ref();
+            (picture, count.map_or([0; 5], |voxels| voxels.counts(&gpu)))
+        };
+        let base = "low-upscaling+scale100";
+        let (meshes, _) = look(base);
+        let (voxels, counts) = look(&format!("{base}+voxeltrees"));
+        let (clustered, _) = look(&format!("{base}+voxeltrees+virtualizedgeometry"));
+        save_for_a_look(&meshes, &format!("voxels-{name}-without"));
+        save_for_a_look(&voxels, &format!("voxels-{name}-with"));
+        // Which of many tiny leaves a pixel shows differs, so small squares of pixels are compared.
+        let average = |errors: Vec<f32>| {
+            errors.iter().map(|error| error.abs()).sum::<f32>() / errors.len() as f32
+        };
+        let far = average(meshes.coarse_error(&voxels, 8));
+        let light = voxels.sum() as f64 / meshes.sum() as f64;
+        println!("{name}: chunks {counts:?}, difference {far}, light {light}");
+        assert!(counts[0] > 100, "{name}: {counts:?}");
+        assert!(far < 3.0, "{name}: {far}");
+        assert!((light - 1.0).abs() < 0.02, "{name}: {light}");
+        assert!(clustered.difference(&voxels) < 8.0);
+        assert!(look(base).0 == meshes);
     }
 
     #[test]

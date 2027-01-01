@@ -8,7 +8,7 @@ use wgpu::TextureUsages as Usage;
 
 use crate::{
     camera::Camera, gfx, materials::Graphs, mesh::Vertex, profiler::Profiler,
-    scene_data::SceneData, visibility::Visibility,
+    scene_data::SceneData, visibility::Visibility, voxels::VoxelTrees,
 };
 
 /// Must match `CASCADES` in common.wgsl.
@@ -129,6 +129,7 @@ impl Caster {
         output: &wgpu::TextureView,
         bindings: &Bindings,
         (data, visibility, view): (&SceneData, &Visibility, usize),
+        voxels: Option<&VoxelTrees>,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -150,6 +151,9 @@ impl Caster {
         pass.set_pipeline(&self.cutout_pipeline);
         pass.set_bind_group(0, &bindings.0[1], &[]);
         visibility.draw(&mut pass, data, view, |batch| batch.cutout);
+        if let Some(voxels) = voxels {
+            voxels.draw_shadow(&mut pass, view - 1);
+        }
     }
 }
 
@@ -240,6 +244,7 @@ impl Shadows {
         encoder: &mut wgpu::CommandEncoder,
         data: &SceneData,
         visibility: &Visibility,
+        voxels: Option<&VoxelTrees>,
         drawn: [bool; CASCADES],
         profiler: &mut Option<&mut Profiler>,
     ) {
@@ -254,6 +259,7 @@ impl Shadows {
                 &self.parts[index],
                 &self.bindings[index],
                 (data, visibility, index + 1),
+                voxels,
                 timer,
             );
         }

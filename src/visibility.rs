@@ -30,7 +30,8 @@ struct ViewData {
     view_projection: Mat4,
     /// Pointing inwards. An object behind any of them can't be seen.
     planes: [Vec4; 6],
-    /// The largest error that can't be seen: x for each meter from the camera, plus y.
+    /// The largest error that can't be seen: x for each meter from the camera, plus y. z: which view
+    /// it is.
     detail: Vec4,
     padding: [Vec4; 5],
 }
@@ -266,11 +267,14 @@ impl Visibility {
     /// Each view has the largest error that can't be seen in it: for each meter from the
     /// camera, and in addition to that.
     pub fn update(&self, queue: &wgpu::Queue, views: [(Mat4, [f32; 2]); VIEWS]) {
-        let views = views.map(|(view_projection, [per_meter, always])| ViewData {
-            view_projection,
-            planes: planes(view_projection),
-            detail: Vec4::new(per_meter, always, 0.0, 0.0),
-            padding: [Vec4::ZERO; 5],
+        let views: [ViewData; VIEWS] = std::array::from_fn(|view| {
+            let (view_projection, [per_meter, always]) = views[view];
+            ViewData {
+                view_projection,
+                planes: planes(view_projection),
+                detail: Vec4::new(per_meter, always, view as f32, 0.0),
+                padding: [Vec4::ZERO; 5],
+            }
         });
         queue.write_buffer(&self.views, 0, bytemuck::cast_slice(&views));
         self.restart(queue);

@@ -51,6 +51,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "draw small, distant objects as flat pictures of them",
     ),
     (
+        "voxeltrees",
+        "draw distant leaves as voxels the size of a pixel",
+    ),
+    (
         "streaming",
         "only keep detailed meshes in graphics memory near the camera",
     ),

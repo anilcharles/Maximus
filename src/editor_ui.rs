@@ -2766,7 +2766,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 29] = [
+pub const EXPLAINED: [Technique; 30] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2870,6 +2870,13 @@ pub const EXPLAINED: [Technique; 29] = [
         more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
                models. Simple shapes, glowing things, materials made of nodes and images that repeat \
                every meter keep their meshes.",
+    },
+    Technique {
+        name: "voxeltrees",
+        title: "Voxel Trees",
+        about: "Draws distant leaves as voxels the size of a pixel.",
+        more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
+               Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
     },
     Technique {
         name: "virtualshadows",

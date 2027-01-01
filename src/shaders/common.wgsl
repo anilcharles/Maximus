@@ -89,6 +89,7 @@ struct View {
     view_projection: mat4x4f,
     planes: array<vec4f, 6>,
     // The largest error that can't be seen: x for each meter from the camera, plus y.
+    // z: which view it is.
     detail: vec4f,
     padding: array<vec4f, 5>,
 }
@@ -305,8 +306,39 @@ fn largest_scale(model: array<vec4f, 3>) -> f32 {
     return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
 }
 
+// What can be drawn instead of an object's mesh. Must match `StandIn` in scene_data.rs.
+struct StandIn {
+    // A ball around what its voxels are made from.
+    center: vec3f,
+    radius: f32,
+    // Which impostor and which voxels, counted from 1. 0 is none.
+    impostor: u32,
+    voxels: u32,
+    // How wide the surface is that each voxel stands for, if all of them are drawn.
+    finest: f32,
+    padding: u32,
+}
+
+// How wide a pixel is where an object is, in the camera's picture or a part of the sun's shadow.
+// `detail` is the one of that view.
+fn voxel_pixel(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> f32 {
+    if view != 0u {
+        return detail.y;
+    }
+    let center = transform_point(model, stand_in.center);
+    let away = length(center - frame.camera_position.xyz) - stand_in.radius * largest_scale(model);
+    return max(away, 0.0) * 2.0 * frame.slopes.y / frame.size.y;
+}
+
+// True if a view draws an object as voxels: where there are enough of them for one in each pixel.
+// Lamps never do.
+fn is_voxels(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> bool {
+    return uses(USE_VOXELTREES) && stand_in.voxels != 0u && view < FIRST_LAMP_VIEW
+        && voxel_pixel(stand_in, view, detail, model) >= stand_in.finest * largest_scale(model);
+}
+
 // True if the camera sees flat pictures of an object instead of its mesh, because it is this small.
-// `stand_in` is what `SceneData::stand_ins` has for it.
+// `stand_in` is the impostor in `StandIn`.
 fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     if !uses(USE_IMPOSTORS) || stand_in == 0u {
         return false;

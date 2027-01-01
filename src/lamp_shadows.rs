@@ -149,6 +149,7 @@ impl LampShadows {
                 &self.parts[index],
                 &self.bindings[index],
                 (data, visibility, FIRST_LAMP_VIEW + index),
+                None,
                 timer,
             );
         }

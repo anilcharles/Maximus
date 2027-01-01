@@ -47,6 +47,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Large Scenes",
         &[
+            "voxeltrees",
             "virtualizedgeometry",
             "showclusters",
             "streaming",
