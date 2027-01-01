@@ -741,6 +741,7 @@ fn distance_of(shape: f32, part: f32) -> f32 {
 }
 
 struct Sent {
+    // The part that isn't mirrored.
     matte: vec3f,
     glossy: vec3f,
 }
@@ -783,20 +784,19 @@ fn special_brdf(surface: Surface, light: vec3f) -> Sent {
 }
 
 // How much light from `light` a surface sends to the camera, including the cosine.
-fn brdf(surface: Surface, light: vec3f) -> vec3f {
+fn sent_on(surface: Surface, light: vec3f) -> Sent {
     let n_l = dot(surface.normal, light);
     if n_l <= 0.0 && surface.translucent <= 0.0 {
-        return vec3f(0.0);
+        return Sent();
     }
     let n_v = max(dot(surface.normal, surface.view), 1e-4);
     if n_l <= 0.0 {
         // From the other side, only what shines through.
         let through = (1.0 - fresnel(surface, n_v)) * (1.0 - surface.metallic);
-        return through * inner_color(surface) * (surface.translucent * -n_l / PI);
+        return Sent(through * inner_color(surface) * (surface.translucent * -n_l / PI), vec3f(0.0));
     }
     if HAS_TRAITS && surface.special {
-        let sent = special_brdf(surface, light);
-        return sent.matte + sent.glossy;
+        return special_brdf(surface, light);
     }
     let half_way = normalize(light + surface.view);
     let n_h = saturate(dot(surface.normal, half_way));
@@ -806,17 +806,12 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
     let specular = f * ggx(n_h, alpha) * ggx_visibility(n_l, n_v, alpha);
     let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
         * (1.0 - surface.translucent);
-    return (diffuse + specular) * n_l;
+    return Sent(diffuse * n_l, specular * n_l);
 }
 
-// The part of `brdf` that isn't mirrored.
-fn matte_brdf(surface: Surface, light: vec3f) -> vec3f {
-    if HAS_TRAITS && surface.special {
-        return special_brdf(surface, light).matte;
-    }
-    let n_l = saturate(dot(surface.normal, light));
-    let v_h = saturate(dot(surface.view, normalize(light + surface.view)));
-    return (1.0 - fresnel(surface, v_h)) * (1.0 - surface.metallic) * surface.color * (n_l / PI);
+fn brdf(surface: Surface, light: vec3f) -> vec3f {
+    let sent = sent_on(surface, light);
+    return sent.matte + sent.glossy;
 }
 
 // The color that a surface gives to matte light, and to glossy light from all around. Dividing by

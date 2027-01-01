@@ -177,6 +177,10 @@ fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
     if HAS_TRAITS && hit.surface.special {
         return special_density(hit, direction);
     }
+    return plain_density(hit, direction);
+}
+
+fn plain_density(hit: Hit, direction: vec3f) -> f32 {
     let surface = hit.surface;
     let chance = glossy_chance(hit);
     let n_l = dot(surface.normal, direction);
@@ -217,17 +221,11 @@ fn bounce(hit: Hit) -> Bounce {
         let side = select(surface.normal, -surface.normal, is_through);
         out.direction = cosine_direction(side, random2());
     }
-    let n_l = dot(surface.normal, out.direction);
-    if n_l <= 0.0 {
-        let density = bounce_density(hit, out.direction);
-        if density > 0.0 {
-            out.density = density;
-            out.weight = brdf(surface, out.direction) / density;
-        }
-        return out;
+    let density = plain_density(hit, out.direction);
+    if density > 0.0 {
+        out.density = density;
+        out.weight = reflected(hit, out.direction) / density;
     }
-    out.density = bounce_density(hit, out.direction);
-    out.weight = reflected(hit, out.direction) / out.density;
     return out;
 }
 

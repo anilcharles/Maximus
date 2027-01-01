@@ -168,7 +168,9 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         return vec3f(0.0);
     }
     var arrives = vec3f(1.0);
-    let color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+    let arriving = light.color * falloff(distance, light.range);
+    let sent = sent_on(surface, to_light / distance);
+    let color = (sent.matte + sent.glossy) * arriving;
     if uses(USE_LAMPSHADOWS) && !knows_lamp_part() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
@@ -182,8 +184,7 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         }
     }
     if surface.scatter > 0.0 {
-        matte += arrives * matte_brdf(surface, to_light / distance) * light.color
-            * falloff(distance, light.range);
+        matte += arrives * sent.matte * arriving;
     }
     return color * arrives;
 }
@@ -191,7 +192,8 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
 fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     var light = vec3f(0.0);
     if uses(USE_SUN) {
-        let whole = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
+        let sent = sent_on(surface, frame.sun_direction.xyz);
+        let whole = (sent.matte + sent.glossy) * frame.sun_color.rgb;
         var sun = 1.0;
         if uses(USE_SHADOWS) && any(whole > vec3f(0.0)) {
             let to_sun = lit_side(surface, frame.sun_direction.xyz);
@@ -208,7 +210,7 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
         sun *= cloud_shadow(surface.position);
         light += whole * sun;
         if surface.scatter > 0.0 {
-            matte += matte_brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb * sun;
+            matte += sent.matte * frame.sun_color.rgb * sun;
         }
     }
     if uses(USE_LIGHTS) {
