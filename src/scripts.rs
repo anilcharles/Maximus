@@ -362,6 +362,7 @@ impl Builds {
         is_same(sources, scripts).then_some(outcome)
     }
 
+    /// If Rust's part for WebAssembly is being installed right now.
     pub fn is_setting_up(&self) -> bool {
         self.setup.is_some()
     }
@@ -1316,6 +1317,7 @@ impl Document {
         self.scripts.iter().find(|script| script.id == id)
     }
 
+    /// To change a file. Others that still hold it, such as the steps of undo, keep the old one.
     pub fn script_mut(&mut self, id: u32) -> Result<&mut ScriptAsset, String> {
         let known = self.scripts.iter_mut().find(|known| known.id == id);
         let known = known.ok_or_else(|| format!("There is no code file {id}."))?;

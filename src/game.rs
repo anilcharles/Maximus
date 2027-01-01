@@ -473,6 +473,7 @@ impl Game {
         &self.host().stage
     }
 
+    /// A script wants the game to start from the beginning.
     pub fn restarts(&self) -> bool {
         self.host().restarts
     }
@@ -485,6 +486,7 @@ impl Game {
         })
     }
 
+    /// If scripts changed how the scene looks since this was asked last.
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.host_mut().changed)
     }
@@ -530,6 +532,7 @@ impl Game {
         self.host().following.is_some() || self.host().uses_mouse
     }
 
+    /// If the picture is seen from where a script put the camera, or from behind an object.
     pub fn moves_camera(&self) -> bool {
         self.host().following.is_some() || self.host().placed_camera
     }

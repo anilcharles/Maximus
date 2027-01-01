@@ -78,6 +78,8 @@ impl Pushing {
     }
 }
 
+/// A world in which objects fall, push each other and are found by rays, for one run of a scene. Objects
+/// are known by their place in the list of the document. What generators place comes after those.
 pub struct Physics {
     world: PhysicsWorld,
     /// For each object of the document, if it falls.
@@ -340,6 +342,7 @@ impl Physics {
         self.touched.sort_unstable();
     }
 
+    /// The pairs that began to touch in the last step, the lower number first.
     pub fn touched(&self) -> &[(usize, usize)] {
         &self.touched
     }
@@ -394,6 +397,7 @@ impl Physics {
         Some(is_new)
     }
 
+    /// In meters per second.
     pub fn velocity(&self, index: usize) -> Vec3 {
         let handle = self.handle(index);
         handle.map_or(Vec3::ZERO, |handle| {
@@ -413,6 +417,8 @@ impl Physics {
         }
     }
 
+    /// A short hit, in kilograms times meters per second: heavy things get slower than light ones. Does
+    /// nothing to what can't fall.
     pub fn push(&mut self, index: usize, push: Vec3) {
         if let Some(body) = self.falling_body(index) {
             body.apply_impulse(Vector::from_array(push.to_array()), true);
@@ -526,6 +532,7 @@ impl Physics {
         self.scales.get(index).copied().unwrap_or(Vec3::ONE)
     }
 
+    /// Makes something larger or smaller while the game runs. Returns what `take_over` does.
     pub fn set_scale(&mut self, index: usize, scale: Vec3) -> Option<bool> {
         let is_new = self.take_over(index)?;
         // Nothing can grow back from nothing.

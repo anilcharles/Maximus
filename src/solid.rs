@@ -1280,6 +1280,7 @@ struct Known {
     drawn: OnceLock<Drawn>,
 }
 
+/// What the renderer draws of a mesh, and what a click on it hits.
 pub struct Drawn {
     pub mesh: Arc<Mesh>,
     pub corners: [Vec3; 2],
