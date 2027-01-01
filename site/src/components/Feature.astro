@@ -16,4 +16,5 @@ const next = FEATURES[(at + 1) % FEATURES.length];
     <a href={url('docs/') + docs}><span>In the docs</span>{how}</a>
     <a href={url(`features/${next.id}/`)}><span>Next feature</span>{next.name}</a>
   </nav>
+  <nav class="wrap more" aria-label="All features"><h2>All features</h2><div class="contents">{FEATURES.map((feature) => <a href={url(`features/${feature.id}/`)} aria-current={feature.id === id ? 'page' : undefined}>{feature.name}</a>)}</div></nav>
 </Site>
