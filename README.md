@@ -33,8 +33,6 @@ It is at an early stage: games run inside Maximus and can't be exported as progr
 </tr>
 </table>
 
-**[3D models](https://anilcharles.github.io/Maximus/assets/)**: turn them around in your browser and download them for your own scenes.
-
 ## Get it
 
 You need Git, [Rust](https://rustup.rs) and a C++ compiler. The first build takes a few minutes.
@@ -49,7 +47,7 @@ cargo run --release
 
 ## Limitations
 
-Maximus is built on a Mac with Apple's M1 Max. There is no guarantee that it runs on Windows, or on other older or newer devices.
+Maximus is built on a Mac with Apple's M1 Max. Windows is supported and every change is built, started and tested there, but so far without a real graphics card. There is no guarantee that it runs on every device, older or newer.
 
 ## License
 

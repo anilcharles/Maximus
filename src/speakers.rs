@@ -410,8 +410,9 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         }
     }
 
-    /// The effect that puts a sound where it is.
-    /// The effect that `has_room` allows is its own. All others come back as from the ear.
+    /// Makes the effect that puts a sound where it is. `needs` is that of `Placed::needs`. With `has_room`,
+    /// it comes back from walls in its own way, and otherwise together with others, as from the ear. `left`
+    /// is what its groups leave of it.
     fn space(
         &mut self,
         sound: &Heard,
@@ -953,6 +954,10 @@ where
         let Some(maker) = &mut playing.maker else {
             return;
         };
+        if is_same {
+            // Only numbers changed, and the next look at it is short again.
+            maker.asset = made.asset.clone();
+        }
         if let Some(clips) = clips {
             let rate = self.board.rate.get().max(1.0);
             match (&playing.handle, &made.asset.cue, &made.asset.music) {
@@ -1866,15 +1871,24 @@ pub mod tests {
         panic!("it never ended");
     }
 
-    /// Everything that is said within a while.
-    fn said<B>(speakers: &mut Speakers<B>, sounds: &[Heard]) -> Vec<String>
+    /// Everything that is said until all of the `wanted` words were, and for a while after that.
+    fn said<B>(speakers: &mut Speakers<B>, sounds: &[Heard], wanted: &[&str]) -> Vec<String>
     where
         B: Backend<Settings: Default, Error: Display> + Send + 'static,
     {
-        let mut said = Vec::new();
-        for _ in 0..100 {
+        let mut said: Vec<String> = Vec::new();
+        let start = Instant::now();
+        let mut left = 100;
+        while left > 0 {
             said.extend(speakers.update(sounds, Echo::NONE));
             std::thread::sleep(Duration::from_millis(2));
+            let is_said = |words: &&str| said.iter().any(|text| text.contains(words));
+            if wanted.iter().all(is_said) {
+                left -= 1;
+            }
+            // Opening the device takes long while the computer is busy.
+            let waited = start.elapsed();
+            assert!(waited < Duration::from_secs(20), "only {said:?}");
         }
         said
     }
@@ -1882,8 +1896,11 @@ pub mod tests {
     #[test]
     fn what_is_missing_is_said_once() {
         let nowhere = Path::new("nowhere.ogg");
-        let found = said(&mut Speakers::<Nothing>::default(), &[at(nowhere, 0.0)]);
-        assert!(found.iter().any(|text| text.contains("no sound device")));
+        let found = said(
+            &mut Speakers::<Nothing>::default(),
+            &[at(nowhere, 0.0)],
+            &["no sound device"],
+        );
         assert!(found.len() <= 2, "{found:?}");
 
         let broken = write_tone("broken.ogg", 0.1);
@@ -1904,10 +1921,8 @@ pub mod tests {
                 ..at(Path::new("song.txt"), 0.0)
             },
         ];
-        let found = said(&mut Speakers::<Recorder>::default(), &sounds);
-        assert!(found.iter().any(|text| text.contains("nowhere.ogg")));
-        assert!(found.iter().any(|text| text.contains("broken.ogg")));
-        assert!(found.iter().any(|text| text.contains("only .wav")));
+        let wanted = ["nowhere.ogg", "broken.ogg", "only .wav"];
+        said(&mut Speakers::<Recorder>::default(), &sounds, &wanted);
         std::fs::remove_file(broken).unwrap();
     }
 

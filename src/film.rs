@@ -108,10 +108,7 @@ impl Shown {
             return &self.plain;
         }
         let glow = self.glow.get_or_init(|| self.glow(device, pipelines));
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("glow"),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute("glow")),
-        });
+        let mut pass = gfx::compute_pass(encoder, profiler, "glow");
         let mut run = |pipeline, (bindings, size): &(wgpu::BindGroup, (u32, u32))| {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);

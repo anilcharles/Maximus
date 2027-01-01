@@ -1,4 +1,7 @@
 //#use clouds
+//#use sun_reaches
+//#use fog_before
+//#use picture_below
 //#use probes
 // Draws one see-through object after another on the lit picture: what is behind it, bent and colored,
 // what it mirrors, and its own light. The path tracer does the same in `look`.
@@ -118,62 +121,6 @@ fn motion_of(in: VertexOutput) -> vec2f {
     return (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
 }
 
-fn sun_reaches(position: vec3f) -> f32 {
-    if !uses(USE_SHADOWS) {
-        return 1.0;
-    }
-    for (var i = 0u; i < CASCADES; i++) {
-        let clip = (views[i + 1u].view_projection * vec4f(position, 1.0)).xyz;
-        let place = clip.xy * vec2f(0.5, -0.5) + 0.5;
-        if all(place > vec2f(0.004)) && all(place < vec2f(0.996)) && clip.z < 1.0 {
-            return textureSampleCompareLevel(shadow_map, shadow_sampler, place, i, clip.z + 0.0005);
-        }
-    }
-    return 1.0;
-}
-
-// Must match `NEAREST` and `FARTHEST` in air.wgsl.
-const FOG_NEAREST = 0.5;
-const FOG_FARTHEST = 400.0;
-
-// As in particles.wgsl: the light of the fog before something, and how much shines through that. None with
-// `volumetrics` for what is behind water, because air.wgsl adds it later.
-fn fog_before(uv: vec2f, direction: vec3f, distance: f32) -> vec4f {
-    if !uses(USE_VOLUMETRICS) {
-        let light = fog(vec3f(0.0), direction, distance);
-        return vec4f(light, saturate(fog(vec3f(1.0), direction, distance).g - light.g));
-    }
-    let deep = f32(textureDimensions(fog_cells).z);
-    if deep < 2.0 {
-        return NO_FOG;
-    }
-    let slice = log(max(distance, FOG_NEAREST) / FOG_NEAREST) / log(FOG_FARTHEST / FOG_NEAREST);
-    let place = clamp(slice, 0.0, 1.0) - 0.5 / deep;
-    let near = textureSampleLevel(
-        fog_cells, linear_sampler, vec3f(uv, max(place, 0.5 / deep)), 0.0);
-    if distance <= FOG_FARTHEST {
-        return near;
-    }
-    // As in air.wgsl, what is further away than the cells fades into the sky.
-    let start = frame.camera_position.y + direction.y * FOG_FARTHEST;
-    let end = frame.camera_position.y + direction.y * distance;
-    let visible = exp(-fog_depth(start, end, distance - FOG_FARTHEST));
-    return vec4f(near.rgb + near.a * (1.0 - visible) * background(direction), near.a * visible);
-}
-
-// Further than anything where there is only sky.
-fn distance_below(uv: vec2f) -> f32 {
-    let size = vec2f(textureDimensions(depth_below));
-    let pixel = vec2u(clamp(uv * size, vec2f(0.0), size - 1.0));
-    return view_distance(textureLoad(depth_below, pixel, 0));
-}
-
-// xy: the place in the picture, z: how far away
-fn on_picture(position: vec3f) -> vec3f {
-    let clip = frame.view_projection * vec4f(position, 1.0);
-    return vec3f(clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5, clip.w);
-}
-
 fn is_inside(uv: vec2f) -> bool {
     return all(uv > vec2f(0.0)) && all(uv < vec2f(1.0));
 }
@@ -288,8 +235,6 @@ fn disc(index: u32, count: u32, shift: f32) -> vec2f {
     let angle = f32(index) * 2.399963 + shift * 2.0 * PI;
     return vec2f(cos(angle), sin(angle)) * sqrt(part / (1.0 - part));
 }
-
-const NO_FOG = vec4f(0.0, 0.0, 0.0, 1.0);
 
 // What comes from a direction, if it isn't in the picture. `air` is the fog before the sky.
 fn from_afar(position: vec3f, normal: vec3f, view: vec3f, direction: vec3f, roughness: f32,
@@ -494,7 +439,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
             kept = (1.0 - opacity) * (1.0 - mirrors) * saturate(made.passes);
         }
         if uses(USE_SUN) {
-            let sun = frame.sun_color.rgb * sun_reaches(in.position + flat * 0.02)
+            let sun = frame.sun_color.rgb * sun_reaches(in.position + flat * 0.02, 0.0005)
                 * cloud_shadow(in.position);
             own += sends(surface, frame.sun_direction.xyz, opacity) * sun;
         }

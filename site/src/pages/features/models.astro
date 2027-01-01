@@ -1,10 +1,7 @@
 ---
-import { Image } from 'astro:assets';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import editor from '../../assets/editor-models.jpg';
-import engine from '../../assets/v8.webp';
-import { url } from '../../engine';
 ---
 <Feature id="models" docs="#build" how="How to import a model">
   <div class="wrap big"><Shot first src={editor} alt="An old brick yard in the Maximus editor: one of its crates is selected, and the pictures of its 18 models lie in Assets below" /></div>
@@ -13,9 +10,5 @@ import { url } from '../../engine';
     <div><h2>Use it again and again</h2><p>Drag it into the scene as often as you like. Each copy can have its own size, material, sound and code.</p></div>
     <div><h2>Keep order</h2><p>Sort models and everything else into folders, and find any of them by name.</p></div>
   </div>
-  <section class="wrap feature">
-    <div><h2>Start with free ones.</h2><p>Turn a model around in your browser, then download it with its 4K textures. You can use it for anything.</p><p><a href={url('assets/')}>See the assets</a></p></div>
-    <a href={url('assets/')}><Image src={engine} widths={[480, 760, 1100, 1700]} sizes="(max-width: 860px) 100vw, 680px" quality={90} alt="A V8 engine with red covers on a stand" /></a>
-  </section>
   <section class="wrap aside"><h2>Or shape your own.</h2><p>Press Tab to change the points, edges and faces of a shape. Pull them out, round them off and cut them, right in the scene.</p></section>
 </Feature>

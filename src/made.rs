@@ -39,6 +39,16 @@ pub trait Engine: Send + 'static {
     fn take_over(&mut self, old: &mut Self);
 }
 
+/// A part of the way from one number to another. It arrives, because a number that only ever gets closer to 0 ends
+/// up as one that takes much longer to compute with.
+pub fn toward(from: f32, goal: f32, way: f32) -> f32 {
+    let new = from + (goal - from) * way;
+    match (new - goal).abs() <= 1e-5 * goal.abs().max(0.01) {
+        true => goal,
+        false => new,
+    }
+}
+
 const PLAYS: u32 = 0;
 const PAUSED: u32 = 1;
 const STOPPED: u32 = 2;
@@ -64,20 +74,17 @@ pub struct Made<E> {
 impl<E: Engine> Made<E> {
     /// `time` is how long it played before.
     pub fn new(engine: Box<E>, time: f32, volume: f32, pitch: f32, side: f32) -> Self {
-        let number = |value: f32| {
-            let number = Number::default();
-            number.set(value);
-            number
-        };
         let shared = Shared {
-            volume: number(volume),
-            pitch: number(pitch),
-            side: number(side),
+            volume: Number::of(volume),
+            pitch: Number::of(pitch),
+            side: Number::of(side),
             wanted: AtomicU32::new(PLAYS),
             is_over: AtomicBool::new(false),
-            time: number(time),
+            time: Number::of(time),
             next: Mutex::new(None),
         };
+        // On a Mac, a lock asks for its memory when it is used first, and that is not for the sound to do.
+        drop(shared.next.lock());
         Self {
             engine,
             shared: Arc::new(shared),
@@ -97,6 +104,7 @@ impl<E: Engine> SoundData for Made<E> {
             volume,
             side: self.shared.side.get(),
             pitch: self.shared.pitch.get(),
+            time: self.shared.time.get().into(),
             shared: self.shared,
             is_over: false,
         };
@@ -173,6 +181,8 @@ struct MadeSound<E> {
     volume: f32,
     side: f32,
     pitch: f32,
+    /// How long it played, in seconds. After some hours, adding up in an `f32` would be too slow.
+    time: f64,
     is_over: bool,
 }
 
@@ -213,7 +223,7 @@ impl<E: Engine> Sound for MadeSound<E> {
                 .into_iter()
                 .zip(goals)
             {
-                *own += (goal - *own) * way;
+                *own = toward(*own, goal, way);
             }
             self.engine.render(out, rate / self.pitch.max(0.01));
             let count = out.len() as f32;
@@ -225,8 +235,8 @@ impl<E: Engine> Sound for MadeSound<E> {
                 ];
                 *frame = (*frame * volume).panned(Panning(side));
             }
-            let time = &self.shared.time;
-            time.set(time.get() + passed * self.pitch);
+            self.time += f64::from(passed * self.pitch);
+            self.shared.time.set(self.time as f32);
             self.is_over = self.engine.is_over();
         }
         if self.is_over {
@@ -236,5 +246,190 @@ impl<E: Engine> Sound for MadeSound<E> {
 
     fn finished(&self) -> bool {
         self.is_over
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        cell::Cell,
+        collections::HashMap,
+    };
+
+    use kira::info::MockInfoBuilder;
+
+    use super::*;
+    use crate::{
+        cues::{Cue, CueKind, OUTPUT, Values, word},
+        music::{self, Music},
+        music_player::MusicEngine,
+        synth::{SynthKind, hit_word},
+        synth_player::{Clip, Clips, Plan},
+    };
+
+    thread_local! {
+        /// How often this thread asked for memory or gave some back.
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts, so that tests can see what would make the sound stop for a moment.
+    struct Counting;
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    fn count() {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + 1));
+    }
+
+    // SAFETY: The system does all of it.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            count();
+            unsafe { System.realloc(at, layout, size) }
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            count();
+            unsafe { System.dealloc(at, layout) }
+        }
+    }
+
+    const STEP: f64 = 1.0 / 48_000.0;
+
+    /// Plays some blocks, and says how loud it got. Asking for memory is an error.
+    fn play(sound: &mut dyn Sound, blocks: usize) -> f32 {
+        let info = MockInfoBuilder::new().build();
+        let mut most = 0f32;
+        let before = ASKED.get();
+        for _ in 0..blocks {
+            let mut out = [Frame::ZERO; BLOCK];
+            sound.process(&mut out, STEP, &info);
+            most = out
+                .iter()
+                .fold(most, |most, frame| most.max(frame.left.abs()));
+        }
+        assert_eq!(ASKED.get(), before, "the sound asked for memory");
+        most
+    }
+
+    fn clips() -> Clips {
+        let frames = vec![Frame::from_mono(0.5); 30_000].into();
+        HashMap::from([(
+            7,
+            Clip {
+                frames,
+                rate: 44_100,
+            },
+        )])
+    }
+
+    #[test]
+    fn a_synth_asks_for_no_memory_while_it_plays() {
+        let mut cue = Cue::new_synth();
+        let trigger = SynthKind::Trigger {
+            name: "Bang".into(),
+        };
+        let mut add = |kind| cue.add(CueKind::Synth(kind), [0.0; 2]).unwrap();
+        let trigger = add(trigger);
+        // All kinds, each with all that fits, one after the other.
+        let mut last = add(SynthKind::Noise);
+        for kind in SynthKind::all() {
+            let sound = match kind {
+                SynthKind::Sound { .. } => SynthKind::Sound {
+                    sound: Some(7),
+                    repeats: true,
+                },
+                kind => kind,
+            };
+            let node = cue.add(CueKind::Synth(sound), [0.0; 2]).unwrap();
+            for input in 0..cue.node(node).unwrap().inputs.len() {
+                if cue.connect(node, input, Some(last)).is_err() {
+                    let _ = cue.connect(node, input, Some(trigger));
+                }
+            }
+            let mix = cue.add(CueKind::Synth(SynthKind::Mix), [0.0; 2]).unwrap();
+            cue.connect(mix, 0, Some(last)).unwrap();
+            cue.connect(mix, 1, Some(node)).unwrap();
+            last = mix;
+        }
+        cue.connect(OUTPUT, 0, Some(last)).unwrap();
+        cue.check().unwrap();
+        let mut values = Values::new();
+        let new = || Plan::new(&cue, &values, &clips(), 48_000.0, 1, 0.0);
+        let (plan, engine) = new();
+        let (_, other) = new();
+        let (mut sound, mut handle) = Made::new(engine, 0.0, 1.0, 1.0, 0.0).into_sound().unwrap();
+        assert!(play(&mut *sound, 200) > 0.0);
+        handle.change(other);
+        music::hit(&mut values, hit_word("bang"));
+        plan.tell(&cue, &values);
+        assert!(play(&mut *sound, 200) > 0.0);
+        handle.pause(Tween::default());
+        play(&mut *sound, 100);
+        assert_eq!(play(&mut *sound, 10), 0.0);
+        handle.stop(Tween::default());
+        play(&mut *sound, 10);
+        assert!(sound.finished() && handle.state() == PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn music_asks_for_no_memory_while_it_plays() {
+        let mut music = Music {
+            tempo: 400.0,
+            ..Music::default()
+        };
+        music.sections[0].bars = 1;
+        let second = music.add_section().unwrap();
+        music.sections[1].name = "Second".into();
+        let (first, layer) = (music.sections[0].id, music.layers[0].id);
+        music.put(first, layer, Some(7));
+        music.put(second, layer, Some(7));
+        music.add_hit("Boom", 7).unwrap();
+        music.check().unwrap();
+        let mut values = Values::new();
+        let new = |values: &Values| MusicEngine::new(&music, values, &clips(), 0.0, None);
+        let (live, engine) = new(&values);
+        let (next, other) = new(&values);
+        let (mut sound, handle) = Made::new(engine, 0.0, 1.0, 1.0, 0.0).into_sound().unwrap();
+        assert!(play(&mut *sound, 300) > 0.0);
+        music::go_to(&mut values, word("second"));
+        music::hit(&mut values, hit_word("Boom"));
+        live.tell(&music, &values);
+        assert!(play(&mut *sound, 300) > 0.0);
+        assert_eq!(live.place().section, second);
+        handle.change(other);
+        next.tell(&music, &values);
+        assert!(play(&mut *sound, 300) > 0.0);
+        assert_eq!(next.place().section, second);
+    }
+
+    #[test]
+    fn the_time_is_right_after_hours() {
+        let (_, engine) = Plan::new(
+            &Cue::first_synth(),
+            &Values::new(),
+            &Clips::new(),
+            48_000.0,
+            1,
+            0.0,
+        );
+        let start = 100_000.0;
+        let (mut sound, handle) = Made::new(engine, start, 1.0, 1.0, 0.0)
+            .into_sound()
+            .unwrap();
+        play(&mut *sound, 375);
+        assert_eq!(handle.position(), f64::from(start) + 1.0);
     }
 }

@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use egui::{Event, Key};
 
 use crate::{
-    cue_graph::{Held, Menu, STEP, bounds_of, free_place, rect_of},
+    cue_graph::{Held, Menu, bounds_of, free_place, rect_of},
     cues::{Cue, CueKind, CueNode, OUTPUT},
     editor::{Below, Command, Editor},
-    graph_ui::View,
+    graph_canvas::{View, snapped},
     material_editor::{Asset, Note},
     music::Music,
     music_ui::MusicPart,
@@ -111,7 +111,7 @@ impl Editor {
     pub fn add_cue_node(&mut self, kind: CueKind, [x, y]: [f32; 2]) -> Option<u32> {
         let mut new = None;
         self.edit_cue(|cue| {
-            new = cue.add(kind, [x, y].map(|at| (at / STEP).round() * STEP));
+            new = cue.add(kind, [x, y].map(snapped));
             new.map(drop).ok_or("A cue has room for 200 nodes.".into())
         });
         if let Some(id) = new {
@@ -212,7 +212,7 @@ impl Editor {
             Some([x, y]) => [x - corner.x, y - corner.y],
             None => [32.0; 2],
         };
-        let moved = moved.map(|by| (by / STEP).round() * STEP);
+        let moved = moved.map(snapped);
         self.paste_cue_part(part, moved);
     }
 
@@ -342,13 +342,15 @@ impl Editor {
 
     /// What keeps the seen cue from being heard, each with its node.
     pub fn cue_problems(&mut self) -> Vec<(u32, String)> {
-        let Some((_, cue)) = self.shown_cue() else {
+        // Not with `shown_cue`, because `sound_facts` is changed here.
+        let document = &self.document;
+        let shown = self.cues.shown.and_then(|id| document.sound(id));
+        let Some(cue) = shown.and_then(|sound| sound.cue.as_ref()) else {
             return Vec::new();
         };
-        let (cue, document) = (cue.clone(), &self.document);
         let mut problems = Vec::new();
         for node in &cue.nodes {
-            let title = document.cue_title(node);
+            let title = || document.cue_title(node);
             let problem = match node.kind {
                 CueKind::Output { .. } | CueKind::Synth(SynthKind::Output)
                     if node.inputs[0].from.is_none() =>
@@ -358,18 +360,24 @@ impl Editor {
                 _ if node.kind.sound().is_some() => match (node.kind.sound().flatten())
                     .and_then(|id| document.sound(id))
                 {
-                    None => format!("{title} has no sound yet. Choose one in the Details."),
+                    None => format!("{} has no sound yet. Choose one in the Details.", title()),
                     Some(sound) if sound.has_file() => match self.sound_facts.get(&sound.file) {
-                        Some(Err(_)) => format!("The file of {title} could not be read."),
+                        Some(Err(_)) => format!("The file of {} could not be read.", title()),
                         _ => continue,
                     },
                     Some(_) => continue,
                 },
                 CueKind::Switch if node.by.is_none() => {
-                    format!("{title} always plays its first sound. Connect a Parameter to On.")
+                    format!(
+                        "{} always plays its first sound. Connect a Parameter to On.",
+                        title()
+                    )
                 }
                 CueKind::Attenuation { attenuation: None } => {
-                    format!("{title} changes nothing yet. Choose one in the Details.")
+                    format!(
+                        "{} changes nothing yet. Choose one in the Details.",
+                        title()
+                    )
                 }
                 _ => continue,
             };

@@ -70,6 +70,24 @@ impl World {
         }
     }
 
+    /// For shaders that say `//#use rays`. Must match rays.wgsl.
+    pub fn bindings<'a>(&'a self, data: &'a SceneData) -> [(u32, wgpu::BindingResource<'a>); 12] {
+        [
+            (1, self.tlas.as_binding()),
+            (2, data.objects.as_entire_binding()),
+            (3, data.materials.as_entire_binding()),
+            (4, self.meshes.as_entire_binding()),
+            (5, data.vertices.as_entire_binding()),
+            (6, data.indices.as_entire_binding()),
+            (7, data.lights.as_entire_binding()),
+            (23, data.uvs.as_entire_binding()),
+            (24, gfx::view(&data.colors)),
+            (25, gfx::view(&data.values)),
+            (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
+            (27, data.parameters.as_entire_binding()),
+        ]
+    }
+
     /// Follows an edit of the scene. Unless everything was kept, whatever was bound to this
     /// has to be bound again, and all objects placed again.
     pub fn edit(

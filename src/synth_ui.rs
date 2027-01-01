@@ -9,6 +9,7 @@ use crate::{
     cue_graph::{Field, LIT, WORD, facts_of, rough, set_field},
     cues::{Cue, CueNode},
     editor::Editor,
+    sound_ui::dashed,
     synth::{SynthKind, Takes},
     synth_player::{self, Clips},
     widgets::*,
@@ -135,15 +136,7 @@ fn wired_bar(ui: &mut Ui, place: Option<f32>, text: &str, hint: &str) {
         let filled = rect.with_max_x(rect.left() + rect.width() * place);
         painter.rect_filled(filled, 3.0, WIRED);
     }
-    let line = Stroke::new(1.0, WORD.gamma_multiply(0.5));
-    let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-    ];
-    painter.extend(Shape::dashed_line(&corners, line, 3.0, 3.0));
+    dashed(&painter, rect, WORD.gamma_multiply(0.5));
     let end = rect.right_center() - vec2(8.0, 0.0);
     painter.text(end, Align2::RIGHT_CENTER, text, font(NORMAL), WORD);
     response.on_hover_text(hint);

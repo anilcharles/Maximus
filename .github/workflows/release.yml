@@ -76,9 +76,12 @@ jobs:
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
       - run: ./get-steam-audio.sh "$TARGET"
-      - name: What the processor needs to follow light, which Linux has as a package
+      - name: What the processor needs to follow light, and on Windows some graphics cards. Linux has it as a package
         if: runner.os != 'Linux'
         run: ./get-cpu-renderer.sh "$TARGET"
+      - name: Microsoft's runtime, which the denoiser needs
+        if: runner.os == 'Windows'
+        run: .github/windows_runtime.sh
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
