@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     attached::{Hold, Place},
+    cloth::{Kind, Loose},
     document::{Document, Library},
     mesh::Mesh,
     skeleton::{self, Animation, Clip, Manner, Playing, Rig, SharedPlaying},
@@ -41,6 +42,9 @@ pub struct Animator {
     /// The sound that plays when one of its feet lands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    /// Its parts that swing, such as a cloak and hair. Each part is there once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loose: Vec<Loose>,
 }
 
 impl Default for Animator {
@@ -53,23 +57,24 @@ impl Default for Animator {
             in_place: true,
             files: Vec::new(),
             steps: None,
+            loose: Vec::new(),
         }
     }
 }
 
 impl Animator {
     pub fn check(&self) -> Result<(), String> {
-        if SPEEDS.contains(&self.speed) && STARTS.contains(&self.start) {
-            Ok(())
-        } else {
-            Err("has an impossible animation speed or start".into())
+        if !SPEEDS.contains(&self.speed) || !STARTS.contains(&self.start) {
+            return Err("has an impossible animation speed or start".into());
         }
+        self.loose.iter().try_for_each(Loose::check)
     }
 
     /// As it is kept with an object. A building whose door doesn't turn is drawn as quickly as any other
     /// without one.
     pub fn kept(self, rig: &Rig) -> Option<Self> {
-        let is_still = self.clip.is_empty() && self.files.is_empty() && !rig.bends;
+        let is_still =
+            self.clip.is_empty() && self.files.is_empty() && !rig.bends && self.loose.is_empty();
         (!is_still).then_some(self)
     }
 
@@ -82,7 +87,7 @@ impl Animator {
                 }
             )*};
         }
-        take!(clip, speed, repeats, start, in_place, files, steps);
+        take!(clip, speed, repeats, start, in_place, files, steps, loose);
     }
 }
 
@@ -94,6 +99,8 @@ pub struct Cast {
     pub clips: Vec<Arc<Clip>>,
     /// A ball around it, wherever its animations move it.
     pub reach: (Vec3, f32),
+    /// The names of the parts that can swing. Each is there once.
+    pub parts: Vec<String>,
 }
 
 impl Cast {
@@ -115,7 +122,14 @@ impl Cast {
         let clips: Vec<_> = clips.into_iter().map(Arc::new).collect();
         let vertices = meshes.iter().flat_map(|mesh| &mesh.skin);
         let reach = skeleton::reach(vertices, rig.joints.len());
+        let mut parts: Vec<String> = Vec::new();
+        for mesh in meshes.iter().filter(|mesh| !mesh.skin.is_empty()) {
+            if !parts.contains(&mesh.name) {
+                parts.push(mesh.name.clone());
+            }
+        }
         Self {
+            parts,
             reach: skeleton::bounds(rig, &clips, &reach),
             rig: rig.clone(),
             clips,
@@ -128,6 +142,13 @@ impl Cast {
             let mut clips = self.clips.iter();
             clips.find(|clip| clip.name.eq_ignore_ascii_case(name.trim()))
         })
+    }
+
+    /// Its parts that are loose by their names, such as hair. Nobody chose them yet.
+    pub fn usual_loose(&self) -> Vec<Loose> {
+        let parts = self.parts.iter();
+        let found = parts.filter_map(|part| Some(Kind::of_name(part)?.usual(part)));
+        found.collect()
     }
 
     pub fn names(&self) -> Vec<&str> {

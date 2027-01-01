@@ -1933,11 +1933,6 @@ impl Editor {
 
     /// The size that the picture is drawn at.
     pub fn scale(&mut self, ui: &mut Ui) {
-        if self.settings.has("upscaling") && !self.can_upscale {
-            let text = "Upscaling needs MetalFX, which this computer doesn't have.";
-            ui.label(soft("100%")).on_hover_text(text);
-            return;
-        }
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
@@ -2437,10 +2432,7 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = match self.settings.has("upscaling") && !self.can_upscale {
-                true => 100,
-                false => self.settings.scale,
-            };
+            let scale = self.settings.scale;
             format!(
                 "{} quality, rendered at {scale}%",
                 preset_name(self.settings)
@@ -2769,7 +2761,6 @@ const PAGED: &str = "virtualshadows";
 pub fn why_not(technique: &str) -> &'static str {
     match technique {
         PAGED => "This needs a graphics card with clip distances.",
-        "upscaling" => "This needs MetalFX, which this computer doesn't have.",
         _ => NO_RAYS,
     }
 }
@@ -2973,8 +2964,8 @@ pub const EXPLAINED: [Technique; 29] = [
     Technique {
         name: "upscaling",
         title: "Upscaling",
-        about: "Sharpens the picture with earlier frames.",
-        more: "Uses MetalFX. The engine can draw at a lower size and still show a sharp picture.",
+        about: "Sharpens the picture and smooths edges with earlier frames.",
+        more: "The engine can draw at a lower size and still show a sharp picture. At 100%, it smooths edges. Uses MetalFX on a Mac.",
     },
 ];
 

@@ -151,6 +151,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/character_ui.rs` | How they look in the inspector |
 | `src/attached.rs` | What goes along with a bone of a character, such as a sword in its hand |
 | `src/character_tools.rs` | What AI tools can do with them |
+| `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
 | `src/skinning.rs` | Bending their meshes on the graphics card |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
@@ -205,7 +206,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/film.rs` | The film look: glow around bright things |
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
-| `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
+| `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |

@@ -628,7 +628,7 @@ impl WindowTarget {
         } else {
             renderer.stream(frame.settings.has("streaming"));
             // Upscaling gets sharper with every frame.
-            let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
+            let upscales = frame.settings.has("upscaling");
             for _ in 1..if upscales { 32 } else { 1 } {
                 renderer.draw(&canvas.view, frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
