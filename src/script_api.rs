@@ -2594,7 +2594,9 @@ enum Later {
 
 thread_local! {
     static SCRIPTS: RefCell<Vec<Rc<Running>>> = const { RefCell::new(Vec::new()) };
-    /// The same ones by their object.
+    /// Those that did not start yet.
+    static NEW: RefCell<Vec<Rc<Running>>> = const { RefCell::new(Vec::new()) };
+    /// All of them by their object.
     static OWN: RefCell<HashMap<u32, Vec<Rc<Running>>>> = RefCell::default();
     static ENEMIES: RefCell<HashSet<u32>> = RefCell::default();
     /// Who shot what, until that flies.
@@ -2625,6 +2627,7 @@ fn add(object: Object, kind: Kind, given: Vec<(String, String)>) {
     });
     if !is_model {
         unsafe { host::join(object.0, 0) };
+        NEW.with_borrow_mut(|new| new.push(running.clone()));
     }
     OWN.with_borrow_mut(|own| own.entry(object.0).or_default().push(running.clone()));
     SCRIPTS.with_borrow_mut(|all| all.push(running));
@@ -2679,8 +2682,9 @@ fn runs(object: Object) {
 }
 
 fn start_new() {
-    for script in all() {
-        if !script.is_model && !script.gone.get() && !script.started.replace(true) {
+    for script in NEW.take() {
+        if !script.gone.get() {
+            script.started.set(true);
             runs(script.object);
             script.script.borrow_mut().start(script.object);
         }

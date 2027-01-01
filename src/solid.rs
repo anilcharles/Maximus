@@ -931,20 +931,21 @@ impl Solid {
     fn mesh(&self) -> Mesh {
         let links = self.links();
         let areas: Vec<Vec3> = self.faces.iter().map(|face| self.area(face)).collect();
+        let directions: Vec<Vec3> = areas.iter().map(|area| area.normalize_or_zero()).collect();
         let least = self.smooth.to_radians().cos();
         let mut mesh = Mesh::default();
         mesh.tiled = true;
         let mut known: HashMap<(u32, [i32; 3], u32), u32> = HashMap::new();
         for (index, face) in self.faces.iter().enumerate() {
-            let own = areas[index].normalize_or_zero();
+            let own = directions[index];
             let side = side_of(own);
             let vertices: Vec<u32> = (face.iter())
                 .map(|&point| {
                     // Large faces count for more, so that they stay flat next to a round edge.
                     let near = links.around[point as usize].iter();
-                    let near = near.map(|&face| areas[face as usize]);
-                    let sum: Vec3 = (near)
-                        .filter(|area| area.normalize_or_zero().dot(own) >= least - 1e-4)
+                    let sum: Vec3 = (near.map(|&face| face as usize))
+                        .filter(|&face| directions[face].dot(own) >= least - 1e-4)
+                        .map(|face| areas[face])
                         .sum();
                     let normal = sum.normalize_or(own.normalize_or(Vec3::Y));
                     let key = (normal * 1e3).round().as_ivec3().to_array();

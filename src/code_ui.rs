@@ -4,7 +4,9 @@
 use egui::{
     Align, Align2, CentralPanel, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Layout,
     Margin, Modifiers, Panel, PointerButton, Popup, Pos2, Rect, Response, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    cache::{ComputerMut, FrameCache},
+    pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
     text_edit::TextEditState,
     vec2,
@@ -267,6 +269,17 @@ fn short(name: &str) -> String {
     match name.char_indices().nth(24) {
         Some((end, _)) => format!("{}…", &name[..end]),
         None => name.into(),
+    }
+}
+
+/// Colors the code again only when it changed. A file can have thousands of lines, and its tab is drawn
+/// in every frame.
+#[derive(Default)]
+struct Colors;
+
+impl ComputerMut<&str, LayoutJob> for Colors {
+    fn compute(&mut self, code: &str) -> LayoutJob {
+        code_job(code)
     }
 }
 
@@ -659,7 +672,11 @@ impl Editor {
         area.show(ui, |ui| {
             let seen = ui.clip_rect();
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
-                ui.fonts_mut(|fonts| fonts.layout_job(code_job(text.as_str())))
+                let job = ui.memory_mut(|memory| {
+                    let known = memory.caches.cache::<FrameCache<LayoutJob, Colors>>();
+                    known.get(text.as_str()).clone()
+                });
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let room = ui.available_size();
             let output = TextEdit::multiline(&mut code)
