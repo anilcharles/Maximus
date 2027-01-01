@@ -345,10 +345,7 @@ impl Editor {
         let tag = match needed.filter(|_| is_missing) {
             _ if !is_used => None,
             Some(needed) => Some((format!("Needs {}", technique(needed).title), DIM)),
-            // It can be switched off there, to draw at another size without it.
-            None if !can || name == "upscaling" && !self.can_upscale => {
-                Some(("Not on this computer".into(), DIM))
-            }
+            None if !can => Some(("Not on this computer".into(), DIM)),
             None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
         };
         if let Some((tag, color)) = tag {
@@ -369,7 +366,7 @@ impl Editor {
             if !is_used {
                 ui.label(NOT_TRACED);
             }
-            if !can || name == "upscaling" && !self.can_upscale {
+            if !can {
                 ui.label(why_not(name));
             }
         });

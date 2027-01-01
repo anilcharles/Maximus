@@ -59,6 +59,25 @@ impl Picture {
             .count()
     }
 
+    /// The average of every `times` x `times` pixels, as light and not as it is stored.
+    pub fn smaller(&self, times: u32) -> Self {
+        let size = self.size / times;
+        let light = |value: u8| (f32::from(value) / 255.0).powf(2.2);
+        let mut rgb = Vec::new();
+        for (y, x) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (y, x))) {
+            for part in 0..3 {
+                let places =
+                    (0..times * times).map(|i| (x * times + i % times, y * times + i / times));
+                let sum: f32 = places
+                    .map(|(x, y)| light(self.rgb[((y * self.size.x + x) * 3 + part) as usize]))
+                    .sum();
+                let average = (sum / (times * times) as f32).powf(1.0 / 2.2);
+                rgb.push((average * 255.0).round() as u8);
+            }
+        }
+        Self { size, rgb }
+    }
+
     /// The usual difference between the colors of two pictures, from 0 to 255.
     pub fn difference(&self, other: &Self) -> f32 {
         let squares = (self.rgb.iter().zip(&other.rgb))

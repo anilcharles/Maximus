@@ -164,7 +164,7 @@ struct Targets {
     /// The same for the shadows of lamps.
     has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
-    upscaler: Option<(Upscaler, wgpu::TextureView)>,
+    upscaler: Option<(Upscales, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     /// The light that materials give off. Only a single pixel if none does.
@@ -206,6 +206,13 @@ struct Targets {
     lens: Option<Lens>,
     exposure: Exposure,
     grid: wgpu::BindGroup,
+}
+
+/// What makes a small picture large.
+enum Upscales {
+    MetalFx(Upscaler),
+    /// Where there is no MetalFX.
+    Own(upscaler::Own),
 }
 
 /// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
@@ -984,10 +991,6 @@ impl Renderer {
         World::is_possible(&self.device)
     }
 
-    pub fn can_upscale(&self) -> bool {
-        Upscaler::is_possible(&self.device)
-    }
-
     pub fn size(&self) -> UVec2 {
         self.targets.size
     }
@@ -1571,7 +1574,10 @@ impl Renderer {
             let place = glass::Place::BeforeWater;
             glass.draw(encoder, &self.glass_inputs(), &from, place, &mut profiler);
         }
-        if let Some((upscaler, output)) = &self.targets.upscaler {
+        if let Some((Upscales::Own(upscaler), output)) = &self.targets.upscaler {
+            upscaler.draw(&self.queue, encoder, output, reset, &mut profiler);
+        }
+        if let Some((Upscales::MetalFx(upscaler), output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
@@ -1911,21 +1917,6 @@ impl Targets {
         extra: Extra,
     ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
-        let upscaler = settings
-            .has("upscaling")
-            .then(|| Upscaler::new(device, size, output))
-            .flatten()
-            .map(|upscaler| {
-                let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
-                let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
-                clear_through_wgpu(device, queue, &texture);
-                (upscaler, texture)
-            });
-        // Without an upscaler, a small picture would only be blurry.
-        let size = match upscaler {
-            None if settings.has("upscaling") => output,
-            _ => size,
-        };
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -1935,6 +1926,19 @@ impl Targets {
         let depth = texture("depth", DEPTH_FORMAT, drawn);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
         let usage = Usage::STORAGE_BINDING;
+        let upscaler = settings.has("upscaling").then(|| {
+            let large = |usage| gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+            if let Some(upscaler) = Upscaler::new(device, size, output) {
+                let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
+                clear_through_wgpu(device, queue, &large);
+                return (Upscales::MetalFx(upscaler), large);
+            }
+            let large = large(Usage::STORAGE_BINDING | Usage::COPY_SRC);
+            let inputs = [&hdr, &depth, &gbuffer[2]];
+            let (frame, sampler) = (&shared.frame_buffer, &shared.linear_sampler);
+            let own = upscaler::Own::new(device, frame, sampler, inputs, &large);
+            (Upscales::Own(own), large)
+        });
         let half = size.map(|side| side.div_ceil(2)).into();
         let raw_occlusion = gfx::texture(device, "raw occlusion", half, Format::R32Float, usage);
         let occlusion = texture("occlusion", Format::R32Float, usage);
@@ -3721,7 +3725,6 @@ mod tests {
     }
 
     /// MetalFX writes where `wgpu` can't see it, which used to leave the first frame black.
-    /// Only a Mac upscales, so elsewhere this draws without it.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn the_first_frame_with_upscaling_is_not_black() {
@@ -3740,6 +3743,64 @@ mod tests {
         assert!(first(&mut renderer) > 0, "at start");
         renderer.resize(SIZE);
         assert!(first(&mut renderer) > 0, "after a resize");
+    }
+
+    /// Compares with a picture that is drawn four times as wide and high, and then made small.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_looks_like_many_more_pixels() {
+        const FINER: u32 = 4;
+        let size = UVec2::new(480, 270);
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let dir = std::env::var_os("MAXIMUS_TEST_PICTURES").map(std::path::PathBuf::from);
+        for name in ["outdoor", "night"] {
+            let draw = |size: UVec2, settings: &str, frames: u32, moves: bool| {
+                let scene = crate::scenes::by_name(name).unwrap();
+                let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+                let canvas = Canvas::new(&gpu, size);
+                for number in 0..frames {
+                    // It always ends at the same place.
+                    let back = (frames - 1 - number) as f32 / 60.0;
+                    let time = 2.0 - if moves { back } else { 0.0 };
+                    let frame = Frame {
+                        camera: (renderer.scene.path)(time),
+                        time,
+                        settings: Settings::parse(settings).unwrap(),
+                        grid: false,
+                    };
+                    renderer.draw(&canvas.view, &frame, None);
+                    (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                }
+                canvas.read(&gpu).unwrap()
+            };
+            let plain = "none+sun+lights+sky+culling+shadows+clusters";
+            let fine = draw(size * FINER, plain, 1, false).smaller(FINER);
+            for moves in [false, true] {
+                let off = |scale: u32| {
+                    let picture = draw(size, &format!("{plain}+scale{scale}"), 1, false);
+                    picture.difference(&fine)
+                };
+                let on = |scale: u32| {
+                    let settings = format!("{plain}+upscaling+scale{scale}");
+                    let picture = draw(size, &settings, 40, moves);
+                    if let Some(dir) = &dir {
+                        let name = format!("{name}-{scale}-{moves}.png");
+                        picture.save(&dir.join(name)).unwrap();
+                    }
+                    picture.difference(&fine)
+                };
+                let [off_50, off_67, off_100] = [50, 67, 100].map(off);
+                let [on_50, on_67, on_100] = [50, 67, 100].map(on);
+                println!(
+                    "{name}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
+                     100%. On: {on_50}, {on_67}, {on_100}"
+                );
+                assert!(on_50 < off_50 && on_67 < off_67 && on_100 < off_100);
+            }
+            if let Some(dir) = &dir {
+                fine.save(&dir.join(format!("{name}-fine.png"))).unwrap();
+            }
+        }
     }
 
     /// Turns block compression off, for graphics cards that can't read compressed images.
@@ -5644,6 +5705,11 @@ mod tests {
             assert!(whole == again, "it left something behind");
             let difference = tiled.difference(&whole);
             println!("{tiles}: {difference}");
+            if let Some(dir) = std::env::var_os("MAXIMUS_TEST_PICTURES") {
+                let dir = std::path::PathBuf::from(dir);
+                whole.save(&dir.join(format!("{plain}.png"))).unwrap();
+                tiled.save(&dir.join(format!("{tiles}.png"))).unwrap();
+            }
             assert!(difference < 1.0, "{difference}");
         }
         // Without waiting it starts blurry, and gets there.
