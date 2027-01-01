@@ -430,7 +430,7 @@ mod tests {
     use crate::{
         animation::Moves,
         document::{Document, Library, Object, Shape},
-        material_graph::{Graph, Shading},
+        material_graph::{Blend, Graph, Shading},
         materials::Source,
         picture::{self, Canvas},
         processor, scenes,
@@ -557,8 +557,18 @@ mod tests {
             ball.material = Some(document.add_material(shading.name(), source));
             document.objects.push(ball);
         }
+        let graph = Graph {
+            blend: Blend::Translucent,
+            ..Graph::default()
+        };
+        let mut pane = Object::new(Shape::Cube);
+        pane.scale = Vec3::new(8.0, 4.0, 0.1);
+        pane.position = Vec3::new(0.0, 2.0, 1.0);
+        pane.material = Some(document.add_material("Glass", Source::Nodes { graph, draft: None }));
+        document.objects.push(pane);
         let mut scene = Library::new().scene(&document, Moves::Game);
-        assert!(scene.graphs.traits && scene.graphs.scatters);
+        let graphs = &scene.graphs;
+        assert!(graphs.traits && graphs.scatters && graphs.see_through);
         let frame = Frame {
             camera: (scene.path)(0.0),
             time: 0.0,
