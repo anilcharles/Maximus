@@ -1027,16 +1027,16 @@ impl Document {
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
         let folder = folder_of(path);
-        document.change_files(&|file| *file = folder.join(&file));
+        document.change_files(&mut |file| *file = folder.join(&file));
         Ok(document)
     }
 
     /// Goes through every file that the scene and the others with it name.
-    fn change_files(&mut self, change: &impl Fn(&mut PathBuf)) {
+    pub fn change_files(&mut self, change: &mut impl FnMut(&mut PathBuf)) {
         let reusables = self.reusables.iter_mut();
         let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
         for object in self.objects.iter_mut().chain(reusables) {
-            object.models_mut().into_iter().for_each(change);
+            object.models_mut().into_iter().for_each(&mut *change);
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 change(file);
             }
@@ -1315,7 +1315,7 @@ impl Document {
         let mut document = self.clone();
         document.engine = Some(env!("CARGO_PKG_VERSION").into());
         document.gather_shared();
-        document.change_files(&|file| {
+        document.change_files(&mut |file| {
             if let Ok(near) = file.strip_prefix(&folder) {
                 *file = near.to_string_lossy().replace('\\', "/").into();
             }
@@ -1423,7 +1423,7 @@ fn free_name(name: &str, taken: &HashSet<String>, next: &mut HashMap<String, u32
 const MOST_IMAGES: usize = 256;
 
 /// The folder that a file is in.
-fn folder_of(path: &Path) -> PathBuf {
+pub fn folder_of(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
     path.parent().map_or_else(PathBuf::new, PathBuf::from)
 }

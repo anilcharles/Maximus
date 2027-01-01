@@ -53,6 +53,7 @@ use crate::{
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
     technique_ui::Pointed,
+    templates::Template,
     terrain::Terrain,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
@@ -68,7 +69,7 @@ pub enum Command {
     /// Asks for the name of a new project and where it is stored.
     NewProject,
     /// A new project in this file.
-    CreateProject(PathBuf),
+    CreateProject(PathBuf, &'static Template),
     /// Adds, opens, renames or deletes one of the scenes of the project.
     Scene(SceneAct),
     Open,
@@ -1011,7 +1012,7 @@ impl Editor {
         let leaves_document = matches!(
             command,
             Command::New
-                | Command::CreateProject(_)
+                | Command::CreateProject(..)
                 | Command::Open
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
@@ -1114,7 +1115,7 @@ impl Editor {
         match command {
             Command::New => self.show_new(None),
             Command::NewProject => self.ask_for_new_project(),
-            Command::CreateProject(file) => self.create_project(file),
+            Command::CreateProject(file, template) => self.create_project(file, template),
             Command::Scene(act) => self.scene_act(act),
             Command::Open => {
                 self.ask_for_file(Purpose::Open);

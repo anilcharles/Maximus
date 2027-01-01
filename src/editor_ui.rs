@@ -40,6 +40,7 @@ use crate::{
     still_denoiser,
     surfaces::SoundsLike,
     technique_ui::NOT_TRACED,
+    templates::Template,
     timeline::{Action, key_button},
     update_ui::open_outside,
     walk::speed_text,
@@ -2566,9 +2567,19 @@ pub fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
 
 /// A picture of an example.
 pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
-    let Some(texture) = known_picture(ui, name, || scenes::picture(name)) else {
-        return;
-    };
+    if let Some(texture) = known_picture(ui, name, || scenes::picture(name)) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+pub fn template_picture(ui: &Ui, template: &Template, rect: Rect) {
+    let name = format!("template {}", template.name);
+    if let Some(texture) = known_picture(ui, &name, || template.picture()) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+fn fill_with(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
     // Fills the place, without the parts that don't fit.
     let [width, height] = texture.resolution().map(|size| size as f32);
     let shown = (rect.width() / rect.height()) / (width / height);

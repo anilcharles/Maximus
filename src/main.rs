@@ -138,6 +138,7 @@ mod synth;
 mod synth_player;
 mod synth_ui;
 mod technique_ui;
+mod templates;
 mod terrain;
 mod texture_cache;
 mod timeline;

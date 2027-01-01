@@ -662,7 +662,12 @@ impl Physics {
         let queries = self.world.query_pipeline_with_filter(filter);
         let (collider, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
         let index = (self.world.colliders[collider].user_data as usize).checked_sub(1);
+        // Some models give a normal that is no number.
         let normal = Vec3::from_array(hit.normal.to_array());
+        let normal = match normal.is_finite() {
+            true => normal,
+            false => -way.normalize_or_zero(),
+        };
         Some((index, normal, hit.time_of_impact))
     }
 

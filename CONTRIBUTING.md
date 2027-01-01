@@ -38,8 +38,18 @@ cargo run --release -- --last-light          # W A S D or arrows to walk, Space 
                                              # Enter plays again, Esc quits
 ```
 
-`src/script_api.rs` and `src/player_script.rs` are no part of the engine, so `cargo fmt` skips them:
-`rustfmt --edition 2024 src/script_api.rs src/player_script.rs`.
+The templates of the New Project window are in `assets/templates`. Python scripts make them: change the code in
+`docs/templates/scripts` or the scenes in `docs/templates/scenes.py`, not the files they write. The pictures are path traced,
+which takes some minutes. `docs/templates/models.py` makes the models, and says what it needs at its top.
+
+```sh
+python3 docs/templates/scenes.py             # puts the code and the scenes into assets/templates
+cargo build --release
+python3 docs/templates/pictures.py           # needs pip install bpy
+```
+
+`src/script_api.rs`, `src/player_script.rs` and the code of the templates are no part of the engine, so `cargo fmt` skips them:
+`rustfmt --edition 2024 src/script_api.rs src/player_script.rs docs/templates/scripts/*/*.rs`.
 
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
@@ -52,7 +62,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/editor_ui.rs` | The editor's menus and panels |
 | `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
-| `src/new_project.rs` | Asking for the name of a new project and where it is stored |
+| `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
+| `src/templates.rs` | What a new project can start from, and writing its files |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
 | `src/app_icon.rs` | The icon of Maximus in the Dock or the taskbar |
