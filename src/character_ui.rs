@@ -14,8 +14,8 @@ use crate::{
     file_assets::{FileKind, full_path},
     icons,
     widgets::{
-        Look, Section, choices, drop_button, flag, icon_button, is_searching, menu_item, menu_line,
-        number, property, section, soft, wide_button,
+        Look, Section, choices, drop_button, icon_button, is_searching, menu_item, menu_line,
+        number, property, section, soft, wide_button, wide_flag,
     },
 };
 
@@ -285,7 +285,7 @@ impl Editor {
             }
             if let Some(clip) = playing {
                 number(ui, "Speed", &mut animator.speed, usual.speed, SPEEDS, false);
-                flag(ui, "Loop", &mut animator.repeats, usual.repeats);
+                wide_flag(ui, "Loop", 100.0, &mut animator.repeats, usual.repeats);
                 let longest = clip.animation.length.max(animator.start);
                 let longest = longest.clamp(0.1, *STARTS.end());
                 let row = ui.scope(|ui| {
@@ -298,14 +298,26 @@ impl Editor {
             }
             if cast.rig.bends && !cast.clips.is_empty() {
                 let row = ui.scope(|ui| {
-                    flag(ui, "Moves Object", &mut animator.carries, usual.carries);
+                    wide_flag(
+                        ui,
+                        "Moves Object",
+                        100.0,
+                        &mut animator.carries,
+                        usual.carries,
+                    );
                 });
                 row.response.on_hover_text(
                     "In a game with a script, the object goes where its animation goes, as fast as its \
                      steps, and stops at walls. Also called root motion",
                 );
                 let row = ui.add_enabled_ui(!animator.carries, |ui| {
-                    flag(ui, "In Place", &mut animator.in_place, usual.in_place);
+                    wide_flag(
+                        ui,
+                        "In Place",
+                        100.0,
+                        &mut animator.in_place,
+                        usual.in_place,
+                    );
                 });
                 row.response
                     .on_hover_text(
@@ -316,7 +328,13 @@ impl Editor {
             }
             if cast.legs.is_some() {
                 let row = ui.scope(|ui| {
-                    flag(ui, "Feet on Ground", &mut animator.stands, usual.stands);
+                    wide_flag(
+                        ui,
+                        "Feet on Ground",
+                        100.0,
+                        &mut animator.stands,
+                        usual.stands,
+                    );
                 });
                 row.response.on_hover_text(
                     "In a game with a script, its feet stand on slopes and steps, and its knees bend \
@@ -325,10 +343,17 @@ impl Editor {
             }
             if !cast.limbs.is_empty() {
                 let row = ui.scope(|ui| {
-                    flag(ui, "Collapses", &mut animator.collapses, usual.collapses);
+                    wide_flag(
+                        ui,
+                        "Collapses",
+                        100.0,
+                        &mut animator.collapses,
+                        usual.collapses,
+                    );
                 });
                 row.response.on_hover_text(
-                    "When it dies in the game, its body falls and stays there. Otherwise it vanishes",
+                    "When it dies in the game, its body falls. Switched off, it never falls: enemies \
+                     vanish, and the player starts again at once",
                 );
             }
             if cast.rig.bends && !cast.clips.is_empty() {

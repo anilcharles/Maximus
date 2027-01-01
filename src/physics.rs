@@ -15,13 +15,17 @@ use std::{
 use glam::{Mat4, Quat, Vec3, vec3};
 use rapier3d::{
     control::{
-        CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+        CharacterAutostep, CharacterLength, EffectiveCharacterMovement,
+        KinematicCharacterController,
     },
-    parry::shape::{ConvexPolyhedron, TriMesh},
+    parry::{
+        query::ShapeCastOptions,
+        shape::{self, ConvexPolyhedron, TriMesh},
+    },
     prelude::{
         ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, Group,
-        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray,
-        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
+        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, QueryPipeline,
+        Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
         Vector,
     },
 };
@@ -56,6 +60,9 @@ const JUMP: f32 = 1.0;
 
 /// How far what walks stays away from everything else.
 const GAP: f32 = 0.02;
+/// How high and how deep a step is that it can go up, in meters.
+const STEP_HEIGHT: f32 = 0.35;
+const STEP_WIDTH: f32 = 0.2;
 
 /// Something that falls, or that a script moves.
 struct Falling {
@@ -112,14 +119,42 @@ pub struct Physics {
     lying: BTreeMap<usize, Ragdoll>,
 }
 
+/// How much higher the step is that something would stand on a little further ahead, if there is one and
+/// room for it.
+fn step_up(
+    queries: &QueryPipeline,
+    shape: &dyn shape::Shape,
+    from: &Pose,
+    ahead: Vector,
+) -> Option<f32> {
+    let (from, turn) = (from.translation, from.rotation);
+    let cast = |from: Vector, way: Vector, far: f32| {
+        let options = ShapeCastOptions {
+            target_distance: GAP,
+            stop_at_penetration: false,
+            max_time_of_impact: far,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let from = Pose::from_parts(from, turn);
+        queries.cast_shape(&from, way, shape, options)
+    };
+    let (high, far) = (STEP_HEIGHT + GAP, STEP_WIDTH + GAP);
+    let (up, ahead) = (Vector::new(0.0, 1.0, 0.0), ahead.normalize());
+    let above = from + up * high;
+    if cast(from, up, high).is_some() || cast(above, ahead, far).is_some() {
+        return None;
+    }
+    let (_, hit) = cast(above + ahead * far, -up, high)?;
+    let is_floor = hit.normal1.y > 50_f32.to_radians().cos();
+    is_floor.then_some(high - hit.time_of_impact)
+}
+
 /// A body that lies or falls.
 pub struct Lies {
     pub object: usize,
     /// Where its limbs are.
     pub places: Vec<(Vec3, Quat)>,
     pub lowest: f32,
-    /// Nothing of it moves any more.
-    pub rests: bool,
 }
 
 /// Everything but what lies around.
@@ -534,8 +569,8 @@ impl Physics {
         let walker = KinematicCharacterController {
             offset: CharacterLength::Absolute(GAP),
             autostep: Some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(0.35),
-                min_width: CharacterLength::Absolute(0.2),
+                max_height: CharacterLength::Absolute(STEP_HEIGHT),
+                min_width: CharacterLength::Absolute(STEP_WIDTH),
                 include_dynamic_bodies: false,
             }),
             snap_to_ground: Some(CharacterLength::Absolute(0.25)),
@@ -553,17 +588,36 @@ impl Physics {
         let start = from * own;
         let mut moved =
             walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
-        // On a level floor whose normal is rounded to a bit less than 1, Rapier takes the way ahead for
-        // sliding down and stops it, for good because nothing changes. Without the way down it goes
-        // on, and it snaps to the floor anyway.
+        // The way down that keeps it on the floor takes from the way ahead: it slides back on a slope, gets
+        // stuck at stairs when it is slow, and stops for good on a level floor whose normal is rounded to a
+        // bit less than 1. Along the floor it goes as far as it should, and it snaps to the floor anyway.
         let level = way.with_y(0.0);
-        let is_held = moved.translation.with_y(0.0).length() < level.length() * 0.01;
-        if way.y < 0.0 && is_held && level.length() > 1e-5 {
-            let is_floor = |hit: &CharacterCollision| hit.hit.normal1.y > 0.999;
-            if hits.iter().any(is_floor) {
-                hits.clear();
-                moved =
-                    walker.move_shape(STEP, &queries, &*shape, &start, level, |hit| hits.push(hit));
+        let missing = |moved: &EffectiveCharacterMovement| {
+            (moved.translation.with_y(0.0) - level).length() / level.length()
+        };
+        if way.y < 0.0 && level.length() > 1e-5 && missing(&moved) > 0.01 {
+            let normals = hits.iter().map(|hit| hit.hit.normal1);
+            let floor = normals.filter(|normal| normal.y > walker.max_slope_climb_angle.cos());
+            if let Some(floor) = floor.max_by(|a, b| a.y.total_cmp(&b.y)) {
+                let along = level.with_y(-floor.dot(level) / floor.y);
+                let mut others = Vec::new();
+                let other = walker.move_shape(STEP, &queries, &*shape, &start, along, |hit| {
+                    others.push(hit);
+                });
+                if other.grounded && missing(&other) < missing(&moved) {
+                    (moved, hits) = (other, others);
+                }
+            }
+            // Rapier only gets those up a step that reach far enough onto it at once. Others slide off its
+            // edge again, so they stay as high as the step until they are on it.
+            let filter = QueryFilter::exclude_dynamic().exclude_sensors();
+            let filter = filter.exclude_rigid_body(handle).groups(groups);
+            let fixed = world.query_pipeline_with_filter(filter);
+            if missing(&moved) > 0.3
+                && let Some(up) = step_up(&fixed, &*shape, &start, level)
+            {
+                moved.translation = level.with_y(up);
+                moved.grounded = true;
             }
         }
         let mut queries = world.broad_phase.as_query_pipeline_mut(
@@ -588,15 +642,15 @@ impl Physics {
     }
 
     /// How high the floor is that an object stands on: where its lowest point is, or would be if it stood.
-    pub fn floor_of(&self, index: usize) -> Option<f32> {
+    /// What walks stays a little above the floor.
+    pub fn floor_of(&self, index: usize, walks: bool) -> Option<f32> {
         let (at, _) = self.place_now(index)?;
         let body = &self.world.bodies[self.handle(index)?];
         let collider = &self.world.colliders[*body.colliders().first()?];
         let around = collider.shape().compute_local_aabb();
         let own = collider.position_wrt_parent();
         let middle = own.map_or(0.0, |own| own.translation.y) + around.center().y;
-        // What walks stays a little above the floor.
-        let gap = if body.is_kinematic() { GAP } else { 0.0 };
+        let gap = if walks { GAP } else { 0.0 };
         Some(at.y + middle - around.half_extents().y - gap)
     }
 
@@ -633,8 +687,11 @@ impl Physics {
             return Some(false);
         }
         let is_new = self.take_over(index)?;
+        let handle = self.handle(index)?;
+        let falls = self.world.bodies[handle].is_dynamic();
         self.set_solid(index, false);
-        let body = Ragdoll::new(&mut self.world, limbs, places, before, size);
+        let mut body = Ragdoll::new(&mut self.world, limbs, places, before, size);
+        body.falls = falls;
         self.lying.insert(index, body);
         Some(is_new)
     }
@@ -644,8 +701,12 @@ impl Physics {
         let Some(body) = self.lying.remove(&index) else {
             return false;
         };
+        let falls = body.falls;
         body.remove(&mut self.world);
         self.set_solid(index, true);
+        if falls && let Some(handle) = self.handle(index) {
+            self.world.bodies[handle].set_body_type(RigidBodyType::Dynamic, true);
+        }
         true
     }
 
@@ -660,7 +721,6 @@ impl Physics {
             Lies {
                 object: index,
                 lowest: body.lowest(&places),
-                rests: body.rests(&self.world),
                 places,
             }
         });
@@ -821,7 +881,13 @@ impl Physics {
         let colliders = body.colliders().iter();
         let colliders = colliders.map(|&collider| self.world.colliders[collider].clone());
         let colliders: Vec<_> = colliders.collect();
-        let copy = RigidBodyBuilder::new(body.body_type())
+        // The copy of someone who lies stands.
+        let lies = self.lying.get(&index);
+        let kind = match lies.is_some_and(|lies| lies.falls) {
+            true => RigidBodyType::Dynamic,
+            false => body.body_type(),
+        };
+        let copy = RigidBodyBuilder::new(kind)
             .pose(pose(place))
             .linvel(body.linvel())
             .angvel(body.angvel())
@@ -829,6 +895,9 @@ impl Physics {
         let handle = self.world.bodies.insert(copy);
         for mut collider in colliders {
             collider.user_data = to as u128 + 1;
+            if lies.is_some() {
+                collider.set_enabled(true);
+            }
             self.world.insert_collider(collider, Some(handle));
         }
         self.bodies[to] = Some(handle);

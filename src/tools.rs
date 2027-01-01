@@ -354,7 +354,8 @@ const TOOLS: &[Tool] = &[
         ChangeCharacters,
         change_characters,
         "Changes which animation models with a skeleton play, adds animations from other files, \
-         previews them in the viewport, lets parts such as a cloak or hair swing, and attaches objects to a character's bones, such as a sword to \
+         previews them in the viewport, lets parts such as a cloak or hair swing, chooses whether animations move the object, feet stand on \
+         the ground and a body falls when it dies, and attaches objects to a character's bones, such as a sword to \
          its hand. get_objects says which animations, parts and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),

@@ -1,7 +1,8 @@
 //! Skeletons and the animations that move them, as they come with a model: which bones there are,
 //! where an animation puts them at a moment, and how several animations are mixed.
 //!
-//! What plays is a function of time alone, so the same moment always looks the same.
+//! What plays is a function of time alone, so the same moment always looks the same. Only where feet stand
+//! and how a body lies come from the last steps of the game.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

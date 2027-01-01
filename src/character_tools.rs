@@ -44,7 +44,8 @@ pub struct ChangeCharacters {
     moves_object: Option<bool>,
     /// Lets its feet stand on slopes and steps while a game with a script plays. On unless it is switched off.
     feet_on_ground: Option<bool>,
-    /// Lets its body fall and stay there when it dies, instead of vanishing. On unless it is switched off.
+    /// Lets its body fall when it dies. Switched off, it never falls: enemies vanish, and the ready-made player
+    /// starts again at once. On unless it is switched off.
     collapses: Option<bool>,
     /// The name of the sound that plays each time one of its feet lands. Empty for none. If it is a Sound
     /// Cue, its parameter Ground gets the name of the material under the foot.

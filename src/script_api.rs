@@ -1915,14 +1915,16 @@ impl Object {
         self.put(5, vec3(glow, 0.0, 0.0));
     }
 
-    /// Hits it. The heavier it is, the less that does. Only for what physics moves.
+    /// Hits it. The heavier it is, the less that does. Only for what physics moves and for bodies that
+    /// collapsed.
     pub fn push(self, push: Vec3) {
         self.put(6, push);
     }
 
     /// Moves it with this velocity for one step, in meters per second. It slides along walls, goes up
     /// stairs and pushes loose things. Nothing pulls it down, so give it a velocity downwards too.
-    /// Returns if it stands on something. Call it in every `update`.
+    /// Returns if it stands on something. Call it in every `update`. With Moves Object, only the way up and
+    /// down counts, and its animation decides where it goes. While it lies, this does nothing.
     pub fn walk(self, velocity: Vec3) -> bool {
         unsafe { host::walk(self.0, velocity.x, velocity.y, velocity.z) != 0 }
     }

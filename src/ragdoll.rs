@@ -29,6 +29,8 @@ pub struct Ragdoll {
     shapes: Vec<([Vec3; 2], f32)>,
     /// For how many steps it has hardly moved.
     calm: u32,
+    /// Physics moved the object before it collapsed, and does again when it gets up.
+    pub falls: bool,
 }
 
 /// Slower than this, in meters per second, a body counts as calm.
@@ -106,6 +108,7 @@ impl Ragdoll {
             limbs: handles,
             shapes,
             calm: 0,
+            falls: false,
         }
     }
 
@@ -148,7 +151,7 @@ impl Ragdoll {
     }
 
     /// If nothing of it moves any more.
-    pub fn rests(&self, world: &PhysicsWorld) -> bool {
+    fn rests(&self, world: &PhysicsWorld) -> bool {
         (self.limbs.iter()).all(|limb| world.bodies[*limb].is_sleeping())
     }
 

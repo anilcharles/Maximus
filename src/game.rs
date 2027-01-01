@@ -1209,6 +1209,10 @@ impl Host {
         if physics.is_lying(index) {
             return true;
         }
+        let animator = self.document.objects[index].animator.as_ref();
+        if animator.is_some_and(|animator| !animator.collapses) {
+            return false;
+        }
         let object = self.transform_of(index, Some(physics));
         let Some(actor) = self.characters.get(index) else {
             return false;
@@ -1264,10 +1268,9 @@ impl Host {
     /// what it holds.
     fn leave_body(&mut self, index: usize) -> bool {
         let object = &self.document.objects[index];
-        let collapses = (object.animator.as_ref()).is_none_or(|animator| animator.collapses);
         let made = self.document.objects.len().saturating_sub(self.models.end);
         let is_full = self.free.is_empty() && made >= MOST_OBJECTS;
-        if object.hidden || !collapses || is_full || !self.collapse(index) {
+        if object.hidden || is_full || !self.collapse(index) {
             return false;
         }
         let Ok(body) = self.copy(index) else {
@@ -1302,8 +1305,12 @@ impl Host {
 
     /// Takes an object out of the game.
     fn remove(&mut self, index: usize) {
+        if self.removed.contains(&index) {
+            return;
+        }
         self.hide(index, true);
         self.removed.insert(index);
+        self.dead.retain(|&body| body != index);
         // The objects of the scene keep their places.
         if index >= self.models.end {
             self.gone.push(index);
@@ -1324,11 +1331,7 @@ impl Host {
             let time = self.time;
             let last = actor.read(|playing| playing.last_lying().cloned());
             let Some(last) = last else { continue };
-            if body.rests {
-                // The same again, so that nothing moves between two pictures.
-                actor.change(|playing| playing.lie(time, last));
-                continue;
-            }
+            // At rest that gives the same again, and scripts that turn or move the object don't move what lies.
             physics.lay(index, places[0].0.with_y(body.lowest) + *from);
             let object = self.transform_of(index, Some(physics));
             let cast = &actor.cast;
@@ -1363,7 +1366,9 @@ impl Host {
             let Some(actor) = self.characters.get(index) else {
                 continue;
             };
-            let (Some(legs), Some(floor)) = (&actor.cast.legs, physics.floor_of(index)) else {
+            let walks = self.on_floor.contains_key(&index);
+            let (Some(legs), Some(floor)) = (&actor.cast.legs, physics.floor_of(index, walks))
+            else {
                 continue;
             };
             if place >= MOST_STANDING {
@@ -2573,6 +2578,95 @@ impl Script for Test {{
         test.play(5.5);
         assert!(bone_at(&mut test, 1, "Head").y > 1.4);
         assert_eq!(test.said(), ["true", "true", "false"]);
+    }
+
+    #[test]
+    fn slow_walkers_go_up_stairs_and_slopes_as_fast_as_they_should() {
+        let goes = |others: Vec<Object>, speed: f32| {
+            let update = format!("me.walk(vec3(0.0, -2.0, {speed:?}));");
+            let (library, document) = person("slow", "", &update, others);
+            let mut test = Test::with(document, &library);
+            test.play(3.0);
+            let up = test.at(1);
+            (up.z / (speed * 3.0), up.y)
+        };
+        // 12 m long, beginning at z = 1, 20 degrees up or down.
+        for (turn, speed) in [(-20.0_f32, 1.5), (-20.0, 4.0), (-35.0, 1.0)] {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let slope = Object {
+                scale: vec3(4.0, 1.0, 12.0),
+                rotation: vec3(turn, 0.0, 0.0),
+                ..object(
+                    "Slope",
+                    Body::Fixed,
+                    vec3(0.0, -0.5 * cos - 6.0 * sin, 1.0 + 6.0 * cos + 0.5 * sin),
+                )
+            };
+            let (part, high) = goes(vec![slope], speed);
+            assert!(
+                (part - 1.0).abs() < 0.04 && high > 0.4,
+                "{turn} {speed}: {part} {high}"
+            );
+        }
+        for speed in [0.8, 1.5, 4.0] {
+            let stair = |step: usize| Object {
+                scale: vec3(4.0, 0.2 * (step + 1) as f32, 0.4),
+                ..object(
+                    "Stair",
+                    Body::Fixed,
+                    vec3(0.0, 0.1 * (step + 1) as f32, 1.0 + 0.4 * step as f32),
+                )
+            };
+            let (part, high) = goes((0..40).map(stair).collect(), speed);
+            assert!(
+                part > 0.9 && part < 1.1 && high > 0.5,
+                "{speed}: {part} {high}"
+            );
+        }
+    }
+
+    #[test]
+    fn who_lies_stays_there_and_copies_stand() {
+        let update = "
+            self.count += 1;
+            if self.count == 10 { me.collapse(); }
+            if self.count == 200 { let twin = me.copy(); twin.set_position(vec3(5.0, 0.0, 0.0)); }
+            if self.count > 10 && self.count < 400 { me.turn(vec3(0.0, 3.0, 0.0)); }
+            if self.count == 400 { me.stand_up(); me.set_position(vec3(0.0, 4.0, 0.0)); }";
+        let update = format!("if me.position().x > 3.0 {{ return; }} {update}");
+        let (library, mut document) = person("turned", "", &update, Vec::new());
+        document.objects[1].body = Body::Moving;
+        let mut test = Test::with(document, &library);
+        test.play(5.0);
+        let before = bone_at(&mut test, 1, "Head");
+        let from = vec3(5.0, 1.0, 3.0);
+        let hit = test
+            .physics
+            .as_ref()
+            .unwrap()
+            .ray(from, -Vec3::Z, 5.0, None);
+        assert_eq!(hit.map(|hit| hit.0), Some(Some(2)));
+        test.play(6.0);
+        let after = bone_at(&mut test, 1, "Head");
+        assert!(after.distance(before) < 1e-3, "{before} {after}");
+        // It falls again as before.
+        test.play(9.0);
+        assert!(!test.physics.as_ref().unwrap().is_lying(1));
+        assert!(test.at(1).y < 1.0, "{}", test.at(1));
+    }
+
+    #[test]
+    fn a_body_that_was_cleared_away_is_forgotten() {
+        let update = "if self.count == 0 && time() > 0.2 { self.count = 1; me.die(); }";
+        let (library, document) = person("cleared", "", update, Vec::new());
+        let mut test = Test::with(document, &library);
+        test.play(0.5);
+        let host = test.game().running.store.data_mut();
+        let body = host.dead[0];
+        host.remove(body);
+        host.remove(body);
+        assert!(host.dead.is_empty());
+        assert_eq!(host.gone.iter().filter(|&&gone| gone == body).count(), 1);
     }
 
     #[test]
