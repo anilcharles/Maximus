@@ -66,7 +66,7 @@ struct LightData {
     position: [f32; 3],
     range: f32,
     color: [f32; 3],
-    padding: f32,
+    size: f32,
 }
 
 /// Where a mesh is in the shared buffers.
@@ -244,7 +244,7 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
             position: light.position.to_array(),
             range: light.range,
             color: light.color.to_array(),
-            padding: 0.0,
+            size: light.size,
         })
         .collect()
 }

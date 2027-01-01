@@ -6,15 +6,17 @@
 @group(0) @binding(2) var depth_texture: texture_depth_2d;
 @group(0) @binding(3) var motion_texture: texture_2d<f32>;
 @group(0) @binding(4) var new_part: texture_2d<f32>;
-// rgb: the part of the lamps' light that arrives, a: the average of its squared brightness, or how
+// rgb: the part of the lamps' light that arrives, or the light itself if many lamps overlap, a: the average of its squared brightness, or how
 // uncertain it is while blurring.
 @group(0) @binding(5) var known_part: texture_2d<f32>;
 // xy: normal, z: distance, w: how many frames are known
 @group(0) @binding(6) var known_surface: texture_2d<f32>;
 @group(0) @binding(7) var part_output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(8) var surface_output: texture_storage_2d<rgba16float, write>;
-// x: how many pixels apart the blurred ones are
+// x: how many pixels apart the blurred ones are, y: 1 if this is the last blur
 @group(0) @binding(9) var<uniform> gap: vec4u;
+// See lamp_rays.wgsl.
+@group(0) @binding(10) var whole: texture_2d<f32>;
 
 fn brightness(light: vec3f) -> f32 {
     return dot(light, vec3f(0.2126, 0.7152, 0.0722));
@@ -35,7 +37,7 @@ fn accumulate(@builtin(global_invocation_id) id: vec3u) {
     let distance = view_distance(depth);
     let found = textureLoad(new_part, pixel, 0);
     if found.a <= 0.0 {
-        textureStore(part_output, pixel, vec4f(1.0, 1.0, 1.0, 1.0));
+        textureStore(part_output, pixel, vec4f(1.0 - frame.lens.w));
         textureStore(surface_output, pixel, vec4f(normal, distance, 0.0));
         return;
     }
@@ -85,6 +87,15 @@ fn accumulate(@builtin(global_invocation_id) id: vec3u) {
     textureStore(surface_output, pixel, vec4f(normal, distance, frames));
 }
 
+// The last blur writes the light that arrives instead, for lighting.wgsl.
+fn write_part(pixel: vec2i, part: vec4f) {
+    var value = part;
+    if gap.y == 1u {
+        value = vec4f(part.rgb * textureLoad(whole, pixel, 0).rgb, 1.0);
+    }
+    textureStore(part_output, pixel, value);
+}
+
 // The first blur reads what `accumulate` wrote, and the others what the one before them did.
 @compute @workgroup_size(8, 8)
 fn smooth_part(@builtin(global_invocation_id) id: vec3u) {
@@ -95,7 +106,7 @@ fn smooth_part(@builtin(global_invocation_id) id: vec3u) {
     let surface = textureLoad(known_surface, pixel, 0);
     let center = textureLoad(known_part, pixel, 0);
     if surface.w <= 0.0 {
-        textureStore(part_output, pixel, center);
+        write_part(pixel, center);
         return;
     }
     let is_first = gap.x == 1u;
@@ -157,5 +168,5 @@ fn smooth_part(@builtin(global_invocation_id) id: vec3u) {
             weight += w;
         }
     }
-    textureStore(part_output, pixel, vec4f(sum / weight, spread / (weight * weight)));
+    write_part(pixel, vec4f(sum / weight, spread / (weight * weight)));
 }

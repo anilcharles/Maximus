@@ -13,7 +13,7 @@ use crate::{
     editor::Editor,
     file_assets::FileKind,
     sound_tools::find_sound,
-    tools::{Outcome, asset_file, find_all, needs_editing, shown},
+    tools::{Outcome, asset_file, find, find_all, needs_editing, shown},
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -47,6 +47,14 @@ pub struct ChangeCharacters {
     /// usual for its kind.
     #[serde(default)]
     swing: Vec<ChangeLoose>,
+    /// Objects that the character holds or wears from now on. They stay with one of its bones, and keep
+    /// their size. Only for one character at a time. Later, moving them with change_objects changes how
+    /// they are held.
+    #[serde(default)]
+    attach: Vec<Attach>,
+    /// The names of objects that it lets go of. They stay where they are.
+    #[serde(default)]
+    detach: Vec<String>,
     /// Lets all characters move in the viewport while nothing plays, or no longer.
     preview: Option<bool>,
 }
@@ -109,6 +117,18 @@ impl ChangeLoose {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Attach {
+    /// The name of the object.
+    object: String,
+    /// The name of a bone, such as RightHand. get_objects has all of them.
+    bone: String,
+    /// Puts it right at the bone. Otherwise it stays where it is, as seen from the bone when nothing plays.
+    #[serde(default)]
+    at_bone: bool,
 }
 
 pub fn change_characters(editor: &mut Editor, given: ChangeCharacters) -> Result<Outcome, String> {
@@ -192,7 +212,36 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
         object.check()?;
         editor.document.objects[place] = object;
     }
+    attach(editor, places, given)?;
     Ok(())
+}
+
+fn attach(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Result<(), String> {
+    if given.attach.is_empty() && given.detach.is_empty() {
+        return Ok(());
+    }
+    let [owner] = *places else {
+        return Err("Name one character for attach and detach.".into());
+    };
+    let owner = editor.document.objects[owner].name.clone();
+    for name in &given.detach {
+        let index = find(editor, name)?;
+        let object = &mut editor.document.objects[index];
+        let held = object.attached.take_if(|own| own.to == owner);
+        held.ok_or_else(|| format!("{:?} is not attached to {owner:?}.", object.name))?;
+    }
+    for new in &given.attach {
+        let index = find(editor, &new.object)?;
+        let (library, document) = (&editor.library, &mut editor.document);
+        library.attach(document, index, &owner, &new.bone, new.at_bone)?;
+    }
+    Ok(())
+}
+
+/// What an object is attached to. Nothing for others.
+pub fn shown_attached(object: &Object) -> Option<Value> {
+    let attached = object.attached.as_ref()?;
+    Some(json!({ "to": attached.to, "bone": attached.bone }))
 }
 
 /// What a character can play, and what it plays. Nothing for other objects.
@@ -206,6 +255,7 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
     Some(json!({
         "animations": clips.collect::<Vec<_>>(),
         "plays": animator.clip,
+        "bones": cast.rig.bones.iter().map(|bone| &bone.name).collect::<Vec<_>>(),
         "speed": shown(&animator.speed),
         "repeats": animator.repeats,
         "start": shown(&animator.start),
