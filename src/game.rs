@@ -4,7 +4,7 @@
 //! here: both must match. The scripts run in the steps of physics.rs, so they are the same on every
 //! computer. They change a copy of the document, which is gone when the game stops.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use glam::{Quat, Vec3, vec3};
 use wasmi::{
@@ -101,6 +101,55 @@ struct Following {
     height: f32,
 }
 
+/// An object, if it stays apart from others, and where it is.
+type Member = (usize, bool, Vec3);
+
+/// Everything with a script by where it is, so that nobody has to ask all others.
+#[derive(Default)]
+struct Crowd {
+    /// The objects, and if they stay apart from each other.
+    members: BTreeMap<usize, bool>,
+    /// What is in each square, as it was when someone asked first in this step.
+    /// Sorted, so that sums are the same on every computer.
+    squares: BTreeMap<(i32, i32), Vec<Member>>,
+    is_fresh: bool,
+}
+
+/// How large a square of `Crowd` is, in meters.
+const SQUARE: f32 = 2.0;
+
+impl Crowd {
+    fn square(at: Vec3) -> (i32, i32) {
+        (
+            (at.x / SQUARE).floor() as i32,
+            (at.z / SQUARE).floor() as i32,
+        )
+    }
+
+    /// Everything that is up to `far` away from a place.
+    fn around(&self, at: Vec3, far: f32, mut act: impl FnMut(usize, bool, Vec3)) {
+        let mut look = |found: &Vec<Member>| {
+            for &(index, apart, place) in found {
+                if place.distance_squared(at) <= far * far {
+                    act(index, apart, place);
+                }
+            }
+        };
+        let (low, high) = (Self::square(at - far), Self::square(at + far));
+        let across = |low: i32, high: i32| (i64::from(high) - i64::from(low) + 1) as u64;
+        let count = across(low.0, high.0).saturating_mul(across(low.1, high.1));
+        if count > self.squares.len() as u64 {
+            self.squares.values().for_each(look);
+            return;
+        }
+        for x in low.0..=high.0 {
+            for z in low.1..=high.1 {
+                self.squares.get(&(x, z)).into_iter().for_each(&mut look);
+            }
+        }
+    }
+}
+
 /// What the functions here work with.
 struct Host {
     limits: StoreLimits,
@@ -111,6 +160,9 @@ struct Host {
     characters: Characters,
     /// The objects that were taken out of the game.
     removed: HashSet<usize>,
+    crowd: Crowd,
+    /// What `nearby` found, until the script takes it.
+    nearby: Vec<u32>,
     /// The scene has to be made again: something else is seen than before.
     changed: bool,
     input: Input,
@@ -160,6 +212,8 @@ impl Module {
             document,
             characters: Characters::default(),
             removed: HashSet::new(),
+            crowd: Crowd::default(),
+            nearby: Vec::new(),
             changed: false,
             input: Input::default(),
             uses_mouse: false,
@@ -284,12 +338,27 @@ impl Game {
                     running.store.data_mut().said.push((Level::Warning, text));
                     continue;
                 };
+                if about.is_game {
+                    let text = format!(
+                        "{} has the rules of the game. They run by themselves, so take them off it.",
+                        object.name
+                    );
+                    running.store.data_mut().said.push((Level::Warning, text));
+                    continue;
+                }
                 let values = about.settings.iter().filter_map(|setting| {
                     let value = given.values.get(&setting.name)?.like(&setting.usual)?;
                     Some(format!("{}\u{2}{}", setting.name, value.write()))
                 });
                 running.write(&values.collect::<Vec<_>>().join("\u{1}"))?;
                 running.call::<(u32, u32), ()>("maximus_add", (index as u32, place as u32))?;
+            }
+        }
+        // After all objects, so that the rules find everything.
+        for (place, about) in built.described.iter().enumerate() {
+            if about.as_ref().is_some_and(|about| about.is_game) {
+                running.write("")?;
+                running.call::<(u32, u32), ()>("maximus_add", (NOTHING, place as u32))?;
             }
         }
         Ok(Self {
@@ -383,6 +452,7 @@ impl Game {
         };
         let host = self.host_mut();
         host.input = input;
+        host.crowd.is_fresh = false;
         host.lines = 0;
         let unsaid = std::mem::take(&mut host.unsaid);
         if unsaid > 0 {
@@ -448,6 +518,69 @@ impl Game {
 }
 
 impl Host {
+    fn crowd(&mut self) -> &Crowd {
+        if !self.crowd.is_fresh {
+            let mut crowd = std::mem::take(&mut self.crowd);
+            crowd.squares.clear();
+            crowd
+                .members
+                .retain(|index, _| !self.removed.contains(index));
+            for (&index, &apart) in &crowd.members {
+                let object = &self.document.objects[index];
+                if object.hidden {
+                    continue;
+                }
+                let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
+                let at = place.map_or(object.position, |(at, _)| at);
+                let square = crowd.squares.entry(Crowd::square(at)).or_default();
+                square.push((index, apart, at));
+            }
+            crowd.is_fresh = true;
+            self.crowd = crowd;
+        }
+        &self.crowd
+    }
+
+    /// Away from others that are closer than `room`, and the more the closer they are.
+    fn apart(&mut self, object: u32, room: f32) -> Vec3 {
+        let Some(own) = self.object(object).filter(|_| room > 0.0) else {
+            return Vec3::ZERO;
+        };
+        let at = self.get(object, 0);
+        let mut push = Vec3::ZERO;
+        self.crowd().around(at, room, |index, apart, place| {
+            if index != own && apart {
+                let way = (at - place).with_y(0.0);
+                let far = way.length();
+                // Two in the same place go in different directions.
+                let turn = index as f32 - own as f32;
+                let way = match far > 1e-3 {
+                    true => way / far,
+                    false => vec3(turn.signum() * turn.cos().abs().max(0.1), 0.0, turn.sin()),
+                };
+                push += way * (1.0 - far / room).max(0.0);
+            }
+        });
+        push.clamp_length_max(1.0)
+    }
+
+    fn find_nearby(&mut self, object: u32, far: f32) -> u32 {
+        self.nearby.clear();
+        if let Some(own) = self.object(object).filter(|_| far >= 0.0) {
+            let at = self.get(object, 0);
+            let mut found = Vec::new();
+            self.crowd().around(at, far, |index, _, place| {
+                if index != own {
+                    found.push((place.distance_squared(at), index as u32));
+                }
+            });
+            found.retain(|(_, index)| self.object(*index).is_some());
+            found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            self.nearby = found.into_iter().map(|(_, index)| index).collect();
+        }
+        self.nearby.len() as u32
+    }
+
     /// An object that is still in the game.
     fn object(&self, object: u32) -> Option<usize> {
         let index = object as usize;
@@ -963,6 +1096,42 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "runs", |mut caller: Of, object: u32| {
         caller.data_mut().runs = object as usize;
     })?;
+    linker.func_wrap(M, "join", |mut caller: Of, object: u32, what: u32| {
+        let host = caller.data_mut();
+        if let Some(index) = host.object(object) {
+            *host.crowd.members.entry(index).or_default() |= what != 0;
+            if what != 0
+                && let Some(physics) = &mut host.physics
+            {
+                physics.join_crowd(index);
+            }
+        }
+    })?;
+    linker.func_wrap(
+        M,
+        "apart",
+        |mut caller: Of, object: u32, room: f32, out: u32| {
+            let push = caller.data_mut().apart(object, room);
+            write(&mut caller, out, &push.to_array())
+        },
+    )?;
+    linker.func_wrap(M, "nearby", |mut caller: Of, object: u32, far: f32| {
+        let found = caller.data_mut().find_nearby(object, far);
+        // So that a loop without an end stops as soon as any other.
+        let left = caller.get_fuel()?;
+        caller.set_fuel(left.saturating_sub(100 * u64::from(found)))?;
+        Ok::<_, wasmi::Error>(found)
+    })?;
+    linker.func_wrap(M, "take_nearby", |mut caller: Of, out: u32, count: u32| {
+        let (memory, host) = memory(&mut caller)?;
+        let found = &host.nearby[..host.nearby.len().min(count as usize)];
+        let room = memory.get_mut(out as usize..out as usize + 4 * found.len());
+        let room = room.ok_or_else(bad_place)?;
+        for (room, index) in room.as_chunks_mut::<4>().0.iter_mut().zip(found) {
+            *room = index.to_le_bytes();
+        }
+        Ok(())
+    })?;
     linker.func_wrap(M, "restart", |mut caller: Of| {
         caller.data_mut().restarts = true;
     })?;
@@ -975,7 +1144,7 @@ mod tests {
     use crate::{
         document::{Body, Library},
         physics,
-        scripts::{API, Value, tests::built},
+        scripts::{API, AttachedScript, Value, tests::built},
     };
 
     /// A floor, and other objects with a script each.
@@ -1226,7 +1395,10 @@ impl Script for Test {{
         let mut document = Document::default();
         document.objects.truncate(1);
         document.objects.extend(objects);
+        // The player of an older scene gets today's code instead of a second file.
+        document.add_script("player", Some(include_str!("player_script_old.rs")));
         let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        assert_eq!(document.scripts.len(), 1);
         (Test::of(document), player)
     }
 
@@ -1488,5 +1660,218 @@ impl Script for Button {
         test.play(0.1);
         assert_eq!(test.at(1), vec3(1.0, 2.5, 3.0));
         assert_eq!(test.said().len(), 1);
+    }
+
+    const WOLF: &str = "use maximus::*;
+enemy! { pub struct Wolf { bites: i32 = 0, } }
+impl Enemy for Wolf {
+    fn body() -> Body { Body::new().speed(4.0).pause(0.5) }
+    fn attack(&mut self, me: Object, target: Object) {
+        self.bites += 1;
+        if self.bites == 1 { log(format!(\"{} bites {}\", me.name(), target.name())); }
+        target.hurt(self.body.damage, me);
+    }
+}";
+
+    /// A floor, someone called Player and a wolf that is 8 m away.
+    fn with_wolf(player: &str, more: Vec<Object>) -> (Document, u32) {
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects[0].scale = vec3(100.0, 1.0, 100.0);
+        let figure = |name, at| Object {
+            scale: vec3(0.6, 1.8, 0.6),
+            ..object(name, Body::Moving, at)
+        };
+        document.objects.push(figure("Player", vec3(0.0, 0.9, 0.0)));
+        document.objects.push(figure("Wolf", vec3(0.0, 0.9, -8.0)));
+        document.objects.extend(more);
+        let script = document.add_script("someone", Some(player));
+        document.attach(&[1], script).unwrap();
+        let wolf = document.add_script("wolf", Some(WOLF));
+        document.attach(&[2], wolf).unwrap();
+        (document, wolf)
+    }
+
+    #[test]
+    fn enemies_see_chase_attack_and_die() {
+        let someone = "use maximus::*;
+script! { pub struct Someone { hits: i32 = 0, } }
+impl Script for Someone {
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {
+        self.hits += 1;
+        if self.hits == 3 { by.hurt(1000.0, me); by.hurt(1000.0, me); }
+        show(format!(\"{} {damage}\", self.hits));
+    }
+}";
+        let rules = "use maximus::*;
+game! { pub struct Rules { all: i32 = 0, } }
+impl Game for Rules {
+    fn start(&mut self) { log(\"start\"); }
+    fn died(&mut self, who: Object) { self.all += 1; log(format!(\"{} {}\", who.name(), self.all)); }
+}";
+        let (mut document, _) = with_wolf(someone, Vec::new());
+        document.add_script("rules", Some(rules));
+        let mut test = Test::of(document.clone());
+        test.play(1.0);
+        let z = test.at(2).z;
+        assert!(z > -6.0 && z < -2.0, "{z}");
+        test.play(5.0);
+        assert_eq!(test.said(), ["start", "Wolf bites Player", "Wolf 1"]);
+        assert_eq!(test.game().shown(), "3 10");
+        assert!(test.game().document().objects[2].hidden);
+
+        // A wall is in the way.
+        let wall = Object {
+            scale: vec3(6.0, 4.0, 0.5),
+            ..object("Wall", Body::Fixed, vec3(0.0, 2.0, -4.0))
+        };
+        document.objects.push(wall);
+        let mut test = Test::of(document.clone());
+        test.play(2.0);
+        assert!((test.at(2).z + 8.0).abs() < 0.1, "{}", test.at(2));
+
+        // Nor can it look past another one that stands in front of the wall.
+        let mut another = document.clone();
+        another.objects.push(another.objects[2].clone());
+        another.objects[4].position.z = -6.0;
+        let mut test = Test::of(another);
+        test.play(2.0);
+        assert!((test.at(2).z + 8.0).abs() < 0.1, "{}", test.at(2));
+
+        // One that flies stays up, also when it sees nobody.
+        let mut flying = document.clone();
+        flying.objects[2].position.y = 4.0;
+        flying.objects[3].scale.y = 20.0;
+        let values = &mut flying.objects[2].scripts[0].values;
+        values.insert("flies".into(), Value::Yes(true));
+        let mut test = Test::of(flying);
+        test.play(2.0);
+        assert!((test.at(2).y - 4.0).abs() < 0.01, "{}", test.at(2));
+
+        // One that stands falls when the floor is gone.
+        let mut falling = document.clone();
+        falling.objects.push(Object {
+            scale: vec3(3.0, 0.5, 3.0),
+            ..object("Lift", Body::Fixed, vec3(0.0, 2.75, -8.0))
+        });
+        falling.objects[2].position.y = 3.9;
+        falling.objects[3].scale.y = 20.0;
+        let lifts = "use maximus::*;
+game! { pub struct Lifts { next: Timer = Timer::new(), } }
+impl Game for Lifts {
+    fn update(&mut self, dt: f32) {
+        if self.next.every(1.0, dt) { if let Some(lift) = Object::find(\"Lift\") { lift.remove(); } }
+    }
+}";
+        falling.script_mut(3).unwrap().code = lifts.into();
+        let mut test = Test::of(falling);
+        assert!(test.play(0.9).at(2).y > 3.8, "{}", test.at(2));
+        assert!(test.play(3.0).at(2).y < 1.0, "{}", test.at(2));
+
+        // One that is hidden waits, and its copies don't.
+        document.objects.pop();
+        document.objects[2].hidden = true;
+        let rules = rules.replace("log(\"start\")", "spawn(\"Wolf\", vec3(0.0, 1.0, -6.0))");
+        document.script_mut(3).unwrap().code = rules;
+        let mut test = Test::of(document);
+        test.play(1.0);
+        assert!((test.at(2).z + 8.0).abs() < 0.1, "{}", test.at(2));
+        assert!(test.at(3).z > -4.0, "{}", test.at(3));
+    }
+
+    #[test]
+    fn rules_run_without_any_object() {
+        let rules = "use maximus::*;
+game! { pub struct Rules { next: Timer = Timer::new(), all: i32 = 0, } }
+impl Game for Rules {
+    fn update(&mut self, dt: f32) {
+        if self.next.every(0.5, dt) { self.all += 1; show(self.all); }
+    }
+}";
+        let mut document = Document::default();
+        let id = document.add_script("rules", Some(rules));
+        assert!(document.has_running_scripts());
+        let mut test = Test::of(document.clone());
+        assert_eq!(test.play(2.2).game().shown(), "4");
+        // On an object they would count twice.
+        assert!(document.attach(&[0], id).is_err());
+        document.objects[0].scripts.push(AttachedScript {
+            script: id,
+            values: Default::default(),
+        });
+        let mut test = Test::of(document);
+        assert_eq!(test.play(2.2).game().shown(), "4");
+        assert!(test.said()[0].contains("run by themselves"));
+    }
+
+    #[test]
+    fn objects_find_those_around_them() {
+        let start = "if me.name() == \"A\" {
+            let names = |far| me.nearby(far).iter().map(|one| one.name()).collect::<Vec<_>>().join(\" \");
+            log(names(3.0)); log(names(1e9)); log(names(-1.0)); log(Object::all_with::<Test>().len());
+        }";
+        let at = |name, x| object(name, Body::Fixed, vec3(x, 5.0, 0.0));
+        let mut all = vec![at("A", 0.0), at("C", 2.5), at("B", -1.5), at("D", 90.0)];
+        all.push(Object {
+            hidden: true,
+            ..at("E", 1.0)
+        });
+        let mut document = Test::new(all, &script(start, "", "")).document;
+        document.attach(&[2, 3, 4, 5], 1).unwrap();
+        let mut test = Test::of(document);
+        test.play(0.1);
+        assert_eq!(test.said(), ["B C", "B C D", "", "5"]);
+    }
+
+    #[test]
+    fn many_enemies_stay_apart_and_are_quick() {
+        let (mut document, wolf) = with_wolf("use maximus::*;", Vec::new());
+        document.objects[1].scripts.clear();
+        for index in 0..80 {
+            let at = vec3(
+                (index % 20) as f32 * 0.7 - 7.0,
+                0.9,
+                -6.0 - (index / 20) as f32 * 0.7,
+            );
+            let mut wolf = document.objects[2].clone();
+            wolf.position = at;
+            document.objects.push(wolf);
+        }
+        document.attach(&(3..83).collect::<Vec<_>>(), wolf).unwrap();
+        // It would stop with an error if each of them asked all others.
+        let mut test = Test::of(document);
+        test.play(1.0);
+        assert_eq!(test.game().take_error(), None);
+        let places: Vec<_> = (2..83).map(|index| test.at(index)).collect();
+        for (index, a) in places.iter().enumerate() {
+            for b in &places[..index] {
+                assert!(a.distance(*b) > 0.4, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_arena_can_be_played() {
+        let text = include_str!("../docs/arena.json");
+        let mut document = Document::parse(text).unwrap();
+        document.check_scripts().unwrap();
+        let mut test = Test::of(document);
+        test.play(1.0);
+        assert_eq!(test.game().shown(), "Wave 1   Points: 0   Health: 100");
+        // Two shots for each of the enemies.
+        for shot in 1..20 {
+            test.press(KeyCode::KeyE, true);
+            test.play(1.0 + shot as f32 * 0.5);
+            test.press(KeyCode::KeyE, false);
+        }
+        assert!(
+            !test.game().shown().contains("Points: 0"),
+            "{}",
+            test.game().shown()
+        );
+        // Then nobody defends the player, who loses at some point.
+        test.play(60.0);
+        assert_eq!(test.game().take_error(), None);
+        assert!(test.game().restarts(), "{}", test.game().shown());
     }
 }

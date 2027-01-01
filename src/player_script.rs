@@ -15,6 +15,8 @@ script! {
         pub camera_distance: f32 = 5.0,
         /// How far above its middle the camera looks, in meters.
         pub camera_height: f32 = 0.7,
+        /// How much damage the player takes until the game starts again.
+        pub health: f32 = 100.0,
         /// Whoever falls below this height starts again.
         pub lowest: f32 = -30.0,
         home: Vec3 = Vec3::ZERO,
@@ -103,6 +105,14 @@ impl Script for Player {
         if me.position().y < self.lowest {
             me.set_position(self.home);
             self.fall = 0.0;
+        }
+    }
+
+    fn hurt(&mut self, _me: Object, damage: f32, _by: Object) {
+        self.health -= damage;
+        show(format!("Health: {:.0}", self.health.max(0.0)));
+        if self.health <= 0.0 {
+            restart();
         }
     }
 }

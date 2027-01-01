@@ -24,6 +24,39 @@ impl Script for Coin {
         }
     }
 }`;
+const DRONE = `use maximus::*;
+
+enemy! {
+    /// Flies, and attacks from far away.
+    pub struct Drone {}
+}
+
+impl Enemy for Drone {
+    fn body() -> Body {
+        Body::new().flies().speed(5.0).health(25.0).reach(9.0)
+    }
+}`;
+const RULES = `use maximus::*;
+
+game! {
+    pub struct Waves {
+        points: i32 = 0,
+        next: Timer = Timer::new(),
+    }
+}
+
+impl Game for Waves {
+    fn update(&mut self, dt: f32) {
+        if self.next.every(5.0, dt) {
+            spawn("Drone", vec3(random(-8.0, 8.0), 2.5, -10.0));
+        }
+    }
+
+    fn died(&mut self, _who: Object) {
+        self.points += 1;
+        show(format!("Points: {}", self.points));
+    }
+}`;
 ---
 <Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, write a game in Rust, choose a preset and measure your graphics card.">
   <section class="hero wrap"><h1>Run Maximus</h1>
@@ -55,15 +88,23 @@ cargo run --release</code></pre>
     <div class="prose">
       <p>Code decides what happens while a scene plays. It is written in Rust, in files that lie in <code>Assets</code> next to the materials. They need <a href="https://rustup.rs">Rust</a> on your computer, also if you downloaded Maximus. If the part for WebAssembly is missing, <code>Game</code> &gt; <code>Set Up Rust for Code</code> downloads it.</p>
       <h3>Start with a player</h3>
-      <p>Choose <code>Game</code> &gt; <code>Add Player</code> and press <kbd>F5</kbd>. Walk with <kbd>W A S D</kbd>, run with <kbd>Shift</kbd> and jump with <kbd>Space</kbd>. Click the viewport to look around with the mouse, and press <kbd>Esc</kbd> to get it back. In the full window, <kbd>Esc</kbd> stops the game. The player climbs stairs, stops at walls and pushes what is loose. The <code>Inspector</code> has its speed, how high it jumps and how far away the camera is. It is a plain figure that doesn't move its legs. For a real character, import a model with a skeleton, select it and press <code>Make It the Player</code> in the <code>Inspector</code>. It uses its animations with <code>idle</code>, <code>walk</code>, <code>run</code> and <code>jump</code> in their names, and blends from one to the next. Your own scripts can do that too, with <code>play</code>, <code>play_once</code> and <code>mix</code>.</p>
+      <p>Choose <code>Game</code> &gt; <code>Add Player</code> and press <kbd>F5</kbd>. Walk with <kbd>W A S D</kbd>, run with <kbd>Shift</kbd> and jump with <kbd>Space</kbd>. Click the viewport to look around with the mouse, and press <kbd>Esc</kbd> to get it back. In the full window, <kbd>Esc</kbd> stops the game. The player climbs stairs, stops at walls and pushes what is loose. The <code>Inspector</code> has its speed, its health, how high it jumps and how far away the camera is. It is a plain figure that doesn't move its legs. For a real character, import a model with a skeleton, select it and press <code>Make It the Player</code> in the <code>Inspector</code>. It uses its animations with <code>idle</code>, <code>walk</code>, <code>run</code> and <code>jump</code> in their names, and blends from one to the next. Your own scripts can do that too, with <code>play</code>, <code>play_once</code> and <code>mix</code>.</p>
+      <h3>Add enemies</h3>
+      <p>Choose <code>Game</code> &gt; <code>Add Enemy</code> and play again. The enemy sees the player, comes closer and attacks. Without health the player starts the game again. A player with your own code needs <code>fn hurt</code> for that. Walls are in its way: it goes to where it last saw the player, but it can't find a way around yet. Its health, speed, sight and damage are in the <code>Inspector</code>, so one code file is enough for weak and strong ones. For one that behaves differently, choose <code>New Enemy Code</code> and write only what is different:</p>
+      <pre tabindex="0"><code>{DRONE}</code></pre>
+      <p>Enemies that are hidden do nothing. That makes them good to copy from: hide one, and <code>spawn("Drone", place)</code> brings as many as you like.</p>
+      <h3>Rules of the game</h3>
+      <p>Points, waves of enemies and everything else that belongs to no object go into <code>Game</code> &gt; <code>New Game Rules</code>. They run by themselves when the game starts.</p>
+      <pre tabindex="0"><code>{RULES}</code></pre>
+      <p>A small game with waves of enemies is in the source code as <a href={`${REPO}/blob/main/docs/arena.json`}><code>docs/arena.json</code></a>: open it in Maximus, and shoot with <kbd>E</kbd> or the left mouse button.</p>
       <h3>Write a script</h3>
-      <p>Select an object and choose <code>Add Script</code> &gt; <code>New Code File</code> in the <code>Inspector</code>. Double click the file in <code>Assets</code> to open it in a tab. The list on the right puts ready-made lines into it. Look for <code>Write your code here</code>: the new file already turns the object, so there is something to see. If you made the file on its own, choose its object with <code>Choose Object</code> above the code. Without one it does nothing. The same file can be on many objects: choose them there, or drag the file from <code>Assets</code> onto them.</p>
+      <p>Select an object and choose <code>Add Script</code> &gt; <code>New Code File</code> in the <code>Inspector</code>. Double click the file in <code>Assets</code> to open it in a tab. The list on the right puts ready-made lines into it. Look for <code>Write your code here</code>: the new file already turns the object, so there is something to see. If you made the file on its own, choose its object with <code>Choose Object</code> above the code. Without one it does nothing, unless it has the rules of the game. The same file can be on many objects: choose them there, or drag the file from <code>Assets</code> onto them.</p>
       <h3>Compile and play</h3>
       <p>There is nothing to press to compile: Maximus does it while you type, and says <code>Compiled</code> above the code. Problems are marked in their line and listed below. Press <code>Play</code> above the code, or <kbd>F5</kbd>, to start the game. <kbd>Esc</kbd> stops it and puts everything back.</p>
       <h3>An example</h3>
       <p>This script makes a coin that the player can pick up:</p>
       <pre tabindex="0"><code>{COIN}</code></pre>
-      <p><code>start</code> runs when the game starts, <code>update</code> sixty times a second, and <code>touched</code> when another object begins to touch this one. Leave out what you don't need. A field with <code>pub</code> can be set in the <code>Inspector</code> for each object, and its comment explains it there. It can be a <code>bool</code>, an <code>i32</code>, an <code>f32</code>, a <code>Vec3</code> or a <code>String</code>. Set the coin's <code>Body</code> to <code>None</code>, so that the player can walk through it.</p>
+      <p><code>start</code> runs when the game starts, <code>update</code> sixty times a second, and <code>touched</code> when another object begins to touch this one. <code>hurt</code> runs when another script takes health from it. Leave out what you don't need. A field with <code>pub</code> can be set in the <code>Inspector</code> for each object, and its comment explains it there. It can be a <code>bool</code>, an <code>i32</code>, an <code>f32</code>, a <code>Vec3</code> or a <code>String</code>. Set the coin's <code>Body</code> to <code>None</code>, so that the player can walk through it.</p>
       <table><thead><tr><th>Code</th><th>What it does</th></tr></thead><tbody>
         <tr><td><code>key(Key::W)</code>, <code>key_pressed(Key::Space)</code></td><td>If a key or a mouse button is held, or was just pressed</td></tr>
         <tr><td><code>mouse()</code></td><td>How far the mouse moved</td></tr>
@@ -75,6 +116,9 @@ cargo run --release</code></pre>
         <tr><td><code>me.hide()</code>, <code>me.remove()</code>, <code>me.copy()</code></td><td>Hides it, takes it out of the game, or makes another one</td></tr>
         <tr><td><code>Object::find("Door")</code></td><td>Another object, by its name</td></tr>
         <tr><td><code>door.with(|door: &amp;mut Door| …)</code></td><td>Uses the script of another object. Its file is a module: <code>use crate::door::Door;</code></td></tr>
+        <tr><td><code>other.hurt(25.0, me)</code></td><td>Takes health from an enemy or the player. Any script can react to it with <code>fn hurt</code></td></tr>
+        <tr><td><code>me.nearby(5.0)</code></td><td>Objects with a script that are this close, the closest first</td></tr>
+        <tr><td><code>spawn("Drone", place)</code></td><td>Makes a copy of an object somewhere</td></tr>
         <tr><td><code>ray(from, direction, far, None)</code></td><td>The first thing in a direction</td></tr>
         <tr><td><code>camera::follow(me, 5.0, 0.7)</code></td><td>The camera follows it</td></tr>
         <tr><td><code>show("…")</code>, <code>log("…")</code></td><td>Text over the game, and in the Console</td></tr>

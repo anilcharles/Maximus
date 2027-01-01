@@ -78,7 +78,8 @@ it plays, or add more from other files, with change_characters. Scripts can play
 Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code.
+figure that can be walked around, with its code, or an enemy that hunts it. Rules of the game, such as \
+points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
 
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
@@ -524,7 +525,7 @@ const TOOLS: &[Tool] = &[
         ChangeCode,
         change_code,
         "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
-         problems with their lines. Give the script to objects with change_scripts."
+         problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
         "change_scripts",
@@ -537,12 +538,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "add_player",
-        "Add a player",
+        "Add a player or an enemy",
         Changes,
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
-         camera that follows it, or makes an imported character that player. Its code is a file of the scene, player.rs, that can be changed."
+         camera that follows it, or makes an imported character that player. Its code is a file of the \
+         scene, player.rs, that can be changed. With enemy, adds a figure that sees, chases and attacks the player instead."
     ),
     tool!(
         "try_game",
@@ -3556,10 +3558,11 @@ pub mod tests {
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",
         Command::Focus | Command::Look(_) => "move_camera",
-        Command::Code(CodeAct::New(_) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
+        Command::Code(CodeAct::New(..) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer | CodeAct::MakePlayer(_)) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
+        Command::Code(CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",

@@ -33,6 +33,7 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
+    scripts::Start,
     settings::{PRESETS, SCALES, Settings},
     still_denoiser,
     technique_ui::NOT_TRACED,
@@ -370,8 +371,9 @@ impl Editor {
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);
-            let command = Command::Code(CodeAct::New(Vec::new()));
-            self.item(ui, "New Code File", "", editable, command);
+            let command = Command::Code(CodeAct::AddEnemy);
+            self.item(ui, "Add Enemy", "", editable, command);
+            self.new_code_items(ui, editable);
             let command = Command::Code(CodeAct::Import);
             self.item(ui, "Import Code File…", "", editable, command);
             let missing = self.builds.can_set_up();
@@ -1914,7 +1916,7 @@ impl Editor {
                         self.act(Act::Import(None));
                     }
                     if ui.button("New Code File").clicked() {
-                        self.code_act(CodeAct::New(Vec::new()));
+                        self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
                     if ui.button("New Material").clicked() {
                         self.act(Act::New(Vec::new()));
@@ -2069,14 +2071,20 @@ impl Editor {
         });
     }
 
+    fn new_code_items(&mut self, ui: &mut Ui, editable: bool) {
+        for start in [Start::Script, Start::Enemy, Start::Game] {
+            let command = Command::Code(CodeAct::New(Vec::new(), start));
+            self.item(ui, start.label(), "", editable, command);
+        }
+    }
+
     /// What a right click in the assets offers, where nothing has a menu of its own.
     pub fn create_menu(&mut self, ui: &mut Ui, editable: bool) {
         let folder = FolderAct::New(Kind::Assets, Vec::new());
         self.new_folder_item(ui, "New Folder", folder, editable);
         let command = Command::Material(Act::New(Vec::new()));
         self.item(ui, "New Material", "", editable, command);
-        let command = Command::Code(CodeAct::New(Vec::new()));
-        self.item(ui, "New Code File", "", editable, command);
+        self.new_code_items(ui, editable);
         menu_line(ui);
         let keys = format!("{SHIFT}{COMMAND}I");
         let command = Command::Material(Act::Import(None));
