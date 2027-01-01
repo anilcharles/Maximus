@@ -1345,6 +1345,48 @@ impl Renderer {
         self.draw_once(output, frame, profiler);
     }
 
+    /// What rays can hit, if anything needs that.
+    pub fn ray_world(&self) -> Option<&wgpu::Tlas> {
+        self.shared.world.as_ref().map(|world| &world.tlas)
+    }
+
+    /// Whether upscaling may use MetalFX, to compare it with the other way.
+    pub fn allow_metal_fx(&mut self, allowed: bool) {
+        if self.shared.metal_fx_failed == allowed {
+            self.shared.metal_fx_failed = !allowed;
+            self.resize(self.output_size);
+        }
+    }
+
+    /// Why the last frame was not drawn with these settings, although it could look like it.
+    pub fn why_invalid(&self, settings: Settings) -> Vec<String> {
+        let (shared, targets) = (&self.shared, &self.targets);
+        let drawn = (self.output_size * settings.drawn_at() / 100).max(UVec2::ONE);
+        let flat = shared.impostors.is_some() && self.flat;
+        let upscales = targets.upscaler.is_some();
+        let wrong = [
+            ("virtualizedgeometry", self.clustered),
+            ("streaming", shared.data.streams()),
+            ("impostors", flat),
+            ("upscaling", upscales),
+            (
+                "occlusion",
+                targets.pyramid.is_some() && shared.occlusion.is_some(),
+            ),
+            ("virtualtexturing", shared.data.has_tiles()),
+            ("virtualshadows", shared.virtual_shadows.is_some()),
+            ("gi", shared.probes.is_some() && shared.world.is_some()),
+        ];
+        let wrong = wrong.iter().filter(|(name, is_on)| {
+            let can_stay = ["virtualshadows", "gi", "virtualtexturing"].contains(name);
+            settings.has(name) != *is_on && !(can_stay && *is_on)
+        });
+        let wrong =
+            wrong.map(|(name, is_on)| format!("{name} is {}", if *is_on { "on" } else { "off" }));
+        let size = (targets.size != drawn).then(|| format!("drawn at {}", targets.size));
+        wrong.chain(size).collect()
+    }
+
     /// The same for a picture that is only drawn once. What gets smoother over many frames is given
     /// enough of them.
     pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {

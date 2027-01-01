@@ -105,7 +105,7 @@ fn renderer(gpu: &Gpu, scene: &str, size: UVec2) -> Result<Renderer, Box<dyn Err
 }
 
 /// Opens a saved scene. Also returns the camera that it was saved with.
-fn open(
+pub fn open(
     gpu: &Gpu,
     file: &Path,
     moves: Moves,
@@ -240,11 +240,11 @@ impl Bench<'_> {
 }
 
 /// From the start of the first pass to the end of the last.
-fn frame_time(passes: &[PassTime]) -> f64 {
+pub fn frame_time(passes: &[PassTime]) -> f64 {
     passes.iter().map(|pass| pass.end).fold(0.0, f64::max)
 }
 
-fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
+pub fn average_passes(frames: &[Vec<PassTime>]) -> Vec<(&'static str, f64)> {
     let mut totals: Vec<(&'static str, f64)> = Vec::new();
     for pass in frames.iter().flatten() {
         let time = pass.end - pass.start;

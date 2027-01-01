@@ -23,6 +23,7 @@ mod editor_ui;
 mod editor_windows;
 mod environment;
 mod exposure;
+mod feature_test;
 mod file_window;
 mod film;
 mod find_ui;
@@ -823,6 +824,8 @@ Commands:
   (none)               open the start screen of the editor
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
+  --compare            measure a saved scene with each of --with, in turns with
+                       the first of them. Results are added to the file --out
   --reference          make the reference pictures, in target/reference
   --version            show which version this is
   --last-light         play Last Light: see docs/last_light_game.py. With
@@ -836,6 +839,8 @@ Options:
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
                        forest.json
+  --views PLACES       where --compare looks from, as name:x,y,z:x,y,z with the
+                       camera and what it looks at, separated by semicolons
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
@@ -856,6 +861,7 @@ struct Arguments {
     command: Option<String>,
     file: Option<String>,
     scenes: Vec<String>,
+    views: Vec<String>,
     settings: Vec<String>,
     out: String,
     pictures_only: bool,
@@ -871,6 +877,7 @@ impl Arguments {
             command: None,
             file: None,
             scenes: Vec::new(),
+            views: Vec::new(),
             settings: Vec::new(),
             out: "target/bench".into(),
             pictures_only: false,
@@ -883,12 +890,13 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
+                "--gpu-info" | "--bench" | "--compare" | "--reference" | "--version" | "--help"
                 | "--last-light" => {
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
+                "--views" => parsed.views = value()?.split(';').map(String::from).collect(),
                 "--with" => parsed.settings = list(value()?),
                 "--out" => parsed.out = value()?,
                 "--pictures-only" => parsed.pictures_only = true,
@@ -982,6 +990,13 @@ impl Arguments {
             }
             Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
             Some("--last-light") => last_light::play()?,
+            Some("--compare") => feature_test::run(&feature_test::Options {
+                file: self.out.clone().into(),
+                scene: self.file.clone().ok_or("--compare needs --open")?.into(),
+                settings: self.settings.clone(),
+                views: self.views.clone(),
+                size: self.size,
+            })?,
             Some("--bench") => bench::run(&bench::Options {
                 dir: self.out.clone().into(),
                 scenes: self.scenes(),

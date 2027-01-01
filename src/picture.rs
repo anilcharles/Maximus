@@ -20,6 +20,28 @@ pub struct Picture {
     rgb: Vec<u8>,
 }
 
+impl Picture {
+    /// How different the colors of its lower half are from each other, from 0 to 255. A clear sky has
+    /// next to none.
+    pub fn lower_contrast(&self) -> f32 {
+        let lower = &self.rgb[self.rgb.len() / 2..];
+        let count = lower.len() as f32;
+        let average = lower.iter().map(|part| f32::from(*part)).sum::<f32>() / count;
+        let squares = lower
+            .iter()
+            .map(|part| (f32::from(*part) - average).powi(2));
+        (squares.sum::<f32>() / count).sqrt()
+    }
+
+    /// The usual difference between the colors of two pictures, from 0 to 255.
+    pub fn difference(&self, other: &Self) -> f32 {
+        let squares = (self.rgb.iter().zip(&other.rgb))
+            .map(|(a, b)| u64::from(a.abs_diff(*b)).pow(2))
+            .sum::<u64>();
+        (squares as f64 / self.rgb.len() as f64).sqrt() as f32
+    }
+}
+
 #[cfg(test)]
 impl Picture {
     /// How far from the middle something is drawn on black, where 1 is an edge of the picture.
@@ -59,15 +81,7 @@ impl Picture {
             .count()
     }
 
-    /// The usual difference between the colors of two pictures, from 0 to 255.
-    pub fn difference(&self, other: &Self) -> f32 {
-        let squares = (self.rgb.iter().zip(&other.rgb))
-            .map(|(a, b)| u64::from(a.abs_diff(*b)).pow(2))
-            .sum::<u64>();
-        (squares as f64 / self.rgb.len() as f64).sqrt() as f32
-    }
-
-    /// The same for one of `count` parts next to each other.
+    /// `difference` for one of `count` parts next to each other.
     pub fn part_difference(&self, other: &Self, part: u32, count: u32) -> f32 {
         let columns = self.size.x * part / count..self.size.x * (part + 1) / count;
         let pairs = self.rgb.iter().zip(&other.rgb).enumerate();
