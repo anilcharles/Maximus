@@ -53,5 +53,5 @@ Go through this for every change to the website before calling it done.
    Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.
 6. **Download page.** `src/release.ts` asks GitHub for the newest version when the site is built, and
    `release.yml` builds the site again after each release. To see the page with other releases, save an
-   answer of `gh api repos/anilcharles/Maximus/releases` and name the file in `RELEASES_FILE`.
+   answer of `gh api repos/anilcharles/Maximus/releases` and name the file in `RELEASES_FILE`. If GitHub refuses to answer, put a token in `RELEASES_TOKEN`.
 7. **Say what you did not check.**

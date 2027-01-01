@@ -53,8 +53,9 @@ test('the menu and the front page lead to the downloads, one for each system', (
   const files = [...read('site/src/release.ts').matchAll(/ file: '(maximus-([a-z0-9-]+)\.[a-z.]+)'/g)];
   assert.equal(files.length, 3);
   for (const [, , name] of files) assert.ok(workflow.includes(`{ name: ${name},`), name);
-  // Either the files of a version, or a word that there is none yet.
-  if (page.includes('/releases/download/v')) for (const [, file] of files) assert.ok(page.includes(`/${file}"`), file);
+  // The files of a version, and a word for each that is missing or still being built. Or that there is none yet.
+  const offered = files.filter(([, file]) => page.includes(`/${file}"`)).length;
+  if (offered) assert.equal(offered + page.split('Not available in this version').length - 1, files.length);
   else assert.ok(page.includes('The first version is not out yet'));
 });
 

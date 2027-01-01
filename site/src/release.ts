@@ -8,7 +8,7 @@ const SYSTEMS = [
     start: 'Open the file, and drag Maximus into your Applications. macOS blocks it the first time, because Apple hasn’t checked it. Try to open it, then choose Open Anyway in System Settings > Privacy & Security.' },
   { id: 'windows', name: 'Windows', file: 'maximus-windows-x64.zip', needs: 'For 64-bit PCs with an Intel or AMD processor.',
     start: 'Unpack the whole folder and start maximus.exe in it. Windows may say that it protected your PC, because the program isn’t signed. Choose More info, then Run anyway.' },
-  { id: 'linux', name: 'Linux', file: 'maximus-linux-x64.tar.gz', needs: 'For 64-bit PCs with an Intel or AMD processor, and Ubuntu 22.04 or another system from 2022 or later.',
+  { id: 'linux', name: 'Linux', file: 'maximus-linux-x64.tar.gz', needs: 'For 64-bit PCs with an Intel or AMD processor, and Ubuntu 22.04 or later, or another system with glibc 2.35 or later.',
     start: 'Unpack the whole folder and start maximus in it. It needs libasound2, which most desktops come with.' },
 ];
 

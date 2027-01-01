@@ -6,7 +6,7 @@ name: Release
 #   maximus-macos-arm64.tar.gz, maximus-windows-x64.zip, maximus-linux-x64.tar.gz
 # maximus-windows-x64.tar.gz has the same as the zip, for updates.
 #
-# Last, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
+# After that, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
 # on, the installed versions offer the release. Without the secret UPDATE_SIGNING_KEY there is no
 # list, and they don't. CONTRIBUTING.md says how to make that key.
 #
