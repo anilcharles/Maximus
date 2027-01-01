@@ -575,7 +575,7 @@ impl Renderer {
             self.targets.water = None;
             self.targets.glass = None;
             if let Some(virtualized) = &mut shared.virtualized {
-                virtualized.objects_replaced();
+                virtualized.objects_replaced(&self.scene);
             }
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
@@ -641,7 +641,7 @@ impl Renderer {
         (shared.lamp_shadows).objects_replaced(device, caster, frame_buffer, data, visibility);
         (shared.shadows).objects_replaced(device, frame_buffer, data, visibility);
         if let Some(virtualized) = &mut shared.virtualized {
-            virtualized.objects_replaced();
+            virtualized.objects_replaced(&self.scene);
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
         if let Some(mut shadows) = shared.virtual_shadows.take() {
@@ -3845,6 +3845,39 @@ mod tests {
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
         }
+    }
+
+    /// Glass comes after the solid objects, often in the same group of 64 that is culled.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_is_not_drawn_as_solid_clusters_too() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [without, with] = [false, true].map(|has_glass| {
+            let mut document = with_graph(Graph {
+                blend: Blend::Translucent,
+                ..Graph::default()
+            });
+            document.objects[1].shape = Shape::Sphere;
+            document.objects[1].position = Vec3::Y * 50.0;
+            let mut wall = Object::new(Shape::Cube);
+            wall.position = Vec3::new(0.0, 50.0, -3.0);
+            document.objects.push(wall);
+            if !has_glass {
+                document.objects.remove(1);
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse("none+sky+virtualizedgeometry").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 50.0, 4.0), Vec3::Y * 50.0);
+            renderer.draw(&canvas.view, &frame, None);
+            renderer.shared.virtualized.as_ref().unwrap().counts(&gpu).0
+        });
+        assert!(without > 0);
+        assert_eq!(with, without);
     }
 
     #[test]

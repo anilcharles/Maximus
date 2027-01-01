@@ -177,7 +177,14 @@ fn unpack(demo: &Demo, file: &Path, folder: &Path, given_up: &AtomicBool) -> Res
     if given_up.load(Ordering::Relaxed) {
         return Err(Problem::Stopped);
     }
-    let bytes = fs::read(file).map_err(failed)?;
+    let place = folder.join(demo.release);
+    let bytes = match fs::read(file) {
+        // An earlier try was stopped too late, and has put it there.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && place.join(SCENE).exists() => {
+            return Ok(());
+        }
+        bytes => bytes.map_err(failed)?,
+    };
     if bytes.len() as u64 != demo.size || update::sha256(&bytes) != demo.sha256 {
         let _ = fs::remove_file(file);
         return Err(Problem::NotGenuine);
@@ -192,7 +199,6 @@ fn unpack(demo: &Demo, file: &Path, folder: &Path, given_up: &AtomicBool) -> Res
         return Err(Problem::Stopped);
     }
     // Never leaves half a demo behind.
-    let place = folder.join(demo.release);
     if place.exists() {
         fs::remove_dir_all(&place).map_err(failed)?;
     }
@@ -249,6 +255,8 @@ mod tests {
 
         unpack(&demo, &file, &folder, &go_on).unwrap();
         assert!(!file.exists() && demos.scene().is_some());
+        // The next try waited until this one was done.
+        unpack(&demo, &file, &folder, &go_on).unwrap();
         demos = Demos::new(Some(&preferences));
         assert_eq!(demos.state, State::Here);
         fs::remove_dir_all(home).unwrap();

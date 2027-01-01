@@ -318,6 +318,8 @@ type ClustersOfAll = Vec<Option<Arc<Clusters>>>;
 /// stay when objects are added or removed.
 struct MeshBuffers {
     made_of: ClustersOfAll,
+    /// The meshes of the scene that they were made for.
+    meshes: Vec<Weak<Mesh>>,
     clusters: wgpu::Buffer,
     numbers: wgpu::Buffer,
     vertices: wgpu::Buffer,
@@ -462,7 +464,14 @@ impl MeshBuffers {
             numbers: gfx::buffer(device, "cluster data", &numbers, Usage::STORAGE),
             vertices: gfx::buffer(device, "cluster vertices", &vertices, Usage::STORAGE),
             made_of,
+            meshes: scene.meshes.iter().map(Arc::downgrade).collect(),
         })
+    }
+
+    fn belong_to(&self, meshes: &[Arc<Mesh>]) -> bool {
+        self.meshes.len() == meshes.len()
+            && (self.meshes.iter().zip(meshes))
+                .all(|(known, mesh)| std::ptr::eq(known.as_ptr(), Arc::as_ptr(mesh)))
     }
 }
 
@@ -498,9 +507,13 @@ impl VirtualizedGeometry {
         self.buffers = None;
     }
 
-    /// The scene's data has new buffers.
-    pub fn objects_replaced(&mut self) {
+    /// The scene's data has new buffers. The clusters stay if its meshes are the same, and make room
+    /// at once if not, also while this is switched off.
+    pub fn objects_replaced(&mut self, scene: &Scene) {
         self.buffers = None;
+        if (self.mesh_buffers.as_ref()).is_some_and(|known| !known.belong_to(&scene.meshes)) {
+            self.mesh_buffers = None;
+        }
         self.too_large = false;
         self.gave_up = false;
     }
@@ -776,7 +789,8 @@ impl VirtualizedGeometry {
     #[cfg(test)]
     pub fn limit(&mut self, triangles: u64) {
         self.most = [triangles; 3];
-        self.objects_replaced();
+        self.buffers = None;
+        (self.too_large, self.gave_up) = (false, false);
     }
 
     /// The clusters and triangles that the last frame drew.
