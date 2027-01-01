@@ -68,7 +68,7 @@ impl Facts {
         let no_wind = if self.sways {
             "There is no wind in this scene. Raise Wind in the World tab."
         } else {
-            "Nothing in this scene sways. Raise In Wind of a plant."
+            "Nothing in this scene sways. Raise Sway of a plant."
         };
         let all = [
             ("sun", shines, no_sun),

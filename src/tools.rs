@@ -2229,37 +2229,38 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
-            "name": editor.name(),
-            "file": editor.path(),
-            "unsaved_changes": editor.is_unsaved(),
-            "can_be_changed": editable.is_ok(),
-            "play": play,
-            "time": shown(&editor.time),
-            "camera": {
-                "position": shown(&editor.camera.position),
-                "target": shown(&editor.looks_at()),
-            },
-            "drawn": {
-                "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
-                "mode": Drawing::of(editor.mode()),
-                "can_path_trace": editor.can_path_trace,
-                "path_tracing": shown(&editor.path_settings),
-                // Techniques that can't change the picture of this scene, and why.
-                "idle_techniques": (editor.idle.iter().map(|(name, _)| *name))
-    .filter_map(|name| Some((name, editor.why_idle(name)?)))
-    .collect::<BTreeMap<_, _>>(),
-                "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
-                "grid": editor.show_grid,
-                "snapping": editor.snapping,
-                "frame_rate": editor.frame_rate.text(),
-                "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
-                "shows_frame_rate": editor.show_frame_rate,
-                "vsync": editor.vsync,
-                "camera_speed": shown(&editor.walk.speed),
-                "scroll_speed": shown(&editor.walk.scrolling),
-            },
-        });
+        "name": editor.name(),
+        "file": editor.path(),
+        "unsaved_changes": editor.is_unsaved(),
+        "can_be_changed": editable.is_ok(),
+        "play": play,
+        "time": shown(&editor.time),
+        "camera": {
+            "position": shown(&editor.camera.position),
+            "target": shown(&editor.looks_at()),
+        },
+        "drawn": {
+            "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
+            "mode": Drawing::of(editor.mode()),
+            "can_path_trace": editor.can_path_trace,
+            "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
+            "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
+            "grid": editor.show_grid,
+            "snapping": editor.snapping,
+            "frame_rate": editor.frame_rate.text(),
+            "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
+            "shows_frame_rate": editor.show_frame_rate,
+            "vsync": editor.vsync,
+            "camera_speed": shown(&editor.walk.speed),
+            "scroll_speed": shown(&editor.walk.scrolling),
+        },
+    });
     if let Err(note) = editable {
         answer["note"] = note.into();
     }

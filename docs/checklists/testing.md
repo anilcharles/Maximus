@@ -34,7 +34,8 @@ Do these by hand:
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
-4. Choose every preset in the Render menu. The picture should change without a break. Then choose
+4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
+   milliseconds they take, and **No effect** if the scene has nothing for them, such as Film Look in a new scene. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.

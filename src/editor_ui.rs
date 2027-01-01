@@ -2793,7 +2793,7 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Shadows for Every Lamp",
         about: "Every lamp casts shadows, however many there are.",
         more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
-               smooth the result. Replaces Lamp Shadows. Needs a graphics card with ray queries.",
+               smooth the result. Replaces Lamp Shadows, except in fog. Needs a graphics card with ray queries.",
     },
     Technique {
         name: "shadows",

@@ -98,15 +98,15 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset until they are measured on the M1 Max. Virtual shadow maps and occlusion culling are only on in Cinematic until then.
+   preset, because only large scenes need them. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
-   is off in every preset until it is measured on the M1 Max.
+   is off in every preset, because it takes 3.2 to 5.4 ms longer on the M1 Max.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
-9. **Screen-space reflections**, falling back to the probes. Built, and only on in Cinematic until they
-   are measured on the M1 Max.
+9. **Screen-space reflections**, falling back to the probes. Built, and only on in Cinematic, because they
+   take up to 2.2 ms on the M1 Max.
 10. **Shader precompilation, ECS, world streaming.** Streaming of meshes is built, see step 4. The
     others need larger content than the engine can load today.
     [Virtual texturing](virtual-texturing.md) is built, and off by default: it saves
@@ -253,7 +253,7 @@ the other, the graphics memory was 434 to 459 MiB.
 | stress | high | 0.088 | 7.03 | 8.13 | 1.46 |
 | stress | ultra | 0.087 | 8.07 | 9.34 | 1.49 |
 
-Every preset takes less than 16.6 ms on average in every scene. In `outdoor`, the slowest 1% of
+Every preset in this table takes less than 16.6 ms on average in every scene. Cinematic doesn't, see "What every setting costs". In `outdoor`, the slowest 1% of
 frames of Ultra are just over it.
 
 ### What every setting costs
@@ -292,7 +292,19 @@ in High without demand-driven probes. Below zero, it is faster with it. The last
 | Automatic exposure | 0.2 | 0.1 | 0.1 | 0.2 | 0.1 |
 
 Occlusion culling, impostors, streaming and virtual texturing are meant for large landscapes, and these scenes are too
-small to show what they save.
+small to show what they save. In a landscape of mountains with very many plants, on the same Mac at 2056×1290 in High, a frame took this many ms:
+
+| Setting | Camera stands still, off → on | Camera moves, off → on |
+|---|---|---|
+| LOD | 339 → 62 | 723 → 83 |
+| Occlusion culling | 94 → 62 | 102 → 83 |
+| Impostors | 71 → 62 | 208 → 83 |
+| Streaming, which saved 1.1 GB | 59 → 50 | 78 → 139 |
+| Virtual texturing | 59 → 68 | 78 → 92 |
+| Virtualized geometry, with 1.7 GB more | 59 → 51 | 78 → 78 |
+| Wind | 68 → 68 | 81 → 84 |
+
+These are single runs in the window, which differed by up to 7%.
 
 Settings with nothing to do are left out since then, and contact shadows take fewer steps. That made Cinematic faster:
 
@@ -327,7 +339,8 @@ Bounced light stays within the 4 ms planned for GI and reflections. Without it, 
 little indoors, because the sky lights everything far too much.
 
 Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
-reference. They were not taken again since those were added.
+reference. They were not taken again since those were added, nor since GTAO got lighter and demand-driven
+probes came on.
 
 ![indoor](images/indoor.jpg)
 ![outdoor](images/outdoor.jpg)
@@ -378,7 +391,7 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 |---|---|---|
 | Sun, lamps and sky only | 16.5 | 12.9 |
 
-It takes 0.5 to 2.1 ms on the M1 Max, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render
+It takes 0.5 to 2.2 ms on the M1 Max, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render
 tab, or with `--with high+reflections`.
 
 ### Impostors
@@ -420,8 +433,8 @@ moved and an object was edited look the same as new ones (0.03 of 255 difference
 
 It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
 Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
-likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
-measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. It takes up to 6.1 ms on the M1 Max, see
+"What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+virtualshadows`.
 
 ### Occlusion culling
 
@@ -469,8 +482,8 @@ their parts. The graphics card moves the vertices, so it needs no extra memory, 
 maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
 
 Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
-virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
-measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
+virtual shadow maps, pages with plants in them are drawn again in each frame. It costs nothing that can be
+measured in a small scene on the M1 Max, and about 3 ms in a large landscape. It is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
 ### Nodes of materials
 
@@ -724,7 +737,8 @@ which only the path tracer smooths there:
 | The two strongest lamps, with shadow maps | 8.1 |
 | Every lamp, with one ray for each pixel | 7.0 |
 
-It needs ray queries. Previews of cameras use shadow maps instead. Where something moves, shadows are up to about 12 frames behind and a little blurry.
+It needs ray queries. Previews of cameras use shadow maps instead, and so does fog: with `volumetrics`, the two strongest lamps
+get their shadow maps as well, which costs extra. Where something moves, shadows are up to about 12 frames behind and a little blurry.
 It takes 3.2 to 5.4 ms longer than lamp shadows on the M1 Max, which follows rays in software, see "What every setting costs", so it is off in
 every preset. Switch it on in the Render tab, or with `--with high+manylights`.
 
@@ -988,7 +1002,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 ## Next steps
 
-1. Measure occlusion culling, impostors, streaming and virtual texturing in a large landscape, and the forest.
+1. Measure the large landscape again with the test bench, and the forest.
 2. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
 3. Make virtual shadow maps draw less while the camera moves: they take 6.1 ms in `outdoor`.
 4. Measure the methods of path tracing, as described in their section, also with an HDRI.
