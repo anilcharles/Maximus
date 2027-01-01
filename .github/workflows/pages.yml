@@ -8,7 +8,7 @@ name: Website
 # Publishing needs one setting, once: Settings → Pages → Source: GitHub Actions.
 on:
   pull_request:
-    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'src/editor_windows.rs', 'src/editor_ui.rs', 'src/path_settings.rs', 'src/material_graph.rs', 'src/cues.rs', 'src/synth.rs', 'src/tools.rs', 'README.md', '.github/workflows/pages.yml']
+    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'src/editor_windows.rs', 'src/editor_ui.rs', 'src/path_settings.rs', 'src/material_graph.rs', 'src/cues.rs', 'src/synth.rs', 'src/tools.rs', 'README.md', '.github/workflows/pages.yml', '.github/workflows/release.yml']
   push:
     branches: [main]
     paths: *paths
@@ -33,6 +33,9 @@ jobs:
         with:
           node-version: 22
       - run: cd site && npm ci --no-audit --no-fund && npm test
+        env:
+          # To ask GitHub for the newest version, which the Download page offers.
+          RELEASES_TOKEN: ${{ github.token }}
       - name: Every page on a phone and a desktop
         run: cd site && node test/screens.mjs
       # Packed the way deploy-pages reads it: name github-pages, file artifact.tar.

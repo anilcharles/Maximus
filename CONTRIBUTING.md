@@ -275,7 +275,8 @@ Go through the [website checklist](site/CHECKLIST.md) before calling a change to
 [release-please](https://github.com/googleapis/release-please) reads the commit messages on
 `main` and keeps one release pull request open, with the next version and its changelog. Merging
 it creates the release, and [release.yml](.github/workflows/release.yml) attaches the engine for
-macOS (Apple silicon), Windows and Linux.
+macOS (Apple silicon), Windows and Linux. Then it builds the website again, whose Download page
+offers these files.
 
 release-please needs one setting, once: **Settings → Actions → General → Allow GitHub Actions to
 create and approve pull requests**.
