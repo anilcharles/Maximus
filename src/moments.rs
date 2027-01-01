@@ -1,7 +1,7 @@
 //! Sounds that belong to a moment: those with a key on the timeline, and the steps of characters. This
 //! says when they start, and hearing.rs plays them like those of scripts.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use glam::{Mat4, Vec3};
 
@@ -22,16 +22,21 @@ const GROUND: &str = "Ground";
 /// Which sounds started already.
 #[derive(Default)]
 pub struct Moments {
-    last: u32,
+    pub last: u32,
     /// Until when the keys were played.
     time: Option<f32>,
-    /// How each character stands, by its place in the document.
-    stances: HashMap<usize, (Arc<Cast>, Option<Stance>)>,
+    /// When that was, for the viewport, where somebody can go to another time.
+    clock: f32,
+    /// How the characters of a model stand, by where its `Cast` is kept.
+    stances: HashMap<*const Cast, (Arc<Cast>, Option<Stance>)>,
     /// If each foot is up, by the character and the bone.
     lifted: HashMap<(usize, usize), bool>,
     /// What plays in the viewport while the scene is edited.
-    shown: Option<(Vec<(usize, Animator)>, Characters)>,
+    shown: Option<(Vec<Shown>, Characters)>,
 }
+
+/// A character in the viewport: its place in the document, what it plays and its model.
+type Shown = (usize, Animator, Option<PathBuf>, usize);
 
 /// How a character stands on the ground, in the space of its skeleton.
 struct Stance {
@@ -131,19 +136,21 @@ impl Moments {
     pub fn orders(&mut self, around: &Around, characters: &Characters) -> Vec<Order> {
         let mut orders = Vec::new();
         let (document, now) = (around.document, around.time);
+        let passed = around.clock - std::mem::replace(&mut self.clock, around.clock);
         let (mut from, mut to) = match self.time {
             Some(before) => (before, now),
             None if around.is_shown => (now - crate::animation::STEP, now),
             None => (-1.0, now),
         };
-        if let Moves::Clip(id) = around.moves
-            && to < from
-        {
-            // The viewport shows it from its start again.
-            to += document.clip(id).map_or(0.0, |clip| clip.length);
+        if let Moves::Clip(id) = around.moves {
             if to < from {
-                from = now;
-                to = now;
+                // The viewport shows it from its start again.
+                let clip = document.clip(id).filter(|clip| clip.repeats);
+                to += clip.map_or(0.0, |clip| clip.length);
+            }
+            // Somebody went there on the ruler.
+            if to < from || self.time.is_some() && to - from > passed + 0.1 {
+                (from, to) = (now, now);
             }
         }
         self.time = Some(now);
@@ -161,12 +168,21 @@ impl Moments {
         orders
     }
 
+    /// Forgets what the viewport showed. The numbers go on, as older sounds may still be heard.
+    pub fn rest(&mut self) {
+        *self = Self {
+            last: self.last,
+            ..Self::default()
+        };
+    }
+
     /// The same while the scene is edited and the viewport shows how things move.
     pub fn shown_orders(&mut self, around: &Around, library: &Library) -> Vec<Order> {
         let steps = around.document.objects.iter().enumerate();
         let steps = steps.filter_map(|(index, object)| {
             let animator = object.animator.as_ref()?;
-            animator.steps.map(|_| (index, animator.clone()))
+            let model = object.model.clone();
+            (animator.steps).map(|_| (index, animator.clone(), model, object.piece))
         });
         let steps: Vec<_> = steps.collect();
         let shown = self.shown.take().filter(|(known, _)| *known == steps);
@@ -209,12 +225,9 @@ impl Moments {
         sound: u32,
         orders: &mut Vec<Order>,
     ) {
-        let known = self.stances.get(&index);
-        if known.is_none_or(|(cast, _)| !Arc::ptr_eq(cast, &actor.cast)) {
-            let stance = (actor.cast.clone(), Stance::new(&actor.cast));
-            self.stances.insert(index, stance);
-        }
-        let Some((_, Some(stance))) = self.stances.get(&index) else {
+        let known = self.stances.entry(Arc::as_ptr(&actor.cast));
+        let (_, stance) = known.or_insert_with(|| (actor.cast.clone(), Stance::new(&actor.cast)));
+        let Some(stance) = stance else {
             return;
         };
         let places = actor.places(around.time);

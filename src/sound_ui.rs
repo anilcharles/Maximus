@@ -328,7 +328,7 @@ fn ambience_rows(ui: &mut Ui, own: &mut Ambience) {
         " m",
         hint,
     );
-    let hint = "How far from the camera it is at most";
+    let hint = "How far from the camera it is at most. There it is about half as loud";
     bar_row(
         ui,
         "Farthest",

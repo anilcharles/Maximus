@@ -1,4 +1,5 @@
-//! Keyframe animation: values that an object has at certain times, and what is in between.
+//! Keyframe animation: values that an object has at certain times, what is in between, and sounds that play
+//! at such times.
 //!
 //! A scene has clips, such as "Door opens". The keys of a clip are stored in the objects that it
 //! changes, so that copying or deleting an object takes its keys along.

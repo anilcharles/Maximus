@@ -79,7 +79,7 @@ whatever its shape says. Setting its shape again throws the mesh away.
 
 Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time.  Characters and scripts: see below. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
@@ -111,7 +111,8 @@ is different while the camera is inside. Set it with change_volume.
 
 Sounds are in the assets, most of them as files. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
-is only a place that a sound comes from, such as a stream. A Sound Cue is a sound that plays others by rules: one \
+is only a place that a sound comes from, such as a stream. With around, a sound plays again and again around the \
+camera, such as birds. change_characters gives a character footsteps, and set_keys lets sounds play at times of a clip. A Sound Cue is a sound that plays others by rules: one \
 of several by chance, a little different each time, or what fits the ground. Scripts play sounds by their name, and try_game tells \
 which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
 a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.

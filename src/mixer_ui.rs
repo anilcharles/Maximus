@@ -948,7 +948,9 @@ impl Editor {
         let mut lines = self.heard_lines();
         if lines.is_empty() {
             let text = match self.play {
-                Play::Stopped => "Press Play to see what is heard, and why the rest is silent.",
+                Play::Stopped => {
+                    "Press Play or preview an animation to see what is heard, and why the rest is silent."
+                }
                 _ => "Nothing plays now.",
             };
             return empty(ui, text);
