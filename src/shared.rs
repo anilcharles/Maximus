@@ -46,7 +46,7 @@ fn graphs_mut(material: &mut MaterialAsset) -> impl Iterator<Item = &mut Graph> 
     graph.into_iter().chain(draft)
 }
 
-/// An object, and what it places if it is a generator.
+/// The material of an object, and of what it places if it is a generator.
 fn with_placed(object: &mut Object) -> impl Iterator<Item = &mut Option<u32>> {
     let placed = object.generation.iter_mut();
     let placed = placed.flat_map(Generation::objects_mut);

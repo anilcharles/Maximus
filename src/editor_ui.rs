@@ -1,5 +1,5 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
-//! viewport in the middle, the inspector on the right, and assets, messages
+//! viewport in the middle, the inspector on the right, and assets, messages,
 //! animation and the Mixer below.
 
 use egui::{
