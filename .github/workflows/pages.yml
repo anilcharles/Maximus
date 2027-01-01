@@ -1,13 +1,14 @@
 name: Website
 
 # Builds the website (site/, Astro) and tests it. On main it is also published on GitHub Pages, at
-# https://anilcharles.github.io/Maximus/. The website reads the presets from src/settings.rs and the
-# pictures from assets and docs/images, the models of its Assets page from a GitHub release, and its tests read the README and src/main.rs.
+# https://anilcharles.github.io/Maximus/. It reads what it says about presets, techniques,
+# path tracing, nodes, keys and AI tools from the files in src listed below, and pictures from assets
+# and docs/images. Its tests read the README and src/main.rs.
 #
 # Publishing needs one setting, once: Settings → Pages → Source: GitHub Actions.
 on:
   pull_request:
-    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'src/editor_windows.rs', 'README.md', '.github/workflows/pages.yml']
+    paths: &paths ['site/**', 'assets/**', 'docs/images/**', 'src/settings.rs', 'src/main.rs', 'src/editor_windows.rs', 'src/editor_ui.rs', 'src/path_settings.rs', 'src/material_graph.rs', 'src/cues.rs', 'src/synth.rs', 'src/tools.rs', 'README.md', '.github/workflows/pages.yml']
   push:
     branches: [main]
     paths: *paths

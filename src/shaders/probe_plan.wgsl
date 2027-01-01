@@ -1,10 +1,7 @@
 // Chooses the probes to light, so that the error of the picture gets as small as it can with these
 // rays. How it was found and measured: docs/research/demand-driven-light-probes.pdf.
 
-// Must match probes.rs and probes.wgsl.
-const PROBE_COUNT = vec3i(16, 8, 16);
-const PROBES_PER_LEVEL = 2048u;
-const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
+// Must match probes.rs.
 const INNER = 6u;
 const TEXELS = 36u;
 const MOST_CHOSEN = 512u;
@@ -22,13 +19,6 @@ const LIST = CREDIT + PROBES;
 @group(0) @binding(29) var<storage, read_write> plan: array<f32>;
 @group(0) @binding(3) var<storage, read_write> states: array<vec4i>;
 @group(0) @binding(4) var<storage, read> known: array<vec4f>;
-
-fn probe_cell(probe: u32) -> vec4i {
-    let level = probe / PROBES_PER_LEVEL;
-    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
-    let first = vec3i(frame.probe_levels[level].xyz);
-    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
-}
 
 // Takes in what the last frame asked for. The best number of rays for a probe is in proportion to
 // the square root of demand x variance (Neyman, 1934).

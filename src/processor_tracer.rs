@@ -80,6 +80,8 @@ fn with<T>(shared: &Shared, change: impl FnOnce(&mut Results) -> T) -> T {
     change(&mut shared.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// Path traces the viewport with the processor. It has its own thread, renderer and copy of the
+/// scene, because a part of a picture takes far longer than a frame of the window.
 pub struct ProcessorTracer {
     orders: Sender<Order>,
     shared: Shared,

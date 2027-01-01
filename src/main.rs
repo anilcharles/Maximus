@@ -1,8 +1,12 @@
 //! Maximus: a small 3D game engine.
 
+// Otherwise a black window opens with it. While working on the engine, that one is useful.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod air;
 mod animation;
 mod app_icon;
+mod attached;
 mod bench;
 mod bus;
 mod camera;
@@ -42,10 +46,12 @@ mod game;
 mod gfx;
 mod glass;
 mod gpu;
+mod graph_canvas;
 mod graph_layout;
 mod graph_ui;
 mod hearing;
 mod icons;
+mod idle;
 mod impostors;
 mod install;
 mod lamp_shadows;
@@ -138,6 +144,7 @@ mod synth;
 mod synth_player;
 mod synth_ui;
 mod technique_ui;
+mod templates;
 mod terrain;
 mod texture_cache;
 mod timeline;
@@ -155,6 +162,8 @@ mod walk;
 mod water;
 mod widgets;
 mod window_target;
+#[cfg(windows)]
+mod windows_start;
 
 use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
 
@@ -437,7 +446,7 @@ impl App {
         });
         let is_static = self.editor.mode() == Mode::Static;
         target.wait_for_screen(self.editor.vsync);
-        target.time_frames(self.editor.show_frame_rate);
+        target.time_frames(self.editor.show_frame_rate || self.editor.shows_costs());
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
         let is_busy = target.is_making_still()
@@ -456,6 +465,7 @@ impl App {
             self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
         }
         self.editor.path_samples = target.path_samples();
+        self.editor.idle.clone_from(&target.renderer.idle);
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {
@@ -475,8 +485,9 @@ impl App {
             self.editor.frame_rate.count(passed);
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
-            } else if let Some(seconds) = target.work_time() {
-                self.editor.frame_rate.worked(seconds);
+            } else if let Some(work) = target.work_time() {
+                self.editor.frame_rate.worked(work.whole);
+                self.editor.costs.add(&work);
             }
         } else {
             self.editor.frame_rate = FrameRate::default();
@@ -623,6 +634,8 @@ impl ApplicationHandler for App {
             .with_title("Maximus")
             .with_inner_size(LogicalSize::new(1440, 860))
             .with_min_inner_size(LogicalSize::new(1040, 560));
+        #[cfg(windows)]
+        let attributes = windows_start::fit(attributes, event_loop.primary_monitor());
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -850,8 +863,8 @@ Options:
   --pictures-only      let --bench skip the timing, or --last-light save
                        pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
-  --size WIDTHxHEIGHT  how large the pictures of --bench are, and the one of
-                       --reference with --open (default: 2560x1440)
+  --size WIDTHxHEIGHT  how large the pictures of --bench and --reference are.
+                       Both have to be the same (default: 2560x1440)
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)
   --device NAME        what --gpu-info describes and --reference draws with: gpu,
@@ -1014,7 +1027,13 @@ impl Arguments {
                         self.size,
                     );
                 }
-                bench::make_references(&gpu, &self.scenes(), self.settings()?, self.samples)?;
+                bench::make_references(
+                    &gpu,
+                    &self.scenes(),
+                    self.settings()?,
+                    self.samples,
+                    self.size,
+                )?;
             }
             _ => {
                 if update::recover() {
@@ -1049,16 +1068,22 @@ impl Arguments {
 }
 
 fn main() {
+    #[cfg(windows)]
+    windows_start::prepare();
     env_logger::init();
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {
             eprintln!("{error}\n\n{USAGE}");
+            #[cfg(windows)]
+            windows_start::say(&error);
             std::process::exit(2);
         }
     };
     if let Err(error) = arguments.run() {
         eprintln!("{error}");
+        #[cfg(windows)]
+        windows_start::say(&error.to_string());
         std::process::exit(1);
     }
 }

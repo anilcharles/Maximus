@@ -1,5 +1,5 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
-//! viewport in the middle, the inspector on the right, and assets, messages
+//! viewport in the middle, the inspector on the right, and assets, messages,
 //! animation and the Mixer below.
 
 use egui::{
@@ -40,6 +40,7 @@ use crate::{
     still_denoiser,
     surfaces::SoundsLike,
     technique_ui::NOT_TRACED,
+    templates::Template,
     timeline::{Action, key_button},
     update_ui::open_outside,
     walk::speed_text,
@@ -147,20 +148,20 @@ impl Editor {
         };
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
-        self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
+        self.paint_counters(ui, place + vec2(0.0, 28.0));
         self.paint_game_text(ui, rect);
-        if let Some(progress) = self.path_progress() {
-            let place = rect.left_bottom() + vec2(12.0, -10.0);
-            label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
-        }
     }
 
-    fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
-        if !self.show_frame_rate {
-            return;
-        }
+    /// The frame rate and the memory. A path-traced picture has its samples instead of the frame
+    /// rate, which says nothing about when it is done. They show even if the rest is switched off.
+    fn paint_counters(&self, ui: &Ui, place: Pos2) {
+        let first = match self.is_path_tracing() {
+            true => self.path_progress(),
+            false => self.frame_rate.text().filter(|_| self.show_frame_rate),
+        };
+        let memory = self.memory.text().filter(|_| self.show_frame_rate);
         // One below the other: in one line, they would reach what is in the middle.
-        let texts = [self.frame_rate.text(), self.memory.text()];
+        let texts = [first, memory];
         for (line, text) in texts.into_iter().flatten().enumerate() {
             let place = place + vec2(0.0, 28.0 * line as f32);
             label_at(ui, place, Align2::LEFT_TOP, &text);
@@ -911,7 +912,7 @@ impl Editor {
         self.pilot_bar(ui);
         // Below the bar of a piloted camera.
         let top = if self.piloted().is_some() { 46.0 } else { 8.0 };
-        self.paint_frame_rate(ui, rect.min + vec2(8.0, top));
+        self.paint_counters(ui, rect.min + vec2(8.0, top));
         if self.can_edit() {
             self.paint_mesh_warning(ui);
         }
@@ -937,8 +938,7 @@ impl Editor {
                 "Screenshot: {samples} of {enough} samples. Esc stops it."
             ))
         } else {
-            let pilot = || self.pilot_note().map(String::from);
-            self.path_progress().or_else(pilot)
+            self.pilot_note().map(String::from)
         };
         if let Some(note) = note {
             note_at(ui, rect, &note);
@@ -1374,6 +1374,7 @@ impl Editor {
         }
         self.reuse_section(ui, index);
         self.character_section(ui, index, object);
+        self.attached_section(ui, index, object);
         self.script_sections(ui, object);
         self.object_sound(ui, object);
         if object.shape == Shape::Terrain {
@@ -1411,6 +1412,17 @@ impl Editor {
                     0.1..=200.0,
                     true,
                 );
+                number(
+                    ui,
+                    "Source Radius",
+                    &mut object.light_size,
+                    usual.light_size,
+                    0.0..=5.0,
+                    true,
+                );
+                ui.label(soft(
+                    "A larger Source Radius gives softer shadows, with Many Lights and in Path Traced.",
+                ));
             });
         } else if object.shape.is_particles() {
             section(ui, object.shape.name(), |ui| {
@@ -1599,6 +1611,7 @@ impl Editor {
                                 let new = Object::new(shape);
                                 (object.sway, object.reach, object.power) =
                                     (new.sway, new.reach, new.power);
+                                object.light_size = new.light_size;
                                 object.translucent = new.translucent;
                                 object.mesh = None;
                                 *new_shape = true;
@@ -1730,6 +1743,10 @@ impl Editor {
             section.show(ui, physics);
         }
         let motion = |ui: &mut Ui| {
+            if let Some(attached) = &object.attached {
+                ui.label(soft(format!("It moves along with {}.", attached.to)));
+                return;
+            }
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
                 && !object.shape.is_particles()
@@ -2076,8 +2093,7 @@ impl Editor {
                         text: name,
                         right: &sizes[index].to_string(),
                         selected: self.folder == index,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     let response = row.show(ui, 22.0, 10.0);
                     if response.clicked() {
@@ -2318,21 +2334,23 @@ impl Editor {
         ui.painter()
             .hline(ui.max_rect().x_range(), top, Stroke::new(1.0, LINE));
         let wanted = self.searches[2].to_lowercase();
+        let messages = self.messages.iter();
+        let found: Vec<_> = messages
+            .filter(|message| {
+                self.levels[message.level as usize]
+                    && (wanted.is_empty() || message.text.to_lowercase().contains(&wanted))
+            })
+            .collect();
         ScrollArea::vertical()
             .auto_shrink(false)
             .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let mut dark = true;
-                for message in &self.messages {
+            .show_rows(ui, 22.0, found.len(), |ui, rows| {
+                for row in rows {
+                    let message = found[row];
                     let index = message.level as usize;
-                    if !self.levels[index] || !message.text.to_lowercase().contains(&wanted) {
-                        continue;
-                    }
-                    dark = !dark;
-                    let fill = if dark {
-                        Color32::from_rgb(39, 41, 44)
-                    } else {
-                        PANEL
+                    let fill = match row % 2 {
+                        0 => PANEL,
+                        _ => Color32::from_rgb(39, 41, 44),
                     };
                     bar(ui, 22.0, fill, 10.0, |ui| {
                         let (_, icon, _, color) = LEVELS[index];
@@ -2549,9 +2567,19 @@ pub fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
 
 /// A picture of an example.
 pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
-    let Some(texture) = known_picture(ui, name, || scenes::picture(name)) else {
-        return;
-    };
+    if let Some(texture) = known_picture(ui, name, || scenes::picture(name)) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+pub fn template_picture(ui: &Ui, template: &Template, rect: Rect) {
+    let name = format!("template {}", template.name);
+    if let Some(texture) = known_picture(ui, &name, || template.picture()) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+fn fill_with(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
     // Fills the place, without the parts that don't fit.
     let [width, height] = texture.resolution().map(|size| size as f32);
     let shown = (rect.width() / rect.height()) / (width / height);
@@ -2790,10 +2818,10 @@ pub const EXPLAINED: [Technique; 29] = [
     },
     Technique {
         name: "manylights",
-        title: "Shadows for Every Lamp",
-        about: "Every lamp casts shadows, however many there are.",
-        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
-               smooth the result. Replaces Lamp Shadows. Needs a graphics card with ray queries.",
+        title: "Many Lights",
+        about: "Every lamp casts shadows, however many there are, and soft ones if it has a Source Radius.",
+        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames smooth \
+               the result. Replaces Lamp Shadows, except in fog. Needs a graphics card with ray queries.",
     },
     Technique {
         name: "shadows",
@@ -3344,15 +3372,41 @@ pub mod tests {
     }
 
     #[test]
-    fn a_long_menu_can_be_scrolled_in_a_small_window() {
-        let size = vec2(1040.0, 420.0);
+    fn the_console_shows_the_newest_of_many_messages() {
         let mut editor = Editor::new(None, None);
         editor.run_now(Command::New);
+        editor.messages.clear();
+        for number in 0..900 {
+            let level = if number % 2 == 0 {
+                Level::Info
+            } else {
+                Level::Warning
+            };
+            editor.say(level, format!("Message {number}"));
+        }
+        editor.open_below(Below::Console);
         let context = egui::Context::default();
         apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
-        let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        let seen = |editor: &mut Editor| -> Vec<String> {
+            (0..3).for_each(|_| drop(draw(editor, &context, Vec::new())));
+            let texts = draw(editor, &context, Vec::new()).into_iter();
+            let texts = texts.map(|(text, _)| text);
+            texts.filter(|text| text.starts_with("Message ")).collect()
+        };
+        let all = seen(&mut editor);
+        assert_eq!(all.last().unwrap(), "Message 899");
+        // Those out of sight cost nothing.
+        assert!(all.len() > 3 && all.len() < 60, "{}", all.len());
+        editor.searches[2] = "message 12".into();
+        let found = seen(&mut editor);
+        assert_eq!(found.last().unwrap(), "Message 129");
+        assert!(found.iter().all(|text| text.starts_with("Message 12")));
+    }
+
+    /// Clicks on a text in a window of this size, and says where it is.
+    fn click_on(editor: &mut Editor, context: &egui::Context, name: &str, size: Vec2) -> Pos2 {
+        let texts = draw_in(editor, context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == name).unwrap().1;
         for pressed in [true, false] {
             let event = egui::Event::PointerButton {
                 pos: at,
@@ -3361,9 +3415,27 @@ pub mod tests {
                 modifiers: Default::default(),
             };
             let events = vec![egui::Event::PointerMoved(at), event];
-            draw_in(&mut editor, &context, events, size);
+            draw_in(editor, context, events, size);
         }
+        draw_in(editor, context, Vec::new(), size);
+        at
+    }
+
+    /// An editor in a window of this size with the Object menu open, and where its name is.
+    fn with_object_menu(size: Vec2) -> (Editor, egui::Context, Pos2) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
         draw_in(&mut editor, &context, Vec::new(), size);
+        let at = click_on(&mut editor, &context, "Object", size);
+        (editor, context, at)
+    }
+
+    #[test]
+    fn a_long_menu_can_be_scrolled_in_a_small_window() {
+        let size = vec2(1040.0, 420.0);
+        let (mut editor, context, at) = with_object_menu(size);
         let inside = at + vec2(20.0, 120.0);
         let last = |texts: &Texts| {
             let found = texts.iter().find(|(text, _)| text == "Exact Camera View");
@@ -3388,28 +3460,9 @@ pub mod tests {
     #[test]
     fn a_long_menu_is_whole_in_a_tall_window() {
         let size = vec2(1600.0, 1000.0);
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        let context = egui::Context::default();
-        apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
+        let (mut editor, context, _) = with_object_menu(size);
+        click_on(&mut editor, &context, "Add", size);
         let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let mut texts = texts;
-        for name in ["Object", "Add"] {
-            let at = texts.iter().find(|(text, _)| text == name).unwrap().1;
-            for pressed in [true, false] {
-                let event = egui::Event::PointerButton {
-                    pos: at,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                let events = vec![egui::Event::PointerMoved(at), event];
-                draw_in(&mut editor, &context, events, size);
-            }
-            draw_in(&mut editor, &context, Vec::new(), size);
-            texts = draw_in(&mut editor, &context, Vec::new(), size);
-        }
         let has = |name: &str| texts.iter().any(|(text, _)| text == name);
         // egui leaves out what is scrolled out of view.
         assert!(has("Move Object to Camera"));
@@ -3450,6 +3503,32 @@ pub mod tests {
             editor.frame_rate.rest(1.0 / 60.0);
         }
         assert!(editor.frame_rate.text().unwrap().starts_with("1 fps"));
+    }
+
+    #[test]
+    fn path_tracing_shows_its_samples_instead_of_the_frame_rate() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..60 {
+            editor.frame_rate.count(1.0 / 50.0);
+        }
+        editor.can_path_trace = true;
+        let mut seen = |path_tracing, show_frame_rate, full_window| {
+            editor.path_tracing = path_tracing;
+            editor.path_samples = path_tracing.then_some((10, 1024));
+            editor.show_frame_rate = show_frame_rate;
+            editor.full_window = full_window;
+            let texts = draw(&mut editor, &context, Vec::new());
+            let count = |part: &str| texts.iter().filter(|(text, _)| text.contains(part)).count();
+            (count(" fps"), count("10 of 1,024 samples"))
+        };
+        for full_window in [false, true] {
+            assert_eq!(seen(false, true, full_window), (1, 0));
+            assert_eq!(seen(true, true, full_window), (0, 1));
+            assert_eq!(seen(true, false, full_window), (0, 1));
+        }
     }
 
     #[test]

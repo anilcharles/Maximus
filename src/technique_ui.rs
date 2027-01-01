@@ -1,21 +1,23 @@
 //! The Render tab: how the picture is made, and the techniques in groups, with what they cost.
 
-use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, vec2};
 
 use crate::{
     editor::{Command, Editor, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
+    profiler::Work,
     settings::{PRESETS, Settings, TECHNIQUES},
     widgets::*,
 };
 
-/// Every technique once. A row for both kinds of lamp shadows is called `LAMPS`.
+/// Every technique once.
 pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Light",
         &[
             "sun",
             "lights",
+            EVERY_LAMP,
             "sky",
             "gi",
             "demandprobes",
@@ -53,8 +55,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
         ],
     ),
 ];
-pub const LAMPS: &str = "lampshadows";
-pub const EVERY_LAMP: &str = "manylights";
+const LAMPS: &str = "lampshadows";
+const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
 const NEEDS: [(&str, &str); 3] = [
     ("demandprobes", "gi"),
@@ -66,51 +68,158 @@ pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 /// What a path-traced picture has too.
 const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
-/// What is known about the speed of a technique, from docs/rendering-experiments.md,
-/// docs/virtualized-geometry.md, docs/virtual-texturing.md and docs/research.
-fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
+/// What is known about the speed of a technique: how much longer a frame of High takes with it in the
+/// scenes of docs/rendering-experiments.md, which has every number. Shown while it is off, or has no
+/// pass of its own that can be timed.
+fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
+    let measured = "Measured on a Mac with an M1 Max";
+    let costs = |range: &str| {
+        format!("{measured}: a frame of 2560 × 1440 takes {range} ms longer with it.")
+    };
+    let text = |text: &str| format!("{measured}: {text}");
     Some(match name {
         // Without them there is nothing to see, or nothing to measure.
         "sun" | "lights" | "sky" | "showclusters" => return None,
-        "shadows" | "gtao" | "gi" | LAMPS => (
+        "shadows" => ("Costs time", WARNING, costs("0.8 to 1.8")),
+        "gtao" => ("Costs time", WARNING, costs("0.7 to 1.1")),
+        "gi" => ("Costs time", WARNING, costs("1.7 to 3.5")),
+        LAMPS => ("Costs time", WARNING, costs("1.1 to 2.2")),
+        EVERY_LAMP => (
             "Costs time",
             WARNING,
-            "Measured on a Mac with an M1 Max: a frame takes longer with it.",
+            text(
+                "with an earlier version, a frame of 2560 × 1440 took 3.2 to 5.4 ms longer than with Lamp Shadows.",
+            ),
+        ),
+        "virtualshadows" => ("Costs time", WARNING, costs("0 to 6.1")),
+        "volumetrics" => ("Costs time", WARNING, costs("0.4 to 2.3")),
+        "contactshadows" => ("Costs time", WARNING, costs("0.2 to 1.6")),
+        "reflections" => ("Costs time", WARNING, costs("0.5 to 2.2")),
+        "depthoffield" => ("Costs time", WARNING, costs("1.8 to 3.6")),
+        "motionblur" => ("Costs time", WARNING, costs("0.9 to 2.1")),
+        "film" => ("Costs time", WARNING, costs("about 0.8")),
+        "subsurface" => ("Costs little", DIM, costs("about 0.3")),
+        "autoexposure" => ("Costs little", DIM, costs("0.1 to 0.2")),
+        "wind" => (
+            "Same speed",
+            DIM,
+            text(
+                "a frame takes as long with it in small scenes, and about 3 ms longer among very many plants.",
+            ),
         ),
         "virtualtexturing" => (
             "Costs time",
             WARNING,
-            "Measured on a Mac with an M1 Max: a frame takes longer, but it needs less graphics \
-             memory.",
+            text("a frame takes longer, but it needs less graphics memory."),
         ),
-        "culling" | "lod" | "clusters" => (
-            "Saves time",
-            GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it.",
+        "culling" | "lod" | "clusters" => {
+            ("Saves time", GO, text("a frame is ready sooner with it."))
+        }
+        "occlusion" | "impostors" => (
+            "Large scenes",
+            DIM,
+            text(
+                "a frame is ready sooner with it in a large landscape, and up to 0.4 ms later in small scenes.",
+            ),
+        ),
+        "streaming" => (
+            "Less memory",
+            DIM,
+            text(
+                "as fast in small scenes, and less graphics memory in large ones, where it can be slower while the camera moves.",
+            ),
         ),
         "upscaling" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Resolution \
-             is below 100%.",
+            text("a frame is ready sooner with it, as long as Resolution is below 100%."),
         ),
         "demandprobes" => (
-            "Same speed",
-            DIM,
-            "A prototype, measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
+            "Saves time",
+            GO,
+            text("a frame is ready up to 1.5 ms sooner with it outdoors, and as soon indoors."),
         ),
         "virtualizedgeometry" => (
             "More memory",
             WARNING,
-            "Measured on a Mac with an M1 Max: about as fast, but it needs clearly more graphics \
-             memory.",
+            text("a frame takes 0.1 to 1.3 ms longer, and it needs clearly more graphics memory."),
         ),
-        _ => (
-            "Not measured",
-            DIM,
-            "Its speed on a Mac with an M1 Max is not measured yet.",
-        ),
+        _ => unreachable!("every technique was measured"),
     })
+}
+
+/// The passes that only some techniques need. Two share the last ones.
+const PASSES: [(&str, &[&str]); 14] = [
+    ("shadows", &["shadow 1", "shadow 2", "shadow 3", "shadow 4"]),
+    (
+        "virtualshadows",
+        &["cull pages", "shadow pages", "virtual shadows"],
+    ),
+    (LAMPS, &["lamp shadows"]),
+    (
+        EVERY_LAMP,
+        &["lamp choices", "lamp rays", "lamp lists", "lamp denoiser"],
+    ),
+    ("gtao", &["gtao", "gtao blur"]),
+    (
+        "gi",
+        &[
+            "probe rays",
+            "probe light",
+            "probe distance",
+            "probe states",
+        ],
+    ),
+    ("demandprobes", &["probe demand", "choose probes"]),
+    (
+        "reflections",
+        &["closest depth", "reflections", "keep picture"],
+    ),
+    ("subsurface", &["subsurface"]),
+    ("volumetrics", &["light fog", "add up fog", "clouds", "fog"]),
+    ("autoexposure", &["brightness", "exposure"]),
+    ("film", &["glow"]),
+    ("depthoffield", &["focus", "depth of field", "smooth focus"]),
+    ("motionblur", &["motion blur"]),
+];
+/// What depth of field and motion blur both need.
+const BLUR: [&str; 2] = ["blur of tiles", "blur around tiles"];
+
+/// How long the graphics card works on techniques in this scene, as it was measured while it was drawn.
+#[derive(Default)]
+pub struct Costs(Vec<(&'static str, f32)>);
+
+impl Costs {
+    pub fn add(&mut self, work: &Work) {
+        let time_of = |passes: &[&str]| -> Option<f32> {
+            let times = work.passes.iter().filter(|(name, _)| passes.contains(name));
+            times.map(|(_, time)| *time).reduce(|a, b| a + b)
+        };
+        let mut new: Vec<_> = (PASSES.iter())
+            .filter_map(|(name, passes)| Some((*name, time_of(passes)?)))
+            .collect();
+        if let (Some(both), Some((_, time))) = (time_of(&BLUR), new.last_mut()) {
+            // With both on, it is a part of the last one.
+            *time += both;
+        }
+        for (name, time) in &mut new {
+            // Single frames jump up and down.
+            if let Some(known) = self.of(name) {
+                *time = known + (*time - known) * 0.1;
+            }
+        }
+        self.0 = new;
+    }
+
+    /// In seconds. Nothing if it wasn't drawn.
+    pub fn of(&self, name: &str) -> Option<f32> {
+        let known = self.0.iter().find(|(known, _)| *known == name);
+        known.map(|(_, time)| *time)
+    }
+}
+
+fn milliseconds(seconds: f32) -> String {
+    format!("{:.1} ms", seconds * 1000.0)
 }
 
 fn needed_by(name: &str) -> Option<&'static str> {
@@ -137,7 +246,7 @@ fn presets_with(name: &str) -> String {
 }
 
 /// Everything there is to say about a technique, for when the mouse is over it.
-fn explain(ui: &mut Ui, name: &str) {
+fn explain(ui: &mut Ui, name: &str, tag: Option<(String, Color32, String)>) {
     ui.set_max_width(300.0);
     let Technique {
         title, about, more, ..
@@ -145,7 +254,7 @@ fn explain(ui: &mut Ui, name: &str) {
     ui.label(egui::RichText::new(title).font(bold(NORMAL)).color(BRIGHT));
     ui.label(about);
     ui.label(soft(more));
-    if let Some((_, _, why)) = cost(name) {
+    if let Some((_, _, why)) = tag {
         ui.label(soft(why));
     }
     ui.label(soft(presets_with(name)));
@@ -177,6 +286,36 @@ impl Editor {
             since: self.seconds(),
             seen: false,
         });
+    }
+
+    /// True while the Render tab shows how long techniques take.
+    pub fn shows_costs(&self) -> bool {
+        self.tab == Tab::Render && !self.is_path_tracing()
+    }
+
+    /// Why a technique does nothing in this scene.
+    pub fn why_idle(&self, name: &str) -> Option<&'static str> {
+        let idle = self.idle.iter().find(|(idle, _)| *idle == name);
+        // Only realtime looks for them.
+        idle.map(|(_, why)| *why)
+            .filter(|_| !self.is_path_tracing())
+    }
+
+    /// What to say beside a technique, and about it.
+    fn tag(&self, name: &str) -> Option<(String, Color32, String)> {
+        if let Some(why) = self.why_idle(name) {
+            return Some(("No effect".into(), DIM, why.into()));
+        }
+        if let Some(time) = self
+            .costs
+            .of(name)
+            .filter(|_| self.has(name) && !self.is_path_tracing())
+        {
+            let why = "How long the graphics card works on it in this scene, measured now. It works \
+                       on several things at once, so a frame can get less faster than that without it.";
+            return Some((milliseconds(time), TEXT, why.into()));
+        }
+        cost(name).map(|(tag, color, why)| (tag.into(), color, why))
     }
 
     fn set_technique(&mut self, name: &str, on: bool) {
@@ -227,22 +366,15 @@ impl Editor {
             let section = Section {
                 summary: &summary,
                 always: true,
-                open_now: pointed.is_some_and(|pointed| {
-                    names.contains(&pointed.name)
-                        || pointed.name == EVERY_LAMP && group == "Shadows"
-                }),
+                open_now: pointed.is_some_and(|pointed| names.contains(&pointed.name)),
                 ..Section::new(group)
             };
             section.show(ui, |ui| {
                 for name in names {
-                    let mut searched = [*name].map(technique).map(words_of).concat();
-                    if *name == LAMPS {
-                        searched += &words_of(technique(EVERY_LAMP));
-                    }
+                    let searched = words_of(technique(name));
                     in_found_row(ui, name, &searched, |ui, words| {
-                        ui.add_enabled_ui(self.is_used(name), |ui| match *name {
-                            LAMPS => self.lamp_row(ui, words),
-                            name => self.technique_row(ui, name, words),
+                        ui.add_enabled_ui(self.is_used(name), |ui| {
+                            self.technique_row(ui, name, words);
                         });
                     });
                 }
@@ -273,7 +405,7 @@ impl Editor {
 
     /// True if a row of the Render tab is on and does something.
     fn is_working(&self, name: &str) -> bool {
-        let is_on = self.has(name) || name == LAMPS && self.has(EVERY_LAMP);
+        let is_on = self.has(name);
         is_on && self.is_used(name) && needed_by(name).is_none_or(|needed| self.has(needed))
     }
 
@@ -349,7 +481,10 @@ impl Editor {
             None if !can || name == "upscaling" && !self.can_upscale => {
                 Some(("Not on this computer".into(), DIM))
             }
-            None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
+            None if name == LAMPS && self.has(EVERY_LAMP) && self.why_idle(name).is_none() => {
+                Some(("By Many Lights".into(), DIM))
+            }
+            None => self.tag(name).map(|(tag, color, _)| (tag, color)),
         };
         if let Some((tag, color)) = tag {
             let place = place.with_min_x(place.left() + title_width + 8.0);
@@ -365,73 +500,12 @@ impl Editor {
             }
         }
         explain_row(&about.union(response), |ui| {
-            explain(ui, name);
+            explain(ui, name, self.tag(name));
             if !is_used {
                 ui.label(NOT_TRACED);
             }
             if !can || name == "upscaling" && !self.can_upscale {
                 ui.label(why_not(name));
-            }
-        });
-    }
-
-    /// Both kinds of lamp shadows, of which only one is used.
-    fn lamp_row(&mut self, ui: &mut Ui, words: &str) {
-        let size = vec2(ui.available_width(), 26.0);
-        let (rect, about) = ui.allocate_exact_size(size, Sense::hover());
-        self.point_at(ui, rect, &[LAMPS, EVERY_LAMP]);
-        let is_used = self.is_used(LAMPS);
-        let shown = if self.has(EVERY_LAMP) {
-            2
-        } else {
-            usize::from(self.has(LAMPS))
-        };
-        let label = rect.with_max_x(rect.left() + 94.0);
-        let color = if is_used { TEXT } else { DIM };
-        marked_text(ui, label, "Lamp Shadows", words, font(NORMAL), color);
-        let place = rect
-            .with_min_x(label.right())
-            .with_max_x(rect.right() - 20.0);
-        let mut end = place.left();
-        let clicked = inside(ui, place, |ui| {
-            ui.horizontal_centered(|ui| {
-                let clicked = tight_choices(ui, &["Off", "Two", "All"], Some(shown));
-                end = ui.min_rect().right();
-                clicked
-            })
-            .inner
-        });
-        match clicked {
-            Some(2) if !self.can(EVERY_LAMP) => self.alert = Some(why_not(EVERY_LAMP).into()),
-            Some(clicked) => {
-                self.set_technique(LAMPS, clicked > 0);
-                self.set_technique(EVERY_LAMP, clicked == 2);
-            }
-            None => {}
-        }
-        let name = if shown == 2 { EVERY_LAMP } else { LAMPS };
-        if let Some((tag, color, _)) = cost(name).filter(|_| is_used) {
-            let place = Rect::from_min_max(pos2(end + 6.0, rect.top()), place.max);
-            if place.width() > 20.0 {
-                text_in(ui, place, Align::Max, tag, font(SMALL), color);
-            }
-        }
-        let base = self.base();
-        let is_changed = [LAMPS, EVERY_LAMP]
-            .iter()
-            .any(|name| base.has(name) != self.settings.has(name));
-        let hint = format!("Back to {}", capitalized(self.base_preset));
-        if is_changed && back_arrow(ui, rect, LAMPS, &hint) {
-            for name in [LAMPS, EVERY_LAMP] {
-                self.set_technique(name, base.has(name));
-            }
-        }
-        explain_row(&about, |ui| {
-            explain(ui, LAMPS);
-            ui.add_space(6.0);
-            explain(ui, EVERY_LAMP);
-            if !is_used {
-                ui.label(NOT_TRACED);
             }
         });
     }
@@ -457,8 +531,7 @@ mod tests {
 
     #[test]
     fn every_technique_is_in_one_group() {
-        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, names)| *names).collect();
-        grouped.push(&EVERY_LAMP);
+        let grouped: Vec<_> = GROUPS.iter().flat_map(|(_, names)| *names).collect();
         for (name, _) in TECHNIQUES {
             let count = grouped.iter().filter(|known| **known == name).count();
             assert_eq!(count, 1, "{name}");
@@ -480,6 +553,40 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn every_timed_technique_shows_what_it_takes() {
+        let mut editor = Editor::new(None, None);
+        for (name, _) in PASSES {
+            assert!(Settings::bit(name).is_some(), "{name}");
+        }
+        let work = |time: f32| Work {
+            whole: 0.01,
+            passes: vec![
+                ("gtao", time),
+                ("gtao blur", 0.001),
+                ("blur of tiles", 0.001),
+                ("depth of field", 0.002),
+                ("gbuffer", 0.004),
+            ],
+        };
+        editor.costs.add(&work(0.002));
+        assert_eq!(editor.tag("gtao").unwrap().0, "3.0 ms");
+        editor.costs.add(&work(0.012));
+        assert_eq!(editor.tag("gtao").unwrap().0, "4.0 ms");
+        assert!((editor.costs.of("depthoffield").unwrap() - 0.003).abs() < 1e-6);
+        // It was measured before it was switched off.
+        editor.set_technique("gtao", false);
+        assert_eq!(editor.tag("gtao").unwrap().0, "Costs time");
+        editor.idle = vec![("gtao", "Why not.")];
+        assert_eq!(editor.tag("gtao").unwrap().0, "No effect");
+        assert_eq!(editor.why_idle("gtao"), Some("Why not."));
+        editor.costs.add(&Work {
+            whole: 0.01,
+            passes: Vec::new(),
+        });
+        assert_eq!(editor.costs.of("gtao"), None);
     }
 
     #[test]

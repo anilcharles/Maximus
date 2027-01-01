@@ -322,30 +322,6 @@ impl Body {
         }
     }
 
-    pub fn health(self, health: f32) -> Self {
-        Self { health, ..self }
-    }
-
-    pub fn speed(self, speed: f32) -> Self {
-        Self { speed, ..self }
-    }
-
-    pub fn sight(self, sight: f32) -> Self {
-        Self { sight, ..self }
-    }
-
-    pub fn reach(self, reach: f32) -> Self {
-        Self { reach, ..self }
-    }
-
-    pub fn damage(self, damage: f32) -> Self {
-        Self { damage, ..self }
-    }
-
-    pub fn pause(self, pause: f32) -> Self {
-        Self { pause, ..self }
-    }
-
     pub fn flies(self) -> Self {
         Self {
             flies: true,
@@ -469,12 +445,6 @@ impl Body {
     }
 }
 
-impl Default for Body {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// If nothing but other enemies is between them.
 fn is_free(me: Object, at: Vec3, to: Vec3, target: Object) -> bool {
     let goal = at + to;
@@ -546,6 +516,10 @@ macro_rules! builders {
             }
         }
     };
+}
+
+builders! {
+    Body health f32 speed f32 sight f32 reach f32 damage f32 pause f32
 }
 
 /// Makes someone who lives in the scene: a villager, a guard or an animal. It has a `Walk`, so it goes
@@ -1120,7 +1094,8 @@ impl Leaf {
             true => seek(&self.target).filter(|who| who.position().distance(shut) <= self.near),
             false => None,
         };
-        let comes = who.is_some() && !std::mem::replace(&mut self.was_near, who.is_some());
+        let was_near = std::mem::replace(&mut self.was_near, who.is_some());
+        let comes = who.is_some() && !was_near;
         let may = self.needs.is_empty() || recall::<i32>(&self.needs) > 0;
         if who.is_some() && may {
             self.open();
@@ -1249,6 +1224,8 @@ impl Zone {
             return Looking::On;
         }
         let Some(who) = seek(&self.target) else {
+            // Who is gone has left too.
+            self.is_over = self.once && self.inside;
             self.inside = false;
             return Looking::On;
         };
@@ -1776,7 +1753,8 @@ impl Object {
         self.get(0)
     }
 
-    /// Puts it somewhere else, whatever is in the way.
+    /// Puts it somewhere else, whatever is in the way. What is attached goes back to its bone: use
+    /// `attach_at` to move it there.
     pub fn set_position(self, position: Vec3) {
         self.put(0, position);
     }
@@ -1940,10 +1918,44 @@ impl Object {
 
     /// Where one of its bones is now, such as `"RightHand"`.
     pub fn bone(self, name: &str) -> Option<Vec3> {
-        let mut out = [0.0; 3];
+        self.place_of_bone(name).map(|(place, _)| place)
+    }
+
+    /// How one of its bones is turned now, around x, y and z, in degrees.
+    pub fn bone_rotation(self, name: &str) -> Option<Vec3> {
+        self.place_of_bone(name).map(|(_, rotation)| rotation)
+    }
+
+    fn place_of_bone(self, name: &str) -> Option<(Vec3, Vec3)> {
+        let mut out = [0.0; 6];
         let found =
             unsafe { host::bone(self.0, name.as_ptr(), name.len() as u32, out.as_mut_ptr()) };
-        (found != 0).then(|| vec3(out[0], out[1], out[2]))
+        (found != 0).then(|| (vec3(out[0], out[1], out[2]), vec3(out[3], out[4], out[5])))
+    }
+
+    /// Lets it stay with a bone of a character from now on, such as `"RightHand"`. It stays as it is now
+    /// as seen from the bone. It goes through others then, but `touched` says whom it touches. Returns
+    /// false if that can't be.
+    ///
+    /// The Inspector can do this too, under Attached. For something that is on the back first and in the
+    /// hand later, attach two of them there, and use `hide` and `show`.
+    pub fn attach(self, to: Object, bone: &str) -> bool {
+        let length = bone.len() as u32;
+        unsafe { host::attach(self.0, to.0, bone.as_ptr(), length, std::ptr::null()) != 0 }
+    }
+
+    /// The same at a place as seen from the bone, in meters, and turned around x, y and z, in degrees.
+    pub fn attach_at(self, to: Object, bone: &str, place: Vec3, rotation: Vec3) -> bool {
+        let given = [
+            place.x, place.y, place.z, rotation.x, rotation.y, rotation.z,
+        ];
+        let length = bone.len() as u32;
+        unsafe { host::attach(self.0, to.0, bone.as_ptr(), length, given.as_ptr()) != 0 }
+    }
+
+    /// Lets go of it. It stays where it is, or falls if its body is moving.
+    pub fn detach(self) {
+        unsafe { host::detach(self.0) }
     }
 
     fn animate(self, what: u32, text: &str, fade: f32, value: f32) -> bool {
@@ -1964,7 +1976,7 @@ impl Object {
         }
     }
 
-    /// Nobody sees or touches it then. Its scripts go on.
+    /// Nobody sees or touches it then, nor what is attached to it. Its scripts go on.
     pub fn hide(self) {
         unsafe { host::hide(self.0, 1) }
     }
@@ -1975,7 +1987,10 @@ impl Object {
 
     /// Takes it out of the game, with its scripts.
     pub fn remove(self) {
+        // Its number is used again one day.
         FLYING.with_borrow_mut(|all| all.remove(&self.0));
+        ENEMIES.with_borrow_mut(|all| all.remove(&self.0));
+        SHOTS.with_borrow_mut(|shots| shots.remove(&self.0));
         unsafe { host::remove(self.0) }
         let own = OWN.with_borrow_mut(|own| own.remove(&self.0));
         for script in own.iter().flatten() {
@@ -2014,9 +2029,13 @@ impl Object {
     }
 
     /// Another one like it, in the same place, with the same scripts. Hidden objects are good to
-    /// copy from: the copy is not hidden.
+    /// copy from: the copy is not hidden. The copy of a character holds nothing, and the copy of something
+    /// that is held is free.
     pub fn copy(self) -> Self {
         let copy = Self(unsafe { host::copy(self.0) });
+        if copy.0 == NOTHING {
+            return copy;
+        }
         for script in own(self) {
             add(copy, script.kind, script.given.clone());
         }
@@ -2144,7 +2163,18 @@ pub mod camera {
     /// `height` meters above the middle of the object. A distance of 0 sees with the eyes of the
     /// object. Once is enough.
     pub fn follow(object: Object, distance: f32, height: f32) {
-        unsafe { host::follow(object.0, distance, height) }
+        unsafe { host::follow(object.0, distance, height, 0.0) }
+    }
+
+    /// The same, but it looks past the object, `side` meters to the right of it, or to the left with
+    /// less than 0. That is good for aiming. Call it in every `update` with other numbers to go softly
+    /// from one view to another.
+    ///
+    /// ```
+    /// camera::follow_beside(me, 2.0, 0.6, 0.6);
+    /// ```
+    pub fn follow_beside(object: Object, distance: f32, height: f32, side: f32) {
+        unsafe { host::follow(object.0, distance, height, side) }
     }
 
     /// Stands in a place and looks at another one.
@@ -2444,6 +2474,10 @@ mod host {
         ) -> u32;
         pub fn animations(object: u32, what: u32, out: *mut u8, most: u32) -> u32;
         pub fn bone(object: u32, name: *const u8, length: u32, out: *mut f32) -> u32;
+        /// `given` is a place and how it is turned, or null to leave it where it is.
+        pub fn attach(object: u32, to: u32, bone: *const u8, length: u32, given: *const f32)
+        -> u32;
+        pub fn detach(object: u32);
         pub fn hide(object: u32, hidden: u32);
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
@@ -2453,7 +2487,7 @@ mod host {
         pub fn ray(given: *const f32, without: u32, out: *mut f32) -> u32;
         pub fn key(key: u32, pressed: u32) -> u32;
         pub fn mouse(out: *mut f32);
-        pub fn follow(object: u32, distance: f32, height: f32);
+        pub fn follow(object: u32, distance: f32, height: f32, side: f32);
         pub fn camera(x: f32, y: f32, z: f32, at_x: f32, at_y: f32, at_z: f32);
         pub fn seen(what: u32, out: *mut f32);
         pub fn say(level: u32, text: *const u8, length: u32);
@@ -2625,7 +2659,9 @@ enum Later {
 
 thread_local! {
     static SCRIPTS: RefCell<Vec<Rc<Running>>> = const { RefCell::new(Vec::new()) };
-    /// The same ones by their object.
+    /// Those that did not start yet.
+    static NEW: RefCell<Vec<Rc<Running>>> = const { RefCell::new(Vec::new()) };
+    /// All of them by their object.
     static OWN: RefCell<HashMap<u32, Vec<Rc<Running>>>> = RefCell::default();
     static ENEMIES: RefCell<HashSet<u32>> = RefCell::default();
     /// Who shot what, until that flies.
@@ -2656,6 +2692,7 @@ fn add(object: Object, kind: Kind, given: Vec<(String, String)>) {
     });
     if !is_model {
         unsafe { host::join(object.0, 0) };
+        NEW.with_borrow_mut(|new| new.push(running.clone()));
     }
     OWN.with_borrow_mut(|own| own.entry(object.0).or_default().push(running.clone()));
     SCRIPTS.with_borrow_mut(|all| all.push(running));
@@ -2710,8 +2747,9 @@ fn runs(object: Object) {
 }
 
 fn start_new() {
-    for script in all() {
-        if !script.is_model && !script.gone.get() && !script.started.replace(true) {
+    for script in NEW.take() {
+        if !script.gone.get() {
+            script.started.set(true);
             runs(script.object);
             script.script.borrow_mut().start(script.object);
         }

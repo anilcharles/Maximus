@@ -17,7 +17,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
-    technique_ui::{EVERY_LAMP, GROUPS as TECHNIQUE_GROUPS, LAMPS, NOT_TRACED},
+    technique_ui::{GROUPS as TECHNIQUE_GROUPS, NOT_TRACED},
     widgets::*,
 };
 
@@ -293,10 +293,7 @@ impl Editor {
                     let row = Row {
                         icon: Some(icon),
                         text: name,
-                        right: "",
-                        selected: false,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     if row.show(ui, 26.0, 0.0).clicked() {
                         self.commands.push(command);
@@ -480,13 +477,9 @@ impl Editor {
         };
         let window = ctx.content_rect().size();
         let size = vec2(880.0, 600.0).min(window - vec2(48.0, 48.0));
-        let frame = Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, EDGE))
-            .corner_radius(5);
         let modal = Modal::new(Id::unique("settings"))
             .backdrop_color(Color32::from_black_alpha(150))
-            .frame(frame)
+            .frame(window_frame())
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let title = rect.with_max_y(rect.top() + 30.0);
@@ -505,11 +498,7 @@ impl Editor {
                 painter.hline(foot.x_range(), foot.top(), line);
                 let name = title.shrink2(vec2(12.0, 0.0));
                 text_in(ui, name, Align::Min, "Settings", bold(13.0), BRIGHT);
-                let corner =
-                    Rect::from_min_size(title.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
-                let close = inside(ui, corner, |ui| {
-                    icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true).clicked()
-                });
+                let close = close_button(ui, title);
                 inside(ui, left.shrink2(vec2(0.0, 6.0)), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (name, other) in [
@@ -520,12 +509,9 @@ impl Editor {
                         ("Updates", Page::Updates),
                     ] {
                         let row = Row {
-                            icon: None,
                             text: name,
-                            right: "",
                             selected: page == other,
-                            dim: false,
-                            indent: 0.0,
+                            ..Row::default()
                         };
                         if row.show(ui, 26.0, 4.0).clicked() {
                             self.settings_page = Some(other);
@@ -602,12 +588,7 @@ impl Editor {
                         ui.add_space(12.0);
                         group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
-                            // Both kinds of lamp shadows have a row here.
-                            let name = match technique.name {
-                                EVERY_LAMP => LAMPS,
-                                name => name,
-                            };
-                            if !names.contains(&name) {
+                            if !names.contains(&technique.name) {
                                 continue;
                             }
                             let used = self.is_used(technique.name);
@@ -795,7 +776,8 @@ impl Editor {
                     let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
                     text_in(ui, bottom, Align::Min, version, font(SMALL), SOFT);
                     ui.add_space(8.0);
-                    ui.label("A 3D game engine in Rust.");
+                    ui.label("An open-source game engine, written in Rust.");
+                    ui.label(soft("Maximus is under the MIT License."));
                     ui.label(soft(
                         "The fonts Lato and Poppins are under the SIL Open Font License.",
                     ));
@@ -922,11 +904,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
 }
 
 pub fn dialog_frame() -> Frame {
-    Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5)
-        .inner_margin(Margin::same(16))
+    window_frame().inner_margin(Margin::same(16))
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {

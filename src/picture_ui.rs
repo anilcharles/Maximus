@@ -8,8 +8,8 @@ use std::{
 };
 
 use egui::{
-    Align, Area, Color32, DragValue, Frame, Id, Layout, Margin, Modal, Order, Popup, Rect,
-    ScrollArea, Sense, Stroke, TextEdit, TextureId, TextureOptions, Ui, Vec2, pos2, vec2,
+    Align, Area, Color32, DragValue, Id, Layout, Margin, Modal, Order, Popup, Rect, ScrollArea,
+    Sense, Stroke, TextEdit, TextureId, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
 use crate::{
@@ -153,13 +153,9 @@ impl Editor {
         self.previews.clear();
         let window = ctx.content_rect().size();
         let size = vec2(900.0, 580.0).min(window - vec2(48.0, 48.0));
-        let frame = Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, EDGE))
-            .corner_radius(5);
         let modal = Modal::new(Id::unique("render queue"))
             .backdrop_color(Color32::from_black_alpha(150))
-            .frame(frame)
+            .frame(window_frame())
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let title = rect.with_max_y(rect.top() + 30.0);
@@ -181,14 +177,7 @@ impl Editor {
                     .shrink2(vec2(12.0, 0.0))
                     .with_max_x(title.right() - 40.0);
                 text_in(ui, place, Align::Min, &name, bold(13.0), BRIGHT);
-                let mut close = false;
-                if screen != Screen::Rendering {
-                    let corner =
-                        Rect::from_min_size(title.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
-                    close = inside(ui, corner, |ui| {
-                        icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true).clicked()
-                    });
-                }
+                let close = screen != Screen::Rendering && close_button(ui, title);
                 let foot = foot.shrink2(vec2(12.0, 9.0));
                 close
                     | match screen {

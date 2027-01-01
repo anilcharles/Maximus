@@ -1,8 +1,8 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
-software graphics card and only checks that the engine keeps running, not how it looks. When the
+audit, builds for macOS and Windows with a test that replaces a program there, all tests that don't draw on Windows too, and a start of the engine on Linux and on Windows, with the start screen and with a scene. These starts use a
+software graphics card and only check that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
 graphics card. The processor also path traces a small picture on Windows, with a program that comes
@@ -14,19 +14,23 @@ Some tests are left out of the automatic checks, because they draw. Run them you
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
-different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
+different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, mirrors show
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
-work with a software graphics card.
+work with a software graphics card, though not all of them with the one of Windows: it is slow, and on 2027-01-01 it
+failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
+`exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.
+   On Windows, no black window opens with a release build, the title bar is dark, a small screen is filled, `maximus --version` can be
+   read in a command line, and an option that doesn't exist opens a window that says so when a shortcut has it.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
@@ -34,7 +38,8 @@ Do these by hand:
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
-4. Choose every preset in the Render menu. The picture should change without a break. Then choose
+4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
+   milliseconds they take, and **No effect** if the scene has nothing for them, such as Film Look in a new scene. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
@@ -53,8 +58,12 @@ Do these by hand:
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
+   In Path Traced, the samples should be at the top left instead of the frame rate, with and without View > Frame Rate.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Choose New Project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
+   Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
+   pistol and go through the store's door in First Person Game, ride the platform and get the key card in Third Person Game, and walk
+   through the house with the lamps off (L). A name that is taken can't be
    created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
    question once: the name should still be there. After a restart, the last folder is offered again.
    Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
@@ -105,7 +114,7 @@ Do these by hand:
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
    smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and Clouds and
-   Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
+   Wind. Switch on Many Lights in a scene with several lamps and raise the Source Radius of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
    shadows sway. Switch on Depth of Field, Motion Blur, Contact Shadows and Automatic Exposure, one at a
    time, and play: the first blurs what is far from the middle of the picture, the second what moves.
    Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic Exposure
@@ -182,6 +191,8 @@ Do these by hand:
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
+   Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
+   both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
 24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.

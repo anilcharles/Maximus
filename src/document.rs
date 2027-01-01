@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
+    attached::Attached,
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
     characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
@@ -28,7 +29,7 @@ use crate::{
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
-    scene::{Character, Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scene::{Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
     scripts::{AttachedScript, ScriptAsset},
     shared::WITH_SHARED,
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
@@ -264,7 +265,7 @@ pub struct Object {
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
-    /// with a moving body instead, so this and the next ones don't count for it.
+    /// with a moving body instead, and a character what it holds, so this and the next ones don't count for it.
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
@@ -288,6 +289,8 @@ pub struct Object {
     /// there are and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
+    /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
+    pub light_size: f32,
     /// What a `Shape::Sky` looks like.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<SkySettings>,
@@ -317,6 +320,9 @@ pub struct Object {
     /// What it plays, if it is a model with a skeleton or moving parts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animator: Option<Animator>,
+    /// The bone of a character that it stays with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached: Option<Attached>,
     /// The code files that say what it does while the scene plays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<AttachedScript>,
@@ -372,6 +378,7 @@ impl Default for Object {
             sounds_like: SoundsLike::Automatic,
             power: 8.0,
             reach: 15.0,
+            light_size: 0.0,
             sky: None,
             generation: None,
             terrain: None,
@@ -383,6 +390,7 @@ impl Default for Object {
             focus: 0.0,
             tracks: Vec::new(),
             animator: None,
+            attached: None,
             scripts: Vec::new(),
             folder: None,
             reusable: None,
@@ -411,6 +419,7 @@ impl Object {
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
+                object.light_size = 0.1;
             }
             Shape::Decal => {
                 object.color = [0.09, 0.065, 0.045];
@@ -541,6 +550,9 @@ impl Object {
         if let Some(animator) = &self.animator {
             (animator.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if let Some(attached) = &self.attached {
+            (attached.check()).map_err(|error| format!("{:?} {error}", self.name))?;
+        }
         if let Some(volume) = &self.volume {
             volume
                 .check()
@@ -634,7 +646,9 @@ impl Object {
             // It stays what it is, and has no material or motion.
             return;
         }
-        take!(material, color, roughness, metallic, glow, power, reach);
+        take!(
+            material, color, roughness, metallic, glow, power, reach, light_size
+        );
         take!(translucent, subsurface);
         if self.shape == Shape::Terrain {
             // It has no motion of its own and never falls.
@@ -671,13 +685,11 @@ impl Object {
     }
 
     pub fn turn(&self) -> Quat {
-        let [x, y, z] = self.rotation.to_array().map(f32::to_radians);
-        Quat::from_euler(EulerRot::YXZ, y, x, z)
+        turn_of(self.rotation)
     }
 
     pub fn set_turn(&mut self, turn: Quat) {
-        let (y, x, z) = turn.to_euler(EulerRot::YXZ);
-        self.rotation = vec3(x, y, z).map(f32::to_degrees);
+        self.rotation = angles_of(turn);
     }
 
     /// Turns a decal so that it lies on a surface, and is upright on a wall.
@@ -747,9 +759,20 @@ impl Object {
                 self.position += vec3(phase.cos() * radii[0], 0.0, phase.sin() * radii[1]);
             }
             // Only made from a document.
-            Motion::Edited { .. } | Motion::Keys(_) | Motion::Placed(_) => {}
+            Motion::Edited { .. } | Motion::Keys(_) | Motion::Placed(_) | Motion::Held(_) => {}
         }
     }
+}
+
+/// How something is turned by these angles around x, y and z, in degrees.
+pub fn turn_of(rotation: Vec3) -> Quat {
+    let [x, y, z] = rotation.to_array().map(f32::to_radians);
+    Quat::from_euler(EulerRot::YXZ, y, x, z)
+}
+
+pub fn angles_of(turn: Quat) -> Vec3 {
+    let (y, x, z) = turn.to_euler(EulerRot::YXZ);
+    vec3(x, y, z).map(f32::to_degrees)
 }
 
 /// What the whole scene has, besides its objects. The sun and the sky are objects.
@@ -945,6 +968,7 @@ impl Document {
                 Some(light) => {
                     object.power = light.color.max_element() / material.color.max_element();
                     object.reach = light.range;
+                    object.light_size = light.size;
                 }
                 None => object.glow = material.emission,
             }
@@ -962,26 +986,10 @@ impl Document {
         let lighting = Lighting::from_sky(&(scene.sky)(0.0));
         objects.extend(lighting.objects());
         Self {
-            version: VERSION,
-            engine: None,
             name: String::new(),
-            others: Vec::new(),
-            place: 0,
-            view: None,
             world: lighting.world(),
             objects,
-            clips: Vec::new(),
-            materials: Vec::new(),
-            images: Vec::new(),
-            files: Vec::new(),
-            sounds: Vec::new(),
-            attenuations: Vec::new(),
-            mixer: Arc::new(Mixer::starter()),
-            scripts: Vec::new(),
-            rules_off: Vec::new(),
-            reusables: Vec::new(),
-            object_folders: Vec::new(),
-            asset_folders: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -1003,16 +1011,16 @@ impl Document {
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;
         let folder = folder_of(path);
-        document.change_files(&|file| *file = folder.join(&file));
+        document.change_files(&mut |file| *file = folder.join(&file));
         Ok(document)
     }
 
     /// Goes through every file that the scene and the others with it name.
-    fn change_files(&mut self, change: &impl Fn(&mut PathBuf)) {
+    pub fn change_files(&mut self, change: &mut impl FnMut(&mut PathBuf)) {
         let reusables = self.reusables.iter_mut();
         let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
         for object in self.objects.iter_mut().chain(reusables) {
-            object.models_mut().into_iter().for_each(change);
+            object.models_mut().into_iter().for_each(&mut *change);
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 change(file);
             }
@@ -1291,7 +1299,7 @@ impl Document {
         let mut document = self.clone();
         document.engine = Some(env!("CARGO_PKG_VERSION").into());
         document.gather_shared();
-        document.change_files(&|file| {
+        document.change_files(&mut |file| {
             if let Ok(near) = file.strip_prefix(&folder) {
                 *file = near.to_string_lossy().replace('\\', "/").into();
             }
@@ -1325,10 +1333,19 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
+        // A generator finds the surface that it places things on by its name.
+        let has_generator = self
+            .objects
+            .iter()
+            .any(|object| object.generation.is_some());
         // Folders only sort, and scripts and sounds wait for the game, so none draws anything else.
+        // Nor does a name, and with it each letter that is typed would make the whole scene again.
         let object = |(a, b): (&Object, &Object)| {
             a == b || {
                 let mut a = a.clone();
+                if !has_generator {
+                    a.name.clone_from(&b.name);
+                }
                 a.folder.clone_from(&b.folder);
                 a.scripts.clone_from(&b.scripts);
                 a.sound.clone_from(&b.sound);
@@ -1357,10 +1374,20 @@ impl Document {
         let names = self.objects.iter().map(|object| object.name.clone());
         let mut names: HashSet<String> = names.collect();
         let mut next = HashMap::new();
+        let first = self.objects.len();
+        let mut renamed = HashMap::new();
         for mut object in objects {
-            object.name = free_name(&object.name, &names, &mut next);
-            names.insert(object.name.clone());
+            let name = free_name(&object.name, &names, &mut next);
+            names.insert(name.clone());
+            let before = std::mem::replace(&mut object.name, name.clone());
+            renamed.entry(before).or_insert(name);
             self.objects.push(object);
+        }
+        // A copy of a sword stays with the copy of the one who holds it.
+        for attached in (self.objects[first..].iter_mut()).filter_map(|new| new.attached.as_mut()) {
+            if let Some(name) = renamed.get(&attached.to) {
+                attached.to.clone_from(name);
+            }
         }
     }
 }
@@ -1389,7 +1416,7 @@ fn free_name(name: &str, taken: &HashSet<String>, next: &mut HashMap<String, u32
 const MOST_IMAGES: usize = 256;
 
 /// The folder that a file is in.
-fn folder_of(path: &Path) -> PathBuf {
+pub fn folder_of(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
     path.parent().map_or_else(PathBuf::new, PathBuf::from)
 }
@@ -1573,6 +1600,8 @@ impl Library {
                 path.display()
             ));
         }
+        // To put back what the others have, if this one is refused.
+        let before = self.meshes.clone();
         self.meshes.extend(model.meshes.iter().cloned());
         let too_large = |meshes: &[Arc<Mesh>]| {
             let bytes = meshes.iter().map(|mesh| mesh.bytes());
@@ -1586,7 +1615,7 @@ impl Library {
             }
         }
         if too_large(&self.meshes) {
-            self.meshes.truncate(first_mesh);
+            self.meshes = before;
             return Err(format!(
                 "{} has too much detail for this graphics card",
                 path.display()
@@ -2123,6 +2152,66 @@ impl Library {
             let numbered = made.objects.iter().enumerate();
             numbered.map(move |(index, object)| (first + index, object))
         });
+        let motion_of = |place: usize, object: &Object| {
+            // Physics decides where something is that falls, whatever its keys say.
+            if let Some(placed) = physics.and_then(|physics| physics.placed(place)) {
+                return Some(Motion::Placed(placed));
+            }
+            let is_game = moves == Moves::Game;
+            let animated = Animated::new(document, object, moves);
+            let places = [Property::Location, Property::Rotation, Property::Scale];
+            match animated.filter(|known| known.changes(&places)) {
+                Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
+                    let playing = if is_game { time } else { 0.0 };
+                    animated.at(time).transform_at(playing)
+                }))),
+                None => object.motion().filter(|_| is_game),
+            }
+        };
+        // How something moves that a character holds.
+        let held = |place: usize, object: &Object| {
+            let (hold, actor) = match characters {
+                Some(characters) => {
+                    let hold = characters.hold(place)?;
+                    (hold, characters.get(hold.owner)?.clone())
+                }
+                None => {
+                    let (hold, cast) = self.hold(document, object)?;
+                    let usual = Animator::default();
+                    let animator = document.objects[hold.owner].animator.as_ref();
+                    (hold, Actor::new(cast, animator.unwrap_or(&usual), 0.0))
+                }
+            };
+            let owner = &document.objects[hold.owner];
+            let (position, turn) = hold.place;
+            let scale = physics.map_or(object.scale, |physics| physics.scale(place));
+            Some(Motion::Held(Box::new(Held {
+                owner: crate::scene::Object {
+                    mesh: 0,
+                    material: 0,
+                    transform: owner.transform(),
+                    motion: motion_of(hold.owner, owner),
+                    sway: 0.0,
+                    clear: 0.0,
+                    random: 0.0,
+                },
+                rig: actor.cast.rig.clone(),
+                playing: actor.playing,
+                bone: hold.bone,
+                place: (position, turn),
+                scale,
+                start: object.position,
+            })))
+        };
+        // Nobody sees what is in a hand that isn't seen.
+        let is_hidden_with = |place: usize, object: &Object| {
+            let owner = match characters {
+                Some(characters) => characters.hold(place).map(|hold| hold.owner),
+                None if object.attached.is_none() => None,
+                None => self.hold(document, object).map(|(hold, _)| hold.owner),
+            };
+            owner.is_some_and(|owner| document.objects[owner].hidden)
+        };
         let objects = document.objects.iter().enumerate().chain(made).enumerate();
         for (place, (number, object)) in objects.filter(|(_, (_, object))| {
             !object.hidden
@@ -2132,7 +2221,10 @@ impl Library {
                 )
                 && !object.shape.is_far()
         }) {
-            // Physics decides where something is that falls, whatever its keys say.
+            let is_own = place < document.objects.len();
+            if is_own && is_hidden_with(place, object) {
+                continue;
+            }
             let falls = physics.and_then(|physics| physics.placed(place));
             let animated = Animated::new(document, object, moves).map(Arc::new);
             let changes = |properties: &[Property]| {
@@ -2147,16 +2239,8 @@ impl Library {
                 let change = move |time| self::material(&animated.at(time));
                 scene.changing_materials.push((material, Arc::new(change)));
             }
-            let is_game = moves == Moves::Game;
-            let own_motion = object.motion().filter(|_| is_game);
-            let motion = match changes(&[Property::Location, Property::Rotation, Property::Scale]) {
-                _ if falls.is_some() => falls.clone().map(Motion::Placed),
-                Some(animated) => Some(Motion::Keys(Arc::new(move |time| {
-                    let playing = if is_game { time } else { 0.0 };
-                    animated.at(time).transform_at(playing)
-                }))),
-                None => own_motion.clone(),
-            };
+            let held = if is_own { held(place, object) } else { None };
+            let motion = held.clone().or_else(|| motion_of(place, object));
             if object.shape == Shape::Decal && object.mesh.is_none() {
                 scene.decals.push(crate::scene::Object {
                     mesh: 0,
@@ -2302,8 +2386,10 @@ impl Library {
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
-                let start = falls.as_ref().map(|placed| placed.start);
-                lamp.motion = falls.map(Motion::Placed).or(own_motion);
+                let start = (held.is_some()).then_some(object.position);
+                let start = start.or(falls.as_ref().map(|placed| placed.start));
+                let own_motion = object.motion().filter(|_| moves == Moves::Game);
+                lamp.motion = held.or(falls.map(Motion::Placed)).or(own_motion);
                 lamp.keys = animated.map(|animated| {
                     Arc::new(move |time| {
                         let light = light(&animated.at(time));
@@ -2371,6 +2457,7 @@ fn light(object: &Object) -> Light {
         position: object.position,
         color: Vec3::from_array(object.color) * object.power,
         range: object.reach,
+        size: object.light_size,
         motion: None,
         keys: None,
     }
@@ -2402,7 +2489,17 @@ fn files_of<'a>(documents: &[&'a Document]) -> Files<'a> {
 /// The vertices that are furthest away in many directions. Enough to draw a line around them all.
 pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
     const DIRECTIONS: usize = 400;
+    /// How many vertices are left out together. Those that follow each other are mostly close.
+    const GROUP: usize = 64;
     let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
+    // Each with the middle and half of the size of the box around it.
+    let groups: Vec<_> = (vertices.chunks(GROUP))
+        .map(|group| {
+            let low = group.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+            let high = group.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+            (group, (low + high) * 0.5, (high - low) * 0.5)
+        })
+        .collect();
     let mut points: Vec<Vec3> = Vec::new();
     for index in 0..DIRECTIONS {
         // Spread evenly over a ball.
@@ -2410,8 +2507,27 @@ pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3>
         let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
         let side = (1.0 - y * y).sqrt();
         let direction = vec3(side * cos, y, side * sin);
-        let far = |a: &&Vec3, b: &&Vec3| a.dot(direction).total_cmp(&b.dot(direction));
-        if let Some(&point) = vertices.iter().max_by(far)
+        // What was found for other directions is a good start: most groups can't reach further.
+        let known = points.iter().map(|point| point.dot(direction));
+        let mut reached = known.fold(f32::NEG_INFINITY, f32::max);
+        let mut furthest: Option<(f32, Vec3)> = None;
+        for (group, middle, half) in &groups {
+            let (along, size) = (middle.dot(direction), half.dot(direction.abs()));
+            // A little more, because the sums are rounded.
+            let slack = (middle.abs().dot(direction.abs()) + size) * 1e-5;
+            if along + size + slack < reached {
+                continue;
+            }
+            for &point in *group {
+                let far = point.dot(direction);
+                // Of those that are equally far, the last one.
+                if furthest.is_none_or(|(most, _)| far.total_cmp(&most).is_ge()) {
+                    furthest = Some((far, point));
+                }
+            }
+            reached = furthest.map_or(reached, |(most, _)| most.max(reached));
+        }
+        if let Some((_, point)) = furthest
             && !points.contains(&point)
         {
             points.push(point);
@@ -2623,6 +2739,68 @@ mod tests {
         assert_eq!(library.load_all(&document).len(), 1);
         assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
         assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_model_that_is_refused_leaves_the_others_as_they_are() {
+        let [first, second] = ["first-model", "refused-model"]
+            .map(|name| crate::model::tests::write_square(name, [0, 1, 2, 0, 2, 3]));
+        let mut library = Library::new();
+        library.import(&first).unwrap();
+        // As if the first one had simpler versions to draw far away.
+        let detailed = Arc::new(mesh::sphere(24).with_lods());
+        assert!(!detailed.lods.is_empty());
+        library.meshes.push(detailed);
+        let before = library.meshes.clone();
+        library.largest_buffer = 100;
+        assert!(library.import(&second).is_err());
+        assert_eq!(library.meshes.len(), before.len());
+        let mut all = library.meshes.iter().zip(&before);
+        assert!(all.all(|(now, before)| Arc::ptr_eq(now, before)));
+    }
+
+    #[test]
+    fn another_name_does_not_make_the_scene_again() {
+        let before = Document::default();
+        let mut document = before.clone();
+        document.objects[0].name = "Floor".into();
+        assert!(document != before && document.looks_like(&before));
+        document.objects[0].glow = 1.0;
+        assert!(!document.looks_like(&before));
+        // A generator could place its things on another object now.
+        let mut before = before;
+        before.objects.push(Object::new(Shape::Generator));
+        before.objects.last_mut().unwrap().generation = Some(Default::default());
+        let mut document = before.clone();
+        document.objects[0].name = "Floor".into();
+        assert!(!document.looks_like(&before));
+    }
+
+    #[test]
+    fn the_points_furthest_out_are_the_same_as_without_groups() {
+        let plain = |vertices: &[Vertex]| {
+            let mut points: Vec<Vec3> = Vec::new();
+            for index in 0..400 {
+                let y = 1.0 - 2.0 * (index as f32 + 0.5) / 400.0;
+                let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
+                let side = (1.0 - y * y).sqrt();
+                let direction = vec3(side * cos, y, side * sin);
+                let all = vertices.iter().map(|vertex| Vec3::from(vertex.position));
+                let far = all.max_by(|a, b| a.dot(direction).total_cmp(&b.dot(direction)));
+                points.extend(far.filter(|point| !points.contains(point)));
+            }
+            points
+        };
+        assert!(outer_points([].iter()).is_empty());
+        for mesh in [mesh::cube(), mesh::sphere(24), mesh::torus(12, 0.3)] {
+            for (size, aside) in [(1.0, 0.0), (0.01, 900.0)] {
+                let mut vertices = mesh.vertices.clone();
+                for vertex in &mut vertices {
+                    vertex.position = (Vec3::from(vertex.position) * size + aside).into();
+                }
+                assert_eq!(outer_points(vertices.iter()), plain(&vertices));
+            }
+        }
     }
 
     #[test]

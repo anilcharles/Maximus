@@ -421,8 +421,9 @@ pub const NEEDED: &str = if cfg!(target_os = "linux") {
     "Path tracing needs a graphics card with ray queries and timers, or lavapipe to use the \
      processor. Many systems have it in the package mesa-vulkan-drivers."
 } else if cfg!(windows) {
-    "Path tracing needs a graphics card with ray queries and timers. A release of Maximus on a \
-     newer Windows can also use the processor."
+    "Path tracing needs a graphics card with ray queries and timers, and without Vulkan also the \
+     folder cpu-renderer that comes with Maximus. With it, a newer Windows can also use the \
+     processor."
 } else {
     "Path tracing needs a graphics card with ray queries and timers, or lavapipe to use the \
      processor. Releases of Maximus come with it."

@@ -20,8 +20,8 @@
 @group(0) @binding(18) var glow_texture: texture_2d<f32>;
 // What each pixel mirrors of the picture, and how much of that is known. Or a single empty pixel.
 @group(0) @binding(19) var mirrored_texture: texture_2d<f32>;
-// Which part of the light of all lamps arrives. Or a single pixel, if only shadow maps say it.
-@group(0) @binding(22) var lamp_part_texture: texture_2d<f32>;
+// The light of all lamps with shadows from many_lights.rs. Or a single pixel, if only shadow maps say it.
+@group(0) @binding(22) var lamp_light_texture: texture_2d<f32>;
 // How much of the sun arrives, with virtual shadow maps. Or a single pixel.
 @group(0) @binding(23) var sun_part_texture: texture_2d<f32>;
 // The matte light on surfaces that light gets into, for subsurface.wgsl. Or a single pixel.
@@ -115,7 +115,7 @@ fn lamp_visibility(slot: u32, light: Light, position: vec3f, normal: vec3f) -> f
     return visible * 0.25;
 }
 
-const CONTACT_STEPS = 16u;
+const CONTACT_STEPS = 12u;
 
 // How much light reaches a surface past the small things next to it, which are finer than a texel of
 // a shadow map. Follows the light a little way through what the picture shows. `side` is the way
@@ -123,8 +123,8 @@ const CONTACT_STEPS = 16u;
 fn contact_visibility(position: vec3f, side: vec3f, to_light: vec3f, limit: f32) -> f32 {
     let clip = frame.view_projection * vec4f(position, 1.0);
     let pixel = 2.0 * frame.slopes.y * frame.size.w * clip.w;
-    // Far away, as many pixels as close by.
-    let reach = min(clamp(40.0 * pixel, 0.2, 1.5), limit);
+    // Only what the shadow maps miss. Further away, they know the shadows of grass and leaves better.
+    let reach = min(clamp(6.0 * pixel, 0.2, 0.3), limit);
     let start = position + side * (1.5 * pixel);
     let place = (clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5) * frame.size.xy;
     var turn = 0.0;
@@ -143,7 +143,7 @@ fn contact_visibility(position: vec3f, side: vec3f, to_light: vec3f, limit: f32)
         let depth = textureLoad(depth_texture, at, 0);
         let behind = there.w - view_distance(depth);
         // Nobody knows how thick things are, so light passes behind what is much closer.
-        if behind > 0.5 * pixel && behind < 0.6 * reach + 2.0 * pixel
+        if behind > 0.5 * pixel && behind < 0.06 + 2.0 * pixel
             && textureLoad(normal_texture, at, 0).w <= 0.0 {
             return smoothstep(0.7, 1.0, part);
         }
@@ -156,8 +156,8 @@ fn lit_side(surface: Surface, to_light: vec3f) -> vec3f {
     return select(surface.normal, -surface.normal, dot(surface.normal, to_light) < 0.0);
 }
 
-fn knows_lamp_part() -> bool {
-    return uses(USE_MANYLIGHTS) && textureDimensions(lamp_part_texture).x >= u32(frame.size.x);
+fn knows_lamp_light() -> bool {
+    return uses(USE_MANYLIGHTS) && textureDimensions(lamp_light_texture).x >= u32(frame.size.x);
 }
 
 fn lamp_light(surface: Surface, index: u32) -> vec3f {
@@ -169,9 +169,9 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
     }
     var arrives = vec3f(1.0);
     let arriving = light.color * falloff(distance, light.range);
-    let sent = sent_on(surface, to_light / distance);
+    let sent = sent_on(facing_lamp(surface, light, distance), to_light / distance);
     let color = (sent.matte + sent.glossy) * arriving;
-    if uses(USE_LAMPSHADOWS) && !knows_lamp_part() && any(color > vec3f(0.0)) {
+    if uses(USE_LAMPSHADOWS) && !knows_lamp_light() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
                 arrives *= lamp_visibility(slot, light, surface.position, surface.normal);
@@ -187,6 +187,29 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         matte += arrives * sent.matte * arriving;
     }
     return color * arrives;
+}
+
+fn all_lamps(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
+    var lamps = vec3f(0.0);
+    if uses(USE_CLUSTERS) {
+        let tile = vec2u(uv * vec2f(CLUSTERS.xy));
+        let slice = cluster_slice(view_distance(depth));
+        let cluster = (slice * CLUSTERS.y + tile.y) * CLUSTERS.x + tile.x;
+        let words = cluster_words();
+        for (var word = 0u; word < words; word++) {
+            var bits = clusters[cluster * words + word];
+            while bits != 0u {
+                let bit = firstTrailingBit(bits);
+                bits &= bits - 1u;
+                lamps += lamp_light(surface, word * 32u + bit);
+            }
+        }
+    } else {
+        for (var i = 0u; i < frame.light_count; i++) {
+            lamps += lamp_light(surface, i);
+        }
+    }
+    return lamps;
 }
 
 fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
@@ -214,30 +237,23 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
         }
     }
     if uses(USE_LIGHTS) {
-        var lamps = vec3f(0.0);
+        let knows = knows_lamp_light();
         let without_lamps = matte;
-        if uses(USE_CLUSTERS) {
-            let tile = vec2u(uv * vec2f(CLUSTERS.xy));
-            let slice = cluster_slice(view_distance(depth));
-            let cluster = (slice * CLUSTERS.y + tile.y) * CLUSTERS.x + tile.x;
-            let words = cluster_words();
-            for (var word = 0u; word < words; word++) {
-                var bits = clusters[cluster * words + word];
-                while bits != 0u {
-                    let bit = firstTrailingBit(bits);
-                    bits &= bits - 1u;
-                    lamps += lamp_light(surface, word * 32u + bit);
-                }
-            }
-        } else {
-            for (var i = 0u; i < frame.light_count; i++) {
-                lamps += lamp_light(surface, i);
-            }
+        var lamps = vec3f(0.0);
+        // If it is known, only what light gets into has to know which part of it is matte.
+        if !knows || surface.scatter > 0.0 && frame.lens.w == 0.0 {
+            lamps = all_lamps(surface, uv, depth);
         }
-        if knows_lamp_part() {
-            let part = textureLoad(lamp_part_texture, vec2u(uv * frame.size.xy), 0).rgb;
-            lamps *= part;
-            matte = without_lamps + (matte - without_lamps) * part;
+        if knows {
+            let known = textureLoad(lamp_light_texture, vec2u(uv * frame.size.xy), 0).rgb;
+            if frame.lens.w == 0.0 {
+                matte = without_lamps + (matte - without_lamps) * known / max(lamps, vec3f(1e-7));
+            } else if surface.scatter > 0.0 {
+                // About as much of it is matte as of light from all around.
+                let own = matte_color(surface) / PI;
+                matte += known * own / (own + glossy_color(surface));
+            }
+            lamps = known;
         }
         light += lamps;
     }

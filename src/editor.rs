@@ -17,6 +17,7 @@ use winit::window::Window;
 
 use crate::{
     animation::{Moves, nearest_angles},
+    attached,
     camera::{Camera, NEAR},
     cameras::Pilot,
     code_editor::{CodeAct, CodeTabs},
@@ -30,6 +31,7 @@ use crate::{
     folders::{FolderAct, Kind as FolderKind},
     game::{Game, Memories},
     hearing::Hearing,
+    idle::Idle,
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
@@ -51,7 +53,8 @@ use crate::{
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
-    technique_ui::Pointed,
+    technique_ui::{Costs, Pointed},
+    templates::Template,
     terrain::Terrain,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
@@ -67,7 +70,7 @@ pub enum Command {
     /// Asks for the name of a new project and where it is stored.
     NewProject,
     /// A new project in this file.
-    CreateProject(PathBuf),
+    CreateProject(PathBuf, &'static Template),
     /// Adds, opens, renames or deletes one of the scenes of the project.
     Scene(SceneAct),
     Open,
@@ -495,6 +498,10 @@ pub struct Editor {
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
+    /// The techniques that do nothing in this scene, and why.
+    pub idle: Vec<Idle>,
+    /// How long techniques take on this computer.
+    pub costs: Costs,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The path-traced picture has all of its samples, but is still being denoised.
@@ -545,6 +552,8 @@ pub struct Editor {
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
+    /// Where everything was that characters hold.
+    held_places: attached::Known,
     /// How long characters have been moving in the viewport, if they do while nothing plays.
     pub character_time: Option<f32>,
     pub show_grid: bool,
@@ -667,6 +676,8 @@ impl Editor {
             can_upscale: false,
             can_bounce_light: false,
             can_page_shadows: false,
+            idle: Vec::new(),
+            costs: Costs::default(),
             path_samples: None,
             is_cleaning: false,
             camera,
@@ -701,6 +712,7 @@ impl Editor {
             full_window: false,
             camera_before_play: None,
             time: 0.0,
+            held_places: attached::Known::default(),
             character_time: None,
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
@@ -950,16 +962,25 @@ impl Editor {
         }
         self.check_editing();
         self.follow_pilot();
+        self.document
+            .follow_bones(&self.library, &self.last, &mut self.held_places);
         self.changed |= self.library.displaced.hurry(busy);
         let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
+        let is_new = self.document != self.last;
+        if is_new {
+            self.document.follow_renamed_surfaces(&self.last);
+        }
         self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;
-        if self.document == self.last {
+        if !is_new {
             return;
         }
-        self.document.follow_renamed_surfaces(&self.last);
         let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
         if !busy && !is_held {
             self.keep_step();
+            if !self.changed {
+                // It looks the same, which is only quick to find out while it is the same.
+                self.sent = self.document.clone();
+            }
         }
     }
 
@@ -1005,7 +1026,7 @@ impl Editor {
         let leaves_document = matches!(
             command,
             Command::New
-                | Command::CreateProject(_)
+                | Command::CreateProject(..)
                 | Command::Open
                 | Command::OpenFile(_)
                 | Command::OpenExample(_)
@@ -1108,7 +1129,7 @@ impl Editor {
         match command {
             Command::New => self.show_new(None),
             Command::NewProject => self.ask_for_new_project(),
-            Command::CreateProject(file) => self.create_project(file),
+            Command::CreateProject(file, template) => self.create_project(file, template),
             Command::Scene(act) => self.scene_act(act),
             Command::Open => {
                 self.ask_for_file(Purpose::Open);
@@ -2348,6 +2369,31 @@ impl Editor {
             .chain(points)
     }
 
+    /// The point in the middle of what has handles. Asked for several times a frame, so it doesn't
+    /// copy the objects, of which thousands can be selected.
+    fn handled_middle(&self) -> Option<Vec3> {
+        if self.tool == Tool::Select || !self.can_edit() {
+            return None;
+        }
+        if self.editing.is_some() {
+            return self.stand_in().map(|points| points.position);
+        }
+        let (mut sum, mut count) = (Vec3::ZERO, 0);
+        for &index in self
+            .selected
+            .iter()
+            .filter(|&&index| self.has_handles(index))
+        {
+            let object = &self.document.objects[index];
+            sum += match object.tracks.is_empty() {
+                true => object.position,
+                false => self.shown(object).position,
+            };
+            count += 1;
+        }
+        (count > 0).then(|| sum / count as f32)
+    }
+
     /// A camera has no size, and what is piloted moves with the view.
     fn has_handles(&self, index: usize) -> bool {
         self.document.objects.get(index).is_some_and(|object| {
@@ -2360,7 +2406,9 @@ impl Editor {
 
     /// The middle and the end of each arrow of what is selected, always as long in the window.
     pub fn arrows(&self) -> Option<(Vec3, [Vec3; 3])> {
-        let center = middle(self.handled()).filter(|_| self.tool != Tool::Rotate)?;
+        let center = self
+            .handled_middle()
+            .filter(|_| self.tool != Tool::Rotate)?;
         let length = ARROW * self.viewport.point_size(center);
         let ends = self.handle_axes().map(|axis| center + axis * length);
         Some((center, ends))
@@ -2369,7 +2417,9 @@ impl Editor {
     /// The ring around an axis of what is selected, if the tool turns it. Going along it turns the
     /// objects in the same direction.
     pub fn ring(&self, axis: usize) -> Option<Vec<Pos2>> {
-        let center = middle(self.handled()).filter(|_| self.tool == Tool::Rotate)?;
+        let center = self
+            .handled_middle()
+            .filter(|_| self.tool == Tool::Rotate)?;
         let radius = RING * self.viewport.point_size(center);
         let [first, second] = [1, 2].map(|next| Vec3::AXES[(axis + next) % 3] * radius);
         (0..RING_POINTS)
@@ -2409,7 +2459,7 @@ impl Editor {
     /// With `extrude`, selected faces stay where they are and new ones follow the mouse.
     pub fn start_drag(&mut self, handle: Handle, start: Pos2, extrude: bool) {
         self.pause();
-        let Some(center) = middle(self.handled()) else {
+        let Some(center) = self.handled_middle() else {
             return;
         };
         let objects = &self.document.objects;
@@ -2610,14 +2660,6 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (false, false, Key::F11) => Command::ToggleFullscreen,
         _ => return None,
     })
-}
-
-/// The point in the middle of objects, if there are any.
-fn middle(objects: impl Iterator<Item = Object>) -> Option<Vec3> {
-    let (sum, count) = objects.fold((Vec3::ZERO, 0), |(sum, count), object| {
-        (sum + object.position, count + 1)
-    });
-    (count > 0).then(|| sum / count as f32)
 }
 
 /// The smallest line around points that has no dents, from "Another efficient algorithm for convex
@@ -2866,6 +2908,20 @@ mod tests {
         editor.drag_to(pos2(50.0, 0.0), false);
         editor.end_drag(false);
         assert_eq!(editor.document, left);
+    }
+
+    #[test]
+    fn what_looks_the_same_is_remembered_as_sent() {
+        let mut editor = editor();
+        editor.take_changed_scene();
+        editor.document.objects[1].folder = Some("Walls".into());
+        editor.finish_frame(false);
+        assert!(editor.take_changed_scene().is_none() && editor.sent == editor.document);
+        // Something that is seen waits until the scene is made again.
+        editor.document.objects[1].glow = 1.0;
+        editor.finish_frame(false);
+        assert!(editor.sent != editor.document);
+        assert!(editor.take_changed_scene().is_some() && editor.sent == editor.document);
     }
 
     #[test]

@@ -146,8 +146,7 @@ impl Editor {
             },
             right: &right,
             selected: notice.new,
-            dim: false,
-            indent: 0.0,
+            ..Row::default()
         };
         let response = row.show(ui, 26.0, 8.0);
         self.open_from(ui, &response, &notice.text);
@@ -718,13 +717,9 @@ fn update_modal(
     body: impl FnOnce(&mut Ui),
     buttons: &[(&str, Click, Side)],
 ) -> (Option<Click>, bool) {
-    let frame = Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5);
     let modal = Modal::new(Id::unique("update"))
         .backdrop_color(Color32::from_black_alpha(150))
-        .frame(frame)
+        .frame(window_frame())
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -733,11 +728,7 @@ fn update_modal(
             ui.painter().rect_filled(top, 5.0, STRIP);
             let name = top.shrink2(vec2(12.0, 0.0));
             text_in(ui, name, Align::Min, "Update Maximus", bold(13.0), BRIGHT);
-            let corner = Rect::from_min_size(top.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
-            let close = inside(ui, corner, |ui| {
-                icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true)
-            });
-            if close.clicked() {
+            if close_button(ui, top) {
                 click = Some(Click::Close);
             }
             Frame::new()

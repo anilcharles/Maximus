@@ -2,17 +2,15 @@
 import { Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
 import editor from '../assets/editor-mountains.jpg';
-import engine from '../assets/v8.webp';
 import film from '../assets/forest.jpg';
 import Cards from '../components/Cards.astro';
 import { FEATURES } from '../features';
 import { url } from '../engine';
 const srcset = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountains-high-${w}.webp`)} ${w}w`).join(', ');
 ---
-<Site title="Maximus: a modern Rust game engine, built with AI" description="A modern Rust game engine, built with AI. Build a scene, light it, animate it, write its rules in Rust and play it.">
+<Site title="Maximus: an open-source game engine, written in Rust and built with AI" description="An open-source game engine, written in Rust and built with AI. Build a scene, light it, animate it, write its rules in Rust and play it.">
   <section class="hero wrap">
-    <h1>Build a world.<br />Press Play.</h1>
-    <p>A modern Rust game engine, built with AI.</p>
+    <h1>An open-source game engine, written in Rust and built with AI.</h1>
     <a class="button" href={url('docs/') + '#build'}>Get Maximus</a>
   </section>
   <div class="peak">
@@ -34,12 +32,5 @@ const srcset = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountains-h
   <section class="view">
     <Image src={film} widths={[960, 1600, 2560, 3840]} sizes="(max-width: 860px) 860px, (max-width: 1280px) 1280px, 100vw" quality={88} alt="Morning light in a misty fir forest with ferns and a fallen trunk, path traced by Maximus" />
     <div><h2>Light as in film.</h2><a class="button" href={url('features/light/')}>See how light works</a></div>
-  </section>
-
-  <section class="models">
-    <div class="wrap">
-      <div><h2>Free models, ready to drop in.</h2><p>Turn them around in your browser, then download them as GLB, FBX, OBJ or USDZ.</p><a class="button" href={url('assets/')}>See the assets</a></div>
-      <a href={url('assets/')}><Image src={engine} widths={[480, 760, 1100, 1480, 2000]} sizes="(max-width: 860px) 100vw, 700px" quality={88} alt="A V8 engine with red covers on a stand" /></a>
-    </div>
   </section>
 </Site>

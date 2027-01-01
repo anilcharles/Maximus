@@ -4,7 +4,7 @@
 
 # Maximus
 
-**A modern Rust game engine, built with AI.**
+**An open-source game engine, written in Rust and built with AI.**
 
 ![Morning light in a misty fir forest, with ferns and a fallen trunk, path traced by Maximus](docs/images/forest.jpg)
 
@@ -33,8 +33,6 @@ It is at an early stage: games run inside Maximus and can't be exported as progr
 </tr>
 </table>
 
-**[3D models](https://anilcharles.github.io/Maximus/assets/)**: turn them around in your browser and download them for your own scenes.
-
 ## Get it
 
 You need Git, [Rust](https://rustup.rs) and a C++ compiler. The first build takes a few minutes.
@@ -49,6 +47,10 @@ cargo run --release
 
 ## Limitations
 
-Maximus is built on a Mac with Apple's M1 Max. There is no guarantee that it runs on Windows, or on other older or newer devices.
+Maximus is built on a Mac with Apple's M1 Max. Windows is supported and every change is built, started and tested there, but so far without a real graphics card. There is no guarantee that it runs on every device, older or newer.
+
+## License
+
+Maximus is open source under the [MIT License](LICENSE): anyone may use, change and share it for free, also in games they sell. The libraries, fonts and models it uses have licenses of their own.
 
 [Contributing](CONTRIBUTING.md) · [Research: demand-driven light probes](docs/research/demand-driven-light-probes.pdf) · The forest uses free models from [Poly Haven](https://polyhaven.com) (CC0).

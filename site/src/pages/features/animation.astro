@@ -1,8 +1,10 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import editor from '../../assets/editor-animation.jpg';
 import timeline from '../../assets/timeline.jpg';
+import { CONTROLS } from '../../engine';
 ---
 <Feature id="animation" docs="#build" how="How to animate">
   <div class="wrap big"><Shot first src={editor} alt="The Animation tab of Maximus: the keys of a falling crate on the timeline, and its path in the scene above" /></div>
@@ -15,5 +17,30 @@ import timeline from '../../assets/timeline.jpg';
     <div><h2>Every key in sight.</h2><p>Each object has a row for its location, its rotation and its other values. Drag a key to another time, and the motion follows.</p></div>
     <Shot half src={timeline} opens={editor} alt="The timeline with the keys of a crate and a barrel" />
   </section>
-  <section class="wrap aside"><h2>Characters that walk and run.</h2><p>Import a character with a skeleton and press Make It the Player. It stands, walks, runs and jumps with its own animations, and goes softly from one to the next. Add more from separate files, such as those of Mixamo. Its steps are heard when its feet land.</p></section>
+  <section class="wrap aside"><h2>Characters that walk and run.</h2><p>Import a character with a skeleton and press Make It the Player. It stands, walks, runs and jumps with its own animations, and goes softly from one to the next. Add more from separate files, such as those of Mixamo. Its steps are heard when its feet land. Attach a sword to its hand or a bag to its back, and it goes along.</p></section>
+  <Details title={'What can be animated'} items={[
+    ['Location, rotation and scale', 'Of shapes, models and lamps. Cameras move and turn, and the sun turns.'],
+    ['Color and roughness', 'Of shapes: metal that gets dull, a wall that turns red. Models keep their own materials.'],
+    ['Glow, intensity and range', 'Flicker, sunrise, a light that goes out.'],
+    ['Sound', 'With its loudness, at a moment of your choice.'],
+  ]} />
+  <Details title={'The timeline'} items={[
+    ['Record', 'Move, turn or recolor something, and it becomes a key at the current time.'],
+    ['Three ways to go on', 'Smooth, linear, or hold until the next key.'],
+    ['Edit many keys', 'Draw a box around them, move them together, or copy them to another time.'],
+    ['Snap', 'Keys go to steps of time, or between them while you hold a key.'],
+    ['Paths in the scene', 'A line shows the way of an object.'],
+    ['Clips', 'Several for each scene, each with a name and a length. They repeat or play once.'],
+  ]} />
+  <Details title={'Characters with a skeleton'} items={[
+    ['Animations from any file', 'glTF and FBX, in the character\'s file or in separate ones with the same bones.'],
+    ['Preview', 'See it move in the editor without playing.'],
+    ['Speed, loop and start', 'Start each one at another moment, so that a crowd doesn\'t move in step.'],
+    ['In Place', 'Leaves out the way over the ground, for characters that code moves.'],
+    ['Blending', 'One animation fades into the next, and walking and running mix by speed.'],
+    ['Two at once', 'The upper body swings a sword while the legs run on.'],
+    ['Footsteps', 'A sound each time a foot lands, which can fit the ground.'],
+    ['Hold and wear', 'Attach things to any bone, such as a hand or the back.'],
+  ]} />
+  {CONTROLS.filter(({ title }) => title === 'Animation').map(({ keys }) => <Details title="Keys of the timeline" items={keys as [string, string][]} />)}
 </Feature>

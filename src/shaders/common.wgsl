@@ -1,7 +1,10 @@
 // Shared by every shader. Comes after the USE_ constants from settings.rs.
 
-// Must match `LEVELS` in probes.rs.
+// Must match `LEVELS` and `COUNT` in probes.rs.
 const PROBE_LEVELS = 3u;
+const PROBE_COUNT = vec3i(16, 8, 16);
+const PROBES_PER_LEVEL = 2048u;
+const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
 
 // Must match `FrameUniform` in renderer.rs.
 struct Frame {
@@ -68,6 +71,7 @@ struct Frame {
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
+    // w: 1 if so many lamps overlap that Many Lights only looks at some of them for each pixel
     lens: vec4f,
 }
 
@@ -198,6 +202,8 @@ struct Light {
     position: vec3f,
     range: f32,
     color: vec3f,
+    // The radius of what shines, in meters. 0 is a single point.
+    size: f32,
 }
 
 const PI = 3.14159265;
@@ -376,6 +382,15 @@ fn cluster_slice(distance: f32) -> u32 {
     return u32(clamp(steps * f32(CLUSTERS.z - 2u) + 1.0, 0.0, f32(CLUSTERS.z - 1u)));
 }
 
+// For Many Lights: how many lamps are chosen for each of those blocks, and how many are remembered for
+// each tile of 8 x 8 pixels. Must match many_lights.rs.
+const CHOICES = 64u;
+const LAMPS_PER_TILE = 16u;
+
+fn lamp_tiles() -> vec2u {
+    return (vec2u(frame.size.xy) + 7u) / 8u;
+}
+
 // How many numbers hold one bit for each lamp.
 fn cluster_words() -> u32 {
     return max((frame.light_count + 31u) / 32u, 1u);
@@ -403,6 +418,14 @@ fn panorama(direction: vec3f, level: f32) -> vec3f {
     let around = atan2(direction.x, direction.z) - frame.map.y;
     let uv = vec2f(fract(0.5 - around / (2.0 * PI)), acos(clamp(direction.y, -1.0, 1.0)) / PI);
     return textureSampleLevel(environment, environment_sampler, uv, level).rgb * frame.map.z;
+}
+
+// Where a probe is: xyz: its cell, counted from the center of the world, w: its level
+fn probe_cell(probe: u32) -> vec4i {
+    let level = probe / PROBES_PER_LEVEL;
+    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
+    let first = vec3i(frame.probe_levels[level].xyz);
+    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
 }
 
 // What is seen behind the scene.
@@ -824,6 +847,34 @@ fn sent_on(surface: Surface, light: vec3f) -> Sent {
     let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
         * (1.0 - surface.translucent);
     return Sent(diffuse * n_l, specular * n_l);
+}
+
+// What a lamp with a size is mirrored like: larger, as if the surface was rougher. After "Real Shading in
+// Unreal Engine 4" (Karis, 2013).
+fn facing_lamp(plain: Surface, light: Light, distance: f32) -> Surface {
+    if light.size <= 0.0 {
+        return plain;
+    }
+    var surface = plain;
+    let wider = 0.33 * light.size / max(distance, light.size);
+    surface.roughness = sqrt(saturate(ggx_alpha(plain.roughness) + wider));
+    surface.coat_roughness = sqrt(saturate(ggx_alpha(plain.coat_roughness) + wider));
+    return surface;
+}
+
+// Somewhere on a lamp, as seen from `position`. `u` is random.
+fn place_on_lamp(light: Light, position: vec3f, u: vec2f) -> vec3f {
+    if light.size <= 0.0 {
+        return light.position;
+    }
+    let to_light = light.position - position;
+    let distance = length(to_light);
+    if distance <= light.size {
+        return light.position;
+    }
+    let angle = u.x * 2.0 * PI;
+    let around = vec2f(cos(angle), sin(angle)) * (sqrt(u.y) * light.size);
+    return light.position + basis(to_light / distance) * vec3f(around, 0.0);
 }
 
 fn brdf(surface: Surface, light: vec3f) -> vec3f {

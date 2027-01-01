@@ -4,6 +4,7 @@
 //! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
-    character_tools::{ChangeCharacters, change_characters, shown_character},
+    character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -51,6 +52,7 @@ use crate::{
     sounds::SOUND_FILES,
     sounds::VOLUME,
     subsurface::FURTHEST,
+    templates::{TEMPLATES, Template},
     timeline::{Action, set_key, take_key},
 };
 
@@ -77,15 +79,16 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in six ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
 at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
-for location, rotation and scale say. get_scene and get_objects always give the places from before \
+for location, rotation and scale say. Attached: what a character holds moves with one of its bones, and \
+nothing else moves it, also not physics. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
 
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files that were imported, with change_characters. Scripts can play, blend and mix them.
+it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand. Scripts can play, blend and mix them.
 
 Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -346,12 +349,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_characters",
-        "Change what characters play",
+        "Change what characters play and hold",
         Changes,
         ChangeCharacters,
         change_characters,
-        "Changes which animation models with a skeleton play, adds animations from other files, and \
-         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+        "Changes which animation models with a skeleton play, adds animations from other files, \
+         previews them in the viewport, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -678,8 +682,8 @@ const TOOLS: &[Tool] = &[
         Replaces,
         NewScene,
         new_scene,
-        "Closes the open project and starts a new one. It has one scene with a floor, a cube and a lamp. \
-         It is in no file until save_scene gives it a name. \
+        "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube and a lamp. \
+         Without a name, it is in no file until save_scene gives it one. \
          change_scenes adds a scene to the project that is open."
     ),
     tool!(
@@ -925,7 +929,7 @@ const OBJECT: &[Field] = &[
         "body",
         Kind::Body,
         "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
-         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         others up, and none lets them through. What is attached to a character does neither. Others only hit the trunk of a tree, and go through \
          grass. A model or an edited mesh that falls has no dents or \
          holes.",
     ),
@@ -970,6 +974,12 @@ const OBJECT: &[Field] = &[
          meters.",
     ),
     field(
+        "light_size",
+        Kind::Number(0.0, 5.0),
+        "The radius of what shines in a lamp, in meters. Shadows get softer with it, with the technique \
+         manylights and in path-traced pictures. 0 gives sharp ones.",
+    ),
+    field(
         "filmback",
         Kind::Filmback,
         "The sensor of a camera. It decides the shape of the picture.",
@@ -994,7 +1004,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 9] = [
+const NOT_FOR_MODELS: [&str; 10] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1004,6 +1014,7 @@ const NOT_FOR_MODELS: [&str; 9] = [
     "glow",
     "power",
     "reach",
+    "light_size",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1015,7 +1026,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 10] = [
+const NOT_FOR_SUNS: [&str; 11] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1025,10 +1036,12 @@ const NOT_FOR_SUNS: [&str; 10] = [
     "metallic",
     "glow",
     "reach",
+    "light_size",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 13] = [
+const NOT_FOR_SKIES: [&str; 14] = [
+    "light_size",
     "translucent",
     "subsurface",
     "sway",
@@ -1068,7 +1081,8 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 9] = [
+const NOT_FOR_DECALS: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "metallic",
@@ -1081,7 +1095,8 @@ const NOT_FOR_DECALS: [&str; 9] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 9] = [
+const NOT_FOR_WATER: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1094,7 +1109,8 @@ const NOT_FOR_WATER: [&str; 9] = [
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 10] = [
+const NOT_FOR_PARTICLES: [&str; 11] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1108,7 +1124,7 @@ const NOT_FOR_PARTICLES: [&str; 10] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 13] = [
+const NOT_FOR_TERRAIN: [&str; 14] = [
     "turning",
     "tumbling",
     "sway",
@@ -1121,6 +1137,7 @@ const NOT_FOR_TERRAIN: [&str; 13] = [
     "sounds_like",
     "power",
     "reach",
+    "light_size",
     "subsurface",
 ];
 
@@ -1143,7 +1160,8 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 21] = [
+const NOT_FOR_CAMERAS: [&str; 22] = [
+    "light_size",
     "translucent",
     "subsurface",
     "shape",
@@ -2008,7 +2026,7 @@ struct ViewSettings {
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
     /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on.
+    /// `vsync` is on. Path Traced always shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
@@ -2030,6 +2048,12 @@ struct Steps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewScene {
+    /// What it starts from: Empty, Architecture (a furnished house with cameras, to render and walk
+    /// through), Third Person Game or First Person Game (levels that can be played, with their scripts). All
+    /// but Empty need `name` too. Empty if left out.
+    template: Option<String>,
+    /// Saves the project under this name in the folder of scenes. It never replaces one that is there.
+    name: Option<String>,
     /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
@@ -2228,6 +2252,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
         "name": editor.name(),
         "file": editor.path(),
@@ -2244,10 +2271,16 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
-            "frame_rate": editor.frame_rate.text(),
+            "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
@@ -2334,36 +2367,26 @@ fn folders_of(document: &Document) -> Value {
         (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     let assets = document.asset_folders.iter().map(|folder| {
-        let materials = (document.materials.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let images = (document.images.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let code = (document.scripts.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.file());
-        let reusables = (document.reusables.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let files = (document.files.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = (document.sounds.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let attenuations = (document.attenuations.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = sounds.chain(attenuations);
-        let named = (materials
-            .chain(images)
-            .chain(files)
-            .chain(reusables)
-            .chain(sounds))
-        .map(String::from);
-        let inside: Vec<_> = named.chain(code).take(PAGE).collect();
-        (folder.clone(), json!(inside))
+        let named = |own: &Option<String>, name: &str| {
+            (own.as_ref() == Some(folder)).then(|| name.to_string())
+        };
+        let materials = document.materials.iter();
+        let materials = materials.filter_map(|known| named(&known.folder, &known.name));
+        let images = document.images.iter();
+        let images = images.filter_map(|known| named(&known.folder, &known.name));
+        let files = document.files.iter();
+        let files = files.filter_map(|known| named(&known.folder, &known.name));
+        let reusables = document.reusables.iter();
+        let reusables = reusables.filter_map(|known| named(&known.folder, &known.name));
+        let sounds = document.sounds.iter();
+        let sounds = sounds.filter_map(|known| named(&known.folder, &known.name));
+        let attenuations = document.attenuations.iter();
+        let attenuations = attenuations.filter_map(|known| named(&known.folder, &known.name));
+        let code = document.scripts.iter();
+        let code = code.filter_map(|known| named(&known.folder, &known.file()));
+        let inside = materials.chain(images).chain(files).chain(reusables);
+        let inside = inside.chain(sounds).chain(attenuations).chain(code);
+        (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     json!({
         "objects": objects.collect::<JsonObject>(),
@@ -2445,6 +2468,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value.remove("sky");
             value.remove("animator");
             value.remove("sound");
+            value.remove("attached");
+            if let Some(attached) = shown_attached(object) {
+                value.insert("attached".into(), attached);
+            }
             if let Some(sound) = shown_object_sound(&editor.document, object) {
                 value.insert("sound".into(), sound);
             }
@@ -2997,6 +3024,9 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             }
             if !change.set.contains_key("reach") {
                 object.reach = usual.reach;
+            }
+            if !change.set.contains_key("light_size") {
+                object.light_size = usual.light_size;
             }
         }
         // An edited mesh stays the same one, until another shape takes its place.
@@ -3581,9 +3611,32 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
 }
 
 fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
+    let template = match &given.template {
+        Some(name) => Template::find(name).ok_or_else(|| {
+            let names: Vec<_> = Template::names().collect();
+            format!(
+                "There is no template {name:?}. There are: {}.",
+                names.join(", ")
+            )
+        })?,
+        None => &TEMPLATES[0],
+    };
+    let Some(name) = &given.name else {
+        if template.has_files() {
+            return Err("Give the project a name, because this template comes with files.".into());
+        }
+        may_close(editor, given.discard_changes)?;
+        editor.run_for_tool(Command::New);
+        return Ok(Outcome::Done("Made a new project".into(), Value::Null));
+    };
+    let file = file_in(&folder(editor)?, name)?;
     may_close(editor, given.discard_changes)?;
-    editor.run_for_tool(Command::New);
-    Ok(Outcome::Done("Made a new project".into(), Value::Null))
+    template.create(&file)?;
+    let missing = editor.open_file(&file)?;
+    Ok(Outcome::Done(
+        format!("Made {} from the template {}", editor.name(), template.name),
+        json!({ "file": file, "problems": missing }),
+    ))
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
@@ -3648,7 +3701,8 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     ))
 }
 
-fn scene_names(editor: &Editor) -> Vec<&str> {
+/// The names of the scenes in the order of their tabs.
+pub fn scene_names(editor: &Editor) -> Vec<&str> {
     let places = 0..editor.scenes.count();
     places
         .filter_map(|place| editor.scene_name(place))
@@ -3785,8 +3839,7 @@ pub mod tests {
 
     // An empty name is for what only makes sense for a person at the window.
     commands! {
-        Command::New | Command::NewProject => "new_scene",
-        Command::CreateProject(_) => "save_scene",
+        Command::New | Command::NewProject | Command::CreateProject(..) => "new_scene",
         Command::Scene(SceneAct::AskName(_) | SceneAct::AskDelete(_)) => "",
         Command::Scene(_) => "change_scenes",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
@@ -3962,6 +4015,7 @@ pub mod tests {
             sounds_like: _,
             power: _,
             reach: _,
+            light_size: _,
             filmback: _,
             focal_length: _,
             f_stop: _,
@@ -3977,6 +4031,7 @@ pub mod tests {
             scripts: _,
             // For change_characters.
             animator: _,
+            attached: _,
             // For change_sounds.
             sound: _,
         } = Object::default();
@@ -4449,6 +4504,30 @@ pub mod tests {
         let rest = call(&mut editor, "get_scene", json!({ "skip": PAGE })).unwrap();
         assert_eq!(rest["objects"].as_array().unwrap().len(), 5);
         assert!(rest["more"].is_null());
+    }
+
+    #[test]
+    fn a_new_project_can_start_from_a_template() {
+        let folder = std::env::temp_dir().join(format!("maximus-begins-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut editor = editor();
+        editor.save_file(folder.join("first.json")).unwrap();
+        for (given, problem) in [
+            (json!({ "template": "Castle" }), "Third Person Game"),
+            (json!({ "template": "Architecture" }), "name"),
+            (json!({ "name": "first" }), "exists"),
+            (json!({ "name": "../second" }), "Give only the name"),
+        ] {
+            let error = call(&mut editor, "new_scene", given).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
+        let given = json!({ "template": "first person game", "name": "Yard" });
+        call(&mut editor, "new_scene", given).unwrap();
+        assert_eq!(editor.path(), Some(folder.join("Yard.json").as_path()));
+        assert!(folder.join("Yard Files").join("drone.glb").exists());
+        call(&mut editor, "new_scene", json!({ "name": "Plain" })).unwrap();
+        assert_eq!(editor.document.objects.len(), 5);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
