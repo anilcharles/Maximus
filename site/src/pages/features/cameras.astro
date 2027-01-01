@@ -1,5 +1,6 @@
 ---
 import { Image } from 'astro:assets';
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import queue from '../../assets/editor-cameras.jpg';
@@ -7,6 +8,7 @@ import film from '../../assets/look-film.jpg';
 import warm from '../../assets/look-warm.jpg';
 import bleak from '../../assets/look-bleak.jpg';
 const looks = [['Film', film], ['Warm', warm], ['Bleak', bleak]] as const;
+import { techniques } from '../../engine';
 ---
 <Feature id="cameras" docs="#build" how="How to take pictures">
   <div class="wrap big"><Shot first src={queue} alt="The Render Queue of Maximus with a camera of the scene, its size and its number of samples" /></div>
@@ -21,4 +23,35 @@ const looks = [['Film', film], ['Warm', warm], ['Bleak', bleak]] as const;
     <h2>One scene, three moods.</h2><p>Choose a look in the World tab, then set contrast, warmth, glow and grain yourself.</p>
     <div class="looks">{looks.map(([name, src]) => <figure><Shot half {src} alt={`The harbor with the look ${name}`} /><figcaption>{name}</figcaption></figure>)}</div>
   </section>
+  <Details title={'A camera like a real one'} items={[
+    ['Sensor', '16:9 Digital Film, 16:9 DSLR, Full Frame, Super 35 or Square. It sets the shape of the picture.'],
+    ['Focal length', 'From 12 mm for a wide view to 200 mm for a distant detail. 18, 24, 35, 50 and 85 mm are one click away.'],
+    ['Aperture', 'From f/0.7 to f/32. In realtime with Depth of Field on, small numbers blur more of what is out of focus.'],
+    ['Focus distance', 'Type how far away the picture is sharp, or leave it at what is in the middle.'],
+  ]} />
+  <Details title={'Find the picture'} items={[
+    ['Pilot', 'Look through a camera and fly it with the keys you already use.'],
+    ['Exact Camera View', 'Darkens everything that will not be in the picture.'],
+    ['Thirds', 'Lines that help to place things in the frame.'],
+    ['Small previews', 'What a selected camera sees, in a corner of the viewport. Pin it to keep it there.'],
+    ['Create Camera Here', 'Makes a camera from what you see right now.'],
+    ['Move it along', 'Give a camera keys on the timeline, and it travels through the scene.'],
+  ]} />
+  <Details title={'The Render Queue'} items={[
+    ['Many cameras', 'Add all of them or only the selected ones, and check those you want.'],
+    ['Size', 'HD, Full HD, QHD, 4K or a width you type.'],
+    ['Realtime or path traced', 'With the number of samples for each picture.'],
+    ['File names', 'Made from the scene and the camera, and the size if you like. Files that are there already are kept.'],
+    ['Progress', 'See each picture appear, and stop when you have what you need.'],
+    ['Screenshots', 'F9 saves what you see. High Resolution Screenshot saves it at several times that size.'],
+  ]} />
+  <Details title={'The film look'} text={'Plain, Film, Warm and Bleak are ready to use. Each is made of these settings.'} items={[
+    ['Film tones', 'Bright light turns pale slowly, as on film.'],
+    ['Bloom', 'Bright things glow.'],
+    ['Contrast and saturation', 'From flat and gray to strong and colorful.'],
+    ['Warmth and tint', 'Cold mornings, warm evenings, and a touch of green or pink.'],
+    ['Vignette', 'Darker corners that lead the eye to the middle.'],
+    ['Grain', 'The fine noise of real film.'],
+  ]} />
+  <Details title="Lens and eye" items={techniques('depthoffield', 'motionblur', 'autoexposure', 'film')} />
 </Feature>

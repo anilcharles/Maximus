@@ -157,6 +157,14 @@ impl Profiler {
     }
 }
 
+/// How long the graphics card worked on a frame, in seconds.
+#[derive(Debug, PartialEq)]
+pub struct Work {
+    pub whole: f32,
+    /// On each pass. Passes can overlap, so they can add up to more.
+    pub passes: Vec<(&'static str, f32)>,
+}
+
 /// The times in a buffer that are on their way from the graphics card, without waiting for them.
 pub struct Reading {
     buffer: wgpu::Buffer,
@@ -227,16 +235,24 @@ impl FrameTimer {
         self.running = Some(Reading::start(readback));
     }
 
-    /// How long the graphics card worked on the last frame that was timed, in seconds, once that
-    /// is known.
-    pub fn read(&mut self, gpu: &Gpu) -> Option<f32> {
+    /// How long the graphics card worked on the last frame that was timed, once that is known.
+    pub fn read(&mut self, gpu: &Gpu) -> Option<Work> {
         let Poll::Ready(ticks) = self.running.as_ref()?.ticks(gpu) else {
             return None;
         };
         self.running = None;
-        let passes = self.profiler.frames.drain(..).next()?.len();
-        let ticks = whole_time(&ticks?[..passes * 2])?;
-        Some((ticks as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e9) as f32)
+        let names = self.profiler.frames.drain(..).next()?;
+        let ticks = ticks?;
+        let ticks = &ticks[..names.len() * 2];
+        let period = f64::from(gpu.queue.get_timestamp_period());
+        let seconds = |ticks: u64| (ticks as f64 * period / 1e9) as f32;
+        let passes = names.into_iter().zip(ticks.as_chunks::<2>().0);
+        Some(Work {
+            whole: seconds(whole_time(ticks)?),
+            passes: passes
+                .filter_map(|(name, pass)| Some((name, seconds(whole_time(pass)?))))
+                .collect(),
+        })
     }
 }
 

@@ -484,11 +484,12 @@ pub fn make_references(
     scenes: &[String],
     settings: Settings,
     samples: u32,
+    size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
     for name in scenes {
-        let mut renderer = renderer(gpu, name, SIZE)?;
+        let mut renderer = renderer(gpu, name, size)?;
         let mut reference = Reference::new(gpu, &renderer)?;
-        let canvas = Canvas::new(gpu, SIZE);
+        let canvas = Canvas::new(gpu, size);
         for number in PICTURE_FRAMES {
             let start = Instant::now();
             let frame = frame(&renderer, number, settings);

@@ -52,6 +52,7 @@ mod graph_layout;
 mod graph_ui;
 mod hearing;
 mod icons;
+mod idle;
 mod impostors;
 mod install;
 mod lamp_shadows;
@@ -446,7 +447,7 @@ impl App {
         });
         let is_static = self.editor.mode() == Mode::Static;
         target.wait_for_screen(self.editor.vsync);
-        target.time_frames(self.editor.show_frame_rate);
+        target.time_frames(self.editor.show_frame_rate || self.editor.shows_costs());
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
         let is_busy = target.is_making_still()
@@ -465,6 +466,7 @@ impl App {
             self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
         }
         self.editor.path_samples = target.path_samples();
+        self.editor.idle.clone_from(&target.renderer.idle);
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {
@@ -484,8 +486,9 @@ impl App {
             self.editor.frame_rate.count(passed);
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
-            } else if let Some(seconds) = target.work_time() {
-                self.editor.frame_rate.worked(seconds);
+            } else if let Some(work) = target.work_time() {
+                self.editor.frame_rate.worked(work.whole);
+                self.editor.costs.add(&work);
             }
         } else {
             self.editor.frame_rate = FrameRate::default();
@@ -863,8 +866,8 @@ Options:
   --pictures-only      let --bench skip the timing, or --last-light save
                        pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
-  --size WIDTHxHEIGHT  how large the pictures of --bench are, and the one of
-                       --reference with --open (default: 2560x1440)
+  --size WIDTHxHEIGHT  how large the pictures of --bench and --reference are.
+                       Both have to be the same (default: 2560x1440)
   --samples NUMBER     the paths of light for each pixel of a reference
                        (default: 1024)
   --device NAME        what --gpu-info describes and --reference draws with: gpu,
@@ -1036,7 +1039,13 @@ impl Arguments {
                         self.size,
                     );
                 }
-                bench::make_references(&gpu, &self.scenes(), self.settings()?, self.samples)?;
+                bench::make_references(
+                    &gpu,
+                    &self.scenes(),
+                    self.settings()?,
+                    self.samples,
+                    self.size,
+                )?;
             }
             _ => {
                 if update::recover() {

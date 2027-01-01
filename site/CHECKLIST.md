@@ -15,7 +15,9 @@ Go through this for every change to the website before calling it done.
    1280 px wide. The script only finds sideways scrolling, errors and blurry or
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
-   the pages say with the engine: presets and techniques come from `src/settings.rs`.
+   the pages say with the engine: presets come from `src/settings.rs`, and what
+   techniques, path tracing settings, nodes, keys and AI actions are called and do is read from the engine by `src/engine.ts`.
+   Everything else on the feature pages is written by hand: change it when the engine changes.
 4. **Pictures.** Pictures of the editor and the demos should be 4K, 3840 pixels wide. `pictures.mjs` makes
    the smaller ones and the parts.
    - the summit at the top, path traced: `pictures.mjs` says how
@@ -32,6 +34,8 @@ Go through this for every change to the website before calling it done.
      Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
    - `peaks.jpg` is a part of the summit at the top, 2720x1700 pixels from 900, 230
    - `ai-tools.jpg`: Settings > AI Tools, switched off so that it shows no key
+   - `balls.jpg`: `docs/materials.py` says how
+   - `editor-search.jpg`: Old Yard in Path Traced, with the search open and `light` typed
    - the forest, `src/assets/forest.jpg`: the scene of `docs/forest.py`, drawn with
      `--reference --size 3840x2160 --samples 8`, then cleaned with `docs/denoise.py`. `docs/images/forest.jpg`
      is the same picture, 1600 pixels wide
