@@ -81,6 +81,10 @@ impl Walk {
         (self.zoom, self.turn) = (0.0, Vec2::ZERO);
     }
 
+    pub fn is_zooming(&self) -> bool {
+        self.zoom != 0.0
+    }
+
     pub fn zoom(&mut self, amount: f32) {
         self.zoom += amount;
     }
@@ -201,7 +205,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Object, editor::Command, mesh_edit::MeshCommand};
+    use crate::{
+        document::{Object, Shape},
+        editor::Command,
+        mesh_edit::MeshCommand,
+    };
     use egui::{Event, Modifiers, RawInput};
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -382,6 +390,57 @@ mod tests {
         assert!((10..60).contains(&steps.len()), "{}", steps.len());
         assert!(steps[0] < before * 0.12, "{steps:?}");
         assert!((test.editor.distance - before / 0.5f32.exp()).abs() < 1e-3 * before);
+    }
+
+    /// How far each of some turns of the wheel moves the view.
+    fn turns(test: &mut Test, count: usize) -> Vec<f32> {
+        let turns = (0..count).map(|_| {
+            let before = test.editor.camera.position;
+            test.editor.zoom_softly(0.12);
+            while test.editor.walk.is_zooming() {
+                test.wait(1);
+            }
+            before.distance(test.editor.camera.position)
+        });
+        turns.collect()
+    }
+
+    #[test]
+    fn the_wheel_always_finds_a_way_forward() {
+        let mut test = Test::new();
+        let place = Vec3::new(3.0, 1.0, 3.0);
+        // At the sky, however close the point to turn around got.
+        test.editor
+            .look_from(place, place + Vec3::new(0.0, 1.0, -1.0) * 300.0);
+        let steps = turns(&mut test, 60);
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
+        // Also if that was already very close.
+        test.editor.look_from(place, place + Vec3::Y * 0.2);
+        let steps = turns(&mut test, 9);
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
+        // At the ground, from far up: quickly at first, and slowly at the end.
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.999));
+        let steps = turns(&mut test, 60);
+        assert!(steps[2] > 30.0, "{steps:?}");
+        assert!(steps[52] < 0.3, "{steps:?}");
+        assert!(steps.iter().all(|step| *step > 0.02), "{steps:?}");
+        // What is focused on counts, also where the ground is seen through its hole.
+        let mut ring = Object::new(Shape::Torus);
+        ring.position = Vec3::new(3.0, 40.0, 3.0);
+        test.editor.document.objects.push(ring);
+        test.editor.selected = vec![test.editor.document.objects.len() - 1];
+        test.editor
+            .look_from(Vec3::new(3.0, 43.0, 3.0), Vec3::new(3.0, 40.0, 2.999));
+        let steps = turns(&mut test, 3);
+        assert!(steps[0] < 0.4, "{steps:?}");
+        // But not something large that the view is inside of.
+        let index = test.editor.selected[0];
+        test.editor.document.objects[index].scale = Vec3::splat(900.0);
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 499.0, 2.999));
+        let steps = turns(&mut test, 60);
+        assert!(test.editor.camera.position.y < 2.0, "{steps:?}");
     }
 
     #[test]
