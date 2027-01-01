@@ -53,8 +53,8 @@ Do these by hand:
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
-   In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off View > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Choose New project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+   In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
+5. Choose New Project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
    created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
    question once: the name should still be there. After a restart, the last folder is offered again.
    Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
@@ -104,11 +104,11 @@ Do these by hand:
    once. Click one of its trees: the box gets selected. Look at it Path Traced. Turn it into objects,
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
-   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and clouds and
-   Wind. Switch on Many Lights in a scene with several lamps and raise the Size of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
-   shadows sway. Switch on Depth of field, Motion blur, Contact shadows and Automatic exposure, one at a
+   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and Clouds and
+   Wind. Switch on Many Lights in a scene with several lamps and raise the Source Radius of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
+   shadows sway. Switch on Depth of Field, Motion Blur, Contact Shadows and Automatic Exposure, one at a
    time, and play: the first blurs what is far from the middle of the picture, the second what moves.
-   Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
+   Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic Exposure
    on, look from a dark place to a bright one: it gets used to it within a second or so.
    Drag a value by its bar, also with Shift, type one with a comma, and leave one with Esc. Search the Inspector,
    the World tab and the Render tab. Find an object, a command and a technique with Cmd K or Ctrl K, and fold the bottom panel.
@@ -161,7 +161,7 @@ Do these by hand:
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
-   In a new scene, make a code file with New Code File in Assets and open it: it says that it is on no object, and so does Play. Choose
+   In a new scene, make a script with New Script in Assets and open it: it says that it is on no object, and so does Play. Choose
    an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
@@ -177,7 +177,7 @@ Do these by hand:
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
-   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Import a file with only an
+   line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
    animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
@@ -200,9 +200,15 @@ Do these by hand:
    Right click a sound in Assets and make a Sound Cue with it. Double click the cue: it opens in a tab. Add more sounds and a
    Random from the list at the right. Press Play a few times: another one plays each time, and its nodes and wires light up.
    Add a Switch and a Parameter with two choices by dragging wires into the empty space, and change the choice in the Preview
-   while Again and Again is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
+   while Loop is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
    some with C, and undo it all. Give the cue to an object, and change the parameter in a script with `set`. Try to delete a
    sound that the cue plays: it says why not.
+   In Sounds, choose New and then New Synth, and double click it. Press Play: a tone is heard, and the waveform and the frequencies
+   move. Add a Parameter and a Map Range, connect them to the pitch, and drag the parameter in the Preview: the tone follows at once
+   and without a click. Put a Filter in between while it plays. Add a Trigger and an Envelope, and press Start in the Preview.
+   Choose New Music, add a section and a layer, and drag loops of the same tempo into the grid. Play, and press the play button of
+   the other section: it goes there at the next bar, and nothing is off the beat. Let a layer get louder with a parameter and drag
+   it. Add a short hit and start it. Let a script do all of this with `set`, `section` and `hit`, and undo every change.
    In the Animation tab, select an object and add a sound at two times with the loudspeaker button. Drag one, choose another sound
    for it and preview the clip: each is heard when the line passes it, also in the game. Give a character with a walk Footsteps
    and press Preview: it is heard when a foot lands, and not while it jumps in the game. Use a cue with a Ground parameter, and walk

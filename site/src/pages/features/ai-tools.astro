@@ -1,0 +1,14 @@
+---
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import settings from '../../assets/ai-tools.jpg';
+---
+<Feature id="ai-tools" docs="#build" how="How to connect an AI tool">
+  <div class="wrap big"><Shot first src={settings} alt="The settings for AI tools in Maximus, with a switch that lets them use the editor" /></div>
+  <div class="wrap facts">
+    <div><h2>It sees your scene</h2><p>A tool such as Claude Code can look at the open scene and take pictures of it to check its own work.</p></div>
+    <div><h2>It builds with you</h2><p>It can place objects, import models, make materials, and write and try the code of your game.</p></div>
+    <div><h2>You stay in charge</h2><p>You see every change, and can undo changes to the scene. It is off until you turn it on.</p></div>
+  </div>
+  <section class="wrap aside"><h2>Connect it in a minute.</h2><p>Choose File, then Connect AI Tools, and turn it on. Paste the copied command in a terminal. Only programs on your computer that have the key can connect.</p></section>
+</Feature>

@@ -17,7 +17,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
-    technique_ui::NOT_TRACED,
+    technique_ui::{GROUPS as TECHNIQUE_GROUPS, NOT_TRACED},
     widgets::*,
 };
 
@@ -62,7 +62,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model, an HDRI, an image, a sound or a code file, or open a project",
+                "Import a 3D model, an HDRI, an image, a sound or a script, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -82,10 +82,9 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag with Q, or ⇧ and drag", "Select with a box"),
             ("Alt and drag with Q", "Turn around the scene"),
             ("⇧ and drag an arrow", "Pull new faces out"),
-            (
-                "⇧ E / I / B",
-                "Extrude / inset / bevel, then move and click",
-            ),
+            ("⇧ E", "Extrude, then move and click"),
+            ("I", "Inset, then move and click"),
+            ("B", "Bevel, then move and click"),
             ("C", "Cut around the mesh, at the edge you click"),
             ("Click, or Enter", "Keep what a tool is doing"),
             ("Right click, or Esc", "Take it back"),
@@ -94,7 +93,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Delete",
                 "Delete the selected faces, or those at the selected points and edges",
             ),
-            ("F", "Look at what is selected"),
+            ("F", "Focus on what is selected"),
             ("Esc", "Select nothing, then stop"),
         ],
     ),
@@ -119,7 +118,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "The speed above the viewport",
                 "How fast W A S D and scrolling move the view",
             ),
-            ("F", "Look at what is selected, or at everything"),
+            ("F", "Focus on what is selected, or on everything"),
         ],
     ),
     (
@@ -218,7 +217,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Sound Cue",
+        "Sound Cue and synth",
         &[
             ("Enter", "Play it, or stop it"),
             ("Right click", "Search for a node to add, or change one"),
@@ -232,6 +231,21 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("F2, or double click a node", "Give it a name"),
             ("Double click a cue in a node", "Open it"),
             ("F", "Show what is selected, or everything"),
+        ],
+    ),
+    (
+        "Music",
+        &[
+            ("Enter", "Play it, or stop it"),
+            ("Click the play button of a section", "Go there on the beat"),
+            (
+                "Click a loop, a layer or a section",
+                "Change it in the details",
+            ),
+            ("Drop a sound on a place", "Play it there"),
+            ("F2", "Give what is selected another name"),
+            ("Delete", "Take away what is selected"),
+            ("Esc", "Select nothing"),
         ],
     ),
     (
@@ -265,10 +279,10 @@ impl Editor {
             let place = name.with_min_x(name.left() + 40.0);
             text_in(ui, place, Align::Min, "Maximus", name_font(20.0), BRIGHT);
             ui.add_space(10.0);
-            if wide_button(ui, icons::PLUS, "New project…", true, width).clicked() {
+            if wide_button(ui, icons::PLUS, "New Project…", true, width).clicked() {
                 self.commands.push(Command::NewProject);
             }
-            if wide_button(ui, icons::FOLDER, "Open…", false, width).clicked() {
+            if wide_button(ui, icons::FOLDER, "Open Project…", false, width).clicked() {
                 self.commands.push(Command::Open);
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -501,7 +515,7 @@ impl Editor {
                     for (name, other) in [
                         ("Render", Page::Render),
                         ("Path Tracing", Page::PathTracing),
-                        ("Controls", Page::Controls),
+                        ("Keys and Mouse", Page::Controls),
                         ("AI Tools", Page::AiTools),
                         ("Updates", Page::Updates),
                     ] {
@@ -552,7 +566,7 @@ impl Editor {
     }
 
     fn render_page(&mut self, ui: &mut Ui, rect: Rect) {
-        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let about = rect.with_min_y(rect.bottom() - 76.0);
         inside(
             ui,
             rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0)),
@@ -561,7 +575,7 @@ impl Editor {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let used = !self.is_path_tracing();
                     self.option_if(ui, used, 0, |editor, ui| {
-                        setting_name(ui, "Preset");
+                        setting_name(ui, "Quality");
                         let names: Vec<_> =
                             PRESETS.iter().map(|(name, _)| capitalized(name)).collect();
                         let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -577,18 +591,18 @@ impl Editor {
                         }
                     });
                     self.option(ui, 1, |editor, ui| {
-                        setting_name(ui, "Rendering");
+                        setting_name(ui, "Mode");
                         editor.mode_buttons(ui);
                     });
                     self.option_if(ui, used, 2, |editor, ui| {
-                        setting_name(ui, "Drawn at");
+                        setting_name(ui, "Resolution");
                         ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
                     });
-                    for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
+                    for (title, names) in TECHNIQUE_GROUPS {
                         ui.add_space(12.0);
                         group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
-                            if technique.is_light != is_light {
+                            if !names.contains(&technique.name) {
                                 continue;
                             }
                             let used = self.is_used(technique.name);
@@ -620,7 +634,7 @@ impl Editor {
     }
 
     fn path_page(&mut self, ui: &mut Ui, rect: Rect) {
-        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let about = rect.with_min_y(rect.bottom() - 76.0);
         let list = rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0));
         // The rows of the other page have numbers too.
         self.explained = self.explained.min(OPTIONS.len() - 1);
@@ -660,7 +674,7 @@ impl Editor {
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
-                    true => "These change the picture while Rendering is set to Path Traced.",
+                    true => "These change the picture while Mode is set to Path Traced.",
                     false => NEEDED,
                 }));
             });
@@ -875,7 +889,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
     let keys = [
         ("Move around", "W A S D, right mouse"),
         ("Move, rotate, scale", "W  E  R"),
-        ("Look at selected", "F"),
+        ("Focus on selected", "F"),
         ("Find anything", &find),
         ("Play and stop", "F5, Esc"),
     ];
@@ -985,20 +999,20 @@ fn controls_page(ui: &mut Ui, rect: Rect) {
 fn explanation(index: usize) -> (&'static str, &'static str, String) {
     let (title, first, more) = match index {
         0 => (
-            "Preset",
+            "Quality",
             "Ready-made choices, from the fastest to the best looking.",
             "Changing an option below makes it Custom.",
         ),
         1 => (
-            "Rendering",
+            "Mode",
             "Realtime is for working and playing.",
             "Path Traced follows light, and gets better while nothing moves. It only uses Sun, Lamps, \
-             Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
+             Sky, Automatic Exposure and Film Look. Static looks like Realtime, but pauses the \
              game and hardly uses the graphics card until something changes.",
         ),
         2 => (
-            "Drawn at",
-            "The size the engine draws at, in percent of the final width and height.",
+            "Resolution",
+            "The size the picture is rendered at, in percent of the final width and height.",
             "With Upscaling on, a lower size still gives a sharp picture. That needs MetalFX.",
         ),
         _ => {

@@ -15,16 +15,21 @@ use crate::{
     bus::Meter,
     camera::Camera,
     cue_player::{self, Memory, Part, Playback, doppler},
-    cues::{Value, Values},
+    cues::{Value, Values, word},
     document::Document,
     editor::{Editor, Level, Play},
     game::Game,
+    made::{AGAIN, BLOCK, Engine as _},
     mixer::{MASTER, Mixer, Off, VOLUME, WhenFull},
     moments::Moments,
+    music::{self, SECTION},
+    music_player::{MusicEngine, MusicLive, Place},
     physics::Physics,
-    sounds::{Attenuation, CLEAR, Curve, Echo, Form, dulled},
-    speakers::{self, Heard, Placed, Solid, Speakers, WHOLE},
+    sounds::{Attenuation, CLEAR, Curve, Echo, Form, SoundAsset, dulled},
+    speakers::{self, Heard, Made, Placed, Solid, Speakers, WHOLE},
     steam_audio::Stand,
+    synth::hit_word,
+    synth_player::SynthLive,
     volumes::Volume,
 };
 
@@ -66,6 +71,8 @@ pub enum Order {
     Group(u32, f32, f32),
     /// Changes a parameter of a cue. It is the number of its name: see `cues::word`.
     Set(u32, u64, Value),
+    /// Starts a trigger of a synth, or a short hit of music: see `synth::hit_word`.
+    Hit(u32, u64),
 }
 
 impl Order {
@@ -77,7 +84,8 @@ impl Order {
             | Self::Pitch(number, _)
             | Self::Repeat(number, _)
             | Self::Stop(number, _)
-            | Self::Set(number, ..) => number,
+            | Self::Set(number, ..)
+            | Self::Hit(number, _) => number,
             // No sound has this number.
             Self::Group(..) => 0,
         }
@@ -153,6 +161,9 @@ struct Live {
     played: f32,
     /// Its groups have room for it. Until they look, it is new.
     has_room: Option<bool>,
+    /// Where it is, if it is music, and what goes on with it while nobody hears it.
+    music: Option<Place>,
+    silent: Option<Silent>,
     /// It came to its end. Only the sound of an object is kept then, so that it doesn't start again.
     is_over: bool,
     /// For a cue.
@@ -268,12 +279,16 @@ struct Told {
     sound: u32,
     group: u32,
     from: f32,
+    /// Where music goes on.
+    music: Option<Place>,
     repeats: bool,
     volume: f32,
     pitch: f32,
     paused: bool,
     place: Option<Placed>,
     cut: [f32; 2],
+    /// What scripts call it. Nothing if the assets play it.
+    script: Option<u32>,
 }
 
 impl Told {
@@ -284,6 +299,7 @@ impl Told {
             number: part.number,
             sound: part.sound,
             from: part.from,
+            music: None,
             repeats: part.repeats,
             volume: self.volume * change.volume,
             pitch: self.pitch * change.pitch * doppler(speed, change.doppler),
@@ -373,12 +389,10 @@ fn make_room(mixer: &Mixer, mut wishes: Vec<Wish>) -> HashMap<usize, u32> {
     full
 }
 
-/// If a cue has a Loop or something like that without an end.
+/// If a cue has a Loop or something like that without an end, or if it is music that repeats, and so on.
 fn never_ends(document: &Document, sound: u32) -> bool {
-    let is_cue = document
-        .sound(sound)
-        .is_some_and(|asset| asset.cue.is_some());
-    is_cue && cue_player::length(document, sound, &mut |_| 0.0).is_none()
+    let has_file = document.sound(sound).is_none_or(|asset| asset.has_file());
+    !has_file && cue_player::length(document, sound, &mut |_| 0.0).is_none()
 }
 
 /// Seconds since the first time that somebody asked.
@@ -435,8 +449,12 @@ pub struct Hearing {
     /// The parameters and the distance that it plays with, for cues.
     pub try_values: Values,
     pub try_distance: f32,
+    /// What was hit in it.
+    tried: Vec<u64>,
     /// What started or stopped since a script was told.
     news: Vec<(u32, bool)>,
+    /// Where the music is that plays, for scripts: what they call it, and which sound it is.
+    beats: Vec<(u32, u32, Place)>,
 }
 
 impl Hearing {
@@ -551,9 +569,41 @@ impl Hearing {
         Some(&self.preview.as_ref()?.cue.seen)
     }
 
+    /// The synth that the assets play.
+    pub fn seen_synth(&self) -> Option<&SynthLive> {
+        self.speakers.synth(self.preview.as_ref()?.number)
+    }
+
+    /// The music that the assets play.
+    pub fn seen_music(&self) -> Option<&MusicLive> {
+        self.speakers.music_live(self.preview.as_ref()?.number)
+    }
+
+    /// How many frames the speakers play in a second.
+    pub fn rate(&self) -> f32 {
+        self.speakers.rate()
+    }
+
+    /// Does what a script does with `hit`, to what the assets play.
+    pub fn try_hit(&mut self, name: &str) {
+        let name = hit_word(name);
+        music::hit(&mut self.try_values, name);
+        self.tried.push(name);
+    }
+
+    /// Lets the music that the assets play go to a section.
+    pub fn try_section(&mut self, name: &str) {
+        music::go_to(&mut self.try_values, word(name));
+        self.tried.extend([word(SECTION), hit_word(SECTION)]);
+    }
+
     /// Plays a sound as it is in its file, or stops it.
     pub fn preview(&mut self, sound: Option<u32>) {
         self.speakers.try_again();
+        // What was hit before belongs to the one before.
+        for name in std::mem::take(&mut self.tried) {
+            self.try_values.remove(&name);
+        }
         let number = self.new_number();
         self.preview = sound.map(|sound| Preview {
             sound,
@@ -570,9 +620,20 @@ impl Hearing {
         if self.follow_group(order) {
             return;
         }
-        if let Order::Set(_, name, value) = order {
-            self.values.entry(script).or_default().insert(name, value);
-            return;
+        match order {
+            Order::Set(_, name, value) => {
+                let values = self.values.entry(script).or_default();
+                match value {
+                    Value::Word(section) if name == word(SECTION) => music::go_to(values, section),
+                    _ => drop(values.insert(name, value)),
+                }
+                return;
+            }
+            Order::Hit(_, name) => {
+                music::hit(self.values.entry(script).or_default(), name);
+                return;
+            }
+            _ => {}
         }
         if let Order::Play(script, sound, at) = order {
             if (MOMENTS..OWN).contains(&script) {
@@ -591,7 +652,11 @@ impl Hearing {
                 said.fade(0.0, seconds);
                 said.ends = true;
             }
-            Order::Play(..) | Order::Start(_) | Order::Group(..) | Order::Set(..) => {}
+            Order::Play(..)
+            | Order::Start(_)
+            | Order::Group(..)
+            | Order::Set(..)
+            | Order::Hit(..) => {}
         };
         if is_own {
             let (plays, said) = self.own.entry(script).or_insert((None, Said::NOTHING));
@@ -599,7 +664,15 @@ impl Hearing {
                 Order::Start(_) => {
                     let object = document.objects.get((script - OWN) as usize);
                     let starts = object.and_then(|object| object.sound.as_ref());
-                    if starts.is_some() {
+                    if let Some(own) = starts {
+                        // What was hit before belongs to the one before.
+                        if let (Some(values), Some(sound)) =
+                            (self.values.get_mut(&script), own.sound)
+                        {
+                            for name in document.hits_of(sound) {
+                                values.remove(&hit_word(&name));
+                            }
+                        }
                         *plays = Some(true);
                         // From the start, also if it plays already.
                         self.live.retain(|live| live.script != script);
@@ -920,6 +993,7 @@ impl Hearing {
                 sound: live.sound,
                 group,
                 from: live.played,
+                music: live.music,
                 repeats,
                 volume,
                 pitch: asset.pitch
@@ -929,6 +1003,7 @@ impl Hearing {
                 paused: paused && !asset.plays_in_pause,
                 place: placed,
                 cut: WHOLE,
+                script: Some(live.told_as()),
             };
             let playing = Playing {
                 number: live.number,
@@ -962,13 +1037,35 @@ impl Hearing {
             self.playing.push(playing);
             // Others have its place until then, and it goes on from where it would be.
             if told.repeats && (full.is_some() || playing.fate == Fate::TooFar) {
-                live.played += passed * told.pitch;
+                let asset = document.sound(told.sound);
+                let passed = asset.map_or(passed, |asset| passed_for(asset)) * told.pitch;
+                live.played += passed;
+                if let Some(asset) = asset
+                    && let Some(music) = &asset.music
+                {
+                    let nothing = Values::new();
+                    let values = self.values.get(&live.told_as()).unwrap_or(&nothing);
+                    let known = live.silent.take();
+                    let known = known.filter(|silent| Arc::ptr_eq(&silent.asset, asset));
+                    let mut silent =
+                        known.unwrap_or_else(|| Silent::new(asset, music, values, live.music));
+                    live.music = Some(silent.go_on(music, values, passed));
+                    let place = live.music.map(|place| (live.told_as(), told.sound, place));
+                    self.beats.extend(place);
+                    if !silent.engine.is_over() {
+                        live.silent = Some(silent);
+                    } else if live.said.repeats.unwrap_or(asset.repeats) {
+                        // From the start, as if somebody heard it.
+                        (live.music, live.played) = (None, AGAIN);
+                    } else {
+                        live.is_over = true;
+                        self.news.push((live.script, false));
+                    }
+                }
                 continue;
             }
-            let Some(asset) = document
-                .sound(told.sound)
-                .filter(|asset| asset.cue.is_some())
-            else {
+            live.silent = None;
+            let Some(asset) = document.sound(told.sound).filter(|asset| asset.is_cue()) else {
                 heard.push(told);
                 continue;
             };
@@ -977,6 +1074,7 @@ impl Hearing {
             let mut needs = cue_player::Around {
                 room: 0,
                 runs: 0,
+                again: false,
                 document,
                 passed: if told.paused { 0.0 } else { passed_for(asset) },
                 distance: playing.distance.unwrap_or(0.0),
@@ -1035,6 +1133,7 @@ impl Hearing {
         document: &Document,
         mixer: &Arc<Mixer>,
     ) -> Vec<String> {
+        self.beats.clear();
         let (mut told, echo) = match &around {
             Some(around) => self.listen(around, orders, paused),
             None => {
@@ -1056,21 +1155,24 @@ impl Hearing {
                     // As it is in its file, so also in no group.
                     group: MASTER,
                     from: 0.0,
+                    music: None,
                     repeats: asset.repeats,
                     volume: asset.volume,
                     pitch: asset.pitch,
                     paused: false,
                     place: None,
                     cut: WHOLE,
+                    script: None,
                 };
                 let now = Instant::now();
                 let passed = now.duration_since(preview.at).as_secs_f32();
                 (preview.at, preview.time) = (now, preview.time + passed);
-                let plays = if asset.cue.is_some() {
+                let plays = if asset.is_cue() {
                     let speakers = &self.speakers;
                     let mut needs = cue_player::Around {
                         room: 0,
                         runs: 0,
+                        again: false,
                         document,
                         passed,
                         distance: self.try_distance,
@@ -1091,14 +1193,25 @@ impl Hearing {
                 self.preview = plays.then_some(preview);
             }
         }
+        let nothing = Values::new();
         let heard = told.iter().filter_map(|told| {
             let asset = document.sound(told.sound)?;
+            let values = match told.script {
+                Some(script) => self.values.get(&script).unwrap_or(&nothing),
+                None => &self.try_values,
+            };
             Some(Heard {
                 number: told.number,
                 file: &asset.file,
+                made: asset.is_computed().then_some(Made {
+                    asset,
+                    document,
+                    values,
+                }),
                 streams: asset.streams,
                 group: told.group,
                 from: told.from,
+                music: told.music,
                 repeats: told.repeats,
                 volume: told.volume,
                 pitch: told.pitch.clamp(0.01, 16.0),
@@ -1121,9 +1234,17 @@ impl Hearing {
         let ear = around.map_or(Stand::at(Vec3::ZERO), |around| around.ear());
         self.speakers.surround(&heard, ear, solid);
         let problems = self.speakers.update(&heard, echo);
+        for told in &told {
+            if let (Some(script), Some(place)) = (told.script, self.speakers.music(told.number)) {
+                self.beats.push((script, told.sound, place));
+            }
+        }
         for live in &mut self.live {
             if let Some(played) = self.speakers.position(live.number) {
                 live.played = played;
+            }
+            if let Some(place) = self.speakers.music(live.number) {
+                live.music = Some(place);
             }
             if !live.is_over && self.speakers.is_over(live.number) {
                 live.is_over = true;
@@ -1152,6 +1273,8 @@ impl Live {
             blocked: 0.0,
             looks: f32::NEG_INFINITY,
             played: 0.0,
+            music: None,
+            silent: None,
             has_room: None,
             is_over: false,
             cue: Playback::default(),
@@ -1245,6 +1368,92 @@ pub struct Unheard {
     playing: HashMap<u32, f32>,
     /// How long the files are.
     lengths: HashMap<u32, f32>,
+    /// Music goes on without its files.
+    music: HashMap<u32, Unplayed>,
+}
+
+/// Music that nobody hears.
+struct Silent {
+    asset: Arc<SoundAsset>,
+    live: Arc<MusicLive>,
+    engine: Box<MusicEngine>,
+    /// What was too short for the last step, in its frames.
+    rest: f32,
+}
+
+impl Silent {
+    /// `place` is where it goes on, if it was heard before.
+    fn new(
+        asset: &Arc<SoundAsset>,
+        music: &music::Music,
+        values: &Values,
+        place: Option<Place>,
+    ) -> Self {
+        let (live, engine) = MusicEngine::new(music, values, &HashMap::new(), 0.0, place);
+        Self {
+            asset: asset.clone(),
+            live,
+            engine,
+            rest: 0.0,
+        }
+    }
+
+    /// Goes on for so many seconds, and says where it is then.
+    fn go_on(&mut self, music: &music::Music, values: &Values, seconds: f32) -> Place {
+        self.live.tell(music, values);
+        let frames = seconds * SILENT_RATE + self.rest;
+        let mut left = frames as usize;
+        self.rest = frames.fract();
+        let mut silence = [kira::Frame::ZERO; BLOCK];
+        while left > 0 {
+            let count = left.min(BLOCK);
+            self.engine.render(&mut silence[..count], SILENT_RATE);
+            left -= count;
+        }
+        self.live.place()
+    }
+}
+
+/// Enough to be at the right tenth of a thousandth of a second.
+const SILENT_RATE: f32 = 10_000.0;
+
+/// The same in a game that nobody hears.
+struct Unplayed {
+    sound: u32,
+    values: Values,
+    silent: Silent,
+    /// Until when it went on.
+    time: f32,
+    /// What a script says, times what it has without that.
+    pitch: f32,
+    own_pitch: f32,
+    has_started: bool,
+}
+
+impl Unplayed {
+    fn new(document: &Document, sound: u32, pitch: f32, time: f32) -> Option<Self> {
+        let asset = document.sound(sound)?;
+        let values = Values::new();
+        Some(Self {
+            sound,
+            silent: Silent::new(asset, asset.music.as_ref()?, &values, None),
+            values,
+            time,
+            pitch: pitch * asset.pitch,
+            own_pitch: pitch * asset.pitch,
+            has_started: false,
+        })
+    }
+
+    /// What was said before its first moment says where it starts.
+    fn start_again(&mut self, document: &Document) {
+        if let Some(asset) = document.sound(self.sound)
+            && let Some(music) = &asset.music
+            && !self.has_started
+        {
+            self.silent = Silent::new(asset, music, &self.values, None);
+        }
+    }
 }
 
 impl Unheard {
@@ -1284,7 +1493,28 @@ impl Unheard {
                     self.ends.entry(number).or_insert(now + length);
                 }
             }
-            Order::Fade(..) | Order::Pitch(..) | Order::Group(..) | Order::Set(..) => {}
+            Order::Set(_, name, value) => {
+                if let Some(music) = self.music.get_mut(&number) {
+                    match value {
+                        Value::Word(section) if name == word(SECTION) => {
+                            music::go_to(&mut music.values, section);
+                            music.start_again(document);
+                        }
+                        _ => drop(music.values.insert(name, value)),
+                    }
+                }
+            }
+            Order::Hit(_, name) => {
+                if let Some(music) = self.music.get_mut(&number) {
+                    music::hit(&mut music.values, name);
+                }
+            }
+            Order::Pitch(_, pitch) => {
+                if let Some(music) = self.music.get_mut(&number) {
+                    music.pitch = pitch * music.own_pitch;
+                }
+            }
+            Order::Fade(..) | Order::Group(..) => {}
         }
     }
 
@@ -1302,10 +1532,15 @@ impl Unheard {
             })
         };
         // How long it takes once, also if it repeats.
-        let once = match asset.cue {
-            None => Some(of_file(sound) / asset.pitch),
-            Some(_) => cue_player::length(document, sound, &mut of_file),
+        let once = match asset.has_file() {
+            true => Some(of_file(sound) / asset.pitch),
+            false => cue_player::length(document, sound, &mut of_file),
         };
+        self.music.remove(&number);
+        // It can also be in a cue.
+        let mut inside = document.sounds_within(sound).into_iter();
+        let own = inside.find_map(|sound| Unplayed::new(document, sound, pitch, now));
+        self.music.extend(own.map(|own| (number, own)));
         let length = once.unwrap_or(f32::INFINITY) / pitch;
         self.playing.insert(number, length);
         if !asset.repeats {
@@ -1316,7 +1551,28 @@ impl Unheard {
     /// Those that are over, for `Game::hear`.
     pub fn over(&mut self, now: f32) -> Vec<(u32, bool)> {
         let over = self.ends.extract_if(|_, end| *end <= now);
-        over.map(|(number, _)| (number, false)).collect()
+        let over: Vec<_> = over.map(|(number, _)| (number, false)).collect();
+        for (number, _) in &over {
+            self.music.remove(number);
+        }
+        over
+    }
+
+    /// Where the music is.
+    pub fn beats(&mut self, document: &Document, now: f32) -> Vec<(u32, u32, Place)> {
+        let all = self.music.iter_mut().filter_map(|(number, music)| {
+            let own = document.sound(music.sound)?.music.as_ref()?;
+            let passed = (now - music.time).max(0.0);
+            (music.time, music.has_started) = (now, true);
+            if music.silent.engine.is_over() && !self.ends.contains_key(number) {
+                // It repeats.
+                let asset = document.sound(music.sound)?;
+                music.silent = Silent::new(asset, own, &music.values, None);
+            }
+            let place = (music.silent).go_on(own, &music.values, passed * music.pitch);
+            Some((*number, music.sound, place))
+        });
+        all.collect()
     }
 }
 
@@ -1385,7 +1641,7 @@ impl Editor {
         let problems = (self.hearing).go_on(around, orders, paused, document, &self.document.mixer);
         let news = std::mem::take(&mut self.hearing.news);
         if let Some(game) = &mut self.game {
-            game.hear(&news);
+            game.hear(&news, std::mem::take(&mut self.hearing.beats));
         }
         for problem in problems {
             self.say(Level::Warning, problem);
@@ -1429,6 +1685,7 @@ mod tests {
                 name: "Hum".into(),
                 file: "hum.ogg".into(),
                 cue: None,
+                music: None,
                 volume: 1.0,
                 pitch: 1.0,
                 repeats: false,
@@ -1686,6 +1943,137 @@ mod tests {
     }
 
     #[test]
+    fn music_keeps_its_beat_without_speakers() {
+        let mut music = music::Music::default();
+        let calm = music.sections[0].id;
+        let fight = music.add_section().unwrap();
+        music.sections[1].name = "Fight".into();
+        let mut test = Test::new(Vec::new());
+        let mut asset = (*test.document.sounds[0]).clone();
+        (asset.id, asset.name, asset.music) = (8, "Chase".into(), Some(music));
+        asset.file = Default::default();
+        test.document.sounds.push(Arc::new(asset));
+        let mut unheard = Unheard::new(&test.document);
+        let place = |unheard: &mut Unheard, now: f32| {
+            unheard.over(now);
+            unheard.beats(&test.document, now)[0].2
+        };
+        unheard.follow(&test.document, Order::Play(1, 8, At::Everywhere), 1.0);
+        // Two beats in a second.
+        let now = place(&mut unheard, 3.25);
+        assert!(
+            now.section == calm && (now.beat - 4.5).abs() < 0.1,
+            "{now:?}"
+        );
+        let go = Order::Set(1, word(SECTION), Value::Word(word("fight")));
+        unheard.follow(&test.document, go, 3.25);
+        assert_eq!(place(&mut unheard, 4.9).section, calm);
+        let now = place(&mut unheard, 5.1);
+        assert!(now.section == fight && now.start == 8.0, "{now:?}");
+        // What is said at the start says where it starts, as it does with speakers.
+        unheard.follow(&test.document, Order::Play(1, 8, At::Everywhere), 6.0);
+        unheard.follow(&test.document, go, 6.0);
+        let now = place(&mut unheard, 6.1);
+        assert!(now.section == fight && now.start == 0.0, "{now:?}");
+        // Twice as fast, as a script wants it.
+        unheard.follow(&test.document, Order::Pitch(1, 2.0), 6.1);
+        let then = place(&mut unheard, 7.1);
+        assert!((then.beat - now.beat - 4.0).abs() < 0.01, "{then:?}");
+        // Also in a cue.
+        let mut cue = SoundAsset::of_cue("Cue".into(), Cue::of_sounds(&[8]), None);
+        cue.id = 9;
+        test.document.sounds.push(Arc::new(cue));
+        unheard.follow(&test.document, Order::Play(1, 9, At::Everywhere), 8.0);
+        unheard.follow(&test.document, go, 8.0);
+        let (_, sound, now) = unheard.beats(&test.document, 8.5)[0];
+        assert_eq!((sound, now.section), (8, fight));
+    }
+
+    #[test]
+    fn music_out_of_reach_goes_on() {
+        let mut music = music::Music::default();
+        music.sections[0].bars = 1;
+        let second = music.add_section().unwrap();
+        music.sections[0].then = music::Then::Goes(second);
+        let third = music.add_section().unwrap();
+        music.sections[2].name = "Third".into();
+        let mut test = Test::new(vec![sound(AHEAD)]);
+        let own = Arc::make_mut(&mut test.document.sounds[0]);
+        (own.file, own.music) = (Default::default(), Some(music));
+        test.document.objects[0].position = Vec3::new(0.0, 1.0, -200.0);
+        test.physics = Physics::new(&test.document, &Library::new());
+        // Nobody hears it, and it goes from the first section to the next.
+        assert!(test.after(3.0).0.is_empty());
+        let (_, _, place) = *test.hearing.beats.last().unwrap();
+        assert!(
+            place.section == second && (place.beat - 6.0).abs() < 0.1,
+            "{place:?}"
+        );
+        let go = Order::Set(OWN, word(SECTION), Value::Word(word("third")));
+        test.orders = vec![go];
+        test.after(1.5);
+        // It starts there when somebody comes closer.
+        test.camera.position = Vec3::new(0.0, 1.0, -199.0);
+        let told = test.one(0.02);
+        let place = told.music.unwrap();
+        assert!(place.section == third && place.start == 8.0, "{place:?}");
+
+        // One that ends and repeats starts again out there.
+        let own = Arc::make_mut(&mut test.document.sounds[0]);
+        let music = own.music.as_mut().unwrap();
+        music.sections[2].then = music::Then::Ends;
+        (own.repeats, own.plays_in_pause) = (true, true);
+        let length = own.music.as_ref().unwrap().sections[2].bars as f32 * 2.0;
+        test.camera.position = Vec3::Y;
+        test.orders = vec![Order::Start(OWN), go];
+        test.after(length + 1.0);
+        test.camera.position = Vec3::new(0.0, 1.0, -199.0);
+        let place = test.one(0.02).music.unwrap();
+        assert!((place.beat - 2.0).abs() < 0.2, "{place:?}");
+        // And it goes on in a pause.
+        test.camera.position = Vec3::Y;
+        (test.paused, test.stands_still) = (true, true);
+        test.after(1.0);
+        test.camera.position = Vec3::new(0.0, 1.0, -199.0);
+        let place = test.one(0.02).music.unwrap();
+        assert!((place.beat - 4.0).abs() < 0.2, "{place:?}");
+    }
+
+    #[test]
+    fn a_new_start_forgets_what_was_hit() {
+        let mut synth = Cue::first_synth();
+        let trigger = crate::synth::SynthKind::Trigger {
+            name: "Bang".into(),
+        };
+        synth.add(CueKind::Synth(trigger), [0.0; 2]);
+        let mut test = with_cue(synth);
+        let hit = Order::Hit(OWN, hit_word("Bang"));
+        test.orders = vec![hit, Order::Set(OWN, word("Speed"), Value::Number(2.0))];
+        test.after(0.1);
+        assert_eq!(test.hearing.values[&OWN].len(), 2);
+        test.orders = vec![Order::Start(OWN)];
+        test.after(0.1);
+        // What was set stays.
+        assert_eq!(test.hearing.values[&OWN].len(), 1);
+        // A hit right after the start is for the new one.
+        test.orders = vec![Order::Start(OWN), hit];
+        test.after(0.1);
+        assert_eq!(test.hearing.values[&OWN].len(), 2);
+    }
+
+    #[test]
+    fn a_synth_is_one_sound_of_its_object() {
+        let mut test = with_cue(Cue::first_synth());
+        let plain = Test::new(vec![sound(AHEAD)]).one(0.1);
+        // It goes on by itself, so it starts with the scene and never ends.
+        let told = test.one(3.0);
+        assert_eq!((told.sound, told.place), (8, plain.place));
+        assert_eq!(told.volume, plain.volume);
+        test.orders = vec![Order::Stop(OWN, 0.0)];
+        assert!(test.after(0.2).0.is_empty());
+    }
+
+    #[test]
     fn a_pause_stops_all_but_what_goes_on() {
         let mut test = Test::new(vec![sound(AHEAD)]);
         test.paused = true;
@@ -1846,6 +2234,7 @@ mod tests {
             name: "Ground".into(),
             choices: vec!["Stone".into(), "Grass".into()],
             value: 0.0,
+            limits: None,
         };
         let ground = cue.add(ground, [0.0; 2]).unwrap();
         let (hum, switch) = (cue.nodes[1].id, cue.nodes[2].id);
@@ -1993,6 +2382,7 @@ mod tests {
             name: "Size".into(),
             choices: Vec::new(),
             value: 0.0,
+            limits: None,
         };
         let size = cue.add(size, [0.0; 2]);
         let blend = cue.add(CueKind::Blend, [0.0; 2]).unwrap();

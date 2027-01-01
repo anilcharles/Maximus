@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Every technique once.
-const GROUPS: [(&str, &[&str]); 6] = [
+pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Light",
         &[
@@ -92,8 +92,8 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
         "upscaling" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Drawn \
-             at is below 100%.",
+            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Resolution \
+             is below 100%.",
         ),
         "demandprobes" => (
             "Same speed",
@@ -209,7 +209,7 @@ impl Editor {
             }
             let usual = self.base().scale;
             let is_changed = self.settings.scale != usual;
-            let reset = property_if(ui, used, "Drawn at", is_changed, |ui| self.scale(ui));
+            let reset = property_if(ui, used, "Resolution", is_changed, |ui| self.scale(ui));
             if reset {
                 self.settings.scale = usual;
             }
@@ -250,7 +250,7 @@ impl Editor {
             .show(ui, |ui| {
                 if self.is_path_tracing() {
                     let text = "A path-traced picture only follows Sun, Lamps, Sky, \
-                                Automatic exposure and Film look.";
+                                Automatic Exposure and Film Look.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
