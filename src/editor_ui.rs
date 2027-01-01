@@ -1374,6 +1374,7 @@ impl Editor {
         }
         self.reuse_section(ui, index);
         self.character_section(ui, index, object);
+        self.attached_section(ui, index, object);
         self.script_sections(ui, object);
         self.object_sound(ui, object);
         if object.shape == Shape::Terrain {
@@ -1742,6 +1743,10 @@ impl Editor {
             section.show(ui, physics);
         }
         let motion = |ui: &mut Ui| {
+            if let Some(attached) = &object.attached {
+                ui.label(soft(format!("It moves along with {}.", attached.to)));
+                return;
+            }
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
                 && !object.shape.is_particles()

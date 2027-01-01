@@ -11,6 +11,7 @@ use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    attached::{Hold, Place},
     document::{Document, Library},
     mesh::Mesh,
     skeleton::{self, Animation, Clip, Manner, Playing, Rig, SharedPlaying},
@@ -195,6 +196,8 @@ pub struct Characters {
     /// Those that only scripts can let move, and that none has moved yet. They are drawn like everything
     /// else, which is faster.
     still: HashSet<usize>,
+    /// What they hold or wear, by its place in the document.
+    held: HashMap<usize, Hold>,
 }
 
 /// What a script wants to see.
@@ -225,6 +228,16 @@ impl Characters {
         // A script can also move other objects than its own.
         let has_scripts = (document.objects.iter()).any(|object| !object.scripts.is_empty());
         for (index, object) in document.objects.iter().enumerate() {
+            if let Some((hold, cast)) = library.hold(document, object) {
+                characters.held.insert(index, hold);
+                // One that never moves can hold something too.
+                let owner = document.objects[hold.owner].animator.as_ref();
+                let actor = || Actor::new(cast, owner.unwrap_or(&usual), 0.0);
+                characters.actors.entry(hold.owner).or_insert_with(actor);
+                if owner.is_none() {
+                    characters.still.insert(hold.owner);
+                }
+            }
             if object.animator.is_none() && !has_scripts {
                 continue;
             }
@@ -250,6 +263,55 @@ impl Characters {
         self.get(object).filter(|_| !self.still.contains(&object))
     }
 
+    /// What holds an object.
+    pub fn hold(&self, object: usize) -> Option<Hold> {
+        self.held.get(&object).copied()
+    }
+
+    /// Everything that is held, in the same order every time.
+    pub fn all_held(&self) -> Vec<(usize, Hold)> {
+        let held = self.held.iter().map(|(&object, &hold)| (object, hold));
+        let mut held: Vec<_> = held.collect();
+        held.sort_unstable_by_key(|(object, _)| *object);
+        held
+    }
+
+    /// Lets a character hold something from now on. Says what is wrong if it can't.
+    pub fn attach(
+        &mut self,
+        object: usize,
+        owner: usize,
+        bone: &str,
+        place: impl FnOnce(&Actor, usize) -> Place,
+    ) -> Result<(), String> {
+        if object == owner || self.held.contains_key(&owner) {
+            return Err("nothing can be attached to what is attached itself".into());
+        }
+        if self.held.values().any(|hold| hold.owner == object) {
+            return Err("it holds something, so it can't be attached".into());
+        }
+        let actor = self.actors.get(&owner).ok_or("it has no bones")?;
+        let found =
+            (actor.cast.rig.find(bone)).ok_or_else(|| format!("it has no bone {bone:?}"))?;
+        let place = place(actor, found);
+        let hold = Hold {
+            owner,
+            bone: found,
+            place,
+        };
+        self.held.insert(object, hold);
+        Ok(())
+    }
+
+    pub fn put_back(&mut self, object: usize, hold: Hold) {
+        self.held.insert(object, hold);
+    }
+
+    /// Returns if something held it.
+    pub fn detach(&mut self, object: usize) -> bool {
+        self.held.remove(&object).is_some()
+    }
+
     /// An object has a copy now, which starts from the beginning.
     pub fn copy(&mut self, from: usize, to: usize, animator: &Animator, time: f32) {
         if let Some(cast) = self.actors.get(&from).map(|actor| actor.cast.clone()) {
@@ -263,6 +325,7 @@ impl Characters {
     pub fn remove(&mut self, object: usize) {
         self.actors.remove(&object);
         self.still.remove(&object);
+        self.held.remove(&object);
     }
 
     /// Returns whether it moves for the first time, so that it has to be drawn in another way. Says what is

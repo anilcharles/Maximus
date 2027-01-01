@@ -69,7 +69,7 @@ pub struct Part {
 
 macro_rules! parts {
     ($($name:literal $label:literal $($field:ident)+;)*) => {
-        /// Everything but its name, its place, its folder, its keys and if it is hidden.
+        /// Everything but its name, its place, what it is attached to, its folder, its keys and if it is hidden.
         pub const PARTS: &[Part] = &[$(Part {
             name: $name,
             label: $label,
@@ -124,6 +124,7 @@ impl Object {
             rotation: Vec3::ZERO,
             hidden: false,
             folder: None,
+            attached: None,
             tracks: Vec::new(),
             reusable: None,
             own: Vec::new(),
@@ -498,7 +499,8 @@ mod tests {
             ..Object::default()
         };
         let own = [
-            "name", "position", "rotation", "hidden", "tracks", "folder", "reusable", "own",
+            "name", "position", "rotation", "hidden", "tracks", "folder", "attached", "reusable",
+            "own",
         ];
         // `Debug` names all of them, also those that files leave out.
         let text = format!("{object:#?}");
