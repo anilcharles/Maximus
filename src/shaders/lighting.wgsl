@@ -115,7 +115,7 @@ fn lamp_visibility(slot: u32, light: Light, position: vec3f, normal: vec3f) -> f
     return visible * 0.25;
 }
 
-const CONTACT_STEPS = 16u;
+const CONTACT_STEPS = 12u;
 
 // How much light reaches a surface past the small things next to it, which are finer than a texel of
 // a shadow map. Follows the light a little way through what the picture shows. `side` is the way
@@ -123,8 +123,8 @@ const CONTACT_STEPS = 16u;
 fn contact_visibility(position: vec3f, side: vec3f, to_light: vec3f, limit: f32) -> f32 {
     let clip = frame.view_projection * vec4f(position, 1.0);
     let pixel = 2.0 * frame.slopes.y * frame.size.w * clip.w;
-    // Far away, as many pixels as close by.
-    let reach = min(clamp(40.0 * pixel, 0.2, 1.5), limit);
+    // Only what the shadow maps miss. Further away, they know the shadows of grass and leaves better.
+    let reach = min(clamp(6.0 * pixel, 0.2, 0.3), limit);
     let start = position + side * (1.5 * pixel);
     let place = (clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5) * frame.size.xy;
     var turn = 0.0;
@@ -143,7 +143,7 @@ fn contact_visibility(position: vec3f, side: vec3f, to_light: vec3f, limit: f32)
         let depth = textureLoad(depth_texture, at, 0);
         let behind = there.w - view_distance(depth);
         // Nobody knows how thick things are, so light passes behind what is much closer.
-        if behind > 0.5 * pixel && behind < 0.6 * reach + 2.0 * pixel
+        if behind > 0.5 * pixel && behind < 0.06 + 2.0 * pixel
             && textureLoad(normal_texture, at, 0).w <= 0.0 {
             return smoothstep(0.7, 1.0, part);
         }

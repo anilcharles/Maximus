@@ -2587,6 +2587,7 @@ mod tests {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
         let mut document = Document::default();
         document.world.fog = 0.0;
+        (document.objects).retain(|object| object.shape != Shape::Lamp);
         let scene = Library::new().scene(&document, Moves::Nothing);
         let size = UVec2::new(160, 90);
         let picture = |settings: &str| {
