@@ -1086,7 +1086,11 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
-  streaming and displacement by a material leave them out. How many a scene can have was not measured.
+  streaming and displacement by a material leave them out.
+- Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
+  ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
+  another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.
+  Those that have scripts, hold something or have swinging parts get their own copy first. What a generator places always shares.
   On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.

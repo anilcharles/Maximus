@@ -18,6 +18,7 @@ mod characters;
 mod cloth;
 mod code_editor;
 mod code_ui;
+mod crowds;
 mod cue_editor;
 mod cue_graph;
 mod cue_player;

@@ -190,6 +190,7 @@ Do these by hand:
    animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
+   Copy a detailed character a few hundred times, each with another start: all move, and neighbors aren't in step.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
    Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
    both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.

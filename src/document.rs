@@ -16,7 +16,7 @@ use crate::{
     cameras::{self, Filmback, USUAL_LENS},
     characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
     cloth::{Kind, Loose},
-    displacement,
+    crowds, displacement,
     environment::Environment,
     file_assets::{FileAsset, FileKind, full_path},
     material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
@@ -1918,6 +1918,112 @@ impl Library {
         Ok((objects, notes))
     }
 
+    /// What the meshes of a character take, also where its vertices were in the frame before.
+    fn bytes_of_pose(&self, parts: &[(usize, Option<Material>)]) -> u64 {
+        2 * bytes_of(parts.iter().map(|(mesh, _)| &self.meshes[*mesh]))
+    }
+
+    /// What moves the objects that play animations, by their places among all objects, and which copy of
+    /// its meshes each shares with others, if any. Those that there is no room for are missing.
+    fn actors(
+        &self,
+        document: &Document,
+        objects: &[(usize, (usize, &Object))],
+        characters: Option<&Characters>,
+        room: u64,
+    ) -> HashMap<usize, (Actor, Option<(crowds::Kind, usize)>)> {
+        let mut found = Vec::new();
+        let mut wishes = Vec::new();
+        // Who something hangs on.
+        let holders: HashSet<usize> = document
+            .objects
+            .iter()
+            .enumerate()
+            .filter_map(|(place, object)| match characters {
+                Some(characters) => characters.hold(place),
+                None => object
+                    .attached
+                    .as_ref()
+                    .and(self.hold(document, object))
+                    .map(|(hold, _)| hold),
+            })
+            .map(|hold| hold.owner)
+            .collect();
+        for &(place, (number, object)) in objects {
+            if object.mesh.is_some() {
+                continue;
+            }
+            let is_made = place >= document.objects.len();
+            let actor = match characters.filter(|_| !is_made) {
+                Some(characters) => characters.moved(place).cloned(),
+                None => object.animator.as_ref().and_then(|animator| {
+                    let cast = self.cast(object)?;
+                    Some(Actor::new(cast, animator, 0.0))
+                }),
+            };
+            let Some(actor) = actor else { continue };
+            let parts = &self.look(object).meshes;
+            let animator = object.animator.as_ref();
+            let played = animator.and_then(|animator| {
+                let clip = actor.cast.find(&animator.clip)?;
+                let clips = &actor.cast.clips;
+                let at = clips.iter().position(|known| Arc::ptr_eq(known, clip))?;
+                Some((animator, at, clip.length().max(1e-3)))
+            });
+            let kind = played.map(|(animator, clip, _)| crowds::Kind {
+                meshes: parts.iter().map(|(mesh, _)| *mesh).collect(),
+                clip,
+                speed: animator.speed.to_bits(),
+                repeats: animator.repeats,
+            });
+            let phase = played.map_or(0.0, |(animator, _, length)| {
+                let start = animator.start / length;
+                match (animator.repeats, is_made) {
+                    // Copies all start alike, and would march in step.
+                    (true, true) => (start + crate::scene::random_of(number)).fract(),
+                    (true, false) => start.fract(),
+                    (false, _) => start.min(1.0),
+                }
+            });
+            let swings = animator.is_some_and(|animator| !animator.loose.is_empty());
+            let is_alone = swings || !object.scripts.is_empty() || holders.contains(&place);
+            wishes.push(crowds::Wish {
+                kind,
+                phase,
+                bytes: self.bytes_of_pose(parts),
+                needs: match is_alone {
+                    _ if is_made => crowds::Needs::Shared,
+                    true => crowds::Needs::Own,
+                    false => crowds::Needs::Any,
+                },
+            });
+            found.push((place, object, actor));
+        }
+        let copies = crowds::share(&wishes, room);
+        let still = copies
+            .iter()
+            .filter(|copy| **copy == crowds::Copy::None)
+            .count();
+        if still > 0 {
+            log::warn!("there is no room for the animations of {still} characters");
+        }
+        let moved = found.into_iter().zip(copies);
+        let moved = moved.filter_map(|((place, object, actor), copy)| match copy {
+            crowds::Copy::Own => Some((place, (actor, None))),
+            crowds::Copy::Shared(kind, nearest, phase) => {
+                let length = actor.cast.clips[kind.clip].length();
+                let animator = Animator {
+                    start: phase * length,
+                    ..object.animator.clone()?
+                };
+                let shared = Actor::new(actor.cast, &animator, 0.0);
+                Some((place, (shared, Some((kind, nearest)))))
+            }
+            crowds::Copy::None => None,
+        });
+        moved.collect()
+    }
+
     fn look(&self, object: &Object) -> &Look {
         if let Some(index) = SHAPES.iter().position(|(_, shape)| *shape == object.shape) {
             return &self.shapes[index];
@@ -2220,18 +2326,24 @@ impl Library {
             owner.is_some_and(|owner| document.objects[owner].hidden)
         };
         let objects = document.objects.iter().enumerate().chain(made).enumerate();
-        for (place, (number, object)) in objects.filter(|(_, (_, object))| {
+        let objects = objects.filter(|(_, (_, object))| {
             !object.hidden
                 && !matches!(
                     object.shape,
                     Shape::Camera | Shape::Generator | Shape::Volume | Shape::Sound
                 )
                 && !object.shape.is_far()
-        }) {
+        });
+        let objects = objects
+            .filter(|(place, (_, object))| {
+                *place >= document.objects.len() || !is_hidden_with(*place, object)
+            })
+            .collect::<Vec<_>>();
+        let mut actors = self.actors(document, &objects, characters, room);
+        // The meshes of each copy that many characters share, once it is there.
+        let mut crowd: HashMap<(crowds::Kind, usize), Vec<usize>> = HashMap::new();
+        for (place, (number, object)) in objects {
             let is_own = place < document.objects.len();
-            if is_own && is_hidden_with(place, object) {
-                continue;
-            }
             let falls = physics.and_then(|physics| physics.placed(place));
             let animated = Animated::new(document, object, moves).map(Arc::new);
             let changes = |properties: &[Property]| {
@@ -2297,30 +2409,25 @@ impl Library {
                 true => own.as_slice(),
                 false => &self.look(object).meshes,
             };
-            // With a skeleton, every object has meshes for itself, because each is in another pose.
-            let actor = match characters {
-                Some(characters) => characters.moved(place).cloned(),
-                // What a generator places can be thousands, which stand still.
-                None if place >= document.objects.len() => None,
-                None => object
-                    .animator
-                    .as_ref()
-                    .and_then(|animator| Some(Actor::new(self.cast(object)?, animator, 0.0))),
-            };
+            // With a skeleton, every object has meshes for itself, because each is in another pose, or
+            // shares them with those in the same one.
             let mut posed = Vec::new();
             let mut hair = Vec::new();
-            if let Some(Actor { cast, playing }) = actor {
-                // Also where its vertices were in the frame before.
-                let bytes = 2 * bytes_of(parts.iter().map(|(mesh, _)| &self.meshes[*mesh]));
-                if bytes > room {
-                    log::warn!("{} has no room for its animations", object.name);
+            if let Some((Actor { cast, playing }, shared)) = actors.remove(&place) {
+                let known = shared.as_ref().and_then(|shared| crowd.get(shared));
+                if let Some(known) = known {
+                    let own = parts.iter().map(|(_, own)| *own);
+                    posed.extend(known.iter().copied().zip(own));
                 } else {
-                    room -= bytes;
+                    let bytes = self.bytes_of_pose(parts);
+                    room = room.saturating_sub(bytes);
                     posed.extend(parts.iter().map(|&(mesh, own)| {
                         scene.meshes.push(self.meshes[mesh].clone());
                         (scene.meshes.len() - 1, own)
                     }));
-                    let chosen = object.animator.iter().flat_map(|animator| &animator.loose);
+                    // What swings depends on where it is, so a shared one only follows the bones.
+                    let animator = object.animator.iter().filter(|_| shared.is_none());
+                    let chosen = animator.flat_map(|animator| &animator.loose);
                     let chosen: Vec<_> = chosen.collect();
                     let meshes = posed.iter().map(|(mesh, _)| *mesh);
                     let loose: Vec<_> = meshes
@@ -2345,6 +2452,9 @@ impl Library {
                         reach: (middle, radius + longest.fold(0.0, f32::max)),
                         loose,
                     });
+                    if let Some(shared) = shared {
+                        crowd.insert(shared, posed.iter().map(|(mesh, _)| *mesh).collect());
+                    }
                 }
             }
             let parts = if posed.is_empty() { parts } else { &posed };
@@ -2824,6 +2934,48 @@ mod tests {
         assert_eq!(library.load_all(&document).len(), 1);
         assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
         assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_crowd_without_room_shares_copies_that_move() {
+        let file = crate::model::tests::write_pillar("crowd");
+        let mut library = Library::new();
+        let pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let cast = library.cast(&pillar).unwrap();
+        let length = cast.clips[0].length();
+        let mut document = Document::default();
+        document.objects.clear();
+        for index in 0..200 {
+            let mut one = pillar.clone();
+            one.animator = Some(Animator {
+                clip: cast.clips[0].name.clone(),
+                start: length * index as f32 / 200.0,
+                ..Animator::default()
+            });
+            document.objects.push(one);
+        }
+        // With room, each has its own.
+        let scene = library.scene(&document, Moves::Game);
+        assert_eq!((scene.characters.len(), scene.objects.len()), (200, 200));
+
+        let one = library.bytes_of_pose(&library.look(&pillar).meshes);
+        library.largest_buffer = bytes_of(&library.meshes) + 40 * one;
+        let scene = library.scene(&document, Moves::Game);
+        assert_eq!(scene.objects.len(), 200);
+        assert!(scene.characters.len() <= 40);
+        assert!(bytes_of(&scene.meshes) <= library.largest_buffer);
+        let moving: Vec<_> = (scene.characters.iter())
+            .flat_map(|one| one.meshes.iter().copied())
+            .collect();
+        assert!(scene.objects.iter().all(|one| moving.contains(&one.mesh)));
+        // Those that share a copy are not all in the same pose.
+        let sharing = |mesh: usize| scene.objects.iter().filter(|one| one.mesh == mesh).count();
+        let shared = moving.iter().filter(|mesh| sharing(**mesh) > 1).count();
+        assert!(shared > 8, "{shared}");
+        let pose = |index: usize| scene.characters[index].joints_at(0.1);
+        let last = scene.characters.len() - 1;
+        assert_ne!(pose(last), pose(last - 1));
     }
 
     #[test]
