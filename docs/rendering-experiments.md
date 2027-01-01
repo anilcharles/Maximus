@@ -819,6 +819,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
 - In **Path Traced**, ReSTIR GI can make corners too dark with few samples, and Light Cache is only about right near edges and
   thin walls. Brute Force has neither problem.
+- In **Path Traced**, the edges of flat triangles can show where light ends on a round surface if the light comes from
+  an HDRI, if the model is marked as seen from both sides or lets light through, or if it is made of very few triangles or has
+  strong bumps. Elsewhere the sun and lamps don't show them.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
