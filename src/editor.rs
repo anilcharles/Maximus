@@ -2022,6 +2022,31 @@ impl Editor {
         self.camera.position = center - self.camera.forward() * self.distance;
     }
 
+    /// Call before going closer. Each step is a part of the way to the point that the camera turns
+    /// around, so next to one in empty air the view would stop. Then it is what is seen behind it.
+    pub fn aim(&mut self) {
+        // The steps are still large enough.
+        if self.distance > self.walk.speed {
+            return;
+        }
+        let center = self.looks_at();
+        let mut selected =
+            (self.selected.iter()).filter_map(|&index| self.document.objects.get(index));
+        let is_held = selected.any(|object| {
+            let middle = self.shown_transform(object).w_axis.truncate();
+            object.shape != Shape::Terrain && middle.distance(center) < self.size_of(object)
+        });
+        if is_held {
+            return;
+        }
+        // Looking through all that generators made would take too long.
+        let counts = |object: &Object| !matches!(object.shape, Shape::Dust | Shape::Generator);
+        let hit = self.hit_along(self.camera.forward(), counts);
+        // Towards the sky, it goes on as far as the keys would.
+        let far = hit.map_or(self.walk.speed, |(_, far)| far);
+        self.distance = self.distance.max(far.min(200_000.0));
+    }
+
     /// The object at a point in the window that is closest to the camera.
     pub fn pick(&self, point: Pos2) -> Option<usize> {
         // The sun's icon is drawn over everything.

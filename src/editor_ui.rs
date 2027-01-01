@@ -935,9 +935,18 @@ impl Editor {
             return;
         }
         let events = ui.input(|input| input.events.clone());
+        let is_closer = |event: &Event| match event {
+            Event::Zoom(factor) => *factor > 1.0,
+            Event::MouseWheel { delta, .. } => delta.y > 0.0,
+            _ => false,
+        };
+        // Once for each turn of the wheel.
+        if !self.walk.is_zooming() && events.iter().any(is_closer) {
+            self.aim();
+        }
         for event in events {
             match event {
-                Event::Zoom(factor) => self.zoom(factor),
+                Event::Zoom(factor) => self.walk.zoom(factor.ln()),
                 Event::MouseWheel {
                     unit,
                     delta,

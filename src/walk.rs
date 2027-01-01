@@ -81,6 +81,10 @@ impl Walk {
         (self.zoom, self.turn) = (0.0, Vec2::ZERO);
     }
 
+    pub fn is_zooming(&self) -> bool {
+        self.zoom != 0.0
+    }
+
     pub fn zoom(&mut self, amount: f32) {
         self.zoom += amount;
     }
@@ -201,7 +205,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Object, editor::Command, mesh_edit::MeshCommand};
+    use crate::{
+        document::{Object, Shape},
+        editor::Command,
+        mesh_edit::MeshCommand,
+    };
     use egui::{Event, Modifiers, RawInput};
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -382,6 +390,42 @@ mod tests {
         assert!((10..60).contains(&steps.len()), "{}", steps.len());
         assert!(steps[0] < before * 0.12, "{steps:?}");
         assert!((test.editor.distance - before / 0.5f32.exp()).abs() < 1e-3 * before);
+    }
+
+    #[test]
+    fn the_wheel_never_stops_in_empty_air() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.document.objects.clear();
+        let mut wall = Object::new(Shape::Cube);
+        (wall.position, wall.scale) = (Vec3::new(0.0, 0.0, -100.0), Vec3::splat(20.0));
+        editor.document.objects.push(wall);
+        let turn = |editor: &mut Editor| {
+            editor.aim();
+            editor.walk.zoom(0.5);
+            (0..60).for_each(|_| editor.move_view(FRAME));
+        };
+        // Something was looked at half a meter away, and the wall is 90 meters behind it.
+        editor.look_from(Vec3::ZERO, Vec3::new(0.0, 0.0, -0.5));
+        (0..12).for_each(|_| turn(&mut editor));
+        let left = editor.camera.position.z + 90.0;
+        assert!((0.0..1.0).contains(&left), "{left}");
+
+        // What is selected stays in the middle.
+        editor.look_from(Vec3::ZERO, Vec3::new(0.0, 0.0, -0.5));
+        let mut ball = Object::new(Shape::Sphere);
+        (ball.position.z, ball.scale) = (-0.5, Vec3::splat(0.1));
+        editor.document.objects.push(ball);
+        editor.selected = vec![1];
+        editor.aim();
+        assert_eq!(editor.distance, 0.5);
+
+        // Nothing is there, as in the sky.
+        editor.document.objects.clear();
+        editor.selected.clear();
+        let before = editor.camera.position.z;
+        (0..12).for_each(|_| turn(&mut editor));
+        assert!(before - editor.camera.position.z > 10.0);
     }
 
     #[test]
