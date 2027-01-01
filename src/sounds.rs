@@ -72,6 +72,27 @@ pub struct SoundAsset {
     pub folder: Option<String>,
 }
 
+impl SoundAsset {
+    /// One that plays other sounds.
+    pub fn of_cue(name: String, cue: Cue, folder: Option<String>) -> Self {
+        Self {
+            id: 0,
+            name,
+            file: PathBuf::new(),
+            cue: Some(cue),
+            volume: 1.0,
+            pitch: 1.0,
+            repeats: false,
+            streams: false,
+            plays_in_pause: false,
+            group: None,
+            priority: USUAL_PRIORITY,
+            attenuation: None,
+            folder,
+        }
+    }
+}
+
 fn is_empty(path: &Path) -> bool {
     path.as_os_str().is_empty()
 }

@@ -1016,6 +1016,7 @@ impl Editor {
         // From now on, the keys are for the nodes.
         self.editing = None;
         self.codes.shown = None;
+        self.cues.shown = None;
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);

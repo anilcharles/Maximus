@@ -264,7 +264,7 @@ fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
         CueKind::Cut { .. } | CueKind::Attenuation { .. } | CueKind::Doppler { .. } => {
             through(Change::NONE, begin(around, first?.1))
         }
-        CueKind::Parameter { .. } => None,
+        CueKind::Parameter { .. } | CueKind::Comment { .. } => None,
     };
     Some(Run { place, act: act? })
 }

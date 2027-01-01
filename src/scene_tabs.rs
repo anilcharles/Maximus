@@ -482,6 +482,7 @@ impl Editor {
                         self.scene_tabs(ui);
                         self.material_tabs(ui);
                         self.code_tabs(ui);
+                        self.cue_tabs(ui);
                     });
                 });
         });

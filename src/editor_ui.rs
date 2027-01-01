@@ -208,6 +208,10 @@ impl Editor {
             // is back.
             return self.material_workspace(ui);
         }
+        if self.cues.shown.is_some() {
+            self.below_panel(ui);
+            return self.cue_workspace(ui);
+        }
         Panel::right("right")
             .default_size(314.0)
             .size_range(250.0..=520.0)
@@ -264,6 +268,7 @@ impl Editor {
         let selected = editable
             && match self.materials.shown {
                 _ if self.codes.shown.is_some() => false,
+                _ if self.cues.shown.is_some() => !self.cues.nodes.is_empty(),
                 Some(_) => !self.materials.nodes.is_empty(),
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
@@ -423,6 +428,13 @@ impl Editor {
                 let is_shown = self.codes.shown == Some(id);
                 if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
                     self.code_act(CodeAct::Open(id));
+                }
+            }
+            for id in self.cues.open.clone() {
+                let name = self.document.sound(id).map(|known| known.name.clone());
+                let is_shown = self.cues.shown == Some(id);
+                if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
+                    self.sound_act(SoundAct::OpenCue(id));
                 }
             }
             menu_line(ui);
@@ -1944,6 +1956,9 @@ impl Editor {
                         if ui.button("Import Sound…").clicked() {
                             self.sound_act(SoundAct::Import(Vec::new()));
                         }
+                        if ui.button("New Sound Cue").clicked() {
+                            self.sound_act(SoundAct::NewCue(Vec::new()));
+                        }
                     } else {
                         Popup::menu(&drop_button(ui, "Import")).show(|ui| {
                             self.import_items(ui, editable);
@@ -2148,6 +2163,8 @@ impl Editor {
         let command = Command::Material(Act::NewFunction);
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
+        let command = Command::Sound(SoundAct::NewCue(Vec::new()));
+        self.item(ui, "New Sound Cue", "", editable, command);
         let command = Command::Sound(SoundAct::NewAttenuation(Vec::new()));
         self.item(ui, "New Sound Attenuation", "", editable, command);
         menu_line(ui);
@@ -2284,6 +2301,7 @@ impl Editor {
                 let selected = match self.selected_object() {
                     _ if self.waits_to_play.is_some() => "Compiling the code".into(),
                     _ if self.codes.shown.is_some() => self.code_status(),
+                    _ if self.cues.shown.is_some() => self.cue_status(),
                     _ if self.materials.shown.is_some() => self.graph_status().unwrap_or_default(),
                     Some(_) if self.selected.len() > 1 => {
                         count(self.selected.len(), "object") + " selected"

@@ -3778,7 +3778,7 @@ pub mod tests {
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
         Command::Reuse(_) => "change_reusables",
         // What the person hears in the assets.
-        Command::Sound(SoundAct::Listen(_)) => "",
+        Command::Sound(SoundAct::Listen(_) | SoundAct::OpenCue(_) | SoundAct::CloseCue(_)) => "",
         Command::Sound(_) => "change_sounds",
         // What the person looks at.
         Command::Mixer(MixerAct::Show(_)) => "",

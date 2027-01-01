@@ -1827,7 +1827,7 @@ pub fn document_tab(
 }
 
 /// A button that is only text until the mouse is over it.
-fn flat_button(ui: &mut Ui, text: &str) -> Response {
+pub fn flat_button(ui: &mut Ui, text: &str) -> Response {
     ui.scope(|ui| {
         let widget = &mut ui.visuals_mut().widgets.inactive;
         widget.weak_bg_fill = Color32::TRANSPARENT;
@@ -1838,7 +1838,7 @@ fn flat_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// A button that opens a list, as wide as there is room.
-fn wide_drop(ui: &mut Ui, text: &str) -> Response {
+pub fn wide_drop(ui: &mut Ui, text: &str) -> Response {
     let size = vec2(ui.available_width().max(40.0), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let edge = if response.hovered() { EDGE } else { LINE };

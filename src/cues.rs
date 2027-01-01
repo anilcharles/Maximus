@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     document::Document,
+    material_editor::free_name,
     sounds::{PITCH, VOLUME},
 };
 
@@ -47,6 +48,9 @@ pub struct CueNode {
     /// The parameter that a Switch or a Blend looks at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<u32>,
+    /// What a person calls it. Without one, it is called what it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
 }
 
 /// A sound that a node takes.
@@ -124,7 +128,130 @@ pub enum CueKind {
         /// What it is until a script says something else. The place of one of the choices, if it has any.
         value: f32,
     },
+    /// A frame around other nodes, with its text in the label.
+    Comment {
+        size: [f32; 2],
+    },
 }
+
+/// A number of a kind of node, in the order in which they are shown.
+pub struct Number {
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub limits: [f32; 2],
+    /// Small values have more room on a bar.
+    pub fine: bool,
+    /// What is written before and after it.
+    pub around: [&'static str; 2],
+}
+
+const LOUD: Number = Number {
+    name: "Volume",
+    hint: "1 is as loud as the sounds are",
+    limits: VOLUME,
+    fine: true,
+    around: ["", ""],
+};
+const HIGH: Number = Number {
+    name: "Pitch",
+    hint: "2 is twice as fast, and an octave higher",
+    limits: PITCH,
+    fine: true,
+    around: ["", ""],
+};
+const TIME: Number = Number {
+    name: "",
+    hint: "",
+    limits: SECONDS,
+    fine: true,
+    around: ["", " s"],
+};
+const TONE: Number = Number {
+    name: "",
+    hint: "",
+    limits: TONES,
+    fine: true,
+    around: ["", " Hz"],
+};
+const OF_OUTPUT: &[Number] = &[LOUD, HIGH];
+const OF_DELAY: &[Number] = &[
+    Number {
+        name: "From",
+        hint: "It waits at least as long",
+        ..TIME
+    },
+    Number {
+        name: "To",
+        hint: "It waits at most as long",
+        ..TIME
+    },
+];
+const OF_LOOP: &[Number] = &[Number {
+    name: "Times",
+    hint: "How often it plays. At 0, until it is stopped",
+    limits: [TIMES[0] as f32, TIMES[1] as f32],
+    fine: true,
+    around: ["", ""],
+}];
+const OF_VARY: &[Number] = &[
+    Number {
+        name: "Volume",
+        hint: "How much louder or softer it gets at most, in decibels",
+        limits: VARY_VOLUME,
+        fine: false,
+        around: ["±", " dB"],
+    },
+    Number {
+        name: "Pitch",
+        hint: "How much higher or lower it gets at most",
+        limits: [VARY_PITCH[0] * 100.0, VARY_PITCH[1] * 100.0],
+        fine: false,
+        around: ["±", " %"],
+    },
+];
+const OF_FADE: &[Number] = &[
+    Number {
+        name: "In",
+        hint: "How long it takes to get loud",
+        ..TIME
+    },
+    Number {
+        name: "Hold",
+        hint: "How long it is loud after that. At 0, until it is over by itself",
+        ..TIME
+    },
+    Number {
+        name: "Out",
+        hint: "How long it takes to get silent after Hold",
+        ..TIME
+    },
+];
+const OF_CUT: &[Number] = &[
+    Number {
+        name: "Low Cut",
+        hint: "Tones below this are taken away. 20 Hz leaves all of them",
+        ..TONE
+    },
+    Number {
+        name: "High Cut",
+        hint: "Tones above this are taken away. 20000 Hz leaves all of them",
+        ..TONE
+    },
+];
+const OF_DOPPLER: &[Number] = &[Number {
+    name: "Amount",
+    hint: "1 is as in reality",
+    limits: DOPPLER,
+    fine: false,
+    around: ["", ""],
+}];
+const OF_PARAMETER: &[Number] = &[Number {
+    name: "Value",
+    hint: "What it is until a script says something else",
+    limits: VALUE,
+    fine: false,
+    around: ["", ""],
+}];
 
 /// How many sounds a kind of node takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -246,13 +373,14 @@ impl CueKind {
                 "Parameters",
                 "A number or a word that scripts change while it plays",
             ),
+            Self::Comment { .. } => ("Comment", "", "A frame with a text around other nodes"),
         };
         KindFacts { name, group, about }
     }
 
     pub fn takes(&self) -> Takes {
         match self {
-            Self::Sound { .. } | Self::Parameter { .. } => Takes::Nothing,
+            Self::Sound { .. } | Self::Parameter { .. } | Self::Comment { .. } => Takes::Nothing,
             Self::Random { .. }
             | Self::InOrder
             | Self::Switch
@@ -278,6 +406,74 @@ impl CueKind {
         }
     }
 
+    /// If what it gives can be heard.
+    pub fn is_heard(&self) -> bool {
+        !matches!(
+            self,
+            Self::Output { .. } | Self::Parameter { .. } | Self::Comment { .. }
+        )
+    }
+
+    /// The numbers that it has, apart from those of its inputs.
+    pub fn numbers(&self) -> &'static [Number] {
+        match self {
+            Self::Output { .. } => OF_OUTPUT,
+            Self::Delay { .. } => OF_DELAY,
+            Self::Loop { .. } => OF_LOOP,
+            Self::Vary { .. } => OF_VARY,
+            Self::Fade { .. } => OF_FADE,
+            Self::Cut { .. } => OF_CUT,
+            Self::Doppler { .. } => OF_DOPPLER,
+            Self::Parameter { choices, .. } if choices.is_empty() => OF_PARAMETER,
+            _ => &[],
+        }
+    }
+
+    /// One of them, as it is shown.
+    pub fn number(&self, place: usize) -> f32 {
+        match (self, place) {
+            (Self::Output { volume, .. } | Self::Vary { volume, .. }, 0) => *volume,
+            (Self::Output { pitch, .. }, _) => *pitch,
+            (Self::Vary { pitch, .. }, _) => (pitch * 1e5).round() / 1e3,
+            (Self::Delay { from, .. }, 0) => *from,
+            (Self::Delay { to, .. }, _) => *to,
+            (Self::Loop { times }, _) => *times as f32,
+            (Self::Fade { rises, .. }, 0) => *rises,
+            (Self::Fade { hold, .. }, 1) => *hold,
+            (Self::Fade { out, .. }, _) => *out,
+            (Self::Cut { low, .. }, 0) => *low,
+            (Self::Cut { high, .. }, _) => *high,
+            (Self::Doppler { amount }, _) => *amount,
+            (Self::Parameter { value, .. }, _) => *value,
+            _ => 0.0,
+        }
+    }
+
+    pub fn set_number(&mut self, place: usize, new: f32) {
+        let Some(facts) = self.numbers().get(place) else {
+            return;
+        };
+        let new = new.clamp(facts.limits[0], facts.limits[1]);
+        match (self, place) {
+            (Self::Output { volume, .. } | Self::Vary { volume, .. }, 0) => *volume = new,
+            (Self::Output { pitch, .. }, _) => *pitch = new,
+            (Self::Vary { pitch, .. }, _) => {
+                *pitch = (new / 100.0).clamp(VARY_PITCH[0], VARY_PITCH[1]);
+            }
+            (Self::Delay { from, .. }, 0) => *from = new,
+            (Self::Delay { to, .. }, _) => *to = new,
+            (Self::Loop { times }, _) => *times = new.round() as u32,
+            (Self::Fade { rises, .. }, 0) => *rises = new,
+            (Self::Fade { hold, .. }, 1) => *hold = new,
+            (Self::Fade { out, .. }, _) => *out = new,
+            (Self::Cut { low, .. }, 0) => *low = new,
+            (Self::Cut { high, .. }, _) => *high = new,
+            (Self::Doppler { amount }, _) => *amount = new,
+            (Self::Parameter { value, .. }, _) => *value = new,
+            _ => {}
+        }
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         let within = |value: f32, [low, high]: [f32; 2]| (low..=high).contains(&value);
         let is_right = match self {
@@ -292,6 +488,7 @@ impl CueKind {
                 .all(|time| within(**time, SECONDS)),
             Self::Cut { low, high } => within(*low, TONES) && within(*high, TONES),
             Self::Doppler { amount } => within(*amount, DOPPLER),
+            Self::Comment { size } => size.iter().all(|side| within(*side, [1.0, 1e5])),
             Self::Parameter {
                 name,
                 choices,
@@ -334,6 +531,7 @@ impl CueNode {
             kind,
             inputs,
             by: None,
+            label: String::new(),
         }
     }
 }
@@ -397,6 +595,18 @@ impl Cue {
         }
         let most = self.nodes.iter().map(|node| node.id).max();
         let id = most.unwrap_or(0).checked_add(1)?;
+        let kind = match kind {
+            CueKind::Parameter {
+                name,
+                choices,
+                value,
+            } => CueKind::Parameter {
+                name: self.free_parameter(&name),
+                choices,
+                value,
+            },
+            kind => kind,
+        };
         self.nodes.push(CueNode::new(id, kind, at));
         Some(id)
     }
@@ -434,10 +644,7 @@ impl Cue {
     pub fn connect(&mut self, to: u32, input: usize, from: Option<u32>) -> Result<(), String> {
         if let Some(from) = from {
             let node = self.node(from).ok_or("There is no such node.")?;
-            if matches!(
-                node.kind,
-                CueKind::Parameter { .. } | CueKind::Output { .. }
-            ) {
+            if !node.kind.is_heard() {
                 return Err("This can't be heard, so it doesn't fit here.".into());
             }
             if self.needs(from, to) {
@@ -464,7 +671,143 @@ impl Cue {
             return Err("It doesn't look at a parameter.".into());
         }
         node.by = from;
+        self.fill_switches();
         Ok(())
+    }
+
+    /// Gives each Switch an input for each choice of its parameter.
+    fn fill_switches(&mut self) {
+        let count = |by: Option<u32>| {
+            let by = by.and_then(|id| self.node(id));
+            by.map_or(0, |node| match &node.kind {
+                CueKind::Parameter { choices, .. } => choices.len().min(MOST_INPUTS),
+                _ => 0,
+            })
+        };
+        let counts: Vec<_> = self.nodes.iter().map(|node| count(node.by)).collect();
+        for (node, count) in self.nodes.iter_mut().zip(counts) {
+            if node.kind == CueKind::Switch && node.inputs.len() < count {
+                node.inputs.resize(count, CueInput::EMPTY);
+            }
+        }
+    }
+
+    /// The first input of a node without a wire. One that takes many gets a new one.
+    pub fn free_input(&mut self, to: u32) -> Option<usize> {
+        let node = self.node_mut(to)?;
+        let free = node.inputs.iter().position(|input| input.from.is_none());
+        if free.is_some() {
+            return free;
+        }
+        if node.kind.takes() != Takes::Many || node.inputs.len() >= MOST_INPUTS {
+            return None;
+        }
+        let last = node.inputs.last().copied().unwrap_or(CueInput::EMPTY);
+        let value = match node.kind {
+            // Further away than the one before.
+            CueKind::Blend => (last.value + 20.0).min(VALUE[1]),
+            _ => 1.0,
+        };
+        node.inputs.push(CueInput { from: None, value });
+        Some(node.inputs.len() - 1)
+    }
+
+    /// The last one stays.
+    pub fn remove_input(&mut self, from: u32, input: usize) {
+        if let Some(node) = self.node_mut(from)
+            && node.kind.takes() == Takes::Many
+            && node.inputs.len() > 1
+            && input < node.inputs.len()
+        {
+            node.inputs.remove(input);
+        }
+    }
+
+    /// Gives a parameter another word, and what looks at it an input for it.
+    pub fn add_choice(&mut self, parameter: u32, name: &str) {
+        if let Some(node) = self.node_mut(parameter)
+            && let CueKind::Parameter { choices, value, .. } = &mut node.kind
+            && choices.len() < MOST_INPUTS
+        {
+            if choices.is_empty() {
+                *value = 0.0;
+            }
+            let known: Vec<_> = choices.iter().map(String::as_str).collect();
+            let name = free_name(name, &known);
+            choices.push(name);
+        }
+        self.fill_switches();
+    }
+
+    /// Takes a word away, and the sounds that were for it. Without any, it is a number.
+    pub fn remove_choice(&mut self, parameter: u32, choice: usize) {
+        let Some(node) = self.node_mut(parameter) else {
+            return;
+        };
+        let CueKind::Parameter { choices, value, .. } = &mut node.kind else {
+            return;
+        };
+        if choice >= choices.len() {
+            return;
+        }
+        choices.remove(choice);
+        if *value as usize > choice || *value as usize >= choices.len() {
+            *value = (*value - 1.0).max(0.0);
+        }
+        let users = self.nodes.iter();
+        let users = users.filter(|node| node.kind == CueKind::Switch && node.by == Some(parameter));
+        for id in users.map(|node| node.id).collect::<Vec<_>>() {
+            self.remove_input(id, choice);
+        }
+    }
+
+    /// Copies of nodes, without the output and without wires to others.
+    pub fn copy(&self, ids: &[u32]) -> Vec<CueNode> {
+        let nodes = self.nodes.iter();
+        let nodes = nodes.filter(|node| node.id != OUTPUT && ids.contains(&node.id));
+        let mut nodes: Vec<_> = nodes.cloned().collect();
+        let inside: HashSet<_> = nodes.iter().map(|node| node.id).collect();
+        for node in &mut nodes {
+            for input in &mut node.inputs {
+                input.from = input.from.filter(|id| inside.contains(id));
+            }
+            node.by = node.by.filter(|id| inside.contains(id));
+        }
+        nodes
+    }
+
+    /// Adds copies, moved by some way. Returns their ids, or nothing if there is no room for them.
+    pub fn paste(&mut self, part: &[CueNode], moved: [f32; 2]) -> Option<Vec<u32>> {
+        if self.nodes.len() + part.len() > MOST_NODES {
+            return None;
+        }
+        let most = self.nodes.iter().map(|node| node.id).max().unwrap_or(0);
+        let new: HashMap<_, _> = (part.iter().zip(1..))
+            .map(|(node, place)| (node.id, most.saturating_add(place)))
+            .collect();
+        for node in part {
+            let mut copy = node.clone();
+            copy.id = new[&node.id];
+            copy.at = [node.at[0] + moved[0], node.at[1] + moved[1]];
+            for input in &mut copy.inputs {
+                input.from = input.from.and_then(|id| new.get(&id).copied());
+            }
+            copy.by = copy.by.and_then(|id| new.get(&id).copied());
+            if let CueKind::Parameter { name, .. } = &mut copy.kind {
+                *name = self.free_parameter(name);
+            }
+            self.nodes.push(copy);
+        }
+        Some(part.iter().map(|node| new[&node.id]).collect())
+    }
+
+    /// A name that no other parameter has.
+    pub fn free_parameter(&self, name: &str) -> String {
+        let names = self.nodes.iter().filter_map(|node| match &node.kind {
+            CueKind::Parameter { name, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        free_name(name, &names.collect::<Vec<_>>())
     }
 
     /// What an input is called. Those of a Switch have the names of the choices.
@@ -583,6 +926,19 @@ impl CueKind {
 }
 
 impl Document {
+    /// What a node is called.
+    pub fn cue_title(&self, node: &CueNode) -> String {
+        if !node.label.is_empty() {
+            return node.label.clone();
+        }
+        let sound = match &node.kind {
+            CueKind::Sound { sound } => sound.and_then(|id| self.sound(id)),
+            CueKind::Parameter { name, .. } => return name.clone(),
+            _ => None,
+        };
+        sound.map_or_else(|| node.kind.facts().name.into(), |sound| sound.name.clone())
+    }
+
     /// The parameters of a cue and of those in it.
     pub fn cue_parameters(&self, sound: u32) -> Vec<&CueKind> {
         let mut found: Vec<&CueKind> = Vec::new();
@@ -697,6 +1053,49 @@ mod tests {
         cue.check().unwrap();
         let text = serde_json::to_string(&cue).unwrap();
         assert!(serde_json::from_str::<Cue>(&text).unwrap() == cue);
+    }
+
+    #[test]
+    fn a_switch_has_an_input_for_each_choice() {
+        let mut cue = Cue::default();
+        let ground = cue.add(CueKind::all().pop().unwrap(), [0.0; 2]).unwrap();
+        for name in ["Stone", "Grass", "Wood"] {
+            cue.add_choice(ground, name);
+        }
+        let switch = cue.add(CueKind::Switch, [0.0; 2]).unwrap();
+        cue.connect_by(switch, Some(ground)).unwrap();
+        let sound = cue.add(CueKind::Sound { sound: None }, [0.0; 2]).unwrap();
+        cue.connect(switch, 2, Some(sound)).unwrap();
+        let name = |cue: &Cue, input| cue.input_name(cue.node(switch).unwrap(), input);
+        assert_eq!(name(&cue, 2), "Wood");
+        cue.remove_choice(ground, 0);
+        assert_eq!(cue.node(switch).unwrap().inputs[1].from, Some(sound));
+        assert_eq!(name(&cue, 1), "Wood");
+        cue.add_choice(ground, "Wood");
+        assert_eq!(name(&cue, 2), "Wood 2");
+        cue.check().unwrap();
+        // A copy has its own parameter, and no wires to what wasn't copied.
+        let part = cue.copy(&[OUTPUT, ground, switch]);
+        let new = cue.paste(&part, [10.0, 0.0]).unwrap();
+        assert_eq!(new.len(), 2);
+        let copy = cue.node(new[1]).unwrap();
+        assert_eq!((copy.by, copy.inputs[1].from), (Some(new[0]), None));
+        cue.check().unwrap();
+    }
+
+    #[test]
+    fn numbers_are_read_and_set_by_their_place() {
+        for mut kind in CueKind::all()
+            .into_iter()
+            .chain([Cue::default().nodes[0].kind.clone()])
+        {
+            for (place, facts) in kind.numbers().iter().enumerate() {
+                let new = (facts.limits[0] + 3.0).min(facts.limits[1]);
+                kind.set_number(place, new);
+                assert!((kind.number(place) - new).abs() < 1e-3, "{}", facts.name);
+                kind.check().unwrap();
+            }
+        }
     }
 
     #[test]
