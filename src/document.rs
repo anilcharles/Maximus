@@ -980,6 +980,12 @@ impl Document {
         if document.version < WITH_SHARED {
             document.join_code();
         }
+        for known in &mut document.reusables {
+            if known.object.sway.is_nan() {
+                let known = Arc::make_mut(known);
+                known.object.sway = Object::new(known.object.shape).sway;
+            }
+        }
         document.spread_shared();
         document.lengthen();
         document.check()?;

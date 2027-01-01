@@ -80,6 +80,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/volumes.rs` | Post process volumes: places with their own fog, exposure and look |
 | `src/scenery_ui.rs` | How both look in the inspector |
 | `src/scenery_tools.rs` | What AI tools can do with them |
+| `src/figures.rs` | What the ready-made objects of a game look like |
+| `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
+| `src/shared.rs` | What all scenes of a project have together: code, reusable objects and their materials |
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
@@ -166,6 +169,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
+| `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |

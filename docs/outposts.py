@@ -4,7 +4,7 @@
     cargo run --release -- --open docs/outposts.json
 
 It shows how a larger game is put together: every wall, crate, enemy and coin is one of a few reusable
-objects, which all levels share with the code and the materials. Choose Scene > Play From First Scene
+objects, which all levels share with the code and the materials. Choose Game > Play From First Scene
 to play all of it. `--times 4` makes each level four times as large, to see what that costs, and
 `--out` writes it somewhere else.
 """
@@ -533,7 +533,7 @@ def side(one, other, doors, last, key):
 
 
 def scene(name, objects, rules_off, folders):
-    return dict(version=14, name=name, world=dict(ARENA["world"], exposure=0.5, fog=0.008), objects=objects,
+    return dict(version=14, name=name, world=dict(ARENA["world"], exposure=0.3, fog=0.008), objects=objects,
                 materials=MATERIALS, scripts=SCRIPTS, rules_off=rules_off, reusables=REUSABLES, object_folders=folders)
 
 

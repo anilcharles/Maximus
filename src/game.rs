@@ -2369,6 +2369,8 @@ impl Script for Pilot {
     /// A game of six levels and an ending, played by somebody who only walks and shoots.
     fn play_outposts(levels: usize) {
         let first = Document::parse(include_str!("../docs/outposts.json")).unwrap();
+        // Nothing in it is no number, so opening it changes nothing.
+        assert!(first == first.clone());
         let mut scenes = vec![first];
         let others = std::mem::take(&mut scenes[0].others);
         scenes.extend(others);

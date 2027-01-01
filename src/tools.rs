@@ -1862,6 +1862,7 @@ enum PlayAction {
     /// Starts, or goes on after a pause. Ends a static picture.
     Play,
     /// Starts the whole game, from the first scene. Stop comes back to the scene that is open now.
+    #[serde(rename = "play_from_first")]
     PlayFromFirst,
     Pause,
     /// Goes on by a sixtieth of a second, then pauses.
