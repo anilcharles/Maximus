@@ -2,7 +2,7 @@
 // Follows light through the scene, for the reference pictures and for the editor's viewport while
 // it is path tracing. Takes no shortcuts, unless `Paths` or the method asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
-// pictures comes from the engine's techniques. Only `volumetrics`, `subsurface`, `wind`, `depthoffield`,
+// pictures comes from the engine's techniques. Only `volumetrics`, `wind`, `depthoffield`,
 // `motionblur`, decals, water and particles show something else than it does.
 
 // The light of every pixel. If Open Image Denoise wants them, then come the colors of all surfaces,
@@ -63,14 +63,120 @@ struct Bounce {
 // How often `bounce` follows light as if the surface were glossy.
 fn glossy_chance(hit: Hit) -> f32 {
     let surface = hit.surface;
+    if hit.only_glossy {
+        return 1.0;
+    }
     let f = fresnel(surface, max(dot(surface.normal, surface.view), 1e-4));
     let glossy = max(f.r, max(f.g, f.b));
     let matte = (1.0 - surface.metallic) * max(surface.color.r, max(surface.color.g, surface.color.b));
     return select(clamp(glossy / max(glossy + matte, 1e-6), 0.1, 1.0), 0.0, hit.only_matte);
 }
 
+// How often `special_bounce` picks clear varnish, what is glossy below it, and what is matte.
+fn special_chances(hit: Hit) -> vec3f {
+    let surface = hit.surface;
+    let below = glossy_chance(hit);
+    if hit.only_matte {
+        return vec3f(0.0, 0.0, 1.0);
+    }
+    let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    var varnish = 0.0;
+    if surface.coat > 0.0 {
+        varnish = clamp(coat_fresnel(surface, n_v), 0.15, 0.8);
+    }
+    // Fuzz sends light everywhere, which is found best as if it were matte.
+    let glossy = select(below * (1.0 - surface.fuzz), 0.5, hit.only_glossy && surface.fuzz > 0.0);
+    return vec3f(varnish, (1.0 - varnish) * vec2f(glossy, 1.0 - glossy));
+}
+
+fn special_density(hit: Hit, direction: vec3f) -> f32 {
+    let surface = hit.surface;
+    let chances = special_chances(hit);
+    let n_l = dot(surface.normal, direction);
+    if n_l <= 0.0 {
+        return chances.z * surface.translucent * -n_l / PI;
+    }
+    let axes = brushed_basis(surface);
+    let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    let view = vec3f((surface.view * axes).xy, n_v);
+    let h = normalize(direction + surface.view) * axes;
+    let alpha = brushed_alpha(surface);
+    // Half of what light and view both have, for light that is not known.
+    let one_way = 2.0 / (n_v + length(vec3f(alpha * view.xy, n_v)));
+    let below = one_way * brushed_ggx(h, alpha) / 4.0;
+    let coat = ggx_alpha(surface.coat_roughness);
+    let coat_way = 2.0 / (n_v + length(vec3f(coat * view.xy, n_v)));
+    var varnish = 0.0;
+    if chances.x > 0.0 {
+        varnish = coat_way * ggx(saturate(h.z), coat) / 4.0;
+    }
+    return chances.x * varnish + chances.y * below
+        + chances.z * (1.0 - surface.translucent) * n_l / PI;
+}
+
+// `bounce` for a surface with brushed lines, varnish or fuzz.
+fn special_bounce(hit: Hit) -> Bounce {
+    let surface = hit.surface;
+    let chances = special_chances(hit);
+    let axes = brushed_basis(surface);
+    let view = vec3f((surface.view * axes).xy, max(dot(surface.normal, surface.view), 1e-4));
+    var out: Bounce;
+    let pick = random();
+    out.glossy = pick < chances.x + chances.y;
+    if out.glossy {
+        let varnish = vec2f(ggx_alpha(surface.coat_roughness));
+        let alpha = select(brushed_alpha(surface), varnish, pick < chances.x);
+        out.direction = reflect(-surface.view, axes * visible_normal(view, alpha, random2()));
+        if dot(surface.normal, out.direction) <= 0.0 {
+            return out;
+        }
+    } else {
+        let is_through = surface.translucent > 0.0 && random() < surface.translucent;
+        out.direction = cosine_direction(
+            select(surface.normal, -surface.normal, is_through), random2());
+    }
+    let density = special_density(hit, out.direction);
+    if density > 0.0 {
+        out.density = density;
+        out.weight = reflected(hit, out.direction) / density;
+    }
+    return out;
+}
+
+// Where light that comes out of skin or wax at `hit` went in. It is looked for straight above and below
+// the places around, as in "BSSRDF Importance Sampling" (King et al., 2013). `weight` is how much of it
+// gets through.
+fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
+    *weight = vec3f(1.0);
+    let shape = scatter_shape(hit.surface.scatter, inner_color(hit.surface));
+    let furthest = max(shape.r, max(shape.g, shape.b));
+    // One of the colors says how far to look, and all of them how likely that was.
+    let far = distance_of(shape[min(u32(random() * 3.0), 2u)], random() * 0.998);
+    let most = distance_of(furthest, 0.999);
+    let half = sqrt(max(most * most - far * far, 0.0)) + 1e-5;
+    let axes = basis(hit.flat_normal);
+    let angle = random() * 2.0 * PI;
+    let start = hit.surface.position
+        + (axes[0] * cos(angle) + axes[1] * sin(angle)) * far + hit.flat_normal * half;
+    var found: Hit;
+    if !trace(start, -hit.flat_normal, NOT_GLOWING, &found) || found.distance > 2.0 * half
+        || found.inside || found.surface.scatter <= 0.0 {
+        return hit;
+    }
+    let apart = distance(found.surface.position, hit.surface.position);
+    // A steep surface is found less often.
+    let turned = max(dot(found.flat_normal, hit.flat_normal), 0.2);
+    *weight = min(profile(shape, apart) / (dot(profile(shape, far), vec3f(1.0 / 3.0)) * turned), vec3f(4.0));
+    found.surface.view = found.surface.normal;
+    found.distance = hit.distance;
+    return found;
+}
+
 // How likely `bounce` is to pick a direction.
 fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
+    if hit.surface.special {
+        return special_density(hit, direction);
+    }
     let surface = hit.surface;
     let chance = glossy_chance(hit);
     let n_l = dot(surface.normal, direction);
@@ -88,6 +194,9 @@ fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
 
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
 fn bounce(hit: Hit) -> Bounce {
+    if hit.surface.special {
+        return special_bounce(hit);
+    }
     let surface = hit.surface;
     let frame_of_surface = basis(surface.normal);
     let alpha = ggx_alpha(surface.roughness);
@@ -98,7 +207,7 @@ fn bounce(hit: Hit) -> Bounce {
     var out: Bounce;
     out.glossy = random() < chance;
     if out.glossy {
-        let h = frame_of_surface * visible_normal(vec3f(view.xy, n_v), alpha, random2());
+        let h = frame_of_surface * visible_normal(vec3f(view.xy, n_v), vec2f(alpha), random2());
         out.direction = reflect(-surface.view, h);
         if dot(surface.normal, out.direction) <= 0.0 {
             return out;
@@ -270,6 +379,10 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     var direct = vec3f(0.0);
     var direct_matte = vec3f(0.0);
     var first_bounce: Bounce;
+    var shared_open = 1.0;
+    // The same surface as `first`, or where the light went into it.
+    var first_hit: Hit;
+    var first_carried = vec3f(1.0);
     var hit: Hit;
     for (var i = 0u; ; i++) {
         // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
@@ -333,6 +446,21 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             matte += found * share;
             break;
         }
+        if hit.surface.scatter > 0.0 {
+            // Light is mirrored here, but the rest of it went in somewhere around.
+            if !hit.only_matte && random() < 0.25 {
+                hit.only_glossy = true;
+                carried *= 4.0;
+            } else {
+                let factor = select(1.0 / 0.75, 1.0, hit.only_matte);
+                var weight: vec3f;
+                hit = went_in(hit, &weight);
+                hit.only_matte = true;
+                carried *= weight * factor;
+            }
+        }
+        // What the material itself says of how much light from all around gets here.
+        let open = 1.0 - hit.surface.occluded;
         if i < KEPT {
             steps[i].position = hit.surface.position;
             steps[i].normal = hit.surface.normal;
@@ -359,16 +487,18 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             matte += found * share;
         }
         if sky_is_picked() {
-            let found = limited(carried * skylight(hit), i);
+            let found = limited(carried * skylight(hit) * open, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
                 share = matte_share(hit, found_direction);
             }
             matte += found * share;
         }
-        let next = bounce(hit);
+        var next = bounce(hit);
+        next.weight *= open;
         density = next.density;
         if SHARES && i == 0u {
+            shared_open = select(1.0, open, shares(hit));
             direct = light;
             direct_matte = matte;
             light = vec3f(0.0);
@@ -376,6 +506,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 break;
             }
             first_bounce = next;
+            first_hit = hit;
+            first_carried = carried;
         } else {
             carried *= next.weight;
         }
@@ -407,10 +539,10 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     }
     learn(light, count);
     if SHARES {
-        let found = shared_light(first, first_bounce, light);
-        let bounced = limited(found.light, 1u);
+        let found = shared_light(first_hit, first_bounce, light);
+        let bounced = limited(found.light * shared_open * first_carried, 1u);
         light = direct + bounced;
-        matte = direct_matte + bounced * matte_share(first, found.direction);
+        matte = direct_matte + bounced * matte_share(first_hit, found.direction);
     }
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.

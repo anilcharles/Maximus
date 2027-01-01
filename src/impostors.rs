@@ -682,12 +682,8 @@ impl Impostors {
 }
 
 fn source(inputs: &Inputs) -> String {
-    let mut source = include_str!("shaders/impostors.wgsl").to_owned();
-    if inputs.scene.graphs.glow {
-        source = source.replace("//#glow ", "");
-    } else {
-        source = source.replace("@location(4) wanted", "@location(3) wanted");
-    }
+    let source = include_str!("shaders/impostors.wgsl");
+    let mut source = renderer::with_extra(&inputs.scene.graphs, source);
     if inputs.data.has_tiles() {
         source = source.replace("//#tiles ", "");
     }

@@ -169,6 +169,8 @@ pub struct Graphs {
     pub change: bool,
     /// Some have an emissive color.
     pub glow: bool,
+    /// Some have what only few materials have: see `Compiled::traits`.
+    pub traits: bool,
 }
 
 impl Graphs {
@@ -181,6 +183,7 @@ impl Graphs {
         self.code += &compiled.code.replace('#', &self.count.to_string());
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
+        self.traits |= compiled.traits;
         Some(self.count)
     }
 
@@ -204,7 +207,7 @@ impl Graphs {
                     default: {{}}
                 }}
                 // Never happens, but shaders have to use everything that is bound to them.
-                var out: GraphResult;
+                var out = graph_plain();
                 out.color = parameters[v].xyz;
                 return out;
             }}
@@ -307,11 +310,12 @@ impl<'a> Maker<'a> {
                 _ => [value.number(), 0.0, 0.0, 0.0],
             });
         }
+        let (translucent, subsurface) = graph.inside();
         Material {
             graph: number,
             parameters: first,
-            translucent: graph.translucent,
-            scatter: graph.subsurface / 1000.0,
+            translucent,
+            scatter: subsurface / 1000.0,
             images: Images {
                 cutoff: if compiled.masked { 1.0 } else { 0.0 },
                 ..Images::NONE
@@ -358,10 +362,10 @@ mod tests {
         let mut maker = Maker::new(&all, &|_| None);
         let made: Vec<_> = (1..=3).map(|id| maker.material(id).unwrap()).collect();
         assert!(made.iter().all(|material| material.graph == 1));
-        // After the clip value and the plain base color, metal and so on.
+        // After the clip value and the plain base color, metal and specular.
         let shine = made.iter().map(|material| {
             let own = &maker.graphs.parameters[material.parameters as usize..];
-            own[3][0]
+            own[4][0]
         });
         assert_eq!(shine.collect::<Vec<_>>(), [0.5, 0.1, 0.1]);
         assert!(maker.material(4).is_none() && maker.material(9).is_none());

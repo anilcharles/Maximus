@@ -401,6 +401,7 @@ fn limits_of(node: &Node, id: &'static str) -> Option<[f32; 2]> {
         (Kind::ScalarParameter, "value") => ["least", "most"].map(|id| node.get(id).number()),
         (_, "red" | "green" | "blue") => [0.0, 1.0],
         (_, "fraction" | "hardness" | "shift") => [0.0, 1.0],
+        (Kind::Material, "anisotropy") => [-1.0, 1.0],
         (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
         (_, "base_reflect") => [0.0, 1.0],
         _ => return None,
@@ -420,6 +421,7 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
         };
     }
     match id {
+        "anisotropy" => [-1.0, 1.0],
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
         "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
@@ -1564,8 +1566,9 @@ impl Editor {
             let Some(input) = info.input(&pin.id) else {
                 return;
             };
-            if node.kind == Kind::Material && pin.id == "opacity_mask" && !graph.masked {
-                "Opacity Mask: only used when Blend Mode is Masked".into()
+            let idle = (node.kind == Kind::Material).then(|| graph.why_idle(&pin.id));
+            if let Some(when) = idle.flatten() {
+                format!("{}: only counts if {when}", input.name)
             } else {
                 match input.takes() {
                     Some(width) => format!("{}: {}", input.name, values(width)),
@@ -2166,7 +2169,7 @@ impl NodeLook<'_> {
 
     /// Whether an input changes nothing, because of how the material is set.
     fn is_idle(&self, node: &Node, id: &str) -> bool {
-        node.kind == Kind::Material && id == "opacity_mask" && !self.graph.masked
+        node.kind == Kind::Material && self.graph.why_idle(id).is_some()
     }
 
     fn paint_pin(&self, painter: &Painter, node: &Node, pin: &Pin) {

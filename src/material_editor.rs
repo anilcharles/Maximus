@@ -17,7 +17,7 @@ use crate::{
     editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
-    material_graph::{Displacement, Graph, Kind, Pin, Value},
+    material_graph::{Displacement, Graph, Kind, Pin, Shading, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
@@ -97,6 +97,8 @@ pub enum Edit {
     Displace(Displacement),
     /// Whether there are holes, and from which value of the mask on.
     Blend(bool, f32),
+    /// How light acts on it.
+    Shade(Shading),
     /// How much light shines through, and how far it gets inside.
     Inside(f32, f32),
     /// Removes the nodes that change nothing.
@@ -781,9 +783,10 @@ impl Editor {
                 if !translucent.is_finite() || !subsurface.is_finite() {
                     return Err("That number is too large.".into());
                 }
-                next.translucent = translucent.clamp(0.0, 1.0);
-                next.subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
+                let subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
+                next.let_in(translucent.clamp(0.0, 1.0), subsurface);
             }
+            Edit::Shade(shading) => next.shade(shading),
             Edit::Clean => {
                 let unused = next.unused();
                 next.remove(&unused);

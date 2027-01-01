@@ -787,7 +787,7 @@ const OBJECT: &[Field] = &[
         "subsurface",
         Kind::Number(0.0, FURTHEST),
         "How far light gets inside, in millimeters, as in skin, which has about 4. Then nothing shines \
-         through. Only seen with the technique subsurface.",
+         through. Seen path traced, and in realtime with the technique subsurface.",
     ),
     field(
         "glow",

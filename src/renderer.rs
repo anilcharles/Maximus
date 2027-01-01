@@ -50,6 +50,8 @@ pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
 const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
+/// Two whole numbers, for `pack_traits` in common.wgsl.
+const TRAITS_FORMAT: Format = Format::Rg32Uint;
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
 const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
@@ -165,6 +167,8 @@ struct Targets {
     depth: wgpu::TextureView,
     /// The light that materials give off. Only a single pixel if none does.
     glow: wgpu::TextureView,
+    /// What only some materials have: see `pack_traits` in common.wgsl. A single pixel if none does.
+    traits: wgpu::TextureView,
     /// The tiles of images that each pixel asks for, with virtual texturing.
     wanted: Option<Wanted>,
     hdr: wgpu::TextureView,
@@ -445,7 +449,7 @@ impl Renderer {
             shadows,
             lamp_shadows,
         };
-        let glow = scene.graphs.glow;
+        let extra = Extra::of(&scene.graphs);
         Self {
             device: device.clone(),
             queue: gpu.queue.clone(),
@@ -460,7 +464,7 @@ impl Renderer {
             measures: false,
             shown_at: None,
             gbuffer_pipelines,
-            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, glow),
+            targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
             output_size: size,
             shared,
             previous: None,
@@ -483,7 +487,7 @@ impl Renderer {
     pub fn has_shaders_for(&self, scene: &Scene) -> bool {
         let (known, wanted) = (&self.scene.graphs, &scene.graphs);
         self.shared.data.shares_meshes_with(scene)
-            && known.glow == wanted.glow
+            && Extra::of(known) == Extra::of(wanted)
             && known.shader_code() == wanted.shader_code()
     }
 
@@ -499,16 +503,18 @@ impl Renderer {
         let old = &old_scene.graphs;
         let graphs = &self.scene.graphs;
         let new_graphs = old.shader_code() != graphs.shader_code();
-        if old.glow != graphs.glow || new_graphs {
+        let extra = Extra::of(graphs);
+        let extra_changed = Extra::of(old) != extra;
+        if extra_changed || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
             self.decal_pipeline = None;
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
         }
-        let glow_changed = old.glow != graphs.glow;
-        if glow_changed {
-            self.targets.glow = create_glow(device, self.targets.size, graphs.glow);
+        if extra_changed {
+            [self.targets.glow, self.targets.traits] = extra.create(device, self.targets.size);
+            self.targets.subsurface = None;
         }
         if let Some(world) = &mut shared.world {
             world.edit(device, &self.queue, &self.scene, &shared.data, edit);
@@ -549,7 +555,7 @@ impl Renderer {
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
             if let Some(mut impostors) = shared.impostors.take() {
                 let inputs = self.impostor_inputs();
-                if glow_changed {
+                if extra_changed {
                     impostors.replace_pipelines(&inputs);
                 }
                 impostors.scene_changed(&inputs);
@@ -676,7 +682,7 @@ impl Renderer {
                 size,
                 settings,
                 &self.shared,
-                self.scene.graphs.glow,
+                Extra::of(&self.scene.graphs),
             ),
             output_size: size,
             previous: None,
@@ -697,14 +703,14 @@ impl Renderer {
     pub fn resize(&mut self, size: UVec2) {
         let settings = self.targets.settings;
         self.output_size = size;
-        let glow = self.scene.graphs.glow;
+        let extra = Extra::of(&self.scene.graphs);
         self.targets = Targets::new(
             &self.device,
             &self.queue,
             size,
             settings,
             &self.shared,
-            glow,
+            extra,
         );
         self.previous = None;
         self.known_shadows = None;
@@ -806,7 +812,7 @@ impl Renderer {
             || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
         {
-            let glow = self.scene.graphs.glow;
+            let extra = Extra::of(&self.scene.graphs);
             let size = self.output_size;
             self.targets = Targets::new(
                 &self.device,
@@ -814,7 +820,7 @@ impl Renderer {
                 size,
                 settings,
                 &self.shared,
-                glow,
+                extra,
             );
             self.previous = None;
         }
@@ -841,7 +847,8 @@ impl Renderer {
                 .subsurface_pipeline
                 .get_or_insert_with(|| subsurface::create_pipeline(device));
             let targets = &self.targets;
-            let textures = [&targets.gbuffer[0], &targets.depth, &targets.matte];
+            let [color, ..] = &targets.gbuffer;
+            let textures = [color, &targets.depth, &targets.matte, &targets.traits];
             let frame_buffer = &self.shared.frame_buffer;
             let subsurface = Subsurface::new(device, pipeline, frame_buffer, textures);
             self.targets.subsurface = Some(subsurface);
@@ -1677,7 +1684,9 @@ impl Renderer {
         let name = if late { "gbuffer late" } else { "gbuffer" };
         let glow = self.scene.graphs.glow.then_some(&self.targets.glow);
         let wanted = self.targets.wanted.as_ref().map(|wanted| &wanted.view);
-        let views = (self.targets.gbuffer.iter()).chain(glow).chain(wanted);
+        let traits = self.scene.graphs.traits.then_some(&self.targets.traits);
+        let views = self.targets.gbuffer.iter().chain(glow).chain(traits);
+        let views = views.chain(wanted);
         let color_attachments = views.map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -1819,7 +1828,7 @@ impl Targets {
         output: UVec2,
         settings: Settings,
         shared: &Shared,
-        has_glow: bool,
+        extra: Extra,
     ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
         let upscaler = settings
@@ -1870,7 +1879,7 @@ impl Targets {
                 (3, view(&occlusion)),
             ],
         );
-        let glow = create_glow(device, size, has_glow);
+        let [glow, traits] = extra.create(device, size);
         let on = settings.has("reflections");
         let reflections = shared.reflections.as_ref().filter(|_| on).map(|pipelines| {
             let inputs = reflections::Inputs {
@@ -1918,7 +1927,16 @@ impl Targets {
         let lit = air.as_ref().map_or(&hdr, |air| &air.lit);
         let matte = subsurface::matte_light(device, size, settings.has("subsurface"));
         let lighting = bind_lighting(
-            device, shared, &gbuffer, &glow, &depth, &occlusion, mirrored, part, sun_part, lit,
+            device,
+            shared,
+            &gbuffer,
+            [&glow, &traits],
+            &depth,
+            &occlusion,
+            mirrored,
+            part,
+            sun_part,
+            lit,
             &matte,
         );
         let shown = upscaler.as_ref().map_or(&hdr, |(_, output)| output);
@@ -1952,6 +1970,7 @@ impl Targets {
             upscaler,
             gbuffer,
             glow,
+            traits,
             wanted: None,
             depth,
             hdr,
@@ -1984,7 +2003,7 @@ impl Targets {
             device,
             shared,
             &self.gbuffer,
-            &self.glow,
+            [&self.glow, &self.traits],
             &self.depth,
             &self.occlusion,
             (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
@@ -2059,7 +2078,7 @@ fn bind_lighting(
     device: &wgpu::Device,
     shared: &Shared,
     gbuffer: &[wgpu::TextureView; 3],
-    glow: &wgpu::TextureView,
+    [glow, traits]: [&wgpu::TextureView; 2],
     depth: &wgpu::TextureView,
     occlusion: &wgpu::TextureView,
     mirrored: &wgpu::TextureView,
@@ -2104,6 +2123,7 @@ fn bind_lighting(
             (24, view(&shared.cloud_noise.texture)),
             (25, sampler(&shared.cloud_noise.sampler)),
             (26, view(matte)),
+            (27, view(traits)),
         ],
     )
 }
@@ -2127,10 +2147,30 @@ fn bind_gbuffer(
     })
 }
 
-fn create_glow(device: &wgpu::Device, size: UVec2, has_glow: bool) -> wgpu::TextureView {
-    let size = if has_glow { size } else { UVec2::ONE };
-    let usage = Usage::RENDER_ATTACHMENT;
-    gfx::texture(device, "glow", size.into(), HDR_FORMAT, usage)
+/// What the G-buffer has only if some material needs it.
+#[derive(Clone, Copy, PartialEq)]
+struct Extra {
+    glow: bool,
+    traits: bool,
+}
+
+impl Extra {
+    fn of(graphs: &Graphs) -> Self {
+        let (glow, traits) = (graphs.glow, graphs.traits);
+        Self { glow, traits }
+    }
+
+    /// The textures for the glow and the traits, each a single pixel if it isn't needed.
+    fn create(self, device: &wgpu::Device, size: UVec2) -> [wgpu::TextureView; 2] {
+        let texture = |label, is_on, format| {
+            let size = if is_on { size } else { UVec2::ONE };
+            gfx::texture(device, label, size.into(), format, Usage::RENDER_ATTACHMENT)
+        };
+        [
+            texture("glow", self.glow, HDR_FORMAT),
+            texture("traits", self.traits, TRAITS_FORMAT),
+        ]
+    }
 }
 
 fn gather_tiles(
@@ -2189,23 +2229,39 @@ fn create_cluster_pipelines(
 }
 
 fn gbuffer_source(graphs: &Graphs) -> String {
-    let source = include_str!("shaders/gbuffer.wgsl");
+    with_extra(graphs, include_str!("shaders/gbuffer.wgsl"))
+}
+
+/// Lets a shader write only those textures of the G-buffer that some material needs.
+pub fn with_extra(graphs: &Graphs, source: &str) -> String {
+    let mut source = source.to_owned();
     if graphs.glow {
-        source.replace("//#glow ", "")
+        source = source.replace("//#glow ", "");
     } else {
-        // What a pixel asks for takes the place of the light that is missing.
-        source.replace("@location(4) wanted", "@location(3) wanted")
+        // What comes after takes the place of the light that is missing.
+        source = source.replace("@location(4) traits", "@location(3) traits");
     }
+    if graphs.traits {
+        source = source.replace("//#traits ", "");
+    }
+    let last = 3 + u32::from(graphs.glow) + u32::from(graphs.traits);
+    source.replace("@location(5) wanted", &format!("@location({last}) wanted"))
 }
 
 fn gbuffer_formats(graphs: &Graphs) -> &'static [Format] {
-    const WITH_GLOW: [Format; 4] = {
+    const ALL: [Format; 5] = {
         let [color, normal, motion] = GBUFFER_FORMATS;
-        [color, normal, motion, HDR_FORMAT]
+        [color, normal, motion, HDR_FORMAT, TRAITS_FORMAT]
     };
-    match graphs.glow {
-        true => &WITH_GLOW,
-        false => &GBUFFER_FORMATS,
+    const WITH_TRAITS: [Format; 4] = {
+        let [color, normal, motion] = GBUFFER_FORMATS;
+        [color, normal, motion, TRAITS_FORMAT]
+    };
+    match (graphs.glow, graphs.traits) {
+        (true, true) => &ALL,
+        (true, false) => &ALL[..4],
+        (false, true) => &WITH_TRAITS,
+        (false, false) => &GBUFFER_FORMATS,
     }
 }
 
@@ -2388,7 +2444,7 @@ mod tests {
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
-        material_graph::{Graph, Kind, Value, tests::everything},
+        material_graph::{Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
         path_settings::PathSettings,
         picture::{self, Canvas, Picture},
@@ -3142,6 +3198,187 @@ mod tests {
             for renderer in [&mut nodes, &mut masked] {
                 assert!(traced(renderer).largest_difference(&expected) <= 2);
             }
+        }
+    }
+
+    /// Everything that the Material node can do, on a ball each: how the balls look in Realtime, how
+    /// they look path traced, and where they are in the picture.
+    fn shaded_balls(gpu: &Gpu, graphs: &[(&str, Graph)], samples: u32) -> [Picture; 2] {
+        const ACROSS: usize = 4;
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.world.fog = 0.0;
+        for (index, (name, graph)) in graphs.iter().enumerate() {
+            let source = Source::Nodes {
+                graph: graph.clone(),
+                draft: None,
+            };
+            let material = document.add_material(name, source);
+            let mut ball = Object::new(Shape::Sphere);
+            ball.scale = Vec3::splat(0.2);
+            let (column, row) = (index % ACROSS, index / ACROSS);
+            ball.position = Vec3::new(column as f32 * 0.5 - 0.75, 1.3 - row as f32 * 0.5, 0.0);
+            ball.material = Some(material);
+            document.objects.push(ball);
+        }
+        let camera = Camera::new(Vec3::new(0.0, 1.05, 2.0), Vec3::new(0.0, 1.05, 0.0));
+        let scene = Library::new().scene(&document, Moves::Game);
+        let size = UVec2::new(640, 480);
+        let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(gpu, size);
+        let settings = "none+sun+sky+lights+culling+shadows+gtao+gi+subsurface";
+        let mut frame = Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        if !World::is_possible(&gpu.device) {
+            frame.settings.switch("gi", false);
+        }
+        renderer.draw_settled(&canvas.view, &frame);
+        let realtime = canvas.read(gpu).unwrap();
+        let mut live = Live::new(gpu, &renderer).unwrap();
+        let paths = PathSettings {
+            samples,
+            denoise: false,
+            denoise_static: false,
+            ..PathSettings::default()
+        };
+        for _ in 0..10_000 {
+            live.draw(gpu, &mut renderer, &canvas.view, &frame, paths);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            if live.samples().0 == samples {
+                break;
+            }
+        }
+        [realtime, canvas.read(gpu).unwrap()]
+    }
+
+    /// The average color of each ball in `shaded_balls`, from 0 to 255.
+    fn balls(picture: &Picture, count: usize) -> Vec<Vec3> {
+        let pixels = picture.pixels();
+        // How many pixels a meter has where they are.
+        let camera = Camera::new(Vec3::Z * 2.0, Vec3::ZERO);
+        let scale = 240.0 / (camera.slopes(4.0 / 3.0).y * 2.0);
+        let average = |index: usize| {
+            // As far as the camera above sees them.
+            let place = vec2(
+                (index % 4) as f32 * 0.5 - 0.75,
+                0.25 - (index / 4) as f32 * 0.5,
+            );
+            let middle = vec2(320.0, 240.0) + place * vec2(scale, -scale);
+            let radius = (0.2 * scale * 0.9) as i32;
+            let mut sum = Vec3::ZERO;
+            let mut count = 0.0;
+            for y in -radius..=radius {
+                for x in -radius..=radius {
+                    if x * x + y * y <= radius * radius {
+                        let (x, y) = (middle.x as i32 + x, middle.y as i32 + y);
+                        let color = pixels[(y * 640 + x) as usize];
+                        sum += Vec3::from(color.map(f32::from));
+                        count += 1.0;
+                    }
+                }
+            }
+            sum / count
+        };
+        (0..count).map(average).collect()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn every_shading_looks_alike_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let graph = |shading, settings: &[(&str, Value)]| {
+            let mut graph = Graph::default();
+            graph.shade(shading);
+            // As far as light can get, because the balls are large.
+            graph.subsurface *= 5.0;
+            for (name, value) in settings {
+                graph.set(1, name, value.clone()).unwrap();
+            }
+            graph
+        };
+        let (number, color) = (Value::Number, Value::Color);
+        let red = || ("base_color", color([0.5, 0.05, 0.03]));
+        let metal = || ("metallic", number(1.0));
+        use Shading::{ClearCoat, Cloth, DefaultLit, Foliage, Subsurface, Unlit};
+        let graphs = [
+            ("plain", graph(DefaultLit, &[red()])),
+            (
+                "occluded",
+                graph(DefaultLit, &[red(), ("ambient_occlusion", number(0.2))]),
+            ),
+            (
+                "shiny",
+                graph(
+                    DefaultLit,
+                    &[red(), ("specular", number(1.0)), ("roughness", number(0.2))],
+                ),
+            ),
+            (
+                "brushed",
+                graph(
+                    DefaultLit,
+                    &[
+                        metal(),
+                        ("roughness", number(0.45)),
+                        ("anisotropy", number(0.9)),
+                    ],
+                ),
+            ),
+            (
+                "skin",
+                graph(Subsurface, &[("base_color", color([0.75, 0.47, 0.36]))]),
+            ),
+            (
+                "leaf",
+                graph(Foliage, &[("subsurface_color", color([1.0, 1.0, 0.1]))]),
+            ),
+            (
+                "varnished",
+                graph(
+                    ClearCoat,
+                    &[red(), metal(), ("clear_coat_roughness", number(0.05))],
+                ),
+            ),
+            (
+                "velvet",
+                graph(
+                    Cloth,
+                    &[
+                        red(),
+                        ("fuzz_color", color([0.9, 0.5, 0.4])),
+                        ("roughness", number(0.7)),
+                    ],
+                ),
+            ),
+            (
+                "unlit",
+                graph(Unlit, &[("emissive_color", color([0.2, 0.5, 0.9]))]),
+            ),
+        ];
+        let samples = if gpu.is_software() { 64 } else { 512 };
+        let [realtime, traced] = shaded_balls(&gpu, &graphs, samples);
+        save_for_a_look(&realtime, "shading-realtime");
+        save_for_a_look(&traced, "shading-traced");
+        let (found, expected) = (balls(&realtime, graphs.len()), balls(&traced, graphs.len()));
+        for ((name, _), (found, expected)) in graphs.iter().zip(found.iter().zip(&expected)) {
+            println!("{name}: {found:.1} in realtime, {expected:.1} path traced");
+        }
+        for ((name, _), (found, expected)) in graphs.iter().zip(found.iter().zip(&expected)) {
+            let far = (*found - *expected).abs().max_element();
+            assert!(
+                far < 14.0,
+                "{name}: {found} in realtime, {expected} path traced"
+            );
+            assert!(
+                *name == "plain" || (*found - balls(&realtime, 1)[0]).length() > 4.0,
+                "{name}"
+            );
         }
     }
 

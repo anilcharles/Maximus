@@ -211,6 +211,23 @@ struct Surface {
     dull: f32,
     // How far light gets inside of it, in meters.
     scatter: f32,
+    // Some of what follows is not 0. Only materials made of nodes have it: see `pack_traits`.
+    special: bool,
+    // How much stronger it mirrors than most things, if it isn't metal. From 0 to 1.
+    shiny: f32,
+    // How much of the light from all around doesn't get to it.
+    occluded: f32,
+    // How much clear varnish is on it, and how rough that is.
+    coat: f32,
+    coat_roughness: f32,
+    // Which way it is brushed, and how much longer that makes what it mirrors, from -1 to 1. Below 0
+    // it is longer across.
+    along: vec3f,
+    stretch: f32,
+    // How much it is like cloth, which is bright at its edges.
+    fuzz: f32,
+    // The color of that fuzz, or of light that was inside of it.
+    tint: vec3f,
 }
 
 fn uses(technique: u32) -> bool {
@@ -452,7 +469,8 @@ fn falloff(distance: f32, range: f32) -> f32 {
 }
 
 fn reflectance(surface: Surface) -> vec3f {
-    return mix(vec3f(0.04 * (1.0 - surface.dull)), surface.color, surface.metallic);
+    return mix(vec3f(0.04 * (1.0 - surface.dull) * (1.0 + surface.shiny)), surface.color,
+        surface.metallic);
 }
 
 // The same for light that only grazes it.
@@ -479,6 +497,60 @@ fn ggx_visibility(n_l: f32, n_v: f32, alpha: f32) -> f32 {
     let l = n_v * sqrt(n_l * n_l * (1.0 - a2) + a2);
     let v = n_l * sqrt(n_v * n_v * (1.0 - a2) + a2);
     return 0.5 / max(l + v, 1e-6);
+}
+
+// Both for a brushed surface, whose highlights are longer one way. Directions are relative to it: x is
+// along the brushed lines. From the same two papers.
+fn brushed_ggx(h: vec3f, alpha: vec2f) -> f32 {
+    let d = vec3f(h.xy / alpha, h.z);
+    let square = dot(d, d);
+    return 1.0 / (PI * alpha.x * alpha.y * square * square);
+}
+
+fn brushed_visibility(light: vec3f, view: vec3f, alpha: vec2f) -> f32 {
+    let l = view.z * length(vec3f(alpha * light.xy, light.z));
+    let v = light.z * length(vec3f(alpha * view.xy, view.z));
+    return 0.5 / max(l + v, 1e-6);
+}
+
+// Along and across the brushed lines, as in "Revisiting Physically Based Shading at Imageworks" (Kulla
+// and Conty, 2017).
+fn brushed_alpha(surface: Surface) -> vec2f {
+    let alpha = ggx_alpha(surface.roughness);
+    return max(alpha * vec2f(1.0 + surface.stretch, 1.0 - surface.stretch), vec2f(0.002));
+}
+
+// The directions along and across the brushed lines, and out of the surface.
+fn brushed_basis(surface: Surface) -> mat3x3f {
+    let across = cross(surface.normal, surface.along);
+    let size = length(across);
+    if size < 1e-4 {
+        return basis(surface.normal);
+    }
+    let y = across / size;
+    return mat3x3f(cross(y, surface.normal), y, surface.normal);
+}
+
+// Cloth, from "Production Friendly Microfacet Sheen BRDF" (Estevez and Kulla, 2017), with the
+// visibility of "Crafting a Next-Gen Material Pipeline for The Order: 1886" (Neubelt and Pettineo, 2013).
+fn fuzz_light(roughness: f32, n_h: f32, n_l: f32, n_v: f32) -> f32 {
+    let power = 1.0 / max(roughness, 0.1);
+    let sine = sqrt(max(1.0 - n_h * n_h, 1e-6));
+    return (2.0 + power) * pow(sine, power) / (2.0 * PI) / (4.0 * (n_l + n_v - n_l * n_v));
+}
+
+// How much of the light from all around that sends on. Fitted to the sum of `fuzz_light`.
+fn fuzz_sum(roughness: f32, n_v: f32) -> f32 {
+    let r = max(roughness, 0.1);
+    let edge = 1.0 - n_v;
+    let square = edge * edge;
+    return saturate((0.181 - 0.018 * r) * r - 0.009 + (0.258 + 0.036 * r) * edge
+        + (0.807 - 0.746 * r) * square * square);
+}
+
+// How much light clear varnish mirrors. The rest gets through it.
+fn coat_fresnel(surface: Surface, cosine: f32) -> f32 {
+    return surface.coat * (0.04 + 0.96 * pow(saturate(1.0 - cosine), 5.0));
 }
 
 fn ggx_alpha(roughness: f32) -> f32 {
@@ -581,6 +653,121 @@ fn unpack_leaf(packed: f32) -> vec3f {
         vec3f(0.0, steps / 15.0, part * part * FURTHEST_LIGHT), scatters);
 }
 
+// What only some materials have, in 64 bits. Nothing but zeros for all others. Clear varnish is what
+// mirrors, so the G-buffer has its roughness in the usual place, and that of what is below it here.
+fn pack_traits(surface: Surface) -> vec2u {
+    if !surface.special {
+        return vec2u(0u);
+    }
+    let axes = basis(surface.normal);
+    // The other way along the lines is the same.
+    let angle = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / PI + 1.0);
+    let part = vec4u(round(vec4f(surface.shiny * 15.0, surface.coat * 63.0,
+        surface.roughness * 255.0, surface.stretch * 31.0 + 31.0)));
+    let tint = vec3u(round(sqrt(saturate(surface.tint)) * 63.0));
+    return vec2u(
+        u32(round(surface.occluded * 255.0)) | part.x << 8u | part.y << 12u | part.z << 18u
+            | part.w << 26u,
+        tint.x | tint.y << 6u | tint.z << 12u | u32(round(surface.fuzz * 63.0)) << 18u
+            | (u32(round(angle * 128.0)) & 127u) << 24u | 1u << 31u);
+}
+
+fn unpack_traits(packed: vec2u, plain: Surface) -> Surface {
+    var surface = plain;
+    if packed.y == 0u {
+        return surface;
+    }
+    surface.special = true;
+    surface.occluded = f32(packed.x & 255u) / 255.0;
+    surface.shiny = f32(packed.x >> 8u & 15u) / 15.0;
+    surface.coat = f32(packed.x >> 12u & 63u) / 63.0;
+    surface.stretch = f32(packed.x >> 26u) / 31.0 - 1.0;
+    let tint = vec3f(vec3u(packed.y, packed.y >> 6u, packed.y >> 12u) & vec3u(63u)) / 63.0;
+    surface.tint = tint * tint;
+    surface.fuzz = f32(packed.y >> 18u & 63u) / 63.0;
+    let angle = f32(packed.y >> 24u & 127u) / 128.0 * PI;
+    let axes = basis(surface.normal);
+    surface.along = axes[0] * cos(angle) + axes[1] * sin(angle);
+    if surface.coat > 0.0 {
+        surface.coat_roughness = surface.roughness;
+        surface.roughness = f32(packed.x >> 18u & 255u) / 255.0;
+    }
+    return surface;
+}
+
+// The color of light that was inside.
+fn inner_color(surface: Surface) -> vec3f {
+    return surface.color * select(vec3f(1.0), surface.tint, surface.special && surface.fuzz <= 0.0);
+}
+
+// How rough what it mirrors looks from outside.
+fn outer_roughness(surface: Surface) -> f32 {
+    return select(surface.roughness, surface.coat_roughness, surface.coat > 0.0);
+}
+
+// How far each color gets inside, for `profile`. Colors that a thing takes more of get less far.
+fn scatter_shape(scatter: f32, color: vec3f) -> vec3f {
+    let bright = color / max(max(color.r, max(color.g, color.b)), 1e-3);
+    return scatter / 3.0 * max(bright * bright, vec3f(0.1));
+}
+
+// How much of the light that got inside comes out at a distance, for each square meter. From "Approximate
+// Reflectance Profiles for Efficient Subsurface Scattering" (Christensen and Burley, 2015).
+fn profile(shape: vec3f, distance: f32) -> vec3f {
+    let part = exp(-distance / (3.0 * shape));
+    return (part * part * part + part) / (8.0 * PI * shape * max(distance, 1e-6));
+}
+
+// How far away this part of all the light has come out.
+fn distance_of(shape: f32, part: f32) -> f32 {
+    let u = 1.0 - part;
+    let g = 1.0 + 4.0 * u * (2.0 * u + sqrt(1.0 + 4.0 * u * u));
+    let root = pow(g, 1.0 / 3.0);
+    return 3.0 * shape * log((1.0 + 1.0 / root + root) / (4.0 * u));
+}
+
+struct Sent {
+    matte: vec3f,
+    glossy: vec3f,
+}
+
+// `brdf` for a surface with brushed lines, varnish or fuzz. The light comes from its own side.
+fn special_brdf(surface: Surface, light: vec3f) -> Sent {
+    let n_l = saturate(dot(surface.normal, light));
+    let n_v = max(dot(surface.normal, surface.view), 1e-4);
+    let half_way = normalize(light + surface.view);
+    let n_h = saturate(dot(surface.normal, half_way));
+    let v_h = saturate(dot(surface.view, half_way));
+    let f = fresnel(surface, v_h);
+    var glossy: vec3f;
+    if surface.stretch == 0.0 {
+        let alpha = ggx_alpha(surface.roughness);
+        glossy = f * ggx(n_h, alpha) * ggx_visibility(n_l, n_v, alpha);
+    } else {
+        let axes = brushed_basis(surface);
+        let alpha = brushed_alpha(surface);
+        glossy = f * brushed_ggx(half_way * axes, alpha)
+            * brushed_visibility(light * axes, vec3f((surface.view * axes).xy, n_v), alpha);
+    }
+    var matte = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
+        * (1.0 - surface.translucent);
+    if surface.fuzz > 0.0 {
+        let fuzz = surface.tint * fuzz_light(surface.roughness, n_h, n_l, n_v);
+        let taken = max(surface.tint.r, max(surface.tint.g, surface.tint.b))
+            * fuzz_sum(surface.roughness, n_v);
+        glossy = mix(glossy, fuzz, surface.fuzz);
+        matte *= 1.0 - surface.fuzz * taken;
+    }
+    if surface.coat > 0.0 {
+        let alpha = ggx_alpha(surface.coat_roughness);
+        let mirrored = coat_fresnel(surface, v_h);
+        matte *= 1.0 - mirrored;
+        glossy = glossy * (1.0 - mirrored)
+            + mirrored * ggx(n_h, alpha) * ggx_visibility(n_l, n_v, alpha);
+    }
+    return Sent(matte * n_l, glossy * n_l);
+}
+
 // How much light from `light` a surface sends to the camera, including the cosine.
 fn brdf(surface: Surface, light: vec3f) -> vec3f {
     let n_l = dot(surface.normal, light);
@@ -591,7 +778,11 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
     if n_l <= 0.0 {
         // From the other side, only what shines through.
         let through = (1.0 - fresnel(surface, n_v)) * (1.0 - surface.metallic);
-        return through * surface.color * (surface.translucent * -n_l / PI);
+        return through * inner_color(surface) * (surface.translucent * -n_l / PI);
+    }
+    if surface.special {
+        let sent = special_brdf(surface, light);
+        return sent.matte + sent.glossy;
     }
     let half_way = normalize(light + surface.view);
     let n_h = saturate(dot(surface.normal, half_way));
@@ -606,6 +797,9 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
 
 // The part of `brdf` that isn't mirrored.
 fn matte_brdf(surface: Surface, light: vec3f) -> vec3f {
+    if surface.special {
+        return special_brdf(surface, light).matte;
+    }
     let n_l = saturate(dot(surface.normal, light));
     let v_h = saturate(dot(surface.view, normalize(light + surface.view)));
     return (1.0 - fresnel(surface, v_h)) * (1.0 - surface.metallic) * surface.color * (n_l / PI);
@@ -617,8 +811,12 @@ fn matte_color(surface: Surface) -> vec3f {
     return max(surface.color * (1.0 - surface.metallic), vec3f(1e-3));
 }
 
-// Fitted by Karis in "Physically Based Shading on Mobile" (2014).
-fn glossy_color(surface: Surface) -> vec3f {
+// Fitted by Karis in "Physically Based Shading on Mobile" (2014). What only some materials have is left
+// out: whoever divides by it knows less than whoever multiplies.
+fn glossy_color(plain: Surface) -> vec3f {
+    var surface = plain;
+    surface.roughness = outer_roughness(plain);
+    surface.shiny = 0.0;
     let n_v = saturate(dot(surface.normal, surface.view));
     let r = surface.roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
     let a = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
@@ -693,7 +891,7 @@ fn cosine_direction(normal: vec3f, u: vec2f) -> vec3f {
 
 // A small-scale normal that `view` can see, from "Sampling the GGX Distribution of Visible
 // Normals" (Heitz, 2018). Both directions are relative to the surface.
-fn visible_normal(view: vec3f, alpha: f32, u: vec2f) -> vec3f {
+fn visible_normal(view: vec3f, alpha: vec2f, u: vec2f) -> vec3f {
     let v = normalize(vec3f(alpha * view.xy, view.z));
     let length2 = dot(v.xy, v.xy);
     let t1 = select(vec3f(1.0, 0.0, 0.0), vec3f(-v.y, v.x, 0.0) / sqrt(length2), length2 > 0.0);

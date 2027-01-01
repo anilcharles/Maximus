@@ -7,6 +7,8 @@
 @group(0) @binding(2) var depth_texture: texture_depth_2d;
 // The matte light on each such surface without its color, and how far light gets in it, in meters.
 @group(0) @binding(3) var matte_texture: texture_2d<f32>;
+// See `pack_traits`. Or a single pixel.
+@group(0) @binding(4) var traits_texture: texture_2d<u32>;
 
 const PLACES = 32u;
 
@@ -14,20 +16,6 @@ const PLACES = 32u;
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
     let corner = vec2f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0);
     return vec4f(corner, 0.0, 1.0);
-}
-
-// How much of the light comes out at a distance, for each square meter.
-fn profile(shape: vec3f, distance: f32) -> vec3f {
-    let part = exp(-distance / (3.0 * shape));
-    return (part * part * part + part) / (8.0 * PI * shape * max(distance, 1e-6));
-}
-
-// How far away this part of all the light has come out.
-fn distance_of(shape: f32, part: f32) -> f32 {
-    let u = 1.0 - part;
-    let g = 1.0 + 4.0 * u * (2.0 * u + sqrt(1.0 + 4.0 * u * u));
-    let root = pow(g, 1.0 / 3.0);
-    return 3.0 * shape * log((1.0 + 1.0 / root + root) / (4.0 * u));
 }
 
 @fragment
@@ -40,8 +28,12 @@ fn fs_main(@builtin(position) clip: vec4f) -> @location(0) vec4f {
     let color = textureLoad(color_texture, pixel, 0).rgb;
     let depth = view_distance(textureLoad(depth_texture, pixel, 0));
     // Colors that a thing takes more of get less far in it.
-    let bright = color / max(max(color.r, max(color.g, color.b)), 1e-3);
-    let shape = here.a / 3.0 * max(bright * bright, vec3f(0.1));
+    var surface: Surface;
+    surface.color = color;
+    if all(vec2u(pixel) < textureDimensions(traits_texture)) {
+        surface = unpack_traits(textureLoad(traits_texture, pixel, 0).rg, surface);
+    }
+    let shape = scatter_shape(here.a, inner_color(surface));
     let furthest = max(shape.r, max(shape.g, shape.b));
     let pixel_size = 2.0 * frame.slopes.y * frame.size.w * depth;
     // Too far away to be seen.
