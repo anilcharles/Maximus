@@ -1321,6 +1321,7 @@ impl Editor {
                 }
             });
         }
+        self.character_section(ui, object);
         self.script_sections(ui, object);
         if object.shape == Shape::Terrain {
             self.terrain_section(ui, index, object);

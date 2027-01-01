@@ -1,0 +1,249 @@
+//! What AI tools can do with characters and their animations.
+
+use std::path::{PathBuf, absolute};
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    character_ui::file_names,
+    document::Object,
+    editor::Editor,
+    tools::{Outcome, find_all, folder, needs_editing, shown},
+};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeCharacters {
+    /// The names of objects with a character in get_objects.
+    objects: Vec<String>,
+    /// More .glb, .gltf or .fbx files with animations for the same bones. They are added first, so that
+    /// plays can name one of their animations.
+    #[serde(default)]
+    add_files: Vec<PathBuf>,
+    /// Files that were added before, as get_objects has them.
+    #[serde(default)]
+    remove_files: Vec<PathBuf>,
+    /// The name of the animation that it plays until a script says something else. Empty for none.
+    plays: Option<String>,
+    /// From -4 to 4. 1 is as it was made, and less than 0 is backwards.
+    speed: Option<f32>,
+    /// Over and over. Otherwise it stays as it is at the end.
+    repeats: Option<bool>,
+    /// How far into the animation it starts, in seconds, from 0 to 600.
+    start: Option<f32>,
+    /// Leaves out the way that the animation itself goes over the ground. Usual, because a script or
+    /// a clip moves the object.
+    in_place: Option<bool>,
+    /// Lets all characters move in the viewport while nothing plays, or no longer.
+    preview: Option<bool>,
+}
+
+pub fn change_characters(editor: &mut Editor, given: ChangeCharacters) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let places = find_all(editor, &given.objects)?;
+    let before = editor.document.clone();
+    let changed = change(editor, &places, &given);
+    if changed.is_err() {
+        editor.document = before;
+    }
+    changed?;
+    if let Some(on) = given.preview {
+        editor.preview_characters(on);
+    }
+    let answer = places.iter().map(|&place| {
+        let object = &editor.document.objects[place];
+        json!({ "name": object.name, "character": shown_character(editor, object) })
+    });
+    let answer = answer.collect();
+    let what = format!("Changed the animation of {}", given.objects.join(", "));
+    Ok(Outcome::Done(what, answer))
+}
+
+fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Result<(), String> {
+    for file in &given.add_files {
+        let file = match file.is_absolute() {
+            true => file.clone(),
+            false => folder(editor)?.join(file),
+        };
+        editor.add_animations(places, &file)?;
+    }
+    for &place in places {
+        let mut object = editor.document.objects[place].clone();
+        let none = || format!("{:?} has no skeleton and no animations.", object.name);
+        editor.library.cast(&object).ok_or_else(none)?;
+        let mut animator = object.animator.take().unwrap_or_default();
+        for file in &given.remove_files {
+            let path = absolute(file).unwrap_or_else(|_| file.clone());
+            let known = animator
+                .files
+                .iter()
+                .position(|own| own == file || *own == path);
+            let known = known.ok_or_else(|| format!("{} was not added.", file.display()))?;
+            animator.files.remove(known);
+        }
+        animator.speed = given.speed.unwrap_or(animator.speed);
+        animator.repeats = given.repeats.unwrap_or(animator.repeats);
+        animator.start = given.start.unwrap_or(animator.start);
+        animator.in_place = given.in_place.unwrap_or(animator.in_place);
+        object.animator = Some(animator);
+        let Some(cast) = editor.library.cast(&object) else {
+            continue;
+        };
+        if let Some(animator) = &mut object.animator {
+            match &given.plays {
+                Some(name) if name.is_empty() => animator.clip.clear(),
+                Some(name) => {
+                    let clip = cast.find(name).ok_or_else(|| {
+                        let known = cast.names().join(", ");
+                        format!(
+                            "{:?} has no animation {name:?}. It has: {known}",
+                            object.name
+                        )
+                    })?;
+                    animator.clip.clone_from(&clip.name);
+                }
+                // What played was from a file that is gone.
+                None if !animator.clip.is_empty() && cast.find(&animator.clip).is_none() => {
+                    animator.clip = cast.usual();
+                }
+                None => {}
+            }
+        }
+        object.check()?;
+        editor.document.objects[place] = object;
+    }
+    Ok(())
+}
+
+/// What a character can play, and what it plays. Nothing for other objects.
+pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
+    let cast = editor.library.cast(object)?;
+    let animator = object.animator.clone().unwrap_or_default();
+    let clips = cast
+        .clips
+        .iter()
+        .map(|clip| json!({ "name": clip.name, "seconds": shown(&clip.animation.length) }));
+    Some(json!({
+        "animations": clips.collect::<Vec<_>>(),
+        "plays": animator.clip,
+        "speed": shown(&animator.speed),
+        "repeats": animator.repeats,
+        "start": shown(&animator.start),
+        "in_place": animator.in_place,
+        "files": file_names(&animator.files),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        document::Document,
+        editor::Command,
+        tools::tests::{call, editor},
+    };
+    use std::fs::remove_dir_all;
+
+    #[test]
+    fn a_tool_chooses_what_a_character_plays() {
+        let mut editor = editor();
+        editor.run_for_tool(Command::New);
+        let file = crate::model::tests::write_pillar("characters");
+        let added = call(&mut editor, "import_model", json!({ "file": file })).unwrap();
+        let name = added["added"][0].as_str().unwrap().to_owned();
+        let animations = added["characters"][&name].as_array().unwrap();
+        assert_eq!(animations.len(), 2);
+        let get = json!({ "objects": [name] });
+        let object = call(&mut editor, "get_objects", get.clone()).unwrap();
+        // It stands still by itself.
+        assert_eq!(object[0]["character"]["plays"], "Idle");
+        let wave = file.with_file_name("wave.gltf");
+        let change = json!({
+            "objects": [name], "add_files": [wave], "plays": "wave", "speed": -0.5, "start": 0.25,
+            "repeats": false, "preview": true
+        });
+        let answer = call(&mut editor, "change_characters", change).unwrap();
+        let character = &answer[0]["character"];
+        assert_eq!(character["plays"], "wave");
+        assert_eq!(character["animations"].as_array().unwrap().len(), 3);
+        assert!(editor.is_previewing_characters());
+        editor.advance(0.5);
+        assert_eq!(editor.shown_time(), 0.5);
+        // What is wrong changes nothing.
+        let before = editor.document.clone();
+        for wrong in [
+            json!({ "objects": [name], "plays": "Fly" }),
+            json!({ "objects": [name], "speed": 40 }),
+            json!({ "objects": [name], "add_files": [wave] }),
+            json!({ "objects": [name], "remove_files": ["nothing.glb"] }),
+            json!({ "objects": ["Cube"], "plays": "Idle" }),
+            json!({ "objects": [name], "add_files": ["nothing.glb"] }),
+        ] {
+            assert!(
+                call(&mut editor, "change_characters", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+            assert!(editor.document == before);
+        }
+        // It is in the scene's file, by a path that moves along with it.
+        let scene = file.with_file_name("scene.json");
+        editor.save_file(scene.clone()).unwrap();
+        let text = std::fs::read_to_string(&scene).unwrap();
+        assert!(
+            text.contains(r#""wave.gltf""#) && text.contains(r#""clip": "wave""#),
+            "{text}"
+        );
+        call(&mut editor, "open_scene", json!({ "file": "scene.json" })).unwrap();
+        let again = call(&mut editor, "get_objects", get).unwrap();
+        assert_eq!(again[0]["character"], *character);
+        // Without its file, it stands still again. Undo takes that back.
+        let remove = json!({ "objects": [name], "remove_files": [wave] });
+        let answer = call(&mut editor, "change_characters", remove).unwrap();
+        assert_eq!(answer[0]["character"]["plays"], "Idle");
+        call(&mut editor, "undo", json!({})).unwrap();
+        let object = editor
+            .document
+            .objects
+            .iter()
+            .find(|object| object.name == name);
+        assert_eq!(object.unwrap().animator.as_ref().unwrap().clip, "wave");
+        remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_only_animations_goes_to_the_selected_character() {
+        let mut editor = editor();
+        editor.run_for_tool(Command::New);
+        let file = crate::model::tests::write_pillar("dropped");
+        let wave = file.with_file_name("wave.gltf");
+        editor.run_for_tool(Command::Select(None));
+        let objects = editor.document.objects.len();
+        assert!(call(&mut editor, "import_model", json!({ "file": wave })).is_err());
+        editor.run_for_tool(Command::ImportFile(file.clone()));
+        assert_eq!(editor.document.objects.len(), objects + 1);
+        // A second one, which takes it at the same time.
+        editor.run_for_tool(Command::Duplicate);
+        editor.run_for_tool(Command::ToggleSelected(objects));
+        editor.run_for_tool(Command::ImportFile(wave.clone()));
+        assert_eq!(editor.document.objects.len(), objects + 2);
+        for object in &editor.document.objects[objects..] {
+            let animator = object.animator.as_ref().unwrap();
+            assert!(animator.clip == "Idle" && animator.files == [wave.clone()]);
+            assert_eq!(editor.library.cast(object).unwrap().names().len(), 3);
+        }
+        remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn scenes_from_before_there_were_characters_still_open() {
+        let text = serde_json::to_string(&Document::default()).unwrap();
+        assert!(!text.contains("animator"));
+        let object: Object = serde_json::from_str(r#"{"shape": "model", "animator": {}}"#).unwrap();
+        assert_eq!(
+            object.animator,
+            Some(crate::characters::Animator::default())
+        );
+    }
+}

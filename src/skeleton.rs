@@ -1,0 +1,1034 @@
+//! Skeletons and the animations that move them, as they come with a model: which bones there are,
+//! where an animation puts them at a moment, and how several animations are mixed.
+//!
+//! What plays is a function of time alone, so the same moment always looks the same.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, RwLock},
+};
+
+use glam::{Mat4, Quat, Vec3};
+
+/// Where a bone is, relative to the one that it hangs on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Place {
+    #[cfg(test)]
+    pub const NONE: Self = Self {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    pub fn matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
+    }
+
+    fn mixed(&self, other: &Self, part: f32) -> Self {
+        Self {
+            position: self.position.lerp(other.position, part),
+            rotation: shorter(self.rotation, other.rotation, part),
+            scale: self.scale.lerp(other.scale, part),
+        }
+    }
+}
+
+/// Turns the shorter way around.
+fn shorter(from: Quat, to: Quat, part: f32) -> Quat {
+    let to = if from.dot(to) < 0.0 { -to } else { to };
+    let mixed = from * (1.0 - part) + to * part;
+    if mixed.length_squared() > 1e-12 {
+        mixed.normalize()
+    } else {
+        from
+    }
+}
+
+/// A rotation of a file as one that can be used: of length 1, and none if it is nonsense.
+pub fn upright(rotation: Quat) -> Quat {
+    let length = rotation.length();
+    if length.is_finite() && length > 1e-9 {
+        rotation / length
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+/// Where all bones are.
+pub type Pose = Vec<Place>;
+
+#[derive(Clone, Debug)]
+pub struct Bone {
+    pub name: String,
+    /// The bone that it hangs on, which is always earlier in the list.
+    pub parent: Option<usize>,
+    /// Where it is when nothing plays.
+    pub rest: Place,
+}
+
+/// A bone that vertices follow, and what turns a vertex as it is stored into the space of the bone.
+#[derive(Clone, Copy, Debug)]
+pub struct Joint {
+    pub bone: usize,
+    pub inverse: Mat4,
+}
+
+/// The skeleton of a piece of a model.
+#[derive(Clone, Debug)]
+pub struct Rig {
+    pub bones: Vec<Bone>,
+    pub joints: Vec<Joint>,
+    /// From the space of the file to that of the piece.
+    pub base: Mat4,
+    /// Vertices follow several bones each, as those of characters do. Otherwise whole parts move, such
+    /// as the doors of a car.
+    pub bends: bool,
+}
+
+/// A vertex of a mesh that follows bones, before they move it. The layout is that of skin.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, PartialEq, Debug)]
+pub struct SkinVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// Places in `Rig::joints`.
+    pub joints: [u16; 4],
+    /// How much it follows each. They add up to 65535.
+    pub weights: [u16; 4],
+}
+
+impl SkinVertex {
+    /// With the four bones that count most.
+    pub fn new(position: Vec3, normal: Vec3, follows: impl Iterator<Item = (u16, f32)>) -> Self {
+        let mut follows: Vec<_> = follows
+            .filter(|(_, weight)| weight.is_finite() && *weight > 0.0)
+            .collect();
+        follows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        follows.truncate(4);
+        let sum: f32 = follows.iter().map(|(_, weight)| weight).sum();
+        let mut vertex = Self {
+            position: position.to_array(),
+            normal: normal.to_array(),
+            joints: [0; 4],
+            weights: [0; 4],
+        };
+        for (slot, (joint, weight)) in follows.into_iter().enumerate() {
+            vertex.joints[slot] = joint;
+            vertex.weights[slot] = (weight / sum * 65535.0).round() as u16;
+        }
+        // What rounding took or added goes to the strongest, so that nothing shrinks.
+        let rest: i32 = vertex.weights[1..].iter().map(|&w| i32::from(w)).sum();
+        vertex.weights[0] = (65535 - rest).max(0) as u16;
+        vertex
+    }
+
+    /// Where the bones move it, and the direction it faces then.
+    pub fn moved(&self, joints: &[Mat4]) -> (Vec3, Vec3) {
+        let mut matrix = Mat4::ZERO;
+        for (joint, weight) in self.joints.into_iter().zip(self.weights) {
+            if weight > 0 {
+                matrix += joints[joint as usize] * (f32::from(weight) / 65535.0);
+            }
+        }
+        let [x, y, z] = [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate());
+        let normal = Vec3::from(self.normal);
+        // What keeps it at a right angle to the surface even if a bone is stretched.
+        let turned = y.cross(z) * normal.x + z.cross(x) * normal.y + x.cross(y) * normal.z;
+        let turned = turned * x.cross(y).dot(z).signum();
+        (
+            matrix.transform_point3(self.position.into()),
+            turned.normalize_or(Vec3::Y),
+        )
+    }
+}
+
+impl Rig {
+    pub fn rest(&self) -> Pose {
+        self.bones.iter().map(|bone| bone.rest).collect()
+    }
+
+    /// Where each bone is in the space of the piece.
+    pub fn places(&self, pose: &[Place]) -> Vec<Mat4> {
+        let mut places: Vec<Mat4> = Vec::with_capacity(self.bones.len());
+        for (bone, place) in self.bones.iter().zip(pose) {
+            let parent = bone.parent.map_or(self.base, |parent| places[parent]);
+            places.push(parent * place.matrix());
+        }
+        places
+    }
+
+    /// What moves a vertex that follows each of the joints.
+    pub fn joints(&self, pose: &[Place]) -> Vec<Mat4> {
+        let places = self.places(pose);
+        let joints = self.joints.iter();
+        joints
+            .map(|joint| places[joint.bone] * joint.inverse)
+            .collect()
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let exact = self.bones.iter().position(|bone| bone.name == name);
+        exact.or_else(|| {
+            let name = plain(name);
+            let mut found = self.bones.iter();
+            found.position(|bone| !name.is_empty() && plain(&bone.name) == name)
+        })
+    }
+
+    /// For each bone, if it is this one or hangs on it.
+    fn below(&self, first: usize) -> Arc<[bool]> {
+        let mut below = vec![false; self.bones.len()];
+        for (index, bone) in self.bones.iter().enumerate() {
+            below[index] = index == first || bone.parent.is_some_and(|parent| below[parent]);
+        }
+        below.into()
+    }
+}
+
+/// The name of a bone without what differs between files of the same character: a prefix such as
+/// `mixamorig:`, capitals, and what stands between words.
+fn plain(name: &str) -> String {
+    let name = name.rsplit(':').next().unwrap_or(name).to_lowercase();
+    let name: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    match name.strip_prefix("mixamorig") {
+        Some(rest) => rest.trim_start_matches(|c: char| c.is_ascii_digit()).into(),
+        None => name,
+    }
+}
+
+/// Gives every name a number if it is there already, so that each is of one thing only.
+pub fn unlike(names: impl Iterator<Item = String>, unnamed: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    names
+        .map(|name| {
+            let name = if name.is_empty() {
+                unnamed.to_owned()
+            } else {
+                name
+            };
+            let mut own = name.clone();
+            let mut number = 2;
+            while !seen.insert(own.clone()) {
+                own = format!("{name}.{number}");
+                number += 1;
+            }
+            own
+        })
+        .collect()
+}
+
+/// Values at certain times, in seconds.
+#[derive(Clone, Default, Debug)]
+pub struct Keys<T> {
+    pub times: Vec<f32>,
+    /// One for each time.
+    pub values: Vec<T>,
+    /// Each value stays until the next one, instead of moving there evenly.
+    pub steps: bool,
+}
+
+impl<T: Copy> Keys<T> {
+    fn at(&self, time: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
+        let next = self.times.partition_point(|&key| key <= time);
+        let last = self.values.len().checked_sub(1)?;
+        if next == 0 || next > last {
+            return Some(self.values[next.min(last)]);
+        }
+        let before = next - 1;
+        if self.steps {
+            return Some(self.values[before]);
+        }
+        let step = self.times[next] - self.times[before];
+        let part = (time - self.times[before]) / step.max(1e-9);
+        Some(mix(self.values[before], self.values[next], part))
+    }
+}
+
+impl<T: Copy> Keys<T> {
+    /// Nothing if the file has nonsense there.
+    pub fn new(times: Vec<f32>, values: Vec<T>, steps: bool) -> Option<Self> {
+        let fits = !times.is_empty()
+            && times.len() == values.len()
+            && times.iter().all(|time| time.is_finite())
+            && times.is_sorted();
+        fits.then_some(Self {
+            times,
+            values,
+            steps,
+        })
+    }
+}
+
+/// How an animation moves one bone.
+#[derive(Clone, Debug)]
+pub struct BoneTrack {
+    pub bone: String,
+    /// Where the bone is in the file of the animation when nothing plays.
+    pub rest: Place,
+    pub positions: Keys<Vec3>,
+    pub rotations: Keys<Quat>,
+    pub scales: Keys<Vec3>,
+}
+
+/// One animation of a file, such as a walk.
+#[derive(Clone, Debug)]
+pub struct Animation {
+    pub name: String,
+    /// In seconds.
+    pub length: f32,
+    pub tracks: Vec<BoneTrack>,
+}
+
+impl Animation {
+    /// Starts at the first of its keys and ends at the last. Nothing if it moves nothing.
+    pub fn new(name: String, mut tracks: Vec<BoneTrack>) -> Option<Self> {
+        let times = |track: &BoneTrack| {
+            let all = [
+                &track.positions.times,
+                &track.rotations.times,
+                &track.scales.times,
+            ];
+            let ends = all.map(|times| times.first().copied().zip(times.last().copied()));
+            let ends = ends.into_iter().flatten();
+            ends.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+        };
+        let ends = tracks.iter().filter_map(times);
+        let (start, end) = ends.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+        for track in &mut tracks {
+            let positions = track.positions.times.iter_mut();
+            let others = track.rotations.times.iter_mut();
+            let others = others.chain(&mut track.scales.times);
+            positions.chain(others).for_each(|time| *time -= start);
+        }
+        Some(Self {
+            name,
+            length: end - start,
+            tracks,
+        })
+    }
+
+    pub fn bytes(&self) -> u64 {
+        let bytes = |track: &BoneTrack| {
+            16 * (track.positions.times.len() + track.scales.times.len())
+                + 20 * track.rotations.times.len()
+        };
+        self.tracks.iter().map(bytes).sum::<usize>() as u64
+    }
+}
+
+/// An animation for a certain skeleton, which can be from another file than the animation.
+#[derive(Debug)]
+pub struct Clip {
+    /// No other animation of the same character has it.
+    pub name: String,
+    pub animation: Arc<Animation>,
+    /// The bone that each track moves.
+    bones: Vec<Option<usize>>,
+    /// The bone that carries the character away, and how far over the ground from start to end.
+    travel: Option<(usize, Vec3)>,
+}
+
+impl Clip {
+    /// Nothing if the skeleton has none of its bones. If `in_place`, it doesn't move the character away
+    /// over the ground.
+    pub fn new(animation: &Arc<Animation>, rig: &Rig, in_place: bool) -> Option<Self> {
+        let exact: HashMap<_, _> = rig.bones.iter().enumerate().map(own_name).collect();
+        let mut alike = HashMap::new();
+        for (index, bone) in rig.bones.iter().enumerate() {
+            alike.entry(plain(&bone.name)).or_insert(index);
+        }
+        let bone = |track: &BoneTrack| {
+            let own = exact.get(track.bone.as_str());
+            own.or_else(|| alike.get(&plain(&track.bone))).copied()
+        };
+        let bones: Vec<_> = animation.tracks.iter().map(bone).collect();
+        if bones.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut clip = Self {
+            name: animation.name.clone(),
+            animation: animation.clone(),
+            bones,
+            travel: None,
+        };
+        if in_place {
+            clip.travel = clip.find_travel(rig);
+        }
+        Some(clip)
+    }
+
+    fn find_travel(&self, rig: &Rig) -> Option<(usize, Vec3)> {
+        let [start, end] = [0.0, self.animation.length].map(|time| {
+            let mut pose = rig.rest();
+            self.apply(time, rig, &mut pose);
+            pose
+        });
+        // The bone nearest to the root. The others follow it.
+        let bone = (0..rig.bones.len()).find(|&bone| {
+            let way = end[bone].position - start[bone].position;
+            way.length_squared() > 1e-10
+        })?;
+        let parent = rig.bones[bone].parent;
+        let parent = parent.map_or(rig.base, |parent| rig.places(&start)[parent]);
+        let way = parent.transform_vector3(end[bone].position - start[bone].position);
+        let way = parent
+            .inverse()
+            .transform_vector3(Vec3::new(way.x, 0.0, way.z));
+        way.is_finite().then_some((bone, way))
+    }
+
+    pub fn length(&self) -> f32 {
+        self.animation.length
+    }
+
+    /// Moves the bones that it has to where they are at a time from its start.
+    pub fn apply(&self, time: f32, rig: &Rig, pose: &mut [Place]) {
+        for (track, bone) in self.animation.tracks.iter().zip(&self.bones) {
+            let Some(bone) = *bone else {
+                continue;
+            };
+            let rest = &rig.bones[bone].rest;
+            let place = &mut pose[bone];
+            if let Some(position) = track.positions.at(time, |a, b, part| a.lerp(b, part)) {
+                // Another character can be larger, or its file can count in other units.
+                let (own, other) = (rest.position.length(), track.rest.position.length());
+                let ratio = if own > 1e-6 && other > 1e-6 {
+                    own / other
+                } else {
+                    1.0
+                };
+                place.position = rest.position + (position - track.rest.position) * ratio;
+            }
+            if let Some(rotation) = track.rotations.at(time, Quat::slerp) {
+                place.rotation = rotation;
+            }
+            if let Some(scale) = track.scales.at(time, |a, b, part| a.lerp(b, part)) {
+                place.scale = scale;
+            }
+        }
+        if let Some((bone, way)) = self.travel {
+            pose[bone].position -= way * (time / self.length().max(1e-6)).clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn own_name((index, bone): (usize, &Bone)) -> (&str, usize) {
+    (&bone.name, index)
+}
+
+/// What a layer shows.
+#[derive(Clone, Debug)]
+enum Source {
+    One(Arc<Clip>),
+    /// Several that fit together, such as a walk and a run, each for a value such as a speed. All are
+    /// at the same part of their length, so that the feet stay together.
+    Mix {
+        clips: Vec<(Arc<Clip>, f32)>,
+        value: f32,
+    },
+}
+
+impl Source {
+    /// The two that count, and how much the second one does.
+    fn pair(&self) -> (&Arc<Clip>, &Arc<Clip>, f32) {
+        match self {
+            Self::One(clip) => (clip, clip, 0.0),
+            Self::Mix { clips, value } => {
+                let next = clips.partition_point(|(_, at)| at <= value);
+                let (low, high) = (next.saturating_sub(1), next.min(clips.len() - 1));
+                let (from, to) = (clips[low].1, clips[high].1);
+                let part = (value - from) / (to - from).max(1e-6);
+                (&clips[low].0, &clips[high].0, part.clamp(0.0, 1.0))
+            }
+        }
+    }
+
+    fn length(&self) -> f32 {
+        let (a, b, part) = self.pair();
+        (a.length() * (1.0 - part) + b.length() * part).max(1e-3)
+    }
+
+    fn is_like(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::One(a), Self::One(b)) => Arc::ptr_eq(a, b),
+            (Self::Mix { clips: a, .. }, Self::Mix { clips: b, .. }) => {
+                let same = |((a, at), (b, bt)): (&(Arc<Clip>, f32), &(Arc<Clip>, f32))| {
+                    Arc::ptr_eq(a, b) && at == bt
+                };
+                a.len() == b.len() && a.iter().zip(b).all(same)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Layer {
+    source: Source,
+    /// The part of its length that was over at the time `since`.
+    part: f32,
+    since: f32,
+    speed: f32,
+    repeats: bool,
+    /// When it started to show, and how long it takes until only it shows.
+    begins: f32,
+    fade: f32,
+    /// The bones that it moves. Without this, all.
+    bones: Option<Arc<[bool]>>,
+}
+
+impl Layer {
+    /// The part of its length that is over, which passes 1 if it repeats.
+    fn whole_part(&self, time: f32) -> f32 {
+        // The scene can show a moment from just before a script started it.
+        self.part + (time.max(self.begins) - self.since) * self.speed / self.source.length()
+    }
+
+    fn part_at(&self, time: f32) -> f32 {
+        let part = self.whole_part(time);
+        if self.repeats {
+            part.rem_euclid(1.0)
+        } else {
+            part.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Changes something without a jump.
+    fn change(&mut self, time: f32, change: impl FnOnce(&mut Self)) {
+        self.part = self.part_at(time);
+        self.since = time;
+        change(self);
+    }
+
+    fn has_ended(&self, time: f32) -> bool {
+        let part = self.whole_part(time);
+        !self.repeats && (self.speed > 0.0 && part >= 1.0 || self.speed < 0.0 && part <= 0.0)
+    }
+
+    /// How much it counts against what is below it.
+    fn strength(&self, time: f32, returns: bool) -> f32 {
+        let smooth = |part: f32| part * part * (3.0 - 2.0 * part);
+        let fade = |seconds: f32| {
+            if self.fade > 0.0 {
+                smooth((seconds / self.fade).clamp(0.0, 1.0))
+            } else if seconds >= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let mut strength = fade(time - self.begins);
+        if returns {
+            let left = (1.0 - self.part_at(time)) * self.source.length();
+            strength *= fade(left / self.speed.max(1e-6));
+            if self.has_ended(time) {
+                strength = 0.0;
+            }
+        }
+        strength
+    }
+
+    fn apply(&self, time: f32, rig: &Rig, strength: f32, pose: &mut Pose) {
+        if strength <= 0.0 {
+            return;
+        }
+        let part = self.part_at(time);
+        let (a, b, mix) = self.source.pair();
+        // Bones that an animation doesn't have are at rest, not where the one before left them.
+        let mut own = rig.rest();
+        a.apply(part * a.length(), rig, &mut own);
+        if mix > 0.0 {
+            let mut other = rig.rest();
+            b.apply(part * b.length(), rig, &mut other);
+            for (place, other) in own.iter_mut().zip(&other) {
+                *place = place.mixed(other, mix);
+            }
+        }
+        for (index, (place, own)) in pose.iter_mut().zip(&own).enumerate() {
+            if self.bones.as_ref().is_none_or(|bones| bones[index]) {
+                *place = place.mixed(own, strength);
+            }
+        }
+    }
+}
+
+/// More than these can't be told apart while they fade.
+const MOST_LAYERS: usize = 6;
+
+/// What a character plays: one animation or a mix, those before it that still fade out, and those that
+/// play once on top.
+#[derive(Clone, Default, Debug)]
+pub struct Playing {
+    base: Vec<Layer>,
+    on_top: Vec<Layer>,
+}
+
+/// How an animation plays.
+#[derive(Clone, Copy, Debug)]
+pub struct Manner {
+    pub speed: f32,
+    pub repeats: bool,
+    /// Seconds until only it shows.
+    pub fade: f32,
+}
+
+impl Playing {
+    fn start(&mut self, time: f32, source: Source, manner: Manner) {
+        self.forget(time);
+        if let Some(layer) = self.base.last_mut()
+            && layer.source.is_like(&source)
+            && layer.repeats == manner.repeats
+            && !layer.has_ended(time)
+        {
+            // It goes on, so a script can say every moment what should play.
+            let changed = match (&layer.source, &source) {
+                (Source::Mix { value, .. }, Source::Mix { value: new, .. }) => value != new,
+                _ => false,
+            };
+            if changed || layer.speed != manner.speed {
+                layer.change(time, |layer| {
+                    (layer.source, layer.speed) = (source, manner.speed);
+                });
+            }
+            return;
+        }
+        let part = if manner.speed < 0.0 && !manner.repeats {
+            1.0
+        } else {
+            0.0
+        };
+        self.base.push(Layer {
+            source,
+            part,
+            since: time,
+            speed: manner.speed,
+            repeats: manner.repeats,
+            begins: time,
+            // There is nothing to fade from.
+            fade: if self.base.is_empty() {
+                0.0
+            } else {
+                manner.fade.max(0.0)
+            },
+            bones: None,
+        });
+        if self.base.len() > MOST_LAYERS {
+            self.base.remove(0);
+        }
+    }
+
+    /// Lets one animation take over. If it plays already, it goes on.
+    pub fn play(&mut self, time: f32, clip: &Arc<Clip>, manner: Manner) {
+        self.start(time, Source::One(clip.clone()), manner);
+    }
+
+    /// Lets a mix take over. Each animation is for a value, and those on both sides of `value` show.
+    pub fn mix(&mut self, time: f32, mut clips: Vec<(Arc<Clip>, f32)>, value: f32, manner: Manner) {
+        clips.retain(|(_, at)| at.is_finite());
+        clips.sort_by(|a, b| a.1.total_cmp(&b.1));
+        if !clips.is_empty() && value.is_finite() {
+            self.start(time, Source::Mix { clips, value }, manner);
+        }
+    }
+
+    /// Plays an animation once on top of what plays, which shows again afterwards. With `from`, only that
+    /// bone and those that hang on it move.
+    pub fn once(
+        &mut self,
+        time: f32,
+        clip: &Arc<Clip>,
+        rig: &Rig,
+        from: Option<usize>,
+        manner: Manner,
+    ) {
+        self.forget(time);
+        self.on_top.push(Layer {
+            source: Source::One(clip.clone()),
+            part: 0.0,
+            since: time,
+            speed: manner.speed.abs().max(1e-3),
+            repeats: false,
+            begins: time,
+            // It has to be gone again at its end.
+            fade: manner.fade.clamp(0.0, clip.length() / 2.0),
+            bones: from.map(|bone| rig.below(bone)),
+        });
+        if self.on_top.len() > MOST_LAYERS {
+            self.on_top.remove(0);
+        }
+    }
+
+    /// Goes on from a later place in the animation, in seconds.
+    pub fn skip(&mut self, seconds: f32) {
+        if let Some(layer) = self.base.last_mut() {
+            let way = if layer.speed < 0.0 { -seconds } else { seconds };
+            layer.part += way / layer.source.length();
+        }
+    }
+
+    /// Changes how fast the animation plays, not those on top.
+    pub fn set_speed(&mut self, time: f32, speed: f32) {
+        if let Some(layer) = self.base.last_mut()
+            && layer.speed != speed
+        {
+            layer.change(time, |layer| layer.speed = speed);
+        }
+    }
+
+    /// Takes away what can't be seen any more.
+    fn forget(&mut self, time: f32) {
+        let covers = |layer: &Layer| layer.strength(time, false) >= 1.0;
+        if let Some(last) = self.base.iter().rposition(covers) {
+            self.base.drain(..last);
+        }
+        self.on_top.retain(|layer| !layer.has_ended(time));
+    }
+
+    pub fn pose(&self, time: f32, rig: &Rig) -> Pose {
+        let mut pose = rig.rest();
+        for (index, layer) in self.base.iter().enumerate() {
+            // There is nothing below the first.
+            let strength = match index {
+                0 => 1.0,
+                _ => layer.strength(time, false),
+            };
+            layer.apply(time, rig, strength, &mut pose);
+        }
+        for layer in &self.on_top {
+            layer.apply(time, rig, layer.strength(time, true), &mut pose);
+        }
+        pose
+    }
+
+    /// The name of what plays: what was started once on top, or what plays below it.
+    pub fn current(&self, time: f32) -> Option<&str> {
+        let on_top = self.on_top.iter().rev();
+        let mut on_top = on_top.filter(|layer| !layer.has_ended(time));
+        let layer = on_top.next().or(self.base.last())?;
+        let (a, b, part) = layer.source.pair();
+        Some(if part > 0.5 { &b.name } else { &a.name })
+    }
+
+    /// If all that repeats nothing has come to its end.
+    pub fn has_ended(&self, time: f32) -> bool {
+        self.on_top.iter().all(|layer| layer.has_ended(time))
+            && self.base.last().is_none_or(|layer| layer.has_ended(time))
+    }
+
+    /// If it looks different at another time.
+    pub fn moves(&self) -> bool {
+        let moves = |layer: &Layer| layer.speed != 0.0 && layer.source.length() > 1e-3;
+        self.base.iter().chain(&self.on_top).any(moves)
+    }
+}
+
+/// What a character plays, which the game changes while the scene shows it.
+pub type SharedPlaying = Arc<RwLock<Playing>>;
+
+/// A ball around the vertices that follow each joint, in the space that they are stored in.
+pub fn reach<'a>(
+    vertices: impl Iterator<Item = &'a SkinVertex>,
+    joints: usize,
+) -> Vec<Option<(Vec3, f32)>> {
+    let mut corners = vec![[Vec3::INFINITY, Vec3::NEG_INFINITY]; joints];
+    let follows = |vertex: &SkinVertex| {
+        let position = Vec3::from(vertex.position);
+        let used = vertex.joints.into_iter().zip(vertex.weights);
+        used.filter(|(_, weight)| *weight > 0)
+            .map(move |(joint, _)| (joint as usize, position))
+    };
+    for (joint, position) in vertices.flat_map(follows) {
+        let [low, high] = corners[joint];
+        corners[joint] = [low.min(position), high.max(position)];
+    }
+    let ball = |[low, high]: [Vec3; 2]| ((low + high) / 2.0, low.distance(high) / 2.0);
+    let known = |corners: [Vec3; 2]| corners[0].is_finite().then(|| ball(corners));
+    corners.into_iter().map(known).collect()
+}
+
+/// How many moments of an animation are looked at to find out how far it reaches.
+const MOMENTS: usize = 24;
+
+/// A ball around a mesh, wherever its animations move it.
+pub fn bounds(rig: &Rig, clips: &[Arc<Clip>], reach: &[Option<(Vec3, f32)>]) -> (Vec3, f32) {
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut look = |pose: &Pose| {
+        for (joint, ball) in rig.joints(pose).into_iter().zip(reach) {
+            if let Some((center, radius)) = ball {
+                let axes = [joint.x_axis, joint.y_axis, joint.z_axis];
+                let scale = axes.map(|axis| axis.truncate().length());
+                let radius = Vec3::splat(radius * scale.into_iter().fold(0.0, f32::max));
+                let center = joint.transform_point3(*center);
+                (low, high) = (low.min(center - radius), high.max(center + radius));
+            }
+        }
+    };
+    look(&rig.rest());
+    for clip in clips {
+        for moment in 0..MOMENTS {
+            let mut pose = rig.rest();
+            let part = moment as f32 / (MOMENTS - 1) as f32;
+            clip.apply(part * clip.length(), rig, &mut pose);
+            look(&pose);
+        }
+    }
+    if !low.is_finite() || !high.is_finite() {
+        return (Vec3::ZERO, 0.0);
+    }
+    // Between two moments it can reach a little further.
+    ((low + high) / 2.0, low.distance(high) / 2.0 * 1.05)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use glam::vec3;
+    use std::f32::consts::FRAC_PI_2;
+
+    const ALL: Manner = Manner {
+        speed: 1.0,
+        repeats: true,
+        fade: 0.0,
+    };
+
+    fn at(position: Vec3) -> Place {
+        Place {
+            position,
+            ..Place::NONE
+        }
+    }
+
+    /// Two bones, one above the other.
+    fn arm() -> Rig {
+        let bone = |name: &str, parent, position| Bone {
+            name: name.into(),
+            parent,
+            rest: at(position),
+        };
+        Rig {
+            bones: vec![
+                bone("mixamorig:Hips", None, Vec3::Y),
+                bone("mixamorig:Spine", Some(0), Vec3::Y),
+            ],
+            joints: vec![
+                Joint {
+                    bone: 0,
+                    inverse: Mat4::from_translation(-Vec3::Y),
+                },
+                Joint {
+                    bone: 1,
+                    inverse: Mat4::from_translation(-2.0 * Vec3::Y),
+                },
+            ],
+            base: Mat4::IDENTITY,
+            bends: true,
+        }
+    }
+
+    fn animation(name: &str, length: f32, tracks: Vec<BoneTrack>) -> Arc<Animation> {
+        Arc::new(Animation {
+            name: name.into(),
+            length,
+            tracks,
+        })
+    }
+
+    fn moves(bone: &str, rest: Vec3, to: Vec3, length: f32) -> BoneTrack {
+        BoneTrack {
+            bone: bone.into(),
+            rest: at(rest),
+            positions: Keys {
+                times: vec![0.0, length],
+                values: vec![rest, to],
+                steps: false,
+            },
+            rotations: Keys::default(),
+            scales: Keys::default(),
+        }
+    }
+
+    fn turns(bone: &str, angle: f32) -> BoneTrack {
+        BoneTrack {
+            rotations: Keys {
+                times: vec![0.0],
+                values: vec![Quat::from_rotation_z(angle)],
+                steps: false,
+            },
+            positions: Keys::default(),
+            ..moves(bone, Vec3::Y, Vec3::Y, 1.0)
+        }
+    }
+
+    fn clip(animation: &Arc<Animation>, rig: &Rig) -> Arc<Clip> {
+        Arc::new(Clip::new(animation, rig, false).unwrap())
+    }
+
+    #[test]
+    fn vertices_follow_their_bones() {
+        let rig = arm();
+        let vertex = SkinVertex::new(vec3(0.0, 3.0, 0.0), Vec3::X, [(1, 1.0)].into_iter());
+        let (rest, normal) = vertex.moved(&rig.joints(&rig.rest()));
+        assert!(rest.abs_diff_eq(vec3(0.0, 3.0, 0.0), 1e-5));
+        assert!(normal.abs_diff_eq(Vec3::X, 1e-5));
+        let bent = clip(
+            &animation("bend", 1.0, vec![turns("Spine", FRAC_PI_2)]),
+            &rig,
+        );
+        let mut playing = Playing::default();
+        playing.play(0.0, &bent, ALL);
+        let joints = rig.joints(&playing.pose(0.5, &rig));
+        let (place, normal) = vertex.moved(&joints);
+        assert!(place.abs_diff_eq(vec3(-1.0, 2.0, 0.0), 1e-5), "{place}");
+        assert!(normal.abs_diff_eq(Vec3::Y, 1e-5), "{normal}");
+        // Between both bones it goes half the way.
+        let both = SkinVertex::new(
+            vec3(0.0, 3.0, 0.0),
+            Vec3::X,
+            [(0, 0.2), (1, 0.2)].into_iter(),
+        );
+        assert_eq!(both.weights.map(u32::from).iter().sum::<u32>(), 65535);
+        let (place, _) = both.moved(&joints);
+        assert!(place.abs_diff_eq(vec3(-0.5, 2.5, 0.0), 1e-3), "{place}");
+    }
+
+    #[test]
+    fn an_animation_of_a_smaller_character_fits_a_larger_one() {
+        let rig = arm();
+        // In a file that counts in centimeters, with other names.
+        let hips = moves(
+            "mixamorig1_Hips",
+            Vec3::Y * 50.0,
+            vec3(0.0, 25.0, 100.0),
+            2.0,
+        );
+        let walk = animation("walk", 2.0, vec![hips]);
+        let away = clip(&walk, &rig);
+        let mut playing = Playing::default();
+        playing.play(
+            0.0,
+            &away,
+            Manner {
+                repeats: false,
+                ..ALL
+            },
+        );
+        let end = playing.pose(2.0, &rig)[0].position;
+        assert!(end.abs_diff_eq(vec3(0.0, 0.5, 2.0), 1e-5), "{end}");
+        assert!(playing.has_ended(2.0) && !playing.has_ended(1.9));
+        // In place, only the way over the ground is gone.
+        let stays = Arc::new(Clip::new(&walk, &rig, true).unwrap());
+        let mut playing = Playing::default();
+        playing.play(
+            0.0,
+            &stays,
+            Manner {
+                repeats: false,
+                ..ALL
+            },
+        );
+        let end = playing.pose(2.0, &rig)[0].position;
+        assert!(end.abs_diff_eq(vec3(0.0, 0.5, 0.0), 1e-5), "{end}");
+        let other = animation("tail", 1.0, vec![turns("Tail", 1.0)]);
+        assert!(Clip::new(&other, &rig, true).is_none());
+    }
+
+    #[test]
+    fn one_animation_fades_into_the_next() {
+        let rig = arm();
+        let [low, high] =
+            [0.0, 1.0].map(|angle| clip(&animation("turn", 1.0, vec![turns("Hips", angle)]), &rig));
+        let angle = |playing: &Playing, time| {
+            let rotation = playing.pose(time, &rig)[0].rotation;
+            rotation.to_axis_angle().1
+        };
+        let mut playing = Playing::default();
+        // Nothing to fade from.
+        let manner = Manner { fade: 1.0, ..ALL };
+        playing.play(0.0, &high, manner);
+        assert!((angle(&playing, 0.0) - 1.0).abs() < 1e-3);
+        playing.play(5.0, &low, manner);
+        assert!((angle(&playing, 5.0) - 1.0).abs() < 1e-3);
+        assert!((angle(&playing, 5.5) - 0.5).abs() < 0.02);
+        // Asked for again, it goes on.
+        playing.play(5.5, &low, manner);
+        assert!(angle(&playing, 6.0).abs() < 1e-3);
+        assert_eq!(playing.base.len(), 2);
+        playing.play(9.0, &high, manner);
+        assert_eq!(playing.base.len(), 2);
+    }
+
+    #[test]
+    fn a_mix_keeps_its_step_when_the_speed_changes() {
+        let rig = arm();
+        let walk = moves("Hips", Vec3::Y, vec3(0.0, 3.0, 0.0), 2.0);
+        let run = moves("Hips", Vec3::Y, vec3(0.0, 5.0, 0.0), 1.0);
+        let walk = clip(&animation("walk", 2.0, vec![walk]), &rig);
+        let run = clip(&animation("run", 1.0, vec![run]), &rig);
+        let clips = || vec![(run.clone(), 6.0), (walk.clone(), 2.0)];
+        let mut playing = Playing::default();
+        playing.mix(0.0, clips(), 0.0, ALL);
+        let height = |playing: &Playing, time| playing.pose(time, &rig)[0].position.y;
+        // Half the walk.
+        assert!((height(&playing, 1.0) - 2.0).abs() < 1e-4);
+        assert_eq!(playing.current(1.0), Some("walk"));
+        playing.mix(1.0, clips(), 9.0, ALL);
+        // Half the run.
+        assert!((height(&playing, 1.0) - 3.0).abs() < 1e-4);
+        assert!((height(&playing, 1.25) - 4.0).abs() < 1e-4);
+        assert_eq!(playing.current(1.0), Some("run"));
+        playing.mix(1.25, clips(), 4.0, ALL);
+        assert!((height(&playing, 1.25) - 3.25).abs() < 1e-3);
+        assert_eq!(playing.base.len(), 1);
+    }
+
+    #[test]
+    fn what_plays_once_ends_and_moves_only_its_part() {
+        let rig = arm();
+        let idle = clip(&animation("idle", 1.0, vec![turns("Hips", 0.0)]), &rig);
+        let wave = vec![turns("Hips", 1.0), turns("Spine", 1.0)];
+        let wave = clip(&animation("wave", 2.0, wave), &rig);
+        let mut playing = Playing::default();
+        playing.play(0.0, &idle, ALL);
+        let manner = Manner { fade: 0.2, ..ALL };
+        playing.once(1.0, &wave, &rig, rig.find("spine"), manner);
+        assert_eq!(playing.current(1.5), Some("wave"));
+        let angles = |time| {
+            let pose = playing.pose(time, &rig);
+            [0, 1].map(|bone: usize| pose[bone].rotation.to_axis_angle().1)
+        };
+        assert!(angles(1.0)[1].abs() < 1e-3);
+        let [hips, spine] = angles(2.0);
+        assert!(hips.abs() < 1e-3 && (spine - 1.0).abs() < 1e-3);
+        assert!(angles(3.0)[1].abs() < 1e-3);
+        assert_eq!(playing.current(3.0), Some("idle"));
+    }
+
+    #[test]
+    fn a_ball_holds_what_animations_reach() {
+        let rig = arm();
+        let vertex = |y| SkinVertex::new(vec3(0.0, y, 0.0), Vec3::X, [(1, 1.0)].into_iter());
+        let vertices = [vertex(2.0), vertex(4.0)];
+        let reach = reach(vertices.iter(), 2);
+        assert!(reach[0].is_none() && reach[1] == Some((Vec3::Y * 3.0, 1.0)));
+        let away = moves("Hips", Vec3::Y, vec3(9.0, 1.0, 0.0), 1.0);
+        let away = clip(&animation("away", 1.0, vec![away]), &rig);
+        let (center, radius) = bounds(&rig, std::slice::from_ref(&away), &reach);
+        for x in [0.0, 9.0] {
+            assert!(center.distance(vec3(x, 4.0, 0.0)) <= radius);
+        }
+    }
+
+    #[test]
+    fn every_bone_has_a_name_of_its_own() {
+        let names = ["a", "", "a", ""].map(String::from).into_iter();
+        assert_eq!(unlike(names, "Bone"), ["a", "Bone", "a.2", "Bone.2"]);
+        assert_eq!(plain("mixamorig12:LeftUpLeg"), plain("Left_Up_Leg"));
+        assert_ne!(plain("Hand.L"), plain("Hand.R"));
+    }
+}

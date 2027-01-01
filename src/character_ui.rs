@@ -1,0 +1,259 @@
+//! How characters look in the inspector, and what the editor does with their animations while nothing
+//! plays. characters.rs has the rest.
+
+use std::path::{Path, PathBuf, absolute};
+
+use egui::{Frame, Margin, Popup, ScrollArea, Ui};
+
+use crate::{
+    characters::{Animator, SPEEDS, STARTS},
+    document::Object,
+    editor::{Command, Editor, Level, Play},
+    icons,
+    widgets::{
+        Look, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number, property,
+        section, soft, wide_button,
+    },
+};
+
+/// What the menus and the inspector call having nothing to play.
+const NONE: &str = "None";
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+impl Editor {
+    /// Whether characters move in the viewport although nothing plays.
+    pub fn is_previewing_characters(&self) -> bool {
+        self.character_time.is_some() && self.play == Play::Stopped
+    }
+
+    pub fn preview_characters(&mut self, on: bool) {
+        if on && self.play == Play::Stopped {
+            self.character_time = Some(0.0);
+            self.still = false;
+        } else {
+            self.character_time = None;
+        }
+    }
+
+    /// Takes what a file has for these objects into them. Answers with the new names, or with what is
+    /// wrong, and then nothing is changed.
+    pub fn add_animations(
+        &mut self,
+        objects: &[usize],
+        path: &Path,
+    ) -> Result<Vec<String>, String> {
+        let path = absolute(path).map_err(|error| error.to_string())?;
+        self.library.load_animations(&path)?;
+        let mut document = self.document.clone();
+        let mut added = Vec::new();
+        for &index in objects {
+            let object = document.objects.get_mut(index).ok_or("No such object.")?;
+            let Some(before) = self.library.cast(object) else {
+                return Err(format!("{:?} has no skeleton to animate.", object.name));
+            };
+            let animator = object.animator.get_or_insert_default();
+            if object.model.as_ref() == Some(&path) || animator.files.contains(&path) {
+                return Err(format!(
+                    "{:?} has the animations of {} already.",
+                    object.name,
+                    file_name(&path)
+                ));
+            }
+            animator.files.push(path.clone());
+            let after = self.library.cast(object).unwrap_or_else(|| before.clone());
+            let new = after.names().split_off(before.clips.len());
+            if new.is_empty() {
+                return Err(format!(
+                    "The animations of {} are for another skeleton: none of their bones are in {:?}.",
+                    file_name(&path),
+                    object.name
+                ));
+            }
+            if before.clips.is_empty()
+                && let Some(animator) = &mut object.animator
+            {
+                animator.clip = after.usual();
+            }
+            for name in new {
+                if !added.iter().any(|known| known == name) {
+                    added.push(name.to_owned());
+                }
+            }
+        }
+        self.document = document;
+        Ok(added)
+    }
+
+    /// The selected objects that can play animations.
+    pub fn selected_characters(&self) -> Vec<usize> {
+        let selected = self.selected.iter().copied();
+        let has_bones = |index: &usize| {
+            let object = self.document.objects.get(*index);
+            object.is_some_and(|object| self.library.cast(object).is_some())
+        };
+        selected.filter(has_bones).collect()
+    }
+
+    /// Adds a file that somebody chose to the selected characters.
+    pub fn add_animation_file(&mut self, path: &Path) {
+        let characters = self.selected_characters();
+        if characters.is_empty() {
+            self.fail("Select a character first, then add animations to it.".into());
+            return;
+        }
+        match self.add_animations(&characters, path) {
+            Ok(names) => {
+                let text = format!("Added {} from {}", names.join(", "), path.display());
+                self.say(Level::Info, text);
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// The inspector's section for what a character plays. Nothing for other objects.
+    pub fn character_section(&mut self, ui: &mut Ui, object: &mut Object) {
+        let Some(cast) = self.library.cast(object) else {
+            return;
+        };
+        let usual = Animator::default();
+        let mut animator = object.animator.clone().unwrap_or_default();
+        section(ui, "Animation", |ui| {
+            let playing = cast.find(&animator.clip);
+            property(ui, "Plays", false, |ui| {
+                let name = match playing {
+                    Some(clip) => &clip.name,
+                    None if animator.clip.is_empty() => NONE,
+                    None => "Missing",
+                };
+                let button = drop_button(ui, name);
+                Popup::menu(&button).show(|ui| {
+                    if menu_item(ui, NONE, "", animator.clip.is_empty(), true) {
+                        animator.clip.clear();
+                    }
+                    if !cast.clips.is_empty() {
+                        menu_line(ui);
+                    }
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for clip in &cast.clips {
+                            let length = format!("{:.1} s", clip.animation.length);
+                            let chosen = animator.clip == clip.name;
+                            if menu_item(ui, &clip.name, &length, chosen, true) {
+                                animator.clip.clone_from(&clip.name);
+                            }
+                        }
+                    });
+                });
+            });
+            if playing.is_none() && !animator.clip.is_empty() {
+                let text = format!("It has no animation {:?} any more.", animator.clip);
+                ui.label(soft(text));
+            }
+            if let Some(clip) = playing {
+                number(ui, "Speed", &mut animator.speed, usual.speed, SPEEDS, false);
+                flag(ui, "Repeats", &mut animator.repeats, usual.repeats);
+                let longest = clip.animation.length.max(animator.start);
+                let longest = longest.clamp(0.1, *STARTS.end());
+                let row = ui.scope(|ui| {
+                    number(ui, "Start", &mut animator.start, 0.0, 0.0..=longest, false);
+                });
+                row.response.on_hover_text(
+                    "How far into the animation it starts, in seconds, so that a crowd doesn't move \
+                     as one",
+                );
+            }
+            if cast.rig.bends && !cast.clips.is_empty() {
+                let row = ui.scope(|ui| {
+                    flag(ui, "In place", &mut animator.in_place, usual.in_place);
+                });
+                row.response.on_hover_text(
+                    "Leaves out the way that the animation itself goes over the ground, because a \
+                     script or a clip moves the object",
+                );
+            }
+            let mut gone = None;
+            for (place, file) in animator.files.iter().enumerate() {
+                property(ui, if place == 0 { "Files" } else { "" }, false, |ui| {
+                    let room = (ui.available_width() - 34.0).max(20.0);
+                    let name = egui::Label::new(soft(file_name(file))).truncate();
+                    ui.add_sized([room, 22.0], name)
+                        .on_hover_text(file.display().to_string());
+                    let hint = "Take the animations of this file off";
+                    if icon_button(ui, icons::CLOSE, hint, Look::Plain, true).clicked() {
+                        gone = Some(place);
+                    }
+                });
+            }
+            if let Some(place) = gone {
+                animator.files.remove(place);
+            }
+            if is_searching(ui) {
+                return;
+            }
+            Frame::new()
+                .inner_margin(Margin::symmetric(0, 4))
+                .show(ui, |ui| self.character_buttons(ui, !cast.clips.is_empty()));
+        });
+        if object.animator.as_ref() != Some(&animator)
+            && (object.animator.is_some() || animator != usual)
+        {
+            let lost_files = object
+                .animator
+                .as_ref()
+                .is_some_and(|before| before.files.len() > animator.files.len());
+            object.animator = Some(animator);
+            // What played was from the file that is gone.
+            if lost_files
+                && let Some(cast) = self.library.cast(object)
+                && let Some(animator) = &mut object.animator
+                && cast.find(&animator.clip).is_none()
+            {
+                animator.clip = cast.usual();
+            }
+        }
+    }
+
+    fn character_buttons(&mut self, ui: &mut Ui, has_animations: bool) {
+        let width = (ui.available_width() - 6.0) / 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let follows = self.previewed_clip().is_some();
+            let is_on = self.is_previewing_characters() && !follows;
+            let can = has_animations && self.play == Play::Stopped && !follows;
+            ui.add_enabled_ui(can, |ui| {
+                let (icon, text) = match is_on {
+                    true => (icons::STOP, "Stop"),
+                    false => (icons::PLAY, "Preview"),
+                };
+                let button = wide_button(ui, icon, text, false, width)
+                    .on_hover_text("Lets all characters move in the viewport, without the game")
+                    .on_disabled_hover_text(match follows {
+                        true => "Characters move with the clip in the Animation tab while it is open",
+                        false => "There is nothing to preview now",
+                    });
+                if button.clicked() {
+                    self.commands.push(Command::PreviewCharacters);
+                }
+            });
+            let button = wide_button(ui, icons::PLUS, "Add File", false, width);
+            let button = button.on_hover_text(
+                "Adds the animations of another .glb, .gltf or .fbx file with the same bones, such as \
+                 one from Mixamo",
+            );
+            if button.clicked() {
+                self.commands.push(Command::ChooseAnimations);
+            }
+        });
+    }
+}
+
+/// The names of files for AI tools.
+pub fn file_names(files: &[PathBuf]) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect()
+}

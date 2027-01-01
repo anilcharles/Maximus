@@ -63,6 +63,11 @@ impl Editor {
         ) {
             self.commands.push(Command::PreviewCameras);
         }
+        let previews = self.is_previewing_characters();
+        let can = self.play == Play::Stopped;
+        if menu_item(ui, "Preview Characters", "", previews, can) {
+            self.commands.push(Command::PreviewCharacters);
+        }
         if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
             self.show_frame_rate = !self.show_frame_rate;
         }

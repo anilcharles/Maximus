@@ -8,6 +8,8 @@
 @group(0) @binding(5) var colors: texture_2d_array<f32>;
 @group(0) @binding(6) var values: texture_2d_array<f32>;
 @group(0) @binding(7) var image_sampler: sampler;
+// All vertices, with 6 numbers each, to find out where they were.
+@group(0) @binding(9) var<storage, read> vertices: array<f32>;
 @group(0) @binding(8) var<storage, read> parameters: array<vec4f>;
 
 struct VertexOutput {
@@ -21,6 +23,15 @@ struct VertexOutput {
     @location(5) @interpolate(flat) tint: u32,
 }
 
+// Where a vertex was in the previous frame, in the space of its object.
+fn position_before(object: Object, vertex: u32, position: vec3f) -> vec3f {
+    if object.before == 0u {
+        return position;
+    }
+    let at = (vertex + object.before) * 6u;
+    return vec3f(vertices[at], vertices[at + 1u], vertices[at + 2u]);
+}
+
 @vertex
 fn vs_main(
     @location(0) position: vec3f,
@@ -32,7 +43,8 @@ fn vs_main(
     let still = transform_point((*object).model, position);
     let world = swayed(*object, (*object).model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
-    let previous_still = transform_point((*object).previous_model, position);
+    let before = position_before(*object, vertex, position);
+    let previous_still = transform_point((*object).previous_model, before);
     let previous_world = swayed(*object, (*object).previous_model, previous_still, frame.wind.z);
     let previous = frame.previous_view_projection * vec4f(previous_world, 1.0);
     var out: VertexOutput;

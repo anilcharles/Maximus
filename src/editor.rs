@@ -85,6 +85,11 @@ pub enum Command {
     /// Asks for a file with a 3D model, and adds what is in it.
     Import,
     ImportFile(PathBuf),
+    /// Asks for a file with animations for the selected characters, and adds them.
+    ChooseAnimations,
+    AddAnimations(PathBuf),
+    /// Lets characters move in the viewport while nothing plays, or no longer.
+    PreviewCharacters,
     /// Asks for an HDRI for the sky.
     ChooseHdri,
     SetHdri(PathBuf),
@@ -522,6 +527,8 @@ pub struct Editor {
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
+    /// How long characters have been moving in the viewport, if they do while nothing plays.
+    pub character_time: Option<f32>,
     pub show_grid: bool,
     pub show_frame_rate: bool,
     /// Every frame waits for the screen.
@@ -669,6 +676,7 @@ impl Editor {
             full_window: false,
             camera_before_play: None,
             time: 0.0,
+            character_time: None,
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
@@ -884,7 +892,8 @@ impl Editor {
         self.example.and_then(scenes::by_name).unwrap_or_else(|| {
             let physics = self.physics.as_ref();
             let document = self.game.as_ref().map_or(&self.document, Game::document);
-            (self.library).scene_in_play(document, self.moves(), physics)
+            let characters = self.game.as_ref().map(Game::characters);
+            (self.library).scene_in_play(document, self.moves(), physics, characters)
         })
     }
 
@@ -1246,6 +1255,11 @@ impl Editor {
                 self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::ChooseAnimations => self.ask_for_file(Purpose::Animations),
+            Command::AddAnimations(path) => self.add_animation_file(&path),
+            Command::PreviewCharacters => {
+                self.preview_characters(!self.is_previewing_characters());
+            }
             Command::ChooseHdri => self.choose_hdri(),
             Command::SetHdri(path) => self.set_hdri(&path),
             Command::MatchSun => self.match_sun(),
@@ -1433,6 +1447,7 @@ impl Editor {
             }
         }
         self.select_box = None;
+        self.character_time = None;
         self.still = false;
         self.play = Play::Playing;
         self.full_window = full_window;
@@ -1463,6 +1478,7 @@ impl Editor {
                 }
                 // The preview of an animation too.
                 self.pause();
+                self.character_time = None;
             }
             _ => self.path_tracing = mode == Mode::PathTraced,
         }
@@ -1590,6 +1606,13 @@ impl Editor {
     fn import(&mut self, path: &Path) {
         match self.read_model(path, None) {
             Ok((objects, _)) => self.add(objects),
+            // Such a file is for the character that is selected.
+            Err(_)
+                if self.library.is_only_animations(path)
+                    && !self.selected_characters().is_empty() =>
+            {
+                self.add_animation_file(path);
+            }
             Err(error) => self.fail(error),
         }
     }

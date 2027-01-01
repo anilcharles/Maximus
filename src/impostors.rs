@@ -56,6 +56,11 @@ type Look = (usize, [Option<usize>; 3], u32);
 
 /// The look of an object, if pictures can show it.
 fn look(scene: &Scene, object: &Object) -> Option<Look> {
+    // A picture can't show how a character moves.
+    let mut characters = scene.characters.iter();
+    if characters.any(|one| one.meshes.contains(&object.mesh)) {
+        return None;
+    }
     let material = &scene.materials[object.material];
     let images = material.images;
     let all = [images.color, images.normal, images.surface];

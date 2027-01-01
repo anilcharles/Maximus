@@ -119,7 +119,12 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         let Build::Ready(built) = &build else {
             return Err(build.error(&editor.document.scripts).unwrap_or_default());
         };
-        game = Some(Game::new(&editor.document, built, editor.camera)?);
+        game = Some(Game::new(
+            &editor.document,
+            &editor.library,
+            built,
+            editor.camera,
+        )?);
     }
     let mut physics = Physics::new(&editor.document, &editor.library);
     if (physics.is_some() || game.is_some()) && time > LONGEST_FALL {

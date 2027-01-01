@@ -477,9 +477,19 @@ impl VirtualizedGeometry {
         wait: bool,
     ) -> bool {
         if self.buffers.is_none() && !self.too_large {
-            let Some(clusters) = clusters_of(&scene.meshes, wait) else {
+            // What bends has none, and is drawn as a whole.
+            let pairs = scene.meshes.iter().zip(&data.meshes);
+            let stiff = pairs.filter(|(_, range)| !range.is_posed);
+            let stiff: Vec<_> = stiff.map(|(mesh, _)| mesh.clone()).collect();
+            let Some(clusters) = clusters_of(&stiff, wait) else {
                 return false;
             };
+            let mut clusters = clusters.into_iter();
+            let each = data.meshes.iter().map(|range| match range.is_posed {
+                true => Arc::default(),
+                false => clusters.next().expect("one for each"),
+            });
+            let clusters: Vec<_> = each.collect();
             self.buffers = self.create_buffers(device, scene, data, frame_buffer, &clusters);
             self.too_large = self.buffers.is_none();
             if self.too_large {
@@ -499,7 +509,9 @@ impl VirtualizedGeometry {
     ) -> Option<Buffers> {
         let (mut clusters, mut numbers, mut meshes) = (Vec::new(), Vec::new(), Vec::new());
         let mut vertices = Vec::new();
+        let nothing = Mesh::default();
         for ((own, mesh), source) in all.iter().zip(&data.meshes).zip(&scene.meshes) {
+            let source = if mesh.is_posed { &nothing } else { &**source };
             let [x, y, z] = mesh.center.to_array();
             // Pieces that have grown can reach out of the mesh.
             let grown = own.clusters.iter().filter(|_| !own.vertices.is_empty());

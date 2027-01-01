@@ -329,7 +329,9 @@ impl Editor {
                 self.waits_to_play = Some(full_window);
                 return Err(());
             }
-            Some(Outcome::Ready(built)) => Game::new(&self.document, built, self.camera),
+            Some(Outcome::Ready(built)) => {
+                Game::new(&self.document, &self.library, built, self.camera)
+            }
             Some(outcome) => Err(outcome.error(scripts).unwrap_or_default()),
         };
         game.map(Some).map_err(|error| {
@@ -401,7 +403,7 @@ impl Editor {
         let Some(Outcome::Ready(built)) = self.builds.outcome(&self.document.scripts) else {
             return;
         };
-        match Game::new(&self.document, built, camera) {
+        match Game::new(&self.document, &self.library, built, camera) {
             Ok(mut game) => {
                 if let Some(old) = &mut self.game {
                     // What is held stays held.

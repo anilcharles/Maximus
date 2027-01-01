@@ -11,6 +11,7 @@ use crate::{
     mesh::Mesh,
     model::{Image, decompress},
     scene::{Images, Light, Material, Object, Scene},
+    skinning::Skinning,
     streaming::{self, Geometry, Streaming},
     virtual_textures::{self, VirtualTextures, is_compressed},
 };
@@ -27,7 +28,9 @@ pub struct ObjectData {
     tiled: u32,
     sway: f32,
     clear: f32,
-    padding: [u32; 2],
+    /// How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
+    before: u32,
+    padding: u32,
 }
 
 /// Must match `Decal` in decal.wgsl.
@@ -77,6 +80,10 @@ pub struct MeshRange {
     /// False while only its simplest version is on the graphics card. All of `lods` are that one
     /// then.
     pub is_whole: bool,
+    /// Bones move it. Behind its vertices are the same ones as they were in the previous frame.
+    pub is_posed: bool,
+    /// Counts how often they moved it, to notice that it looks different.
+    pub pose: u64,
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
@@ -86,6 +93,8 @@ pub struct Batch {
     pub objects: Range<u32>,
     pub two_sided: bool,
     pub cutout: bool,
+    /// See `MeshRange`.
+    pub is_posed: bool,
 }
 
 /// What `SceneData::edit` had to do.
@@ -102,6 +111,8 @@ pub enum Edit {
 
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
+    /// What bends the characters, if there are some.
+    skinning: Option<Skinning>,
     pub indices: wgpu::Buffer,
     /// Where each vertex is on the images of its material.
     pub uvs: wgpu::Buffer,
@@ -155,7 +166,8 @@ impl ObjectData {
         Self {
             sway: 0.0,
             clear: 0.0,
-            padding: [0; 2],
+            before: 0,
+            padding: 0,
             model: rows(place),
             previous_model: rows(place),
             material: material as u32,
@@ -168,12 +180,14 @@ impl ObjectData {
 
 fn object_data(
     scene: &Scene,
+    meshes: &[MeshRange],
     batches: &[Batch],
     index: usize,
     time: f32,
     previous_time: f32,
 ) -> ObjectData {
     let object = &scene.objects[index];
+    let mesh = &meshes[object.mesh];
     ObjectData {
         model: rows(object.transform_at(time)),
         previous_model: rows(object.transform_at(previous_time)),
@@ -183,7 +197,12 @@ fn object_data(
         tiled: u32::from(scene.meshes[object.mesh].tiled),
         sway: object.sway,
         clear: 0.0,
-        padding: [0; 2],
+        before: if mesh.is_posed {
+            mesh.vertices.len() as u32
+        } else {
+            0
+        },
+        padding: 0,
     }
 }
 
@@ -283,7 +302,7 @@ fn moving(scene: &Scene) -> Vec<usize> {
         .collect()
 }
 
-fn batches(scene: &Scene) -> Vec<Batch> {
+fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
     let mut batches = Vec::new();
     let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
     let same = |a: &Object, b: &Object| a.mesh == b.mesh && cutout(a) == cutout(b);
@@ -294,6 +313,7 @@ fn batches(scene: &Scene) -> Vec<Batch> {
             objects: first..first + group.len() as u32,
             two_sided: scene.meshes[group[0].mesh].two_sided,
             cutout: cutout(&group[0]),
+            is_posed: meshes[group[0].mesh].is_posed,
         });
     }
     batches
@@ -312,10 +332,16 @@ struct Changing {
 }
 
 impl Changing {
-    fn new(device: &wgpu::Device, scene: &Scene, batches: &[Batch], time: f32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        scene: &Scene,
+        meshes: &[MeshRange],
+        batches: &[Batch],
+        time: f32,
+    ) -> Self {
         let usage = Usage::STORAGE | Usage::COPY_DST;
         let object_copy: Vec<_> = (0..scene.objects.len())
-            .map(|index| object_data(scene, batches, index, time, time))
+            .map(|index| object_data(scene, meshes, batches, index, time, time))
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
@@ -341,7 +367,8 @@ impl SceneData {
         } = Geometry::new(device, queue, scene, false);
         let largest_image = virtual_textures::TILE;
         let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
-        let batches = batches(scene);
+        let skinning = Skinning::new(device, scene, &vertices, &meshes);
+        let batches = batches(scene, &meshes);
         let Changing {
             objects,
             stand_ins,
@@ -351,9 +378,10 @@ impl SceneData {
             decals,
             waters,
             object_copy,
-        } = Changing::new(device, scene, &batches, 0.0);
+        } = Changing::new(device, scene, &meshes, &batches, 0.0);
         Self {
             vertices,
+            skinning,
             indices,
             uvs,
             colors,
@@ -404,6 +432,27 @@ impl SceneData {
     fn has_meshes_of(&self, scene: &Scene) -> bool {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.has_characters_of(scene)
+    }
+
+    /// True if the same meshes bend, and as far as before.
+    fn has_characters_of(&self, scene: &Scene) -> bool {
+        let posed = self.meshes.iter().filter(|mesh| mesh.is_posed).count();
+        let same = |mesh: usize, reach| {
+            let known = &self.meshes[mesh];
+            known.is_posed && (known.center, known.radius) == reach
+        };
+        let mut all = scene.characters.iter().flat_map(|one| {
+            let meshes = one.meshes.iter();
+            meshes.map(|&mesh| same(mesh, one.reach))
+        });
+        posed
+            == scene
+                .characters
+                .iter()
+                .map(|one| one.meshes.len())
+                .sum::<usize>()
+            && all.all(|same| same)
     }
 
     fn has_images_of(&self, scene: &Scene) -> bool {
@@ -484,12 +533,17 @@ impl SceneData {
             self.uvs = new.uvs;
             self.indices = new.indices;
             self.meshes = new.meshes;
+            self.skinning = Skinning::new(device, scene, &self.vertices, &self.meshes);
             self.sources = scene.meshes.clone();
+        }
+        if let Some(skinning) = &mut self.skinning {
+            skinning.forget();
+            skinning.update(queue, scene, &mut self.meshes, time, time);
         }
         if let Some(streaming) = &mut self.streaming {
             streaming.objects_changed();
         }
-        let batches = batches(scene);
+        let batches = batches(scene, &self.meshes);
         let new_images = !self.has_images_of(scene);
         if new_images {
             self.image_sources = scene.images.clone();
@@ -509,7 +563,7 @@ impl SceneData {
             || self.water_count as usize != scene.waters.len()
             || self.material_count != scene.materials.len()
         {
-            let new = Changing::new(device, scene, &batches, time);
+            let new = Changing::new(device, scene, &self.meshes, &batches, time);
             self.objects = new.objects;
             self.stand_ins = new.stand_ins;
             self.materials = new.materials;
@@ -531,7 +585,7 @@ impl SceneData {
             };
         }
         for (index, data) in self.object_copy.iter_mut().enumerate() {
-            *data = object_data(scene, &self.batches, index, time, time);
+            *data = object_data(scene, &self.meshes, &self.batches, index, time, time);
         }
         queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
         let materials = material_data(scene, time);
@@ -581,8 +635,18 @@ impl SceneData {
 
     /// Moves everything that moves to where it is at `time`.
     pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
+        if let Some(skinning) = &mut self.skinning {
+            skinning.update(queue, scene, &mut self.meshes, time, previous_time);
+        }
         for &index in &self.moving {
-            self.object_copy[index] = object_data(scene, &self.batches, index, time, previous_time);
+            self.object_copy[index] = object_data(
+                scene,
+                &self.meshes,
+                &self.batches,
+                index,
+                time,
+                previous_time,
+            );
         }
         // One large write is much faster than many small ones, even with unchanged objects
         // in between.
