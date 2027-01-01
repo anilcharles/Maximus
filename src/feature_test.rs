@@ -36,6 +36,8 @@ const TOO_LONG: f64 = 1.0;
 const TOO_SLOW: &str = "a frame took too long";
 /// Frames that may take longer, because something is prepared in them.
 const FIRST: u32 = 8;
+/// How long one of those may take, in seconds.
+const LONGEST: f64 = 5.0;
 /// Rays in each direction, to see if there is anything that they can hit.
 const RAYS: u32 = 16;
 
@@ -171,7 +173,8 @@ impl Test<'_> {
             let sent = before.elapsed();
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
             let took = before.elapsed().as_secs_f64();
-            if number >= FIRST && took > TOO_LONG {
+            let most = if number < FIRST { LONGEST } else { TOO_LONG };
+            if took > most {
                 let _ = self.profiler.read(self.gpu)?;
                 let result = json!({"wall": round(took * 1000.0), "wrong": [TOO_SLOW]});
                 return Ok((result, self.canvas.read(self.gpu)?));

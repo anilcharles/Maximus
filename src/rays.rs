@@ -37,6 +37,8 @@ pub struct World {
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
     placed: Option<f32>,
+    /// The meshes that changed since then, while everything else stayed. Empty if none did.
+    changed: Vec<bool>,
     /// Where the camera was when all objects were placed.
     around: Vec3,
     detail: Detail,
@@ -114,6 +116,7 @@ impl World {
             tlas,
             meshes: create_meshes(device, scene, data, detail),
             placed: None,
+            changed: Vec::new(),
             around: Vec3::ZERO,
             detail,
         }
@@ -195,7 +198,10 @@ impl World {
         queue.submit([encoder.finish()]);
         // See `bend`.
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        self.placed = None;
+        self.changed.resize(self.blases.len(), false);
+        for &mesh in moved {
+            self.changed[mesh] = true;
+        }
     }
 
     /// Lets rays hit the objects where they are at `time`, if they aren't there already.
@@ -215,7 +221,8 @@ impl World {
             self.around = camera;
         }
         let moves = || !scene.changing_materials.is_empty() || data.has_moving();
-        if bends || self.placed.is_none_or(|placed| placed != time && moves()) {
+        let changes = !self.changed.is_empty();
+        if bends || changes || self.placed.is_none_or(|placed| placed != time && moves()) {
             let only_moving = self.placed.is_some();
             self.place(encoder, scene, data, time, only_moving);
         }
@@ -263,7 +270,12 @@ impl World {
         let materials = scene.materials_at(time);
         for (index, object) in scene.objects.iter().enumerate() {
             // A material that starts to glow changes the object, too.
-            if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
+            let is_changed = self.changed.get(object.mesh).is_some_and(|changed| *changed);
+            if only_moving
+                && !is_changed
+                && object.motion.is_none()
+                && scene.changing_materials.is_empty()
+            {
                 continue;
             }
             let material = &materials[object.material];
@@ -303,6 +315,7 @@ impl World {
                 flags,
             ));
         }
+        self.changed.clear();
         encoder.build_acceleration_structures([], [&self.tlas]);
         self.keeper.keep(encoder);
     }
