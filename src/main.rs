@@ -24,6 +24,8 @@ mod editor_windows;
 mod environment;
 mod exposure;
 mod figures;
+mod file_assets;
+mod file_ui;
 mod file_window;
 mod film;
 mod find_ui;
@@ -59,6 +61,7 @@ mod mesh_edit;
 mod mesh_tools;
 mod mesh_ui;
 mod model;
+mod model_picture;
 mod new_project;
 mod occlusion;
 mod particles;
@@ -664,8 +667,6 @@ impl ApplicationHandler for App {
                 let is_scene = path.extension().is_some_and(|ending| ending == "json");
                 self.editor.commands.push(if is_scene {
                     Command::OpenFile(path)
-                } else if is_hdri(&path) {
-                    Command::SetHdri(path)
                 } else if path.extension().is_some_and(|ending| ending == "rs") {
                     Command::Code(CodeAct::ImportFile(path))
                 } else if is_sound(&path) {
@@ -1021,12 +1022,6 @@ impl Arguments {
         }
         Ok(())
     }
-}
-
-/// Whether a file is an HDRI for the sky.
-fn is_hdri(path: &std::path::Path) -> bool {
-    let ending = path.extension().and_then(|ending| ending.to_str());
-    ending.is_some_and(|ending| matches!(ending.to_lowercase().as_str(), "hdr" | "exr"))
 }
 
 fn main() {

@@ -1,5 +1,5 @@
-//! What all scenes of a project have together: code files, sounds, attenuations, reusable objects, and
-//! the materials and images that those need or that were chosen for it.
+//! What all scenes of a project have together: code files, sounds, attenuations, reusable objects with the models they are made
+//! of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it
@@ -98,6 +98,7 @@ impl Document {
         self.take_materials(from, &theirs, &mine);
         let old = std::mem::replace(&mut self.reusables, from.reusables.clone());
         self.follow_all(&old);
+        self.take_files(from);
         self.forget_sources();
         for object in &mut self.objects {
             object.scripts.retain(|given| is_known(given.script));
@@ -227,9 +228,11 @@ impl Document {
         let images = self.images.iter().map(|known| &known.folder);
         let scripts = self.scripts.iter().map(|known| &known.folder);
         let reusables = self.reusables.iter().map(|known| &known.folder);
+        let files = self.files.iter().map(|known| &known.folder);
+        let named = materials.chain(images).chain(scripts);
+        let named = named.chain(reusables).chain(files);
         let sounds = self.sounds.iter().map(|known| &known.folder);
         let attenuations = self.attenuations.iter().map(|known| &known.folder);
-        let named = materials.chain(images).chain(scripts).chain(reusables);
         let named = named.chain(sounds).chain(attenuations);
         let mut missing: Vec<String> = Vec::new();
         for name in named.flatten() {
@@ -545,7 +548,7 @@ mod tests {
     use glam::Vec3;
 
     use super::*;
-    use crate::document::Shape;
+    use crate::document::{Shape, VERSION};
 
     const RULES: &str = "use maximus::*;\ngame! { pub struct Rules {} }\nimpl Game for Rules {}";
 
@@ -674,10 +677,7 @@ mod tests {
         file.others[0].scripts.reverse();
         let text = serde_json::to_string(&file).unwrap();
         let version = |number: u32| format!("\"version\":{number},");
-        let text = text.replace(
-            &version(crate::document::VERSION),
-            &version(WITH_SHARED - 1),
-        );
+        let text = text.replace(&version(VERSION), &version(WITH_SHARED - 1));
         let read = Document::parse(&text).unwrap();
         let names = |document: &Document| -> Vec<String> {
             document

@@ -53,7 +53,9 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders
   with a handle. Sections where nothing is set start folded. Render has the techniques in groups,
   with what they cost.
-- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene. The panel
+- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene. Files are
+  imported into Assets first and placed from there. Where a panel lets a person choose a new file, it
+  is imported into Assets too. No file gets into a scene without being there. The panel
   folds to its tabs (Cmd B).
 - **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
   the viewport. Screenshots and the Render Queue save PNG files.

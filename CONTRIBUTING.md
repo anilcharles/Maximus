@@ -62,6 +62,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/scene_tabs.rs` | The scenes of a project and their tabs |
 | `src/materials.rs` | Materials and images that objects share |
+| `src/file_assets.rs` | The 3D models and HDRIs in the assets, and the rule that a scene uses no others |
+| `src/file_ui.rs` | How they look in the assets and the inspector |
+| `src/model_picture.rs` | The pictures of models in the assets, drawn by the processor |
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
@@ -90,7 +93,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/sound_tools.rs` | What AI tools can do with them |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
-| `src/shared.rs` | What all scenes of a project have together: code, sounds, reusable objects and their materials |
+| `src/shared.rs` | What all scenes of a project have together: code, sounds, reusable objects, and their materials and models |
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |

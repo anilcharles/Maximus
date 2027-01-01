@@ -340,8 +340,8 @@ pub type CastKey = (PathBuf, usize, bool, Vec<PathBuf>);
 /// Why a file without a mesh can't be an object of its own.
 pub fn only_animations(path: &Path) -> String {
     format!(
-        "{} only has animations. Select a character, and add the file under Animation in the \
-         Inspector.",
+        "{} only has animations. Drag it from the assets onto a character, or select one and add the \
+         file under Animation in the Inspector.",
         path.display()
     )
 }

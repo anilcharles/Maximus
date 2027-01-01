@@ -62,7 +62,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model, an image, a sound or a code file, or open a project",
+                "Import a 3D model, an HDRI, an image, a sound or a code file, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -660,7 +660,7 @@ impl Editor {
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
                 "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, make materials, write and run its code, play it, import models, images and sounds, take pictures, render from \
+                 objects, make materials, write and run its code, play it, import models, images, HDRIs and sounds, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
                  changes, and can undo its changes to the objects, materials, sounds and code of a scene. Only programs on this computer that \
                  have the key can connect.",
