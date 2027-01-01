@@ -15,6 +15,7 @@ use crate::{
     environment::Panorama,
     exposure::{self, Exposure, Meter},
     film,
+    finished_ground::{self, FinishedGround},
     gfx::{self, view},
     glass::{self, Glass},
     gpu::Gpu,
@@ -51,7 +52,8 @@ pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some, and then what
 /// only some materials have in `TRAITS_FORMAT`. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
-const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
+pub const GBUFFER_FORMATS: [Format; 3] =
+    [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
 /// Two whole numbers, for `pack_traits` in common.wgsl.
 const TRAITS_FORMAT: Format = Format::Rg32Uint;
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
@@ -114,6 +116,11 @@ impl FrameUniform {
             ..Self::zeroed()
         }
     }
+
+    /// For `ground_pipelines`: as how far away materials are drawn.
+    pub fn look_from(&mut self, far: f32) {
+        self.lens.x = far;
+    }
 }
 
 /// Ways to do less that look about the same. Only changed to compare.
@@ -128,6 +135,8 @@ pub struct Savings {
     pub ground_error: f32,
     /// How many pixels each pixel of an impostor may cover, in each direction.
     pub impostor_pixels: f32,
+    /// The material of near ground is worked out once: see finished_ground.rs.
+    pub finished_ground: bool,
 }
 
 impl Default for Savings {
@@ -137,6 +146,7 @@ impl Default for Savings {
             shadow_error: 2.0,
             ground_error: 1.0,
             impostor_pixels: 1.0,
+            finished_ground: false,
         }
     }
 }
@@ -341,6 +351,8 @@ pub struct Renderer {
     /// For meshes seen from the front only, for those seen from both sides, and for those with
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
+    /// Made again after every edit.
+    finished_ground: Option<FinishedGround>,
     gbuffer_bindings: [wgpu::BindGroup; 3],
     /// Made when there is something that makes some.
     particles: Option<Particles>,
@@ -514,6 +526,7 @@ impl Renderer {
             measures: false,
             shown_at: None,
             gbuffer_pipelines,
+            finished_ground: None,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
             output_size: size,
             shared,
@@ -578,6 +591,7 @@ impl Renderer {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
         }
         self.edits = self.edits.wrapping_add(1);
+        self.finished_ground = None;
         if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
                 data: &shared.data,
@@ -683,6 +697,7 @@ impl Renderer {
             virtualized.objects_replaced();
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
+        self.finished_ground = None;
         if let Some(mut shadows) = shared.virtual_shadows.take() {
             shadows.images_replaced(&self.shadow_inputs());
             self.shared.virtual_shadows = Some(shadows);
@@ -1512,6 +1527,7 @@ impl Renderer {
             .is_some_and(|last| (self.shared.data).is_same_at(&self.scene, last.time, frame.time));
         let uniform = self.prepare(frame);
         self.stream_meshes(frame);
+        self.finish_ground(frame);
         if uses_tiles && reset && !self.loads_in_background {
             self.wait_for_tiles(uniform);
         }
@@ -1990,6 +2006,32 @@ impl Renderer {
         write(&uniform);
     }
 
+    /// Works out some of the ground around the camera, or all of it if nobody waits.
+    fn finish_ground(&mut self, frame: &Frame) {
+        if !self.savings.finished_ground {
+            self.finished_ground = None;
+            return;
+        }
+        let shared = &self.shared;
+        if self.finished_ground.is_none() {
+            self.finished_ground = FinishedGround::new(&finished_ground::Inputs {
+                device: &self.device,
+                scene: &self.scene,
+                data: &shared.data,
+                frame_buffer: &shared.frame_buffer,
+                visible: shared.visibility.visible(),
+            });
+        }
+        let Some(ground) = &mut self.finished_ground else {
+            return;
+        };
+        let gpu = (&self.device, &self.queue);
+        let (place, forward) = (frame.camera.position, frame.camera.forward());
+        while ground.update(gpu, &self.scene, &shared.data, place, forward) > 0
+            && !self.builds_in_background
+        {}
+    }
+
     fn draw_gbuffer(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2058,6 +2100,13 @@ impl Renderer {
         } else {
             visibility::CAMERA
         };
+        let ground = (self.finished_ground.as_ref())
+            .filter(|_| !from_behind && !self.clustered && self.savings.finished_ground);
+        if let Some(ground) = ground {
+            ground.start(&mut pass);
+            let (visibility, data) = (&self.shared.visibility, &self.shared.data);
+            visibility.draw(&mut pass, data, view, |batch| ground.has(batch));
+        }
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -2071,7 +2120,7 @@ impl Renderer {
                         (true, _) => 2,
                         (false, two_sided) => usize::from(two_sided),
                     };
-                    batch_kind == kind
+                    batch_kind == kind && ground.is_none_or(|ground| !ground.has(batch))
                 });
         }
     }
@@ -2463,17 +2512,59 @@ fn bind_gbuffer(
     shared: &Shared,
 ) -> [wgpu::BindGroup; 3] {
     pipelines.each_ref().map(|pipeline| {
-        let mut resources = vec![
-            (0, shared.frame_buffer.as_entire_binding()),
-            (1, shared.data.objects.as_entire_binding()),
-            (2, shared.data.materials.as_entire_binding()),
-            (3, shared.visibility.visible()),
-            (4, shared.data.uvs.as_entire_binding()),
-            (8, shared.data.parameters.as_entire_binding()),
-            (9, shared.data.vertices.as_entire_binding()),
-        ];
-        resources.extend(shared.data.image_bindings([5, 6, 7]));
+        let visible = shared.visibility.visible();
+        let resources = surface_resources(&shared.data, &shared.frame_buffer, visible);
         gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
+    })
+}
+
+/// What gbuffer.wgsl reads.
+pub fn surface_resources<'a>(
+    data: &'a SceneData,
+    frame_buffer: &'a wgpu::Buffer,
+    visible: wgpu::BindingResource<'a>,
+) -> Vec<(u32, wgpu::BindingResource<'a>)> {
+    let mut resources = vec![
+        (0, frame_buffer.as_entire_binding()),
+        (1, data.objects.as_entire_binding()),
+        (2, data.materials.as_entire_binding()),
+        (3, visible),
+        (4, data.uvs.as_entire_binding()),
+        (8, data.parameters.as_entire_binding()),
+        (9, data.vertices.as_entire_binding()),
+    ];
+    resources.extend(data.image_bindings([5, 6, 7]));
+    resources
+}
+
+/// The shaders of finished_ground.rs: what finishes ground, and what then reads it.
+pub fn ground_sources(graphs: &Graphs) -> [(String, String); 2] {
+    let (code, source) = (graphs.shader_code(), gbuffer_source(graphs));
+    // A tile is seen by the camera from anywhere, so how far away it is has to be fixed.
+    let far = "distance(p.position, frame.camera_position.xyz)";
+    // Seen from above, this has no edges where a direction would jump.
+    let normal = "encode_direction(surface.normal)";
+    let finish = (
+        code.replace(far, "frame.lens.x"),
+        source.replace(normal, "surface.normal.xz"),
+    );
+    let read = source + include_str!("shaders/finished_ground.wgsl");
+    [finish, (code, read)]
+}
+
+/// For `ground_sources`.
+pub fn ground_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 2] {
+    let buffers = [Some(wgpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+    })];
+    let [finish, read] = ground_sources(graphs);
+    [(finish, "fs_main"), (read, "fs_ground")].map(|((code, source), fragment)| {
+        let module = gfx::shader_with(device, "ground", &code, &source);
+        let side = Some(wgpu::Face::Back);
+        let entries = ("vs_main", fragment);
+        create_gbuffer_pipeline(device, &module, side, entries, &buffers, &GBUFFER_FORMATS)
     })
 }
 

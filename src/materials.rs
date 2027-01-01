@@ -192,6 +192,33 @@ impl Graphs {
         Some(self.count)
     }
 
+    /// Whether the material with this number looks the same at any time and from every side. How far
+    /// away it is can still matter. Also true for 0, which has no nodes.
+    pub fn is_same_from_everywhere(&self, number: u32) -> bool {
+        let start = format!("fn graph_{number}");
+        let own = (self.code.match_indices(&start)).filter(|(at, _)| {
+            let after = self.code[at + start.len()..].chars().next();
+            !after.is_some_and(|letter| letter.is_ascii_digit())
+        });
+        let depends = [
+            "p.view",
+            "p.time",
+            "p.front",
+            "p.behind",
+            "frame.",
+            "graph_screen(",
+            "graph_depth(",
+            "graph_view_on_image(",
+            "graph_fuzzy(",
+            "graph_moved(",
+        ];
+        own.map(|(at, _)| {
+            let rest = &self.code[at + 3..];
+            &rest[..rest.find("\nfn ").unwrap_or(rest.len())]
+        })
+        .all(|code| !depends.iter().any(|name| code.contains(name)))
+    }
+
     /// What comes between common.wgsl and a shader that uses materials.
     pub fn shader_code(&self) -> String {
         let mut colors = String::new();
