@@ -98,7 +98,8 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset until they are measured on the M1 Max. Virtual shadow maps and occlusion culling are only on in Cinematic until then.
+   preset until they are measured on the M1 Max. Virtual shadow maps are off in every preset
+   because they were slower in the mountains, see [below](#virtual-shadow-maps). Occlusion culling is on from High on.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -223,7 +224,7 @@ occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach 
 | Ultra | 80% | yes | yes | yes |
 | Cinematic | 80% | yes | yes | yes |
 
-Cinematic also has virtual shadow maps, fog that light shines through, clouds, contact shadows, screen-space
+Cinematic also has fog that light shines through, clouds, contact shadows, screen-space
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
@@ -369,8 +370,15 @@ moved and an object was edited look the same as new ones (0.03 of 255 difference
 
 It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
 Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
-likely slower than the usual shadow maps. Previews of cameras use the usual ones. **The speed on the M1 Max is not
-measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+virtualshadows`.
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. Switch them on in the Render tab, or
+with `--with high+virtualshadows`.
+
+**They are off in every preset, because they were slower in a large landscape.** On the M1 Max at 2056×1290, at a lake with
+dense grass in the mountains (1.8 million objects), a frame of High took 59 ms with the usual shadow maps and 58 ms with
+virtual ones while the camera stood still, and 78 and 124 ms while it moved. Virtual ones also took about 7 ms more of the
+processor's time. In Cinematic, which has wind, a frame there took 431 ms, 323 of them for drawing pages: every page that a
+swaying plant within 20 m touches is drawn again in each frame. That wind is the reason is likely, but not measured on
+its own.
 
 ### Occlusion culling
 

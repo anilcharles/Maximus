@@ -105,7 +105,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ),
     (
         "cinematic",
-        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+virtualshadows+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+impostors+demandprobes+scale80",
+        "sun+lights+sky+culling+shadows+lod+clusters+gtao+upscaling+gi+lampshadows+film+volumetrics+contactshadows+reflections+subsurface+wind+occlusion+impostors+demandprobes+scale80",
     ),
 ];
 

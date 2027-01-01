@@ -97,10 +97,22 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
         "occlusion" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready in about half \
-             the time.",
+            "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready in about two \
+             thirds of the time.",
         ),
-        "demandprobes" | "virtualshadows" => (
+        "virtualshadows" => (
+            "Costs time",
+            WARNING,
+            "Measured on a Mac with an M1 Max: in a large landscape, a frame takes longer with it, \
+             mostly while the camera moves or plants sway.",
+        ),
+        "impostors" => (
+            "Saves time",
+            GO,
+            "Measured on a Mac with an M1 Max: a frame is ready sooner with it where there are \
+             many plants.",
+        ),
+        "demandprobes" => (
             "Saves time",
             GO,
             "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready sooner with \
