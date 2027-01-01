@@ -151,7 +151,7 @@ impl Image {
         let mut levels = vec![image.into_raw()];
         let mut size = size as usize;
         while size > 1 {
-            let next = halved(&levels[levels.len() - 1], size, is_color);
+            let next = halved(&levels[levels.len() - 1], size, is_color, cutoff > 0.0);
             levels.push(next);
             size /= 2;
         }
@@ -317,23 +317,34 @@ fn keep_solid(pixels: &mut [u8], cutoff: f32, solid: f32) {
     }
 }
 
-/// The average of every 2 x 2 pixels.
-fn halved(pixels: &[u8], size: usize, is_color: bool) -> Vec<u8> {
+/// The average of every 2 x 2 pixels. If the image has holes, what color they have counts for nothing:
+/// it is often black, and would make leaves darker in the distance.
+fn halved(pixels: &[u8], size: usize, is_color: bool, has_holes: bool) -> Vec<u8> {
     let half = size / 2;
     let mut out = Vec::with_capacity(half * half * 4);
     for y in 0..half {
         for x in 0..half {
+            let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dy]| {
+                let first = ((y * 2 + dy) * size + x * 2 + dx) * 4;
+                [0, 1, 2, 3].map(|channel| f32::from(pixels[first + channel]))
+            });
             for channel in 0..4 {
-                let at = |dx, dy| {
-                    let value = pixels[((y * 2 + dy) * size + x * 2 + dx) * 4 + channel];
-                    f32::from(value)
+                let weights = four.map(|pixel| match has_holes && channel < 3 {
+                    true => pixel[3] + 0.001,
+                    false => 1.0,
+                });
+                let average = |value: fn(f32) -> f32| {
+                    let parts = four.iter().zip(weights);
+                    let sum: f32 = parts
+                        .map(|(pixel, weight)| value(pixel[channel]) * weight)
+                        .sum();
+                    sum / weights.iter().sum::<f32>()
                 };
-                let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                 // Light adds up, and the numbers of a color are close to its square root.
                 out.push(if is_color {
-                    (four.iter().map(|v| v * v).sum::<f32>() / 4.0).sqrt() + 0.5
+                    average(|v| v * v).sqrt() + 0.5
                 } else {
-                    four.iter().sum::<f32>() / 4.0 + 0.5
+                    average(|v| v) + 0.5
                 } as u8);
             }
         }
@@ -1308,6 +1319,19 @@ pub mod tests {
         assert!(Model::open(&path, None).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert!(Model::open(&path, None).is_err());
+    }
+
+    #[test]
+    fn holes_do_not_darken_leaves() {
+        // One green pixel next to three black ones that are cut out.
+        let mut pixels = [0; 16];
+        pixels[..4].copy_from_slice(&[40, 200, 60, 255]);
+        assert_eq!(halved(&pixels, 2, true, true)[..3], [40, 200, 60]);
+        // Without holes, all four count.
+        assert_eq!(halved(&pixels, 2, true, false)[..3], [20, 100, 30]);
+        // Nothing but holes stays as it is.
+        let holes = [10, 20, 30, 0].repeat(4);
+        assert_eq!(halved(&holes, 2, true, true), [10, 20, 30, 0]);
     }
 
     #[test]
