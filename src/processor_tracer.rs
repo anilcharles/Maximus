@@ -568,7 +568,8 @@ mod tests {
         let mut processor = ProcessorTracer::new(scene.clone(), picture::FORMAT);
         let canvas = Canvas::new(&gpu, SIZE);
         wait(&gpu, &mut processor, &mut scene, &frame, &canvas.view);
-        assert!(canvas.read(&gpu).unwrap().brightness() > 5.0);
+        let brightness = canvas.read(&gpu).unwrap().brightness();
+        assert!(brightness > 5.0, "{brightness}");
         drop(processor.end());
     }
 

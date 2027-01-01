@@ -244,33 +244,20 @@ fn leave_round(hit: Hit, direction: vec3f, rise: vec3f) -> vec3f {
     return leave(hit, hit.flat_normal) + rise;
 }
 
-// How much light from `light` goes on to where the ray came from, including the cosine.
+// How much light from `light` goes on to where the ray came from, including the cosine. Shaders become
+// much larger with everything that asks for it again, so this asks only once.
 fn reflected(hit: Hit, light: vec3f) -> vec3f {
-    if hit.only_glossy {
-        return max(brdf(hit.surface, light) - matte_brdf(hit.surface, light), vec3f(0.0));
-    }
-    if !hit.only_matte {
-        return brdf(hit.surface, light);
-    }
-    let surface = hit.surface;
-    let n_l = dot(surface.normal, light);
-    if n_l <= 0.0 {
-        // Light that shines through is always matte.
-        return brdf(surface, light);
-    }
-    if HAS_TRAITS && surface.special {
-        return special_brdf(surface, light).matte;
-    }
-    let f = fresnel(surface, saturate(dot(surface.view, normalize(light + surface.view))));
-    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
-        * (1.0 - surface.translucent) * n_l;
+    let sent = sent_on(hit.surface, light);
+    return select(sent.matte, vec3f(0.0), hit.only_glossy) + select(sent.glossy, vec3f(0.0), hit.only_matte);
 }
 
 // How much of the light from `light` that a surface sends on is matte, not glossy.
 fn matte_share(hit: Hit, light: vec3f) -> vec3f {
-    var matte = hit;
-    matte.only_matte = true;
-    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
+    if hit.only_matte || hit.only_glossy {
+        return vec3f(f32(hit.only_matte));
+    }
+    let sent = sent_on(hit.surface, light);
+    return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
 // Where the light came from that `sunlight` or `lamplight` found last.
