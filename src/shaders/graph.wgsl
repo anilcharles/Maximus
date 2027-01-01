@@ -252,7 +252,6 @@ fn graph_side(
     weights /= weights.x + weights.y + weights.z;
     weights = max(weights - 0.04, vec3f(0.0));
     weights /= weights.x + weights.y + weights.z;
-    weights = graph_pick(weights, graph_dice.x);
     var sum = vec4f(0.0);
     for (var i = 0; i < 3; i++) {
         if weights[i] > 0.0 {
@@ -264,6 +263,55 @@ fn graph_side(
     return sum;
 }
 
+// `graph_growing_image` with only one of the images that fade into each other. Neighbouring pixels choose
+// different ones, and a graphics card takes the time of every branch that one of them takes. So there
+// is only one place that reads, and all pixels get there the same way.
+fn graph_chosen_image(
+    reading: u32, image: u32, position: vec3f, size: f32, grows_from: f32, varies: bool,
+    p: GraphPlace,
+) -> vec4f {
+    let far = distance(p.position, frame.camera_position.xyz);
+    let grown = clamp(0.5 * log2(max(far / max(grows_from, 0.001), 1.0)), 0.0, GROWS);
+    let step = select(0.0, grown, grows_from > 0.0);
+    let now = floor(step);
+    let larger = select(0.0, 1.0, graph_dice.z < smoothstep(0.5, 1.0, step - now));
+    let scale = exp2(-2.0 * (now + larger)) / max(size, 0.001);
+
+    var sides = pow(abs(p.normal), vec3f(6.0));
+    sides = max(sides / (sides.x + sides.y + sides.z) - 0.03, vec3f(0.0));
+    let side = graph_pick(sides / (sides.x + sides.y + sides.z), graph_dice.y);
+    let way = select(vec3f(-1.0), vec3f(1.0), p.normal >= vec3f(0.0));
+    // The directions in the scene that go right and down on the image.
+    let right = vec3f(side.y + side.z * way.z, 0.0, -side.x * way.x);
+    let down = vec3f(0.0, side.y - 1.0, side.y);
+    let sizes = mat2x2f(
+        scale * vec2f(dot(p.x, right), dot(p.x, down)),
+        scale * vec2f(dot(p.y, right), dot(p.y, down)));
+    var uv = scale * vec2f(dot(position, right), dot(position, down));
+    if varies {
+        // See `graph_side`.
+        let place = uv * 1.7;
+        let leaning = vec2f(place.x - place.y * 0.57735027, place.y * 1.1547005);
+        let first = floor(leaning);
+        let inside = leaning - first;
+        let last = 1.0 - inside.x - inside.y;
+        let turned = last <= 0.0;
+        var parts = pow(abs(vec3f(last, select(inside, 1.0 - inside.yx, turned))), vec3f(7.0));
+        parts = max(parts / (parts.x + parts.y + parts.z) - 0.04, vec3f(0.0));
+        let part = graph_pick(parts / (parts.x + parts.y + parts.z), graph_dice.x);
+        let corner = vec3i(vec2i(first) + vec2i(part.yz) + select(0, i32(part.x), turned), 0);
+        let moved = vec2f(graph_corner(corner), graph_corner(corner + vec3i(0, 0, 7)));
+        let is_small = min(dot(sizes[0], sizes[0]), dot(sizes[1], sizes[1])) > 0.0625;
+        uv += select(moved, vec2f(0.0), is_small);
+    }
+    let found = graph_image(reading, image, uv, sizes[0], sizes[1]);
+    if reading != 2u {
+        return found;
+    }
+    // The green of a bump points up on the image.
+    return graph_bump(vec4f(found.x * right - found.y * down, found.z), found.w, p);
+}
+
 // How often an image that grows gets four times as large.
 const GROWS = 3.0;
 
@@ -273,6 +321,9 @@ fn graph_growing_image(
     reading: u32, image: u32, position: vec3f, size: f32, grows_from: f32, varies: bool,
     p: GraphPlace,
 ) -> vec4f {
+    if graph_dice.x >= 0.0 {
+        return graph_chosen_image(reading, image, position, size, grows_from, varies, p);
+    }
     if grows_from <= 0.0 {
         return graph_world_image(reading, image, position, size, varies, p);
     }
@@ -281,11 +332,7 @@ fn graph_growing_image(
     let now = floor(step);
     let wide = size * exp2(2.0 * now);
     // They fade into each other over about half of the way to the next size.
-    let fade = smoothstep(0.5, 1.0, step - now);
-    let next = graph_pick(vec3f(1.0 - fade, fade, 0.0), graph_dice.z).y;
-    if next >= 1.0 {
-        return graph_world_image(reading, image, position, 4.0 * wide, varies, p);
-    }
+    let next = smoothstep(0.5, 1.0, step - now);
     let near = graph_world_image(reading, image, position, wide, varies, p);
     if next <= 0.0 {
         return near;
@@ -311,7 +358,6 @@ fn graph_world_image(
     // Most places need only one side.
     weights = max(weights - 0.03, vec3f(0.0));
     weights /= weights.x + weights.y + weights.z;
-    weights = graph_pick(weights, graph_dice.y);
     let way = select(vec3f(-1.0), vec3f(1.0), p.normal >= vec3f(0.0));
     var sum = vec4f(0.0);
     var bump = vec3f(0.0);
@@ -336,18 +382,23 @@ fn graph_world_image(
     if reading != 2u {
         return sum;
     }
+    return graph_bump(vec4f(bump, sum.z), sum.w, p);
+}
+
+// A bump in the scene as one on the surface. `bump.w` is how much of it goes along the surface's direction.
+fn graph_bump(bump: vec4f, alpha: f32, p: GraphPlace) -> vec4f {
     // What is added to the direction of the surface, in the way that `bumpy_normal` reads it.
-    let bent = normalize(p.normal * max(sum.z, 0.1) + bump - p.normal * dot(p.normal, bump));
+    let bent = normalize(p.normal * max(bump.w, 0.1) + bump.xyz - p.normal * dot(p.normal, bump.xyz));
     let lies = p.lies;
     let right = dot(lies[0], lies[0]);
     let down = dot(lies[1], lies[1]);
     if right <= 0.0 || down <= 0.0 {
-        return vec4f(0.0, 0.0, 1.0, sum.w);
+        return vec4f(0.0, 0.0, 1.0, alpha);
     }
     let long = sqrt(max(right, down));
     let found = vec3f(
         dot(bent, lies[0]) * long / right, -dot(bent, lies[1]) * long / down, dot(bent, p.normal));
-    return vec4f(normalize(found), sum.w);
+    return vec4f(normalize(found), alpha);
 }
 
 fn graph_smooth_step(low: f32, high: f32, value: f32) -> f32 {
