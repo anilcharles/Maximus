@@ -416,7 +416,7 @@ mod tests {
         assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
         // At the ground, from far up: quickly at first, and slowly at the end.
         test.editor
-            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.9));
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.999));
         let steps = turns(&mut test, 60);
         assert!(steps[0] > 30.0, "{steps:?}");
         assert!(steps[52] < 0.3, "{steps:?}");
