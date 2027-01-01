@@ -2919,7 +2919,7 @@ pub const EXPLAINED: [Technique; 30] = [
         title: "Occlusion Culling",
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
-               picture stays the same. Virtualized Geometry doesn't use it.",
+               picture stays the same. Virtualized Geometry and Voxel Trees don't use it.",
     },
     Technique {
         name: "contactshadows",

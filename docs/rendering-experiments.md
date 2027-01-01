@@ -5,7 +5,7 @@ Which techniques give Maximus the best picture for the least cost, measured in t
 **Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
 the comparison of many-light sampling, and DDGI from step 8. Impostors, world streaming, virtual shadow maps, occlusion culling, many-light sampling,
 screen-space reflections (step 9), fog and clouds, wind, decals, water, particles, contact shadows, subsurface scattering, depth of field, motion blur
-and automatic exposure are built, but their speed on the M1 Max is not measured yet.**
+and automatic exposure are built, but their speed on the M1 Max is not measured yet. Voxel trees are built and measured.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
 illumination (GI) and reflections.
@@ -99,7 +99,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset until they are measured on the M1 Max. Virtual shadow maps and occlusion culling are only on in Cinematic until then.
+   preset until they are measured on the M1 Max. Voxel trees are off in every preset too. Virtual shadow maps and occlusion culling are only on in Cinematic until then.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
@@ -363,13 +363,14 @@ size of a pixel, an idea from [Nanite Foliage](https://dev.epicgames.com/documen
   in holes. Each has a color, a direction and how rough it is, in 16 bytes, so no image is read while drawing.
 - Any first part of the list is spread evenly over the plant. Each view takes 1.5 for every pixel of surface, as some
   hide others. Those seen from the side are left out by chance, so that a leaf covers as much as its triangles would.
-- One voxel is drawn as one point. Every graphics card can do that, also those without the 64-bit atomics or mesh
-  shaders that Nanite needs, such as the M1.
+- One voxel is drawn as one point. Every graphics card can do that, also the M1, which
+  has no 64-bit atomics.
 - A plant changes to voxels once its triangles are smaller than a pixel. The camera and each part of the sun's shadow
   decide that for themselves.
 
-Trunks, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep
-their meshes, and so do rays. The lists are made in the background when a scene is opened.
+Trunks, images that repeat every meter, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep
+their meshes, and so do rays. The lists are made in the background once it is switched on, and again
+for meshes that are edited.
 
 @@TIMES@@
 
@@ -410,7 +411,7 @@ How much the camera draws, at 480×270 with LOD:
 
 So it pays off between houses or walls, and only costs time in the open, where nothing hides much. In the
 stress scene, drawing everything takes 0.34 ms on the M1 Max, and it can't save more than that there. It is meant for
-worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry doesn't use
+worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry and voxel trees don't use
 it. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab,
 or with `--with high+occlusion`.
 

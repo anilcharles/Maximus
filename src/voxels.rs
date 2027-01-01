@@ -35,8 +35,8 @@ use crate::{
 const VIEWS: usize = 1 + CASCADES;
 /// How many voxels are drawn together. Must match voxels.wgsl.
 const CHUNK: u32 = 128;
-/// The most chunks in each view. Must match voxels.wgsl.
-const MOST_CHUNKS: u32 = 1 << 17;
+/// The most chunks in each view. If more are wanted, every plant gets fewer. Must match voxels.wgsl.
+const MOST_CHUNKS: u32 = 1 << 18;
 /// How many voxels a mesh has at least and at most, at 16 bytes each.
 const FEWEST: usize = CHUNK as usize;
 const MOST: usize = 1 << 18;
@@ -110,7 +110,7 @@ struct Voxels {
     triangles: usize,
 }
 
-/// A point of an image.
+/// The colors of an image.
 struct Texels {
     pixels: Vec<u8>,
     size: usize,
@@ -323,6 +323,14 @@ struct Known {
     voxels: Option<Arc<Voxels>>,
 }
 
+/// All voxels on the graphics card.
+struct Lists {
+    voxels: wgpu::Buffer,
+    meshes: wgpu::Buffer,
+    /// For each of `known`.
+    stand_ins: Vec<StandIn>,
+}
+
 pub struct VoxelTrees {
     choose: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
@@ -334,12 +342,16 @@ pub struct VoxelTrees {
     /// Which of `known` each look is.
     looks: HashMap<Look, usize>,
     news: Option<Receiver<(Subject, Voxels)>>,
+    /// What was made from `known` for the graphics card. `None` if that changed.
+    lists: Option<Lists>,
     bindings: Option<Bindings>,
     object_count: u32,
 }
 
 /// Four numbers for the draw of each view. The second is how many chunks it has.
 const EMPTY: [[u32; 4]; VIEWS] = [[CHUNK, 0, 0, 0]; VIEWS];
+/// What follows them: how many chunks each view wanted in the last frame, and wants in this one.
+const WANTED: [[u32; VIEWS]; 2] = [[0; VIEWS]; 2];
 
 impl VoxelTrees {
     pub fn new(inputs: &Inputs) -> Self {
@@ -353,7 +365,7 @@ impl VoxelTrees {
             draws: gfx::buffer(
                 device,
                 "voxel draws",
-                &EMPTY,
+                &[EMPTY.as_flattened(), WANTED.as_flattened()].concat(),
                 Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC,
             ),
             chunks: device.create_buffer(&wgpu::BufferDescriptor {
@@ -365,6 +377,7 @@ impl VoxelTrees {
             known: Vec::new(),
             looks: HashMap::new(),
             news: None,
+            lists: None,
             bindings: None,
             object_count: 0,
         };
@@ -382,7 +395,11 @@ impl VoxelTrees {
     /// Call after every edit. Voxels of what didn't change are kept.
     pub fn scene_changed(&mut self, inputs: &Inputs) {
         let scene = inputs.scene;
-        let mut old = std::mem::take(&mut self.known);
+        let mut old: Vec<_> = std::mem::take(&mut self.known)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut is_same = true;
         self.looks.clear();
         for look in scene
             .objects
@@ -394,14 +411,19 @@ impl VoxelTrees {
             }
             self.looks.insert(look, self.known.len());
             let subject = subject(scene, look);
-            let place = old.iter().position(|known| known.subject == subject);
-            self.known.push(match place {
-                Some(place) => old.swap_remove(place),
-                None => Known {
-                    subject,
-                    voxels: None,
-                },
-            });
+            let is_it = |known: &Option<Known>| {
+                known.as_ref().is_some_and(|known| known.subject == subject)
+            };
+            let place = old.iter().position(is_it);
+            is_same &= place == Some(self.known.len());
+            let kept = place.and_then(|place| old[place].take());
+            self.known.push(kept.unwrap_or(Known {
+                subject,
+                voxels: None,
+            }));
+        }
+        if !is_same || self.known.len() != old.len() {
+            self.lists = None;
         }
         self.bind(inputs);
     }
@@ -422,6 +444,7 @@ impl VoxelTrees {
                 let place = self.known.iter().position(|known| known.subject == subject);
                 if let Some(place) = place {
                     self.known[place].voxels = Some(Arc::new(voxels));
+                    self.lists = None;
                     changed = true;
                 }
             }
@@ -442,11 +465,9 @@ impl VoxelTrees {
         }
     }
 
-    fn bind(&mut self, inputs: &Inputs) {
-        let Inputs { device, data, .. } = *inputs;
+    fn lists(&self, device: &wgpu::Device) -> Lists {
         let mut voxels: Vec<Voxel> = Vec::new();
         let most = device.limits().max_storage_buffer_binding_size as usize / size_of::<Voxel>();
-        // For each of `known`.
         let mut ready = Vec::new();
         let mut meshes = Vec::new();
         for known in &self.known {
@@ -475,25 +496,33 @@ impl VoxelTrees {
                 ..StandIn::zeroed()
             });
         }
+        Lists {
+            voxels: gfx::buffer(device, "voxels", &voxels, Usage::STORAGE),
+            meshes: gfx::buffer(device, "voxel meshes", &meshes, Usage::STORAGE),
+            stand_ins: ready,
+        }
+    }
+
+    fn bind(&mut self, inputs: &Inputs) {
+        let Inputs { device, data, .. } = *inputs;
+        let lists = self.lists.take().unwrap_or_else(|| self.lists(device));
         let stand_ins: Vec<StandIn> = (inputs.scene.objects.iter())
             .map(|object| {
                 let place = look(inputs.scene, object).and_then(|look| self.looks.get(&look));
-                place.map_or(StandIn::zeroed(), |place| ready[*place])
+                place.map_or(StandIn::zeroed(), |place| lists.stand_ins[*place])
             })
             .collect();
         data.set_voxels(inputs.queue, &stand_ins);
-        let meshes = gfx::buffer(device, "voxel meshes", &meshes, Usage::STORAGE);
-        let voxels = gfx::buffer(device, "voxels", &voxels, Usage::STORAGE);
         self.object_count = data.object_count;
         let shared = [
             (0, inputs.frame_buffer.as_entire_binding()),
             (1, data.objects.as_entire_binding()),
             (2, data.stand_ins.as_entire_binding()),
-            (3, meshes.as_entire_binding()),
+            (3, lists.meshes.as_entire_binding()),
         ];
         let drawing = |pipeline: &wgpu::RenderPipeline, view: usize, more: &[_]| {
             let own = [
-                (5, voxels.as_entire_binding()),
+                (5, lists.voxels.as_entire_binding()),
                 (6, self.chunks.as_entire_binding()),
                 (7, inputs.visibility.view(view)),
             ];
@@ -521,6 +550,7 @@ impl VoxelTrees {
             ),
             sun: std::array::from_fn(|part| drawing(&self.sun, part + 1, &[])),
         });
+        self.lists = Some(lists);
     }
 
     /// Finds what each view draws as voxels in this frame.

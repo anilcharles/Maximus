@@ -43,7 +43,7 @@ pub struct StandIn {
     /// Which of `Impostors`, and which voxels, counted from 1. 0 is none.
     pub impostor: u32,
     pub voxels: u32,
-    /// How wide the surface is that each voxel stands for, if all of them are drawn.
+    /// The smallest pixels that they are drawn for, without its scale. See `finest` in voxels.rs.
     pub finest: f32,
     pub padding: u32,
 }

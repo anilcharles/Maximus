@@ -6,7 +6,7 @@ const mountains = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountain
 <Feature id="large-worlds" docs="#scenes" how="How to choose a preset">
   <div class="wrap big"><a href={url('img/scenes/mountains-high-3840.webp')}><img src={url('img/scenes/mountains-high-1920.webp')} srcset={mountains} sizes="(max-width: 1300px) 100vw, 1240px" width="3840" height="2160" alt="The snowy summit of Glacier Peak with mountains to the horizon, path traced by Maximus" /></a></div>
   <div class="wrap facts">
-    <div><h2>Simpler when far</h2><p>Every model gets simpler versions of itself. With Voxel Trees on, distant leaves become tiny dots, one for each pixel, and a detailed forest is drawn about twice as fast.</p></div>
+    <div><h2>Simpler when far</h2><p>Every model gets simpler versions of itself. With Voxel Trees on, distant leaves become tiny dots the size of a pixel, and trees keep their full crowns.</p></div>
     <div><h2>Nothing in vain</h2><p>What the camera can't see is skipped. With Occlusion Culling on, so is what lies behind a hill or a house.</p></div>
     <div><h2>Loaded as you go</h2><p>World Streaming keeps detailed models in graphics memory only where the camera is close. Distant things never disappear.</p></div>
   </div>

@@ -28,7 +28,7 @@ struct Chunk {
 // Must match the constants in voxels.rs.
 const VOXEL_VIEWS = 1u + CASCADES;
 const CHUNK = 128u;
-const MOST_CHUNKS = 131072u;
+const MOST_CHUNKS = 262144u;
 const PER_PIXEL = 1.5;
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
@@ -39,7 +39,8 @@ const PER_PIXEL = 1.5;
 @group(0) @binding(6) var<storage, read> chunks: array<Chunk>;
 @group(0) @binding(7) var<uniform> view: View;
 @group(0) @binding(8) var<uniform> views: array<View, VIEWS>;
-// Four numbers for each view. The second is how many chunks it draws.
+// Four numbers for each view. The second is how many chunks it draws. Then, for each view, how many it
+// wanted in the last frame, and for each how many it wants in this one.
 @group(0) @binding(9) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(10) var<storage, read_write> found: array<Chunk>;
 
@@ -83,8 +84,13 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
         }
         let pixel = voxel_pixel(stand_in, number, views[number].detail, object.model);
         let count = (voxels_for(mesh, scale, pixel) + CHUNK - 1u) / CHUNK;
-        let first = atomicAdd(&draws[number * 4u + 1u], count);
-        for (var i = 0u; i < count && first + i < MOST_CHUNKS; i++) {
+        atomicAdd(&draws[VOXEL_VIEWS * 5u + number], count);
+        // If there is no room for all, every object gets fewer, so that none is missing.
+        let last = atomicLoad(&draws[VOXEL_VIEWS * 4u + number]);
+        let room = min(0.95 * f32(MOST_CHUNKS) / f32(max(last, 1u)), 1.0);
+        let drawn = min(u32(f32(count) * room + select(chance(id.x), 0.0, room == 1.0)), count);
+        let first = atomicAdd(&draws[number * 4u + 1u], drawn);
+        for (var i = 0u; i < drawn && first + i < MOST_CHUNKS; i++) {
             found[number * MOST_CHUNKS + first + i] = Chunk(id.x, i * CHUNK);
         }
     }
@@ -95,6 +101,8 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
 fn finish() {
     for (var number = 0u; number < VOXEL_VIEWS; number++) {
         atomicMin(&draws[number * 4u + 1u], MOST_CHUNKS);
+        let wanted = atomicExchange(&draws[VOXEL_VIEWS * 5u + number], 0u);
+        atomicStore(&draws[VOXEL_VIEWS * 4u + number], wanted);
     }
 }
 
@@ -125,7 +133,7 @@ struct Found {
     surface: vec2f,
 }
 
-// `to_viewer` is where the sun is, or 0 for the camera.
+// `to_sun` is only used for views of the sun's shadow.
 fn find(vertex: u32, instance: u32, number: u32, to_sun: vec3f) -> Found {
     var out: Found;
     let chunk = chunks[number * MOST_CHUNKS + instance];

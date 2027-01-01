@@ -1684,14 +1684,16 @@ impl Renderer {
     /// Loads the tiles of everything that is in view. `uniform` describes the frame.
     fn wait_for_tiles(&mut self, uniform: FrameUniform) {
         let mut complete = 0;
-        (self.clustered, self.flat) = (false, false);
+        (self.clustered, self.flat, self.voxelized) = (false, false, false);
         // What was hidden in the last frame may not be any more.
-        let occlusion = Settings::bit("occlusion").expect("a known technique");
+        // And voxels need no tiles, but their meshes would once they are close.
+        let [occlusion, voxels] =
+            ["occlusion", "voxeltrees"].map(|name| Settings::bit(name).expect("a known technique"));
         for round in 0..MOST_TILE_ROUNDS {
             // Every pixel asks for another one of its tiles.
             self.write_frame(&FrameUniform {
                 number: !round,
-                settings: uniform.settings & !occlusion,
+                settings: uniform.settings & !(occlusion | voxels),
                 ..uniform
             });
             let mut encoder = self.device.create_command_encoder(&Default::default());
