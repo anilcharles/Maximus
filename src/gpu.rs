@@ -284,7 +284,7 @@ impl Gpu {
         let how = if small::fits(&self.adapter) {
             "a compute shader where they are tiny, and by the card's own triangle drawing elsewhere"
         } else {
-            "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics"
+            "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics and 9 buffers per shader"
         };
         line(format!("Virtualized geometry draws triangles with {how}."));
         out
