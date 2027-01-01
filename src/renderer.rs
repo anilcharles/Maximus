@@ -123,6 +123,9 @@ pub struct Savings {
     pub shadows: bool,
     /// How many texels of that map a plant, or anything else that is no ground, may be wrong by.
     pub shadow_error: f32,
+    /// The same for the ground, as the camera sees it, in halves of a pixel that is drawn. Its material
+    /// takes longest, and runs for whole groups of four pixels at the edges of each triangle.
+    pub ground_error: f32,
 }
 
 impl Default for Savings {
@@ -130,6 +133,7 @@ impl Default for Savings {
         Self {
             shadows: true,
             shadow_error: 2.0,
+            ground_error: 1.0,
         }
     }
 }
@@ -1261,7 +1265,8 @@ impl Renderer {
             }
         }
         let kept = shadows.moved.map(shadows::kept);
-        self.shared.visibility.update(&self.queue, views, kept);
+        let ground = self.savings.ground_error;
+        (self.shared.visibility).update(&self.queue, views, kept, ground);
         self.detail = mesh_error;
         self.previous = Some(Previous {
             view_projection: clean,

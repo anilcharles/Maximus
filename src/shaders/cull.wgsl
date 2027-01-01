@@ -61,8 +61,8 @@ const LARGE = 20.0;
 // The simplest version that looks the same in this view.
 fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
     let detail = views[view].detail;
-    let always = select(detail.z, detail.y, mesh.radius * scale > LARGE);
-    let allowed = (detail.x * distance + always) / scale;
+    let error = select(detail.xz, detail.wy, mesh.radius * scale > LARGE);
+    let allowed = (error.x * distance + error.y) / scale;
     var lod = mesh.lod_count - 1u;
     while lod > 0u && mesh.errors[lod / 4u][lod % 4u] > allowed {
         lod--;

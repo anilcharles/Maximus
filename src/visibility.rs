@@ -289,14 +289,16 @@ impl Visibility {
         queue: &wgpu::Queue,
         views: [(Mat4, [f32; 3]); VIEWS],
         kept: [Vec4; CASCADES],
+        ground_error: f32,
     ) {
         let mut views = views.map(|(view_projection, [per_meter, ground, other])| ViewData {
             view_projection,
             planes: planes(view_projection),
-            detail: Vec4::new(per_meter, ground, other, 0.0),
+            detail: Vec4::new(per_meter, ground, other, per_meter),
             kept: shadows::kept(None),
             padding: [Vec4::ZERO; 4],
         });
+        views[0].detail.w = views[0].detail.x * ground_error;
         for (view, kept) in views[1..].iter_mut().zip(kept) {
             view.kept = kept;
         }
