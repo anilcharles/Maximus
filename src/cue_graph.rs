@@ -1,6 +1,9 @@
 //! The nodes of a Sound Cue and the wires between them, drawn and used like those of a material.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use egui::{
     Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, MouseWheelUnit, Order, Painter,
@@ -15,6 +18,8 @@ use crate::{
     graph_ui::{NODE, NODE_EDGE, View, curve, distance, letters, paint_grid, paint_wire},
     material_editor::Asset,
     sound_ui::{length_text, paint_wave},
+    sounds::SoundAsset,
+    synth::{self, SynthKind},
     widgets::*,
 };
 
@@ -24,12 +29,14 @@ const HEAD: f32 = 24.0;
 const ROW: f32 = 20.0;
 const WAVE_ROW: f32 = 44.0;
 const FIELD_SIZE: Vec2 = vec2(64.0, 16.0);
+/// How wide each of the two numbers of a range is.
+const RANGE: f32 = 42.0;
 /// What is heard while it plays.
-const LIT: Color32 = Color32::from_rgb(143, 208, 240);
+pub const LIT: Color32 = Color32::from_rgb(143, 208, 240);
 const WIRE: Color32 = Color32::from_rgb(205, 207, 210);
 const COMMENT: Color32 = Color32::from_rgb(92, 82, 44);
 /// The pins of parameters.
-const WORD: Color32 = Color32::from_rgb(169, 196, 138);
+pub const WORD: Color32 = Color32::from_rgb(169, 196, 138);
 
 /// Where a wire ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +56,8 @@ pub enum Field {
     NoRepeat,
     /// The word of a parameter.
     Choice,
+    /// One of `SynthKind::choices`.
+    Chosen,
 }
 
 /// What follows the mouse until its button is let go.
@@ -116,6 +125,12 @@ impl Menu {
 enum Row {
     By,
     Input(usize),
+    /// Two numbers, of this input and the next.
+    Range(usize),
+    /// What a wave looks like.
+    Shape,
+    /// One of `SynthKind::choices`.
+    Chosen,
     Number(usize),
     NoRepeat,
     Choice,
@@ -136,8 +151,23 @@ fn rows_of(node: &CueNode) -> (Vec<(Row, f32)>, f32) {
     if node.kind.has_by() {
         add(Row::By, ROW);
     }
+    if let Some(kind) = node.kind.synth() {
+        match kind {
+            SynthKind::Wave { .. } | SynthKind::Noise => add(Row::Shape, WAVE_ROW),
+            SynthKind::Sound { .. } => add(Row::Wave, WAVE_ROW),
+            _ => {}
+        }
+        if kind.choices().is_some() {
+            add(Row::Chosen, ROW);
+        }
+    }
+    let is_range = node.kind.synth() == Some(&SynthKind::MapRange);
     for input in 0..node.inputs.len() {
-        add(Row::Input(input), ROW);
+        match input {
+            1 | 3 if is_range => add(Row::Range(input), ROW),
+            2 | 4 if is_range => {}
+            _ => add(Row::Input(input), ROW),
+        }
     }
     for number in 0..node.kind.numbers().len() {
         add(Row::Number(number), ROW);
@@ -224,9 +254,9 @@ pub fn arrange(cue: &mut Cue) {
 
 pub fn group_color(group: &str) -> Color32 {
     let [r, g, b] = match group {
-        "Sounds" => [42, 107, 101],
+        "Sounds" | "Sources" => [42, 107, 101],
         "Choice" => [93, 76, 139],
-        "Timing" => [128, 96, 47],
+        "Timing" | "Shape" => [128, 96, 47],
         "Change" => [72, 76, 83],
         "Place" => [138, 75, 60],
         "Parameters" => [77, 115, 62],
@@ -258,7 +288,12 @@ impl Pin {
 }
 
 fn pins_of(node: &CueNode) -> Vec<Pin> {
-    let inputs = (0..node.inputs.len()).map(|input| Pin::Input(node.id, input));
+    let has_pin = |input: &usize| {
+        let line = node.kind.line(*input);
+        line.is_none_or(|line| line.takes != synth::Takes::Fixed)
+    };
+    let inputs = (0..node.inputs.len()).filter(has_pin);
+    let inputs = inputs.map(|input| Pin::Input(node.id, input));
     let others = [Pin::By(node.id), Pin::Output(node.id)];
     let others = others.into_iter();
     inputs
@@ -326,9 +361,32 @@ fn disconnect(cue: &mut Cue, pin: Pin) {
 /// The values in a node, and where they are.
 fn fields_of(node: &CueNode) -> Vec<(Field, Rect)> {
     let has_values = node.kind.input_value().is_some();
-    let fields = rows_of(node).0.into_iter().filter_map(|(row, y)| {
+    let has_number = |input: usize| {
+        let line = node.kind.line(input);
+        let is_number = line.is_some_and(|line| {
+            matches!(line.takes, synth::Takes::Number | synth::Takes::Fixed)
+        });
+        is_number && node.inputs[input].from.is_none()
+    };
+    let corner = Pos2::from(node.at);
+    let rows = rows_of(node).0;
+    let ranges = rows.iter().filter_map(|(row, y)| match row {
+        Row::Range(input) => Some((*input, *y)),
+        _ => None,
+    });
+    let ranges: Vec<_> = ranges
+        .flat_map(|(input, y)| {
+            [(input, 1.5 * RANGE + 14.0), (input + 1, 0.5 * RANGE)].map(|(input, left)| {
+                let middle = corner + vec2(WIDTH - 10.0 - left, y);
+                let size = vec2(RANGE, FIELD_SIZE.y);
+                (Field::Input(input), Rect::from_center_size(middle, size))
+            })
+        })
+        .collect();
+    let fields = rows.into_iter().filter_map(|(row, y)| {
         let field = match row {
-            Row::Input(input) if has_values => Field::Input(input),
+            Row::Input(input) if has_values || has_number(input) => Field::Input(input),
+            Row::Chosen => Field::Chosen,
             Row::Number(number) => Field::Number(number),
             Row::NoRepeat => Field::NoRepeat,
             Row::Choice => Field::Choice,
@@ -337,10 +395,10 @@ fn fields_of(node: &CueNode) -> Vec<(Field, Rect)> {
         let middle = vec2(WIDTH - 10.0 - FIELD_SIZE.x / 2.0, y);
         Some((
             field,
-            Rect::from_center_size(Pos2::from(node.at) + middle, FIELD_SIZE),
+            Rect::from_center_size(corner + middle, FIELD_SIZE),
         ))
     });
-    fields.collect()
+    fields.chain(ranges).collect()
 }
 
 /// A number of a node with its limits and its bar. Nothing for what is no number.
@@ -373,6 +431,12 @@ impl FieldFacts {
 
 pub fn facts_of(node: &CueNode, field: Field) -> Option<FieldFacts> {
     match field {
+        Field::Input(input) if node.kind.line(input).is_some() => {
+            let line = node.kind.line(input)?;
+            let value = node.inputs.get(input)?.value;
+            let around = ["", line.unit];
+            Some(FieldFacts::of(value, line.limits, line.fine, around))
+        }
         Field::Input(input) => {
             let (name, limits) = node.kind.input_value()?;
             let value = node.inputs.get(input)?.value;
@@ -391,9 +455,14 @@ pub fn facts_of(node: &CueNode, field: Field) -> Option<FieldFacts> {
                 ..
             } = *node.kind.numbers().get(place)?;
             let value = node.kind.number(place);
+            let own = match &node.kind {
+                CueKind::Parameter { limits, .. } => *limits,
+                _ => None,
+            };
+            let limits = own.unwrap_or(limits);
             Some(FieldFacts::of(value, limits, fine, around))
         }
-        Field::NoRepeat | Field::Choice => None,
+        Field::NoRepeat | Field::Choice | Field::Chosen => None,
     }
 }
 
@@ -401,12 +470,27 @@ pub fn set_field(cue: &mut Cue, id: u32, field: Field, value: f32) {
     let Some(node) = cue.node_mut(id) else { return };
     match field {
         Field::Input(input) => {
-            let limits = node.kind.input_value().map(|(_, limits)| limits);
+            let line = node.kind.line(input).map(|line| line.limits);
+            let limits = line.or(node.kind.input_value().map(|(_, limits)| limits));
             if let Some(([low, high], input)) = limits.zip(node.inputs.get_mut(input)) {
                 input.value = value.clamp(low, high);
             }
         }
-        Field::Number(place) => node.kind.set_number(place, value),
+        Field::Number(place) => {
+            let value = match &node.kind {
+                CueKind::Parameter {
+                    limits: Some([low, high]),
+                    ..
+                } => value.clamp(*low, high.max(*low)),
+                _ => value,
+            };
+            node.kind.set_number(place, value);
+        }
+        Field::Chosen => {
+            if let CueKind::Synth(kind) = &mut node.kind {
+                kind.choose(value as usize);
+            }
+        }
         Field::NoRepeat => {
             if let CueKind::Random { no_repeat } = &mut node.kind {
                 *no_repeat = value > 0.5;
@@ -483,11 +567,11 @@ fn landing(cue: &Cue, from: Pin, point: Pos2, zoom: f32) -> Option<Pin> {
     };
     let node = cue.node(id).filter(|_| id != from.node())?;
     match from {
-        Pin::Output(given) if !cue.node(given)?.kind.is_heard() => {
+        Pin::Output(given) if !cue.is_synth() && !cue.node(given)?.kind.is_heard() => {
             node.kind.has_by().then_some(Pin::By(id))
         }
         // One more than it has, if all are taken.
-        Pin::Output(_) => match node.inputs.iter().position(|input| input.from.is_none()) {
+        Pin::Output(given) => match cue.best_input(given, id) {
             Some(free) => Some(Pin::Input(id, free)),
             None => (node.kind.takes() == Takes::Many && node.inputs.len() < MOST_INPUTS)
                 .then_some(Pin::Input(id, node.inputs.len())),
@@ -508,9 +592,18 @@ fn land(cue: &mut Cue, from: Pin, to: Pin) -> Result<(), String> {
 
 /// What an addition can be connected to.
 fn fits(kind: &CueKind, from: Option<Pin>, cue: &Cue) -> bool {
+    let is_parameter = matches!(kind, CueKind::Parameter { .. });
     match from {
         None => true,
-        Some(Pin::By(_)) => matches!(kind, CueKind::Parameter { .. }),
+        // Only numbers start something.
+        Some(Pin::Input(id, input)) if cue.is_synth() => {
+            let line = cue.node(id).and_then(|node| node.kind.line(input));
+            let starts = line.is_some_and(|line| line.takes == synth::Takes::Start);
+            let group = kind.facts().group;
+            is_parameter || group == "Shape" || kind.is_heard() && !starts
+        }
+        Some(Pin::Output(_)) if cue.is_synth() => kind.takes() != Takes::Nothing,
+        Some(Pin::By(_)) => is_parameter,
         Some(Pin::Input(..)) => kind.is_heard(),
         Some(Pin::Output(id)) => match cue.node(id).is_some_and(|node| node.kind.is_heard()) {
             true => kind.takes() != Takes::Nothing,
@@ -764,7 +857,7 @@ impl Editor {
             _ => None,
         });
         match sound {
-            Some(sound) if sound.cue.is_some() => {
+            Some(sound) if !sound.has_file() => {
                 let open = crate::sound_editor::SoundAct::OpenCue(sound.id);
                 self.sound_act(open);
             }
@@ -787,7 +880,7 @@ impl Editor {
                     Ok(())
                 });
             }
-            (Field::Choice, _) => {
+            (Field::Choice | Field::Chosen, _) => {
                 let below = place + vec2(0.0, (area.height() + 4.0) * view.zoom);
                 self.cues.menu = Some(Menu::new(below, MenuKind::Choices(id)));
             }
@@ -1028,9 +1121,14 @@ impl Editor {
             (*kind).clone()
         } else {
             let hovered = response.dnd_hover_payload::<Asset>();
+            let is_synth = self.shown_cue().is_some_and(|(_, cue)| cue.is_synth());
             let kind = match hovered.as_deref() {
+                Some(Asset::Sound(id)) if is_synth => CueKind::Synth(SynthKind::Sound {
+                    sound: Some(*id),
+                    repeats: false,
+                }),
                 Some(Asset::Sound(id)) => CueKind::Sound { sound: Some(*id) },
-                Some(Asset::Attenuation(id)) => CueKind::Attenuation {
+                Some(Asset::Attenuation(id)) if !is_synth => CueKind::Attenuation {
                     attenuation: Some(*id),
                 },
                 _ => return,
@@ -1056,6 +1154,10 @@ impl Editor {
             return;
         };
         self.edit_cue(|cue| match from {
+            Pin::Output(id) if cue.is_synth() => {
+                let input = cue.best_input(id, new).unwrap_or(0);
+                join(cue, from, Pin::Input(new, input))
+            }
             Pin::Output(id) if cue.node(id).is_some_and(|node| node.kind.is_heard()) => {
                 join(cue, from, Pin::Input(new, 0))
             }
@@ -1147,6 +1249,19 @@ impl Editor {
             }
             MenuKind::Choices(id) => {
                 let kind = cue.node(id).map(|node| &node.kind);
+                let own = kind.and_then(CueKind::synth).and_then(SynthKind::choices);
+                if let Some((_, names, chosen)) = own {
+                    for (place, name) in names.iter().enumerate() {
+                        if menu_item(ui, name, "", chosen == place, true) {
+                            self.edit_cue(|cue| {
+                                set_field(cue, id, Field::Chosen, place as f32);
+                                Ok(())
+                            });
+                            return true;
+                        }
+                    }
+                    return false;
+                }
                 let Some(CueKind::Parameter { choices, value, .. }) = kind else {
                     return true;
                 };
@@ -1277,6 +1392,12 @@ impl Editor {
         let hovered = hovered.filter(|at| rect.contains(*at) && self.cues.held.is_none());
         let hovered = hovered.map(|at| target(cue, view.to_graph(rect, at), view.zoom));
         let lit = self.lit_nodes();
+        let synth = self.hearing.seen_synth();
+        let synth = synth.filter(|_| self.cues.shown.is_some_and(|id| self.hearing.previews(id)));
+        let gives = |id: u32| {
+            let now = synth.and_then(|synth| synth.gives(id));
+            now.or_else(|| cue.still(id, &self.hearing.try_values))
+        };
         let shown = (self.cues.only_related && !self.cues.nodes.is_empty())
             .then(|| related(cue, &self.cues.nodes));
         let is_shown = |id: &u32| shown.as_ref().is_none_or(|known| known.contains(id));
@@ -1314,8 +1435,10 @@ impl Editor {
                 .map(|at| view.to_window(rect, at))
                 .collect();
             let is_heard = is_lit(&from) && is_lit(&to.node());
+            let is_sound = cue.is_sound(from);
             let color = match &hovered {
                 Some(Target::Wire(pin)) if *pin == to => BRIGHT,
+                _ if cue.is_synth() => wire_color(cue, from),
                 _ if is_heard => LIT,
                 _ if lit.is_some() => WIRE.gamma_multiply(0.45),
                 _ if matches!(to, Pin::By(_)) => WORD,
@@ -1323,7 +1446,12 @@ impl Editor {
             };
             let faint = !(is_shown(&from) && is_shown(&to.node()));
             let color = color.gamma_multiply(if faint { 0.12 } else { 1.0 });
-            let width = if is_heard { 2.8 } else { 2.0 };
+            let width = match (is_heard, cue.is_synth(), is_sound) {
+                (true, ..) => 2.8,
+                (_, true, true) => 3.2,
+                (_, true, false) => 1.5,
+                _ => 2.0,
+            };
             paint_wire(painter, line, width * view.zoom.max(0.6), color);
         }
         for node in &cue.nodes {
@@ -1332,10 +1460,13 @@ impl Editor {
             }
             let title = self.document.cue_title(node);
             let sound = match node.kind {
-                CueKind::Sound { sound } => sound.and_then(|id| self.document.sound(id)).cloned(),
+                _ if node.kind.sound().is_some() => {
+                    let sound = node.kind.sound().flatten();
+                    sound.and_then(|id| self.document.sound(id)).cloned()
+                }
                 _ => None,
             };
-            let facts = sound.as_ref().filter(|sound| sound.cue.is_none());
+            let facts = sound.as_ref().filter(|sound| sound.has_file());
             let facts = facts.and_then(|sound| self.sound_facts.get(&sound.file).cloned());
             let mut painter = painter.clone();
             let is_found = wanted.is_empty()
@@ -1358,7 +1489,8 @@ impl Editor {
                 rect,
                 title: &title,
                 facts: facts.as_ref().and_then(|facts| facts.as_deref().ok()),
-                is_cue: sound.is_some_and(|sound| sound.cue.is_some()),
+                other: sound.filter(|sound| !sound.has_file()),
+                gives: &gives,
                 is_wrong: matches!(facts, Some(Err(_))),
                 selected: self.cues.nodes.contains(&node.id),
                 lit: is_lit(&node.id),
@@ -1508,7 +1640,10 @@ struct NodeLook<'a> {
     title: &'a str,
     /// Of the file of a sound, once it was read.
     facts: Option<&'a crate::speakers::Facts>,
-    is_cue: bool,
+    /// The cue, the synth or the music that it plays.
+    other: Option<Arc<SoundAsset>>,
+    /// What a node of a synth gives now.
+    gives: &'a dyn Fn(u32) -> Option<f32>,
     is_wrong: bool,
     selected: bool,
     lit: bool,
@@ -1561,7 +1696,36 @@ impl NodeLook<'_> {
                     (CueKind::Blend, None) => text("Distance", SOFT),
                     _ => text("On", TEXT),
                 },
-                Row::Input(input) => text(&self.cue.input_name(node, input), TEXT),
+                Row::Input(input) => {
+                    text(&self.cue.input_name(node, input), TEXT);
+                    let line = node.kind.line(input);
+                    let line = line.filter(|line| line.takes == synth::Takes::Number);
+                    let from = node.inputs[input].from;
+                    if let Some((line, now)) = line.zip(from.and_then(self.gives)) {
+                        let now = format!("{}{}", rough(now), line.unit);
+                        let place = at(WIDTH - 16.0, y);
+                        let end = Align2::RIGHT_CENTER;
+                        painter.text(place, end, now, small.clone(), WORD);
+                    }
+                }
+                Row::Range(input) => {
+                    text(&self.cue.input_name(node, input), TEXT);
+                    let place = at(WIDTH - 10.0 - RANGE - 7.0, y);
+                    let middle = Align2::CENTER_CENTER;
+                    painter.text(place, middle, "to", small.clone(), SOFT);
+                }
+                Row::Chosen => {
+                    let choices = node.kind.synth().and_then(SynthKind::choices);
+                    text(choices.map_or("", |(name, ..)| name), TEXT);
+                }
+                Row::Shape => {
+                    let half = (WAVE_ROW - 8.0) / 2.0;
+                    let field = Rect::from_min_max(at(10.0, y - half), at(WIDTH - 10.0, y + half));
+                    painter.rect_filled(field, 2.0, FIELD);
+                    let line = Stroke::new(1.4 * zoom.max(0.6), LIT);
+                    let points = shape_line(&node.kind, field.shrink2(vec2(0.0, 5.0 * zoom)));
+                    painter.add(egui::Shape::line(points, line));
+                }
                 Row::Number(number) => text(numbers[number].name, TEXT),
                 Row::NoRepeat => text("No repeat", TEXT),
                 Row::Choice => text("Value", TEXT),
@@ -1586,17 +1750,17 @@ impl NodeLook<'_> {
                     } else {
                         let square = Vec2::splat(20.0 * zoom);
                         let square = Rect::from_center_size(field.center(), square);
-                        let icon = match (self.is_cue, self.is_wrong) {
-                            (true, _) => crate::icons::CUE,
+                        let icon = match (&self.other, self.is_wrong) {
+                            (Some(other), _) => other.icon(),
                             (_, true) => crate::icons::WARN,
                             _ => crate::icons::SOUND,
                         };
                         icon.paint(painter, square, DIM);
                     }
                 }
-                Row::Length => match (self.facts, self.is_cue, self.is_wrong) {
+                Row::Length => match (self.facts, &self.other, self.is_wrong) {
                     (Some(facts), ..) => text(&length_text(facts.length), SOFT),
-                    (_, true, _) => text("Sound Cue", SOFT),
+                    (_, Some(other), _) => text(other.kind(), SOFT),
                     (_, _, true) => text("Could not be read", HALT),
                     _ => text("No sound yet", DIM),
                 },
@@ -1611,6 +1775,10 @@ impl NodeLook<'_> {
                 continue;
             };
             let place = self.view.to_window(self.rect, place);
+            if self.cue.is_synth() {
+                self.paint_synth_pin(painter, node, pin, place);
+                continue;
+            }
             let is_word = match pin {
                 Pin::By(_) => true,
                 Pin::Output(_) => matches!(node.kind, CueKind::Parameter { .. }),
@@ -1623,6 +1791,34 @@ impl NodeLook<'_> {
             let fill = if has_wire(self.cue, pin) { color } else { hole };
             let line = Stroke::new(1.8 * zoom.max(0.7), color);
             painter.circle(place, radius, fill, line);
+        }
+    }
+
+    /// Round for a sound, and square for a number.
+    fn paint_synth_pin(&self, painter: &Painter, node: &CueNode, pin: Pin, place: Pos2) {
+        let zoom = self.view.zoom;
+        let is_sound = match pin {
+            Pin::Input(_, input) => match source(self.cue, pin) {
+                Some(from) => self.cue.is_sound(from),
+                None => {
+                    let line = node.kind.line(input);
+                    line.is_none_or(|line| line.takes == synth::Takes::Sound)
+                }
+            },
+            pin => self.cue.is_sound(pin.node()),
+        };
+        let color = if is_sound { LIT } else { WORD };
+        let hole = Color32::from_rgb(27, 29, 31);
+        let fill = if has_wire(self.cue, pin) { color } else { hole };
+        let line = Stroke::new(1.8 * zoom.max(0.7), color);
+        let radius = 4.2 * zoom;
+        if is_sound {
+            painter.circle_filled(place, radius + 2.0 * zoom, NODE_EDGE);
+            painter.circle(place, radius, fill, line);
+        } else {
+            let square = Rect::from_center_size(place, Vec2::splat(radius * 1.9));
+            painter.rect_filled(square.expand(2.0 * zoom), 1.0, NODE_EDGE);
+            painter.rect(square, 1.0, fill, line, StrokeKind::Middle);
         }
     }
 
@@ -1646,6 +1842,11 @@ impl NodeLook<'_> {
                     crate::icons::TICK.paint(painter, square.shrink(2.0 * zoom), BRIGHT);
                 }
             }
+            (Field::Chosen, CueKind::Synth(kind)) => {
+                painter.rect_filled(area, round, FIELD);
+                let chosen = kind.choices().map(|(_, names, chosen)| names[chosen]);
+                written(chosen.unwrap_or_default().into());
+            }
             (Field::Choice, CueKind::Parameter { choices, value, .. }) => {
                 painter.rect_filled(area, round, FIELD);
                 let chosen = choices.get(*value as usize);
@@ -1668,14 +1869,52 @@ impl NodeLook<'_> {
     }
 }
 
+/// A wire of a synth shows if it carries a sound or a number.
+fn wire_color(cue: &Cue, from: u32) -> Color32 {
+    if cue.is_sound(from) { LIT } else { WORD }
+}
+
+/// A number that changes all the time, with few digits.
+pub fn rough(value: f32) -> String {
+    let digits = match value.abs() {
+        ..10.0 => 2,
+        ..100.0 => 1,
+        _ => 0,
+    };
+    format!("{value:.digits$}")
+}
+
+/// What a wave or a noise looks like.
+fn shape_line(kind: &CueKind, area: Rect) -> Vec<Pos2> {
+    const TURNS: f32 = 2.75;
+    const STEPS: u32 = 132;
+    let to = |way: f32, level: f32| {
+        let x = area.left() + area.width() * way;
+        Pos2::new(x, area.center().y - level * area.height() / 2.0)
+    };
+    match kind.synth() {
+        Some(SynthKind::Wave { shape }) => (0..=STEPS)
+            .map(|step| {
+                let way = step as f32 / STEPS as f32;
+                to(way, shape.at((way * TURNS).fract()))
+            })
+            .collect(),
+        _ => (0..=STEPS / 2)
+            .map(|step| {
+                // Always the same, or it would move whenever the editor is drawn.
+                let level = ((step * step * 37 + step * 101) % 97) as f32 / 48.0 - 1.0;
+                to(step as f32 / (STEPS / 2) as f32, level * 0.9)
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use egui::Modifiers;
 
     use super::*;
-    use crate::{cues::CueInput, sound_editor::SoundAct, sounds::SoundAsset};
+    use crate::{cues::CueInput, sound_editor::SoundAct};
 
     struct Test {
         editor: Editor,

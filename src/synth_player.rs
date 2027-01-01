@@ -16,7 +16,7 @@ use crate::{
     cue_player::chance,
     cues::{Cue, CueKind, OUTPUT, Value, Values},
     made::{BLOCK, Engine},
-    synth::{Keeps, LONGEST_DELAY, Shape, SynthKind, Takes, hit_word},
+    synth::{Keeps, LONGEST_DELAY, Shape, SynthKind, Takes, hit_word, map_range},
 };
 
 /// How many of the last frames the editor can look at.
@@ -688,13 +688,8 @@ impl Work {
             }
             Self::MapRange => {
                 for (index, out) in out.iter_mut().enumerate() {
-                    let [value, from, to, low, high] =
-                        [0, 1, 2, 3, 4].map(|line| reads.number(line, index));
-                    let way = match to == from {
-                        true => f32::from(u8::from(value >= to)),
-                        false => ((value - from) / (to - from)).clamp(0.0, 1.0),
-                    };
-                    *out = Frame::from_mono(low + (high - low) * way);
+                    let lines = [0, 1, 2, 3, 4].map(|line| reads.number(line, index));
+                    *out = Frame::from_mono(map_range(lines));
                 }
             }
         }

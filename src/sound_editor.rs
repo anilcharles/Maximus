@@ -39,7 +39,10 @@ pub enum SoundAct {
     Delete(u32),
     /// Makes a Sound Cue, without opening it. It plays one of these sounds each time.
     NewCue(Vec<u32>),
-    /// Shows a cue in a tab, or closes its tab.
+    /// The same for a synth and for music.
+    NewSynth,
+    NewMusic,
+    /// Shows a cue, a synth or music in a tab, or closes its tab.
     OpenCue(u32),
     CloseCue(u32),
     /// Plays it in the editor, or stops it.
@@ -149,6 +152,8 @@ impl Editor {
                 }
             }
             SoundAct::NewCue(sounds) => return self.new_cue(&sounds).map(Some),
+            SoundAct::NewSynth => return Ok(Some(self.new_synth())),
+            SoundAct::NewMusic => return Ok(Some(self.new_music())),
             SoundAct::OpenCue(id) => self.open_cue(id)?,
             SoundAct::CloseCue(id) => self.close_cue(id)?,
             SoundAct::Duplicate(id) => {

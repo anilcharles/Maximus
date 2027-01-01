@@ -404,6 +404,14 @@ impl CueKind {
         }
     }
 
+    /// What one of the inputs of a node of a synth is.
+    pub fn line(&self, input: usize) -> Option<&'static Line> {
+        match self.takes() {
+            Takes::Lines(lines) => lines.get(input),
+            _ => None,
+        }
+    }
+
     /// The sound of the assets that it plays, if it is for one.
     pub fn sound(&self) -> Option<Option<u32>> {
         match self {
@@ -748,6 +756,32 @@ impl Cue {
         }
     }
 
+    /// The input of a node that fits best for a wire from another. Nothing if all are taken.
+    pub fn best_input(&self, from: u32, to: u32) -> Option<usize> {
+        let node = self.node(to)?;
+        let Takes::Lines(lines) = node.kind.takes() else {
+            return node.inputs.iter().position(|input| input.from.is_none());
+        };
+        let given = self.node(from).map(|node| &node.kind);
+        let order: &[_] = match given {
+            _ if self.is_sound(from) => &[synth::Takes::Sound, synth::Takes::Number],
+            Some(CueKind::Synth(SynthKind::Trigger { .. })) => &[
+                synth::Takes::Start,
+                synth::Takes::Number,
+                synth::Takes::Sound,
+            ],
+            _ => &[
+                synth::Takes::Number,
+                synth::Takes::Sound,
+                synth::Takes::Start,
+            ],
+        };
+        order.iter().find_map(|takes| {
+            let mut free = lines.iter().zip(&node.inputs);
+            free.position(|(line, input)| line.takes == *takes && input.from.is_none())
+        })
+    }
+
     /// The first input of a node without a wire. One that takes many gets a new one.
     pub fn free_input(&mut self, to: u32) -> Option<usize> {
         let node = self.node_mut(to)?;
@@ -872,6 +906,9 @@ impl Cue {
         let letter = || char::from(b'A' + input.min(25) as u8).to_string();
         match (&node.kind, by) {
             (kind, _) if kind.takes() == Takes::One => "Sound".into(),
+            (kind, _) if kind.line(input).is_some() => {
+                kind.line(input).map_or("", |line| line.name).into()
+            }
             (CueKind::Switch, Some(CueKind::Parameter { choices, .. })) if !choices.is_empty() => {
                 choices.get(input).cloned().unwrap_or_else(letter)
             }

@@ -12,7 +12,10 @@ use crate::{
     graph_ui::View,
     material_editor::{Asset, Note},
     sound_editor::SoundAct,
+    music::Music,
+    music_ui::MusicPart,
     sounds::SoundAsset,
+    synth::SynthKind,
 };
 
 /// In front of nodes in the clipboard.
@@ -44,6 +47,8 @@ pub struct CueTabs {
     pub again: bool,
     /// The cue that the preview plays, for starting it again.
     pub played: Option<u32>,
+    /// What is selected in music.
+    pub part: Option<MusicPart>,
     /// The sounds that the preview played last, for its picture.
     pub heard: Vec<u32>,
 }
@@ -52,8 +57,9 @@ impl CueTabs {
     /// Forgets what is no longer there.
     pub fn check(&mut self, document: &crate::document::Document) {
         let cue = |id: u32| document.sound(id).and_then(|sound| sound.cue.as_ref());
-        self.open.retain(|id| cue(*id).is_some());
-        self.shown = self.shown.filter(|id| cue(*id).is_some());
+        let has_tab = |id: &u32| document.sound(*id).is_some_and(|sound| !sound.has_file());
+        self.open.retain(has_tab);
+        self.shown = self.shown.filter(has_tab);
         let shown = self.shown.and_then(cue);
         self.nodes
             .retain(|id| shown.is_some_and(|cue| cue.node(*id).is_some()));
@@ -128,7 +134,7 @@ impl Editor {
     pub fn cue_in_cue(&self) -> CueKind {
         let shown = self.cues.shown.unwrap_or(0);
         let mut sounds = self.document.sounds.iter();
-        let fits = |sound: &SoundAsset| sound.cue.is_some() && self.can_be_in(sound.id, shown);
+        let fits = |sound: &SoundAsset| !sound.has_file() && self.can_be_in(sound.id, shown);
         let sound = sounds.find(|sound| fits(sound)).map(|sound| sound.id);
         CueKind::Sound { sound }
     }
@@ -143,6 +149,9 @@ impl Editor {
         if nodes == [OUTPUT] {
             self.cues.say("The Output always stays.", false);
             return;
+        }
+        if self.shown_music().is_some() {
+            return self.remove_music_part();
         }
         self.edit_cue(|cue| {
             cue.remove(&nodes);
@@ -172,15 +181,11 @@ impl Editor {
     fn paste_cue_part(&mut self, mut part: Vec<CueNode>, moved: [f32; 2]) {
         // They may come from another project.
         for node in &mut part {
-            match &mut node.kind {
-                CueKind::Sound { sound } => {
-                    *sound = sound.filter(|id| self.document.sound(*id).is_some());
-                }
-                CueKind::Attenuation { attenuation } => {
-                    *attenuation =
-                        attenuation.filter(|id| self.document.attenuation(*id).is_some());
-                }
-                _ => {}
+            if let Some(sound) = node.kind.sound_mut() {
+                *sound = sound.filter(|id| self.document.sound(*id).is_some());
+            }
+            if let CueKind::Attenuation { attenuation } = &mut node.kind {
+                *attenuation = attenuation.filter(|id| self.document.attenuation(*id).is_some());
             }
         }
         let mut new = None;
@@ -197,7 +202,7 @@ impl Editor {
         let part = part.and_then(|part| serde_json::from_str::<Vec<CueNode>>(part).ok());
         let Some(part) = part.filter(|part| !part.is_empty()) else {
             self.cues
-                .say("There are no nodes of a Sound Cue in the clipboard.", false);
+                .say("There are no nodes of a Sound Cue or a synth in the clipboard.", false);
             return;
         };
         let corner = bounds_of(part.iter()).min;
@@ -241,6 +246,9 @@ impl Editor {
     /// The keys that work while the nodes are seen. Returns false for those that do what they
     /// always do.
     pub fn cue_shortcut(&mut self, event: &Event) -> bool {
+        if self.shown_music().is_some() {
+            return self.music_shortcut(event);
+        }
         match event {
             Event::Copy => self.commands.push(Command::CopyNodes),
             Event::Cut => {
@@ -308,7 +316,7 @@ impl Editor {
                 return None;
             };
             let known = self.document.sound(sound?)?;
-            known.cue.is_none().then_some(known.id)
+            known.has_file().then_some(known.id)
         };
         let mut sounds: Vec<_> = seen.into_iter().filter_map(sound).collect();
         sounds.dedup();
@@ -318,6 +326,10 @@ impl Editor {
     /// The nodes of the seen cue that are heard now, if it plays.
     pub fn lit_nodes(&self) -> Option<HashSet<u32>> {
         let id = self.cues.shown.filter(|id| self.hearing.previews(*id))?;
+        // All nodes of a synth are heard at the same time.
+        if self.shown_cue()?.1.is_synth() {
+            return None;
+        }
         let seen = self.hearing.seen_nodes()?.iter();
         Some(
             seen.filter(|(cue, _)| *cue == id)
@@ -336,12 +348,15 @@ impl Editor {
         for node in &cue.nodes {
             let title = document.cue_title(node);
             let problem = match node.kind {
-                CueKind::Output { .. } if node.inputs[0].from.is_none() => {
+                CueKind::Output { .. } | CueKind::Synth(SynthKind::Output)
+                    if node.inputs[0].from.is_none() => {
                     "Nothing is connected to the Output, so nothing is heard.".into()
                 }
-                CueKind::Sound { sound } => match sound.and_then(|id| document.sound(id)) {
+                _ if node.kind.sound().is_some() => match (node.kind.sound().flatten())
+                    .and_then(|id| document.sound(id))
+                {
                     None => format!("{title} has no sound yet. Choose one in the Details."),
-                    Some(sound) if sound.cue.is_none() => match self.sound_facts.get(&sound.file) {
+                    Some(sound) if sound.has_file() => match self.sound_facts.get(&sound.file) {
                         Some(Err(_)) => format!("The file of {title} could not be read."),
                         _ => continue,
                     },
@@ -365,9 +380,9 @@ impl Editor {
         if self
             .document
             .sound(id)
-            .is_none_or(|sound| sound.cue.is_none())
+            .is_none_or(|sound| sound.has_file())
         {
-            return Err("There is no such Sound Cue.".into());
+            return Err("There is no such Sound Cue, synth or music.".into());
         }
         if self.materials.quiet {
             return Ok(());
@@ -383,6 +398,7 @@ impl Editor {
         if tabs.shown != Some(id) {
             tabs.shown = Some(id);
             tabs.nodes.clear();
+            tabs.part = None;
             tabs.note = None;
             tabs.held = None;
             tabs.menu = None;
@@ -431,17 +447,43 @@ impl Editor {
             self.document.sounds.retain(|sound| sound.id != id);
             return Err(format!("This cue can't be made: {error}."));
         }
+        self.show_new_sound(id);
+        Ok(id)
+    }
+
+    /// Makes a synth with one tone, and shows it in the assets.
+    pub fn new_synth(&mut self) -> u32 {
+        let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
+        let new = SoundAsset::of_cue("Synth".into(), Cue::first_synth(), folder);
+        let id = self.add_sound(new);
+        self.show_new_sound(id);
+        id
+    }
+
+    /// Makes music with a section, a layer and nothing in them yet.
+    pub fn new_music(&mut self) -> u32 {
+        let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
+        let mut new = SoundAsset::of_music("Music".into(), Music::default(), folder);
+        new.plays_in_pause = true;
+        let id = self.add_sound(new);
+        self.show_new_sound(id);
+        id
+    }
+
+    fn show_new_sound(&mut self, id: u32) {
         if !self.materials.quiet {
             self.choose(Asset::Sound(id));
             // Nothing else says that it was made.
             self.open_below(Below::Assets);
             self.searches[1].clear();
         }
-        Ok(id)
     }
 
     /// What the status bar says while a cue is open.
     pub fn cue_status(&self) -> String {
+        if self.shown_music().is_some() {
+            return self.music_status();
+        }
         let node = match self.cues.nodes[..] {
             [id] => self.shown_cue().and_then(|(_, cue)| cue.node(id)),
             _ => None,

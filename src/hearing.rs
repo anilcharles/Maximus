@@ -28,6 +28,8 @@ use crate::{
     sounds::{Attenuation, CLEAR, Curve, Echo, Form, dulled},
     speakers::{self, Heard, Made, Placed, Solid, Speakers, WHOLE},
     steam_audio::Stand,
+    synth::hit_word,
+    synth_player::SynthLive,
     volumes::Volume,
 };
 
@@ -441,6 +443,8 @@ pub struct Hearing {
     /// The parameters and the distance that it plays with, for cues.
     pub try_values: Values,
     pub try_distance: f32,
+    /// What was hit in it.
+    tried: Vec<u64>,
     /// What started or stopped since a script was told.
     news: Vec<(u32, bool)>,
     /// Where the music is that plays, for scripts.
@@ -559,9 +563,41 @@ impl Hearing {
         Some(&self.preview.as_ref()?.cue.seen)
     }
 
+    /// The synth that the assets play.
+    pub fn seen_synth(&self) -> Option<&SynthLive> {
+        self.speakers.synth(self.preview.as_ref()?.number)
+    }
+
+    /// The music that the assets play.
+    pub fn seen_music(&self) -> Option<&MusicLive> {
+        self.speakers.music_live(self.preview.as_ref()?.number)
+    }
+
+    /// How many frames the speakers play in a second.
+    pub fn rate(&self) -> f32 {
+        self.speakers.rate()
+    }
+
+    /// Does what a script does with `hit`, to what the assets play.
+    pub fn try_hit(&mut self, name: &str) {
+        let name = hit_word(name);
+        music::hit(&mut self.try_values, name);
+        self.tried.push(name);
+    }
+
+    /// Lets the music that the assets play go to a section.
+    pub fn try_section(&mut self, name: &str) {
+        music::go_to(&mut self.try_values, word(name));
+        self.tried.extend([word(SECTION), hit_word(SECTION)]);
+    }
+
     /// Plays a sound as it is in its file, or stops it.
     pub fn preview(&mut self, sound: Option<u32>) {
         self.speakers.try_again();
+        // What was hit before belongs to the one before.
+        for name in std::mem::take(&mut self.tried) {
+            self.try_values.remove(&name);
+        }
         let number = self.new_number();
         self.preview = sound.map(|sound| Preview {
             sound,

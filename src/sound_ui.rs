@@ -611,7 +611,7 @@ impl Editor {
         let Some(known) = self.document.sound(id).cloned() else {
             return;
         };
-        if known.cue.is_some() {
+        if !known.has_file() {
             return self.cue_inspector(ui, id, rename);
         }
         let mut sound = (*known).clone();
@@ -797,13 +797,13 @@ impl Editor {
         sounds.sort_by_key(|known| known.name.to_lowercase());
         for sound in &sounds {
             let (id, asset) = (sound.id, Asset::Sound(sound.id));
-            let is_cue = sound.cue.is_some();
+            let is_cue = !sound.has_file();
             let facts = match is_cue {
                 true => None,
                 false => self.sound_facts.get(&sound.file).cloned(),
             };
             let icon = match &facts {
-                _ if is_cue => Some(icons::CUE),
+                _ if is_cue => Some(sound.icon()),
                 Some(Ok(_)) => None,
                 Some(Err(_)) => Some(icons::WARN),
                 None => Some(icons::SOUND),
@@ -829,7 +829,7 @@ impl Editor {
                 self.sound_act(SoundAct::Listen(id));
             }
             self.tile_of(ui, &response, asset);
-            let icon = if is_cue { icons::CUE } else { icons::SOUND };
+            let icon = sound.icon();
             self.show_dragged(ui, &response, icon);
             response.context_menu(|ui| {
                 if is_cue {
@@ -852,7 +852,11 @@ impl Editor {
                 self.item(ui, "Delete", "Delete", editable, delete);
             });
             let length = match &facts {
-                _ if is_cue => ", a Sound Cue. Double click to open it".into(),
+                _ if is_cue => match sound.kind() {
+                    "Music" => ", music. Double click to open it".into(),
+                    "Synth" => ", a synth. Double click to open it".into(),
+                    _ => ", a Sound Cue. Double click to open it".into(),
+                },
                 Some(Ok(facts)) => format!(", {}", length_text(facts.length)),
                 Some(Err(_)) => ", which could not be read".into(),
                 None => String::new(),

@@ -130,6 +130,15 @@ impl SoundAsset {
         cue.chain(self.music.iter().flat_map(Music::sounds))
     }
 
+    pub fn icon(&self) -> crate::icons::Icon {
+        match (self.is_cue(), self.is_synth(), &self.music) {
+            (true, ..) => crate::icons::CUE,
+            (_, true, _) => crate::icons::SYNTH,
+            (.., Some(_)) => crate::icons::MUSIC,
+            _ => crate::icons::SOUND,
+        }
+    }
+
     /// What it is called in the editor.
     pub fn kind(&self) -> &'static str {
         match (self.is_cue(), self.is_synth(), &self.music) {

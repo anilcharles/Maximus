@@ -111,6 +111,16 @@ pub const CUE: Icon = Icon(
     "M1.8 2.8L5.8 2.8L5.8 6.4L1.8 6.4ZM1.8 9.6L5.8 9.6L5.8 13.2L1.8 13.2Z \
      M10.6 6.2L14.2 6.2L14.2 9.8L10.6 9.8ZM5.8 4.6L8.2 4.6L8.2 11.4L5.8 11.4M8.2 8L10.6 8",
 );
+/// A synth: a wave that changes its shape.
+pub const SYNTH: Icon = Icon(
+    "M1.5 10.5C2.2 4.5 4 2.8 5.2 6C6.2 8.8 6.6 13.2 8.2 13C9.8 12.8 9 3.2 10.6 3.2\
+     L12.2 3.2L12.2 12.6L14.5 12.6",
+);
+/// Music: sections beside each other, and layers below each other.
+pub const MUSIC: Icon = Icon(
+    "M2 2.5L6.6 2.5L6.6 6.6L2 6.6ZM9.4 2.5L14 2.5L14 6.6L9.4 6.6Z\
+     M2 9.4L6.6 9.4L6.6 13.5L2 13.5ZM9.4 9.4L14 9.4L14 13.5L9.4 13.5Z",
+);
 /// Three sliders of a mixer.
 pub const GROUP: Icon = Icon("M3 13.5L3 8M8 13.5L8 2.5M13 13.5L13 6");
 pub const LOWER: Icon = Icon("M8 3L8 12.5M4.2 8.8L8 12.6L11.8 8.8");

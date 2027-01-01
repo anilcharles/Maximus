@@ -881,6 +881,10 @@ where
         }
     }
 
+    pub fn rate(&self) -> f32 {
+        self.board.rate.get().max(1.0)
+    }
+
     /// Where the music is, if this is some.
     pub fn music(&self, number: u64) -> Option<Place> {
         self.music_live(number).map(|live| live.place())

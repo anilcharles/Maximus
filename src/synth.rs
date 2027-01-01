@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cues::{Cue, CueInput, CueKind, CueNode, KindFacts, OUTPUT, VALUE, word},
+    cues::{Cue, CueInput, CueKind, CueNode, KindFacts, OUTPUT, VALUE, Values, word},
     sounds::{PITCH, VOLUME},
 };
 
@@ -467,13 +467,6 @@ impl SynthKind {
         }
     }
 
-    pub fn name_mut(&mut self) -> Option<&mut String> {
-        match self {
-            Self::Trigger { name } => Some(name),
-            _ => None,
-        }
-    }
-
     pub fn new_inputs(&self) -> Vec<CueInput> {
         match self {
             Self::Mix => vec![CueInput::EMPTY; 3],
@@ -564,6 +557,37 @@ impl Cue {
         }
     }
 
+    /// What a node gives while nothing plays, if that is always the same.
+    pub fn still(&self, id: u32, values: &Values) -> Option<f32> {
+        self.node_still(id, values, 0)
+    }
+
+    fn node_still(&self, id: u32, values: &Values, deep: usize) -> Option<f32> {
+        let node = self.node(id).filter(|_| deep <= self.nodes.len())?;
+        if let CueKind::Parameter { .. } = node.kind {
+            return Some(node.kind.value(values));
+        }
+        let line = |place: usize| {
+            let input = node.inputs.get(place)?;
+            match input.from {
+                Some(from) => self.node_still(from, values, deep + 1),
+                None => Some(input.value),
+            }
+        };
+        match node.kind.synth()? {
+            SynthKind::Add => Some(line(0)? + line(1)?),
+            SynthKind::Multiply if !self.is_sound(id) => Some(line(0)? * line(1)?),
+            SynthKind::MapRange => Some(map_range([
+                line(0)?,
+                line(1)?,
+                line(2)?,
+                line(3)?,
+                line(4)?,
+            ])),
+            _ => None,
+        }
+    }
+
     /// How long it takes until it is over by itself. Nothing if it never is.
     pub fn lasts(&self, of_file: &mut dyn FnMut(u32) -> f32) -> Option<f32> {
         let mut known = std::collections::HashMap::new();
@@ -638,6 +662,15 @@ impl Cue {
             _ => None,
         })
     }
+}
+
+/// Turns a number between two others into one between two more.
+pub fn map_range([value, from, to, low, high]: [f32; 5]) -> f32 {
+    let way = match to == from {
+        true => f32::from(u8::from(value >= to)),
+        false => ((value - from) / (to - from)).clamp(0.0, 1.0),
+    };
+    low + (high - low) * way
 }
 
 /// How long an echo is heard after its sound, in seconds.
