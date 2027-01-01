@@ -2,8 +2,8 @@
 //! inspector.
 
 use egui::{
-    Align, Align2, Color32, Id, Layout, Popup, Rect, Response, SetOpenCommand, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    Align, Align2, Color32, Id, Layout, Popup, PopupCloseBehavior, Rect, Response, SetOpenCommand,
+    Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
     editor::{Command, Editor, Play, View},
     editor_ui::{COMMAND, SHIFT, label_at},
     icons,
-    walk::{SPEEDS, speed_text},
+    walk::{
+        FASTEST, LEAST_SCROLLING, MOST_SCROLLING, SCROLLING, SLOWEST, SPEEDS, USUAL_SCROLLING,
+        USUAL_SPEED, scrolling_text, speed_text,
+    },
     widgets::*,
     window_target::preview,
 };
@@ -81,7 +84,7 @@ impl Editor {
         }
     }
 
-    /// How fast W A S D move the view, in several menus.
+    /// How fast W A S D and scrolling move the view, in several menus.
     pub fn camera_speeds(&mut self, ui: &mut Ui) {
         let now = self.walk.speed;
         sub_menu(ui, "Camera Speed", |ui| {
@@ -95,6 +98,57 @@ impl Editor {
                 }
             }
         });
+        let now = self.walk.scrolling;
+        sub_menu(ui, "Scroll Speed", |ui| {
+            if !SCROLLING.contains(&now) {
+                menu_item(ui, &scrolling_text(now), "", true, true);
+            }
+            for speed in SCROLLING {
+                if menu_item(ui, &scrolling_text(speed), "", now == speed, true) {
+                    self.walk.set_scrolling(speed);
+                }
+            }
+        });
+    }
+
+    /// Always the same, so that what is open below the button stays where it is.
+    pub fn speed_button_width(&self, ui: &Ui) -> f32 {
+        drop_button_width(ui, &speed_text(FASTEST)) + 20.0
+    }
+
+    /// The button above the viewport with the speed of the camera. Returns if its bars are open.
+    pub fn speed_button(&mut self, ui: &mut Ui) -> bool {
+        let width = self.speed_button_width(ui);
+        let text = speed_text(self.walk.speed);
+        let button = drop_button_with(ui, Some(icons::CAMERA), &text, width);
+        let open = Popup::menu(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(270.0);
+                let walk = &mut self.walk;
+                let changed = walk.speed != USUAL_SPEED;
+                let reset = wide_property(ui, "Camera speed", 90.0, changed, |ui| {
+                    let (limits, usual) = (SLOWEST..=FASTEST, Some(USUAL_SPEED));
+                    value_bar(ui, &mut walk.speed, limits, true, " m/s", usual)
+                        .on_hover_text(format!("How fast W A S D move the view. {BAR_HINT}"));
+                });
+                if reset {
+                    walk.speed = USUAL_SPEED;
+                }
+                let changed = walk.scrolling != USUAL_SCROLLING;
+                let reset = wide_property(ui, "Scroll speed", 90.0, changed, |ui| {
+                    let (limits, usual) = (LEAST_SCROLLING..=MOST_SCROLLING, USUAL_SCROLLING);
+                    value_bar(ui, &mut walk.scrolling, limits, true, "×", Some(usual))
+                        .on_hover_text(format!(
+                            "How much the mouse wheel, two fingers and pinching move the view. {BAR_HINT}"
+                        ));
+                });
+                if reset {
+                    walk.scrolling = USUAL_SCROLLING;
+                }
+            });
+        button.on_hover_text("How fast the camera moves and scrolls");
+        open.is_some()
     }
 
     /// Going to a camera and back, in several menus.

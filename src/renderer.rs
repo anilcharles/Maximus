@@ -4706,6 +4706,56 @@ mod tests {
         assert!(difference < 1.0, "{difference}");
     }
 
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn low_light_shows_no_triangles_when_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let traced = |rings: u32| {
+            let mut document = Document::default();
+            document
+                .objects
+                .retain(|object| object.shape != Shape::Cube);
+            let mut ball = Object::new(Shape::Sphere);
+            ball.position = Vec3::Y * 5.0;
+            document.objects.push(ball);
+            let mut scene = Library::new().scene(&document, Moves::Game);
+            let ball = crate::mesh::sphere(32);
+            let mut balls = scene
+                .meshes
+                .iter_mut()
+                .filter(|mesh| mesh.indices == ball.indices)
+                .peekable();
+            assert!(balls.peek().is_some());
+            for mesh in balls {
+                *mesh = Arc::new(crate::mesh::sphere(rings));
+            }
+            let sun = (scene.sky)(0.0).sun_direction;
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            // Straight at where the light ends, and too close to see the outline.
+            let side = sun.any_orthonormal_vector();
+            let middle = Vec3::Y * 5.0;
+            let camera = Camera::new(middle + side * 3.0, middle).with_slope(0.15);
+            let frame = Frame {
+                camera,
+                settings: Settings::parse("none+sun").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+            reference
+                .draw(&gpu, &mut renderer, &canvas.view, &frame, 64)
+                .unwrap();
+            canvas.read(&gpu).unwrap()
+        };
+        let coarse = traced(12);
+        let fine = traced(128);
+        save_for_a_look(&coarse, "ball-coarse");
+        save_for_a_look(&fine, "ball-fine");
+        let difference = coarse.difference(&fine);
+        println!("triangles in low light: {difference}");
+        assert!(difference < 1.0, "{difference}");
+    }
+
     /// Posts and trees up to 300 m away, and a spinning cube.
     fn long_shadows() -> Document {
         let mut document = Document::default();

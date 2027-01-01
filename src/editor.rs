@@ -50,7 +50,7 @@ use crate::{
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
-    walk::{USUAL_SPEED, Walk},
+    walk::{USUAL_SCROLLING, USUAL_SPEED, Walk},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -521,6 +521,8 @@ pub struct Editor {
     pub waits_to_play: Option<bool>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
+    /// The speeds of the camera are open below their button. The view still moves then.
+    pub shows_speeds: bool,
     /// If the view moved since then. Without that, it was only a click.
     pub flew: bool,
     /// Playing without the editor around it.
@@ -650,7 +652,7 @@ impl Editor {
             view: View::Perspective,
             distance: camera.position.length(),
             nearest: NEAREST[0],
-            walk: Walk::new(preferences.camera_speed),
+            walk: Walk::new(preferences.camera_speed, preferences.scroll_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
             pinned: Vec::new(),
@@ -672,6 +674,7 @@ impl Editor {
             grabbed: false,
             waits_to_play: None,
             flying: false,
+            shows_speeds: false,
             flew: false,
             full_window: false,
             camera_before_play: None,
@@ -789,6 +792,8 @@ impl Editor {
         known.frame_rate = self.show_frame_rate;
         known.no_vsync = !self.vsync;
         known.camera_speed = (self.walk.speed != USUAL_SPEED).then_some(self.walk.speed);
+        known.scroll_speed =
+            (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);
         known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
@@ -2051,8 +2056,10 @@ impl Editor {
         self.distance = wanted.max(nearest);
     }
 
-    /// Goes closer or further away over the next frames, by the logarithm of the factor.
+    /// Goes closer or further away over the next frames, by the logarithm of the factor, and by how
+    /// fast scrolling is.
     pub fn zoom_softly(&mut self, amount: f32) {
+        let amount = amount * self.walk.scrolling;
         if amount > 0.0 && !self.walk.is_zooming() {
             self.find_way();
         }
