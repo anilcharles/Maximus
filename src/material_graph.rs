@@ -2921,7 +2921,8 @@ pub mod tests {
                 true => crate::path_methods::code(crate::path_settings::Method::BruteForce),
                 false => "",
             };
-            let source = crate::gfx::full_source(&(graphs.shader_code() + extra), shader);
+            graphs.scatters = true;
+            let source = crate::gfx::full_source(&(graphs.path_code() + extra), shader);
             let module = wgpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
             let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());

@@ -156,7 +156,7 @@ mod tests {
         let mut method = Method::BruteForce;
         for (index, name) in method.names().iter().enumerate() {
             method.choose(index);
-            let extra = Graphs::default().shader_code() + code(method);
+            let extra = Graphs::default().path_code() + code(method);
             let source = gfx::full_source(&extra, include_str!("shaders/path_trace.wgsl"));
             let module = wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));

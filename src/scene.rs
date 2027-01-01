@@ -513,6 +513,7 @@ impl Scene {
         let materials = &self.materials;
         self.objects
             .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
+        self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
     }
 

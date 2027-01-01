@@ -785,7 +785,7 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
         let through = (1.0 - fresnel(surface, n_v)) * (1.0 - surface.metallic);
         return through * inner_color(surface) * (surface.translucent * -n_l / PI);
     }
-    if surface.special {
+    if HAS_TRAITS && surface.special {
         let sent = special_brdf(surface, light);
         return sent.matte + sent.glossy;
     }
@@ -802,7 +802,7 @@ fn brdf(surface: Surface, light: vec3f) -> vec3f {
 
 // The part of `brdf` that isn't mirrored.
 fn matte_brdf(surface: Surface, light: vec3f) -> vec3f {
-    if surface.special {
+    if HAS_TRAITS && surface.special {
         return special_brdf(surface, light).matte;
     }
     let n_l = saturate(dot(surface.normal, light));

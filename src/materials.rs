@@ -171,6 +171,8 @@ pub struct Graphs {
     pub glow: bool,
     /// Some have what only few materials have: see `Compiled::traits`.
     pub traits: bool,
+    /// Light gets into some materials, also into those without nodes.
+    pub scatters: bool,
 }
 
 impl Graphs {
@@ -200,7 +202,7 @@ impl Graphs {
             }
         }
         format!(
-            "{}\n{}
+            "const HAS_TRAITS = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -223,8 +225,19 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.traits,
             include_str!("shaders/graph.wgsl"),
             self.code,
+        )
+    }
+
+    /// The same for following light. What no material needs is left out, because the processor may
+    /// take too long to get a larger shader ready.
+    pub fn path_code(&self) -> String {
+        format!(
+            "const HAS_SCATTER = {};\n{}",
+            self.scatters,
+            self.shader_code()
         )
     }
 }

@@ -204,7 +204,7 @@ fn reflected(hit: Hit, light: vec3f) -> vec3f {
         // Light that shines through is always matte.
         return brdf(surface, light);
     }
-    if surface.special {
+    if HAS_TRAITS && surface.special {
         return special_brdf(surface, light).matte;
     }
     let f = fresnel(surface, saturate(dot(surface.view, normalize(light + surface.view))));
