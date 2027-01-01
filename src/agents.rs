@@ -2,8 +2,9 @@
 //! a plain terminal. agents_ui.rs has the panel for them.
 //!
 //! An agent is the program that the person has installed, started the way their own terminal would. It
-//! gets the address and the key of the editor's server for AI tools (mcp.rs) when it starts, so nothing
-//! has to be set up, and nothing is written into its settings.
+//! gets the address and the key of a server (mcp.rs) when it starts, so nothing has to be set up, and
+//! nothing is written into its settings. That server is only for the agents here: whether other tools
+//! may connect is up to the settings, and has nothing to do with it.
 
 use std::{
     path::PathBuf,
@@ -17,6 +18,7 @@ use std::{
 use serde_json::json;
 
 use crate::{
+    editor::Command,
     mcp,
     terminal::{Activity, Program, Size, Terminal, Wake},
 };
@@ -205,7 +207,7 @@ impl Found {
 }
 
 pub enum Stage {
-    /// Until the editor can be reached.
+    /// Until it is known how.
     Connecting,
     Runs(Terminal),
     Failed(String),
@@ -232,6 +234,10 @@ impl Agent {
         }
     }
 
+    pub fn is_busy(&self) -> bool {
+        matches!(self.activity(), Activity::Working | Activity::Waiting)
+    }
+
     pub fn terminal(&self) -> Option<&Terminal> {
         match &self.stage {
             Stage::Runs(terminal) => Some(terminal),
@@ -248,12 +254,16 @@ pub struct Agents {
     pub shown: Option<u32>,
     /// The one that is to be closed while it still works.
     pub closing: Option<u32>,
+    /// What would end all of them, such as to quit.
+    pub leaving: Option<Command>,
     /// The terminal should get the keyboard.
     pub wants_focus: bool,
     last: u32,
     /// Unknown until the person's shell has said it.
     found: Option<Found>,
     looking: Option<(Terminal, Instant)>,
+    /// There while agents are.
+    server: Option<mcp::Server>,
     wake: Wake,
     news: Arc<AtomicBool>,
 }
@@ -265,10 +275,12 @@ impl Agents {
             list: Vec::new(),
             shown: None,
             closing: None,
+            leaving: None,
             wants_focus: false,
             last: 0,
             found: None,
             looking: None,
+            server: None,
             wake: Arc::new(|| {}),
             news: Arc::default(),
         }
@@ -293,6 +305,26 @@ impl Agents {
     /// Whether the editor has to be reachable for AI tools.
     pub fn need_server(&self) -> bool {
         self.list.iter().any(|agent| agent.kind != Kind::Shell)
+    }
+
+    pub fn next_call(&self) -> Option<mcp::Call> {
+        self.server.as_ref()?.next_call()
+    }
+
+    pub fn is_connected(&self, id: u32) -> bool {
+        let server = self.server.as_ref();
+        server.is_some_and(|server| server.agents.has(id))
+    }
+
+    /// One of them works, or waits for an answer.
+    pub fn are_busy(&self) -> bool {
+        self.list.iter().any(Agent::is_busy)
+    }
+
+    /// Ends all of them.
+    pub fn end_all(&mut self) {
+        self.list.clear();
+        (self.shown, self.closing) = (None, None);
     }
 
     /// `None` while it isn't known.
@@ -377,8 +409,7 @@ impl Agents {
     /// Closes a tab, or asks first if that would end something.
     pub fn close(&mut self, id: u32) {
         let agent = self.list.iter().find(|agent| agent.id == id);
-        let activity = agent.map(Agent::activity);
-        if matches!(activity, Some(Activity::Working | Activity::Waiting)) {
+        if agent.is_some_and(Agent::is_busy) {
             self.closing = Some(id);
         } else {
             self.end(id);
@@ -398,9 +429,8 @@ impl Agents {
         }
     }
 
-    /// Call often, also while nothing is drawn: starts what was waiting for the server, and notices what
-    /// has ended.
-    pub fn go_on(&mut self, server: &mcp::State) {
+    /// Call often, also while nothing is drawn: starts what was asked for, and notices what has ended.
+    pub fn go_on(&mut self) {
         if let Some((terminal, since)) = &self.looking {
             let has_ended = terminal.activity() == Activity::Ended;
             if has_ended || since.elapsed() > PATIENCE {
@@ -416,7 +446,10 @@ impl Agents {
                 self.looking = None;
             }
         }
-        let is_standalone = self.found.is_none_or(|found| found.standalone);
+        if !self.need_server() {
+            self.server = None;
+        }
+        let is_standalone = self.found.is_some_and(|found| found.standalone);
         for agent in &mut self.list {
             if let Stage::Runs(terminal) = &agent.stage
                 && agent.then.is_some()
@@ -428,19 +461,31 @@ impl Agents {
             if !matches!(agent.stage, Stage::Connecting) {
                 continue;
             }
+            if agent.kind == Kind::OpenCode && self.looking.is_some() {
+                // How it is started depends on what the shell says about it.
+                continue;
+            }
             let mut program = Program {
                 folder: agent.folder.clone(),
                 ..Default::default()
             };
             if agent.kind != Kind::Shell {
-                let connection = match server {
-                    mcp::State::Off => continue,
-                    mcp::State::Failed(error) => {
-                        agent.stage = Stage::Failed(error.clone());
-                        continue;
+                if self.server.is_none() {
+                    // Any port that is free, so that it also works in a second Maximus.
+                    let wake = self.wake.clone();
+                    let server = mcp::key(None, true)
+                        .and_then(|key| mcp::Server::start(0, key, move || wake()));
+                    match server {
+                        Ok(server) => self.server = Some(server),
+                        Err(error) => {
+                            agent.stage = Stage::Failed(error);
+                            continue;
+                        }
                     }
-                    mcp::State::On { address, key, .. } => Connection { address, key },
-                };
+                }
+                let Some(server) = &self.server else { continue };
+                let (address, key) = (&server.address, &server.key);
+                let connection = Connection { address, key };
                 let (words, variables) = command(agent.kind, agent.id, &connection, is_standalone);
                 let words: Vec<_> = words.iter().map(|word| quoted(word)).collect();
                 program.command = Some(in_shell(words.join(" ")));
@@ -567,11 +612,6 @@ mod tests {
         assert!(agents.open && agents.need_server());
         let names: Vec<_> = agents.list.iter().map(|agent| agent.name.clone()).collect();
         assert_eq!(names, ["Claude Code", "Claude Code 2"]);
-        // Nothing starts before the editor can be reached.
-        agents.go_on(&mcp::State::Off);
-        assert!(matches!(agents.list[0].stage, Stage::Connecting));
-        agents.go_on(&mcp::State::Failed("taken".into()));
-        assert!(matches!(&agents.list[0].stage, Stage::Failed(error) if error == "taken"));
         agents.close(2);
         assert_eq!(agents.shown, Some(1));
         agents.close(1);
@@ -586,7 +626,7 @@ mod tests {
         agents.start(Kind::Shell, None, Some("exit".into()));
         let start = Instant::now();
         while !agents.list.is_empty() {
-            agents.go_on(&mcp::State::Off);
+            agents.go_on();
             assert!(start.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(20));
         }

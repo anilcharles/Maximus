@@ -695,7 +695,7 @@ impl Editor {
                     }
                     return;
                 }
-                mcp::State::On { address, key, .. } => (address, key),
+                mcp::State::On { address, key } => (address, key),
             };
             heading(ui, "Claude Code");
             ui.label(soft(
@@ -868,6 +868,7 @@ impl Editor {
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
             || self.agents.closing.is_some()
+            || self.agents.leaving.is_some()
             || self.scenes.deleting.is_some()
             || self.pictures.screen.is_some()
             || self.finder.is_some()

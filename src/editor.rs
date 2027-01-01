@@ -1067,6 +1067,14 @@ impl Editor {
         // The first time, it only starts the download.
         let leaves_document =
             leaves_document && (command != Command::OpenDemo || self.demos.scene().is_some());
+        let ends = matches!(
+            command,
+            Command::Quit | Command::InstallUpdate | Command::GoBack
+        );
+        if ends && self.agents.are_busy() {
+            self.agents.leaving = Some(command);
+            return None;
+        }
         if leaves_document && self.is_unsaved() {
             self.waiting = Some(command);
             return None;

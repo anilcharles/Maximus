@@ -12,7 +12,7 @@ import physics from './assets/card-physics.jpg';
 import animation from './assets/card-animation.jpg';
 import sound from './assets/card-mixer.jpg';
 import worlds from './assets/peaks.jpg';
-import tools from './assets/ai-tools.jpg';
+import tools from './assets/editor-agents.jpg';
 
 export const GROUPS = ['Build', 'Light and film', 'Play', 'And more'] as const;
 export const FEATURES = [

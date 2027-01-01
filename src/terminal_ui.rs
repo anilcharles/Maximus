@@ -119,6 +119,20 @@ pub fn show(ui: &mut Ui, id: Id, terminal: &mut Terminal) -> Response {
     response
 }
 
+/// On Linux and Windows, a terminal copies and pastes with Shift too, because Ctrl C stops a program.
+pub fn use_shift_keys(events: &mut [Event], clipboard: impl FnOnce() -> Option<String>) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let held = |event: &Event, wanted: Key| {
+        matches!(event, Event::Key { key, modifiers, pressed: true, .. }
+            if *key == wanted && modifiers.ctrl && modifiers.shift && !modifiers.alt)
+    };
+    if let Some(event) = events.iter_mut().find(|event| held(event, Key::V)) {
+        *event = Event::Paste(clipboard().unwrap_or_default());
+    }
+}
+
 /// Gives the program what is typed.
 fn use_keys(ui: &Ui, terminal: &Terminal) {
     let events = ui.input(|input| input.events.clone());
@@ -156,6 +170,17 @@ fn use_keys(ui: &Ui, terminal: &Terminal) {
             Event::Cut if !is_mac => terminal.write(b"\x18".to_vec()),
             // An agent takes the picture out of the clipboard itself after this key.
             Event::PasteImage(_) => terminal.write(b"\x16".to_vec()),
+            Event::Key {
+                key: Key::C,
+                pressed: true,
+                modifiers,
+                ..
+            } if !is_mac && modifiers.ctrl && modifiers.shift => {
+                let selected = terminal.term.lock().selection_to_string();
+                if let Some(text) = selected.filter(|text| !text.is_empty()) {
+                    ui.copy_text(text);
+                }
+            }
             Event::Key {
                 key,
                 pressed: true,
@@ -687,6 +712,20 @@ fn paint_block(painter: &Painter, place: Rect, letter: char, ink: Color32) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shift_pastes_instead_of_sending_a_key() {
+        let mut events = vec![Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        }];
+        use_shift_keys(&mut events, || Some("text".into()));
+        assert_eq!(events, [Event::Paste("text".into())]);
+    }
 
     #[test]
     fn links_are_found_in_text() {

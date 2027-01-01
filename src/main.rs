@@ -258,9 +258,7 @@ impl App {
 
     /// Starts or stops the server for AI tools when the settings say so, and answers their calls.
     fn serve_ai_tools(&mut self) {
-        let needed = self.editor.agents.need_server();
         let settings = &mut self.editor.ai_tools;
-        settings.for_agents = needed;
         let wanted = settings.wanted();
         if wanted != self.server_for {
             self.server_for = wanted;
@@ -279,19 +277,14 @@ impl App {
                 settings.state = match server {
                     Ok(server) => {
                         let (address, key) = (server.address.clone(), server.key.clone());
-                        let agents = server.agents.clone();
                         self.server = Some(server);
-                        mcp::State::On {
-                            address,
-                            key,
-                            agents,
-                        }
+                        mcp::State::On { address, key }
                     }
                     Err(error) => mcp::State::Failed(error),
                 };
             }
         }
-        let (Some(server), Some(target)) = (&self.server, &self.target) else {
+        let Some(target) = &self.target else {
             return;
         };
         // Nobody else changes what the person holds or types in. Only the front window has a text
@@ -307,7 +300,11 @@ impl App {
         }
         // One event can stand for several calls, so none may be left without a new one.
         let start = Instant::now();
-        while let Some(call) = server.next_call() {
+        loop {
+            let outside = self.server.as_ref().and_then(mcp::Server::next_call);
+            let Some(call) = outside.or_else(|| self.editor.agents.next_call()) else {
+                break;
+            };
             self.sleeps_until = None;
             let editor = &mut self.editor;
             call.run(|tool, given| {
@@ -519,6 +516,9 @@ impl App {
         let mut request = None;
         let mut events = input.take_egui_input(&window);
         editor.take_tab(&context, &mut events);
+        if editor.is_in_terminal(&context) {
+            terminal_ui::use_shift_keys(&mut events.events, || input.clipboard_text());
+        }
         if editor.gives_keys_to_game() && !editor.is_typing(&context) {
             events.events.retain(is_for_editor);
         }
@@ -738,7 +738,9 @@ impl ApplicationHandler for App {
                 }
                 // A forgotten text field would keep AI tools waiting.
                 // A terminal doesn't.
-                if self.server.is_some() && self.interface.text_edit_focused() {
+                if self.interface.text_edit_focused()
+                    && (self.server.is_some() || self.editor.agents.need_server())
+                {
                     self.interface.memory_mut(|memory| {
                         if let Some(field) = memory.focused() {
                             memory.surrender_focus(field);
@@ -813,7 +815,7 @@ impl ApplicationHandler for App {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
         let editor = &mut self.editor;
-        editor.agents.go_on(&editor.ai_tools.state);
+        editor.agents.go_on();
         if editor.agents.take_news() {
             self.sleeps_until = None;
         }

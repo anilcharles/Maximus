@@ -12,7 +12,6 @@ use crate::{
     editor_windows::{dialog_frame, heading},
     icons,
     material_ui::document_tab,
-    mcp,
     terminal::Activity,
     terminal_ui,
     widgets::*,
@@ -81,7 +80,7 @@ impl Editor {
         context.text_edit_focused() || self.is_in_terminal(context)
     }
 
-    fn is_in_terminal(&self, context: &Context) -> bool {
+    pub fn is_in_terminal(&self, context: &Context) -> bool {
         let focused = context.memory(|memory| memory.focused());
         let shown = self.agents.shown.map(terminal_id);
         self.agents.open && focused.is_some() && focused == shown
@@ -156,9 +155,7 @@ impl Editor {
         let activity = agent.activity();
         bar(ui, 24.0, PANEL, 10.0, |ui| {
             if kind != Kind::Shell && activity != Activity::Ended {
-                let is_connected = matches!(
-                    &self.ai_tools.state, mcp::State::On { agents, .. } if agents.has(id)
-                );
+                let is_connected = self.agents.is_connected(id);
                 let (text, color) = match is_connected {
                     true => ("Connected to Maximus", GO),
                     false => ("Not connected to Maximus yet", DIM),
@@ -233,9 +230,6 @@ impl Editor {
             });
         }
         if again {
-            if matches!(self.ai_tools.state, mcp::State::Failed(_)) {
-                self.ai_tools.attempt += 1;
-            }
             self.agents.start_again(id);
         }
     }
@@ -333,7 +327,7 @@ impl Editor {
             heading(ui, "Run an agent");
             ui.add_space(-8.0);
             ui.label(soft(
-                "It works in a terminal here, and can see and change this project.",
+                "It works in a terminal here, and can change this project.",
             ));
             ui.add_space(4.0);
             for kind in Kind::ALL {
@@ -435,23 +429,26 @@ impl Editor {
         });
     }
 
-    /// The question before an agent is closed while it works.
+    /// The question before agents are closed while they work.
     pub fn end_agent_dialog(&mut self, context: &Context) {
-        let Some(id) = self.agents.closing else {
-            return;
+        let closing = self.agents.closing;
+        let agent = closing.and_then(|id| self.agents.list.iter().find(|agent| agent.id == id));
+        let question = match (agent, &self.agents.leaving) {
+            (_, Some(_)) => "End the agents that are still at work?".into(),
+            (Some(agent), None) => format!("End {}?", agent.name),
+            (None, None) => {
+                self.agents.closing = None;
+                return;
+            }
         };
-        let Some(agent) = self.agents.list.iter().find(|agent| agent.id == id) else {
-            self.agents.closing = None;
-            return;
-        };
-        let question = format!("End {}?", agent.name);
         let modal = Modal::new(Id::unique("end agent"))
             .frame(dialog_frame())
             .show(context, |ui| {
                 ui.set_width(320.0);
                 heading(ui, &question);
                 ui.label(soft(
-                    "It is still working. What it has done so far stays in the project.",
+                    "The work isn't finished, or waits for your answer. What is done so far stays in \
+                     the project.",
                 ));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -461,13 +458,17 @@ impl Editor {
                 })
                 .inner
             });
-        match modal.inner {
-            (true, _) => self.agents.end(id),
-            (false, true) => (self.agents.closing, self.agents.wants_focus) = (None, true),
-            _ if modal.should_close() => {
-                (self.agents.closing, self.agents.wants_focus) = (None, true);
+        let (end, cancel) = modal.inner;
+        if end {
+            if let Some(command) = self.agents.leaving.take() {
+                self.agents.end_all();
+                self.commands.push(command);
+            } else if let Some(id) = closing {
+                self.agents.end(id);
             }
-            _ => {}
+        } else if cancel || modal.should_close() {
+            (self.agents.closing, self.agents.leaving) = (None, None);
+            self.agents.wants_focus = true;
         }
     }
 }

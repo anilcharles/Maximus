@@ -49,8 +49,6 @@ type Body = BoxBody<Bytes, Infallible>;
 /// What the settings show and change. The main loop starts and stops the server to match.
 pub struct AiTools {
     pub on: bool,
-    /// Agents run in the editor, and need the server even if no other tool may connect.
-    pub for_agents: bool,
     pub port: u16,
     /// Goes up to start the server again.
     pub attempt: u32,
@@ -61,11 +59,7 @@ pub struct AiTools {
 
 pub enum State {
     Off,
-    On {
-        address: String,
-        key: String,
-        agents: Connected,
-    },
+    On { address: String, key: String },
     Failed(String),
 }
 
@@ -96,7 +90,6 @@ impl AiTools {
     pub fn new(preferences: &Preferences) -> Self {
         Self {
             on: preferences.ai_tools,
-            for_agents: false,
             port: preferences.ai_port.unwrap_or(PORT),
             attempt: 0,
             new_key: false,
@@ -110,7 +103,7 @@ impl AiTools {
 
     /// Describes the server that is needed now, or `None` if it should be off.
     pub fn wanted(&self) -> Option<(u16, u32)> {
-        (self.on || self.for_agents).then_some((self.port, self.attempt))
+        self.on.then_some((self.port, self.attempt))
     }
 }
 
@@ -325,7 +318,7 @@ impl Remote {
             started,
             answer,
         };
-        let closed = |_| "Maximus was closed, or AI tools were turned off.".to_string();
+        let closed = |_| "Maximus was closed, or no longer lets this tool connect.".to_string();
         self.calls.send(call).map_err(|_| closed(()))?;
         (self.wake)();
         match tokio::time::timeout(PATIENCE, has_started).await {
@@ -439,13 +432,17 @@ mod tests {
 
     /// Sends a request to the server and returns the whole answer.
     fn send(address: &str, headers: &str, body: &str) -> String {
+        send_to("/mcp", address, headers, body)
+    }
+
+    fn send_to(path: &str, address: &str, headers: &str, body: &str) -> String {
         let host = address.strip_prefix("http://").unwrap();
         let host = host.strip_suffix("/mcp").unwrap();
         let mut stream = TcpStream::connect(host).unwrap();
         let length = body.len();
         write!(
             stream,
-            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
              Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
              Content-Length: {length}\r\n{headers}\r\n{body}"
         )
@@ -468,6 +465,16 @@ mod tests {
         assert!(list(&page).starts_with("HTTP/1.1 403"));
         let answer = list(KEY);
         assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("take_picture"));
+    }
+
+    #[test]
+    fn agents_are_known_once_they_connect() {
+        let server = server();
+        let from = |headers| send_to("/mcp?agent=3", &server.address, headers, LIST);
+        from("");
+        assert!(!server.agents.has(3));
+        assert!(from(KEY).starts_with("HTTP/1.1 200"));
+        assert!(server.agents.has(3) && !server.agents.has(4));
     }
 
     #[test]

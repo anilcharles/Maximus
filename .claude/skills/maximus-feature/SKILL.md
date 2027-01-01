@@ -44,7 +44,7 @@ Decided on 29 December 2026 from the documentation of all three, and approved by
 mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 
 - **Toolbar** across the top: save, undo and redo; a field that finds anything (Cmd K); Play, Pause, Step and Stop in the middle;
-  Render Queue and quality on the right.
+  Render Queue, quality and Agents on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, the speeds of the camera and of scrolling, views, and a choice of Realtime, Path
   Traced or Static (like Realtime, with the game paused, and only drawn again when something changes).
@@ -54,6 +54,9 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   with a handle. Sections where nothing is set start folded. Add Script and
   Add Sound are below the last section. Render has the techniques in groups,
   with what they cost.
+- **Agents** at the far right, right of the Inspector, full height (Shift Cmd B): a tab for each AI agent or terminal, a
+  page that starts them, and below the name of the selected object and Undo. Closed until it is opened. Approved by the owner
+  as a mockup on 1 January 2027.
 - **Assets, Console, Animation and Mixer** along the bottom. Assets can be dragged into the scene. Files are
   imported into Assets first and placed from there. Where a panel lets a person choose a new file, it
   is imported into Assets too. No file gets into a scene without being there. The panel
