@@ -3501,7 +3501,6 @@ mod tests {
         assert!(edited.edit(other, 0.0).is_err());
     }
 
-    /// Nodes that only say what a plain object can say, too.
     /// Everything in it is warm: wood, plaster and a red rug. Its surfaces were green on a Mac.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
@@ -3553,6 +3552,7 @@ mod tests {
         assert_eq!(wrong, Vec::<&str>::new());
     }
 
+    /// Nodes that only say what a plain object can say, too.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn nodes_look_like_the_same_plain_material() {

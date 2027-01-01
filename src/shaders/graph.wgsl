@@ -232,7 +232,7 @@ fn graph_world_image(
     var sum = vec4f(0.0);
     var bump = vec3f(0.0);
     // A loop, so that the code of `graph_side` is here only once. With three copies of it, and images
-    // in tiles, Apple's compiler made shaders on a Mac in which the red of the result was always 0.
+    // in tiles, the red of the result was always 0 on a Mac, probably by a mistake of Apple's compiler.
     for (var side = 0u; side < 3u; side++) {
         let weight = weights[side];
         if weight <= 0.0 {
