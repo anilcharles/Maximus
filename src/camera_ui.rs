@@ -211,6 +211,8 @@ impl Editor {
         menu_line(ui);
         self.object_folder_menu(ui, editable);
         menu_line(ui);
+        self.reuse_menu(ui, editable);
+        menu_line(ui);
         self.item(ui, "Delete", "Delete", editable, Command::Delete);
     }
 
