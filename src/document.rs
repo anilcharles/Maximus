@@ -47,7 +47,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -1090,6 +1090,7 @@ impl Document {
         if let Some(image) = self.images.iter().find(|image| !ids.insert(image.id)) {
             return Err(format!("the image {:?} has the id of another", image.name));
         }
+        self.link_functions();
         Ok(())
     }
 
@@ -2636,6 +2637,7 @@ mod tests {
         assert_eq!(written.images[0].file, Path::new("textures/bricks.png"));
         let text = serde_json::to_string(&written).unwrap();
         let read = Document::parse(&text).unwrap();
+        document.link_functions();
         assert!(read.materials == document.materials);
         assert_eq!(read.objects[1].material, Some(4));
         // Scenes without any don't mention them.

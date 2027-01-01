@@ -64,6 +64,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_functions.rs` | Material functions and named reroutes: graphs that are put into others |
+| `src/graph_layout.rs` | Aligning nodes, and which ones have to do with each other |
 | `src/material_values.rs` | What the nodes give at a point, worked out by the processor. The formulas have to match those in the shader |
 | `src/displacement.rs` | Displacement: moving the surface of a mesh by its material |
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |

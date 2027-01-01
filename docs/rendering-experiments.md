@@ -433,6 +433,11 @@ processor for displacement (`src/material_values.rs`). A test compares both (`th
 - With virtual shadow maps, the shadow of a mask that depends on the camera, such as one with **Pixel Depth**, is only drawn
   again when something else changes.
 - Displacement has no camera. It takes each point as seen from straight above.
+- A **Material Function** is a material with **Function Output** nodes that other materials use as one node
+  (`src/material_functions.rs`). Before a graph becomes shader code, the nodes of its functions are put in their place, so a
+  function costs the same as its nodes. It has at most eight inputs and four results, can use other functions, but not
+  itself, and changes what uses it once it is applied. Named reroutes are taken away in the same step.
+- **Shader Code and Cost** counts math and image reads in the code of a material. It is no measured time.
 
 Not built: **Vertex Color**, because meshes keep none, **Custom** code, because a mistake in it would stop every shader,
 and the size of an object's box. **World Position Offset** is missing too: wind and displacement move surfaces.

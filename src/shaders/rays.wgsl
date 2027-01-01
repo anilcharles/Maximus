@@ -338,11 +338,18 @@ fn matte_share(hit: Hit, light: vec3f) -> vec3f {
     return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
-// Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and from where to where
-// nothing solid is in its way. What is see-through may still take something from it: see `glass_between`.
+// Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and its way. They don't
+// look if something is in it: see `is_dark` and `glass_between`. Each ray makes a shader much larger, and
+// Windows' software graphics card gives up on one that is too large.
 var<private> found_direction: vec3f;
 var<private> found_origin: vec3f;
+var<private> found_way: vec3f;
 var<private> found_distance: f32;
+
+// True if there was no light, or something solid is in its way.
+fn is_dark(found: vec3f) -> bool {
+    return all(found == vec3f(0.0)) || blocked(found_origin, found_way, found_distance);
+}
 
 fn sunlight(hit: Hit) -> vec3f {
     // Anywhere on the sun's disc.
@@ -353,10 +360,10 @@ fn sunlight(hit: Hit) -> vec3f {
     found_direction = direction;
     let light = reflected(hit, direction) * frame.sun_color.rgb;
     let rise = rise_to(hit, direction, 1.0e5);
-    if all(light == vec3f(0.0)) || !can_see(hit, direction, rise)
-        || blocked(leave_round(hit, direction, rise), direction, 1.0e5) {
+    if all(light == vec3f(0.0)) || !can_see(hit, direction, rise) {
         return vec3f(0.0);
     }
+    found_way = direction;
     found_origin = leave_round(hit, direction, rise);
     found_distance = 1.0e5;
     return light;
@@ -392,9 +399,10 @@ fn lamplight(hit: Hit) -> vec3f {
     let origin = leave_round(hit, found_direction, rise);
     let to_light = chosen_position - origin;
     let away = length(to_light);
-    if !can_see(hit, found_direction, rise) || blocked(origin, to_light / away, away) {
+    if !can_see(hit, found_direction, rise) {
         return vec3f(0.0);
     }
+    found_way = to_light / away;
     found_origin = origin;
     found_distance = away;
     return chosen * sum / chosen_weight;

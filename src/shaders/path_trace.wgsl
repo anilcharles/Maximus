@@ -431,10 +431,10 @@ fn skylight(hit: Hit) -> vec3f {
     let direction = sunny_place();
     found_direction = direction;
     let light = reflected(hit, direction) * panorama(direction, 0.0);
-    if all(light == vec3f(0.0)) || !can_leave(hit, direction)
-        || blocked(leave(hit, direction), direction, 1.0e5) {
+    if all(light == vec3f(0.0)) || !can_leave(hit, direction) {
         return vec3f(0.0);
     }
+    found_way = direction;
     found_origin = leave(hit, direction);
     found_distance = 1.0e5;
     return light / (sky_density(direction) + bounce_density(hit, direction));
@@ -573,10 +573,10 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             } else if source == 2u && sky_is_picked() {
                 found = skylight(hit) * open;
             }
-            if all(found == vec3f(0.0)) {
+            if is_dark(found) {
                 continue;
             }
-            found *= glass_between(found_origin, found_direction, found_distance);
+            found *= glass_between(found_origin, found_way, found_distance);
             found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {

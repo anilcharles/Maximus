@@ -58,7 +58,8 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters.
+in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
+Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
 that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
@@ -357,8 +358,8 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetMaterial,
         get_material,
-        "Gives the nodes of a material and the wires between them, its parameters, and the objects that \
-         have it. For a Material Instance, it gives the parent and the values."
+        "Gives the nodes of a material and the wires between them, its parameters, the objects that \
+         have it, and the materials that use it as a function. For a Material Instance, it gives the parent and the values."
     ),
     tool!(
         "list_material_nodes",
@@ -376,8 +377,8 @@ const TOOLS: &[Tool] = &[
         Changes,
         AddMaterial,
         add_material,
-        "Adds a material, for change_material_nodes to give it nodes, or an instance or a copy of \
-         another one. It can also show an image, and go on objects at once."
+        "Adds a material, for change_material_nodes to give it nodes, or a function that other \
+         materials use as a node, or an instance or a copy of another one. It can also show an image, and go on objects at once."
     ),
     tool!(
         "change_material",
@@ -404,7 +405,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         DeleteMaterials,
         delete_materials,
-        "Deletes materials that no object or instance uses, and images that no material uses. This \
+        "Deletes materials that no object, instance or other material uses, and images that no material uses. This \
          can be undone, and files stay where they are."
     ),
     tool!(
@@ -3574,10 +3575,10 @@ pub mod tests {
         Command::Find | Command::FoldBelow => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
-        Command::Material(Act::New(_) | Act::FromImage(..) | Act::Instance(..)) => "add_material",
+        Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",
         Command::Material(Act::Duplicate(_)) => "add_material",
         Command::Material(Act::Rename(..) | Act::SetParent(..) | Act::SetValue(..)) => "change_material",
-        Command::Material(Act::Edit(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
+        Command::Material(Act::Edit(..) | Act::Collapse(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
         Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
         Command::Material(Act::Assign(..)) => "change_objects",
         Command::Material(Act::Import(_) | Act::ImportFile(_) | Act::ImportChosen(..)) => "import_image",
