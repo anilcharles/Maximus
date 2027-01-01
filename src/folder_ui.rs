@@ -248,7 +248,12 @@ impl Editor {
             let codes = codes.filter(|known| known.folder.as_ref() == Some(name));
             let reusables = self.document.reusables.iter();
             let reusables = reusables.filter(|known| known.folder.as_ref() == Some(name));
-            let number = materials.count() + images.count() + codes.count() + reusables.count();
+            let sounds = self.document.sounds.iter();
+            let sounds = sounds.filter(|known| known.folder.as_ref() == Some(name));
+            let others = self.document.attenuations.iter();
+            let others = others.filter(|known| known.folder.as_ref() == Some(name));
+            let number = materials.count() + images.count() + codes.count();
+            let number = number + reusables.count() + sounds.count() + others.count();
             let number = number.to_string();
             let row = Row {
                 icon: Some(icons::FOLDER),
@@ -279,7 +284,14 @@ impl Editor {
         let dragged = response.dnd_hover_payload::<Asset>();
         let fits = matches!(
             dragged.as_deref(),
-            Some(Asset::Material(_) | Asset::Image(_) | Asset::Code(_) | Asset::Reusable(_))
+            Some(
+                Asset::Material(_)
+                    | Asset::Image(_)
+                    | Asset::Code(_)
+                    | Asset::Reusable(_)
+                    | Asset::Sound(_)
+                    | Asset::Attenuation(_)
+            )
         );
         if fits
             && editable

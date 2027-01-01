@@ -103,6 +103,7 @@ parts! {
     "lens" "Lens" filmback focal_length f_stop focus;
     "animation" "Animation" animator;
     "scripts" "Scripts" scripts;
+    "sound" "Sound" sound;
     "sky" "Sky" sky;
     "generation" "Rules" generation;
 }

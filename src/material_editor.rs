@@ -14,7 +14,7 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
-    editor_ui::{CODE_FOLDER, REUSABLE_FOLDER},
+    editor_ui::{CODE_FOLDER, REUSABLE_FOLDER, SOUND_FOLDER},
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
     material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
@@ -126,6 +126,9 @@ pub enum Asset {
     Image(u32),
     /// A file with code.
     Code(u32),
+    Sound(u32),
+    /// How sounds get quieter with the distance.
+    Attenuation(u32),
     /// An object for all scenes.
     Reusable(u32),
     /// The HDRI of the sky.
@@ -177,7 +180,7 @@ pub struct MaterialTabs {
     pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
     pub previews: Shown,
     /// The person goes on with something else, so nothing opens and nothing is chosen.
-    quiet: bool,
+    pub quiet: bool,
 }
 
 impl MaterialTabs {
@@ -191,6 +194,8 @@ impl MaterialTabs {
             Asset::Material(id) => has(id),
             Asset::Image(id) => document.image(*id).is_some(),
             Asset::Code(id) => document.script(*id).is_some(),
+            Asset::Sound(id) => document.sound(*id).is_some(),
+            Asset::Attenuation(id) => document.attenuation(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
             Asset::Shape(_) | Asset::Hdri => true,
         });
@@ -284,7 +289,7 @@ impl Document {
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
             return Err(
-                "Lamps, water, particles, cameras, generators and volumes have no material.".into(),
+                "Lamps, water, particles, cameras, generators, volumes and sounds have no material.".into(),
             );
         }
         for &index in objects {
@@ -352,9 +357,9 @@ fn known_folder(document: &Document, material: u32) -> Option<String> {
 }
 
 /// A name that is not taken yet, such as `Brick 2`.
-fn free_name(name: &str, taken: &[&str]) -> String {
+pub fn free_name(name: &str, taken: &[&str]) -> String {
     let name = name.trim();
-    let name = if name.is_empty() { "Material" } else { name };
+    let name = if name.is_empty() { "Unnamed" } else { name };
     if !taken.contains(&name) {
         return name.into();
     }
@@ -369,7 +374,7 @@ fn free_name(name: &str, taken: &[&str]) -> String {
 }
 
 /// What an image is called, going by its file: `brick_wall_diff_1k.jpg` becomes `Brick Wall Diff 1k`.
-fn image_name(file: &Path) -> String {
+pub fn image_name(file: &Path) -> String {
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let words = name.split(['_', '-', ' ', '.']);
     let words = words.filter(|word| !word.is_empty());
@@ -1047,6 +1052,9 @@ impl Editor {
             Asset::Material(_) if self.folder != 0 => self.folder = 2,
             Asset::Image(_) if self.folder != 0 => self.folder = 3,
             Asset::Code(_) if self.folder != 0 => self.folder = CODE_FOLDER,
+            Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
+                self.folder = SOUND_FOLDER;
+            }
             Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
             _ => {}
         }

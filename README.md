@@ -18,7 +18,7 @@
 </div>
 
 Maximus is a tool for making 3D games. Build a scene in its editor, light it, write the game in Rust and press Play.
-It is at an early stage: games run inside Maximus and can't be exported as programs of their own yet, and there is no sound.
+It is at an early stage: games run inside Maximus and can't be exported as programs of their own yet.
 
 ## See more on the website
 

@@ -9,12 +9,14 @@ use serde_json::{Value, json};
 use crate::{
     animation::Moves,
     code_editor::CodeAct,
-    document::{Document, Library, Object, Shape},
+    document::{Body, Document, Library, Object, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS, Memories},
+    hearing::{Order, Unheard},
     material_editor::Asset,
     physics::{self, Physics, STEP},
     scripts::{Outcome as Build, Start, Value as Setting, module_name},
+    sound_tools::shown_orders,
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
 
@@ -110,6 +112,8 @@ pub struct Held {
 pub struct Ahead {
     pub physics: Option<Physics>,
     pub game: Option<Game>,
+    /// What scripts said about sounds in the scene where it is then, and when.
+    pub sounds: Vec<(f32, Order)>,
     /// The scene where it is then, and what that needs, if it is not the open one.
     elsewhere: Option<(Document, Library)>,
     /// How long it has been in that scene.
@@ -158,7 +162,13 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
             _ => None,
         };
         let played = game.as_ref().map_or(document, Game::document);
-        let physics = Physics::new(played, library);
+        let falls = |object: &Object| object.body == Body::Moving && !object.hidden;
+        let physics = if game.is_some() || played.objects.iter().any(falls) {
+            Physics::new(played, library)
+        } else {
+            // It is only there for sounds, which a picture doesn't show.
+            None
+        };
         Ok::<_, String>((physics, game))
     };
     let stage = editor.stage(Memories::new());
@@ -166,6 +176,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
     let mut ahead = Ahead {
         physics,
         game,
+        sounds: Vec::new(),
         elsewhere: None,
         time,
         went_to: Vec::new(),
@@ -180,6 +191,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         physics::advance(&mut ahead.physics, &mut ahead.game, time);
         return Ok(ahead);
     }
+    let mut unheard = Unheard::new(ahead.document(editor));
     // Each scene has a time of its own.
     let (mut began, mut now) = (0.0, 0.0);
     while now < time {
@@ -193,6 +205,14 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         }
         let own = now - began + STEP * 0.5;
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
+        if let Some(game) = &mut ahead.game {
+            let here = now - began;
+            for order in game.take_sound_orders() {
+                unheard.follow(game.document(), order, here);
+                ahead.sounds.push((here, order));
+            }
+            game.hear(&unheard.over(here));
+        }
         now += STEP;
         ahead.time = time - began;
         let Some(game) = ahead.game.as_mut().filter(|game| game.has_ended()) else {
@@ -225,6 +245,9 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
             }
         };
         (ahead.physics, ahead.game) = (physics, game);
+        // Every sound ends with its scene.
+        ahead.sounds.clear();
+        unheard = Unheard::new(ahead.document(editor));
         began = now;
         ahead.time = time - began;
     }
@@ -504,6 +527,7 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         }));
     }
     answer["objects"] = things.into();
+    answer["sounds"] = shown_orders(ahead.document(editor), &ahead.sounds);
     if let Some(game) = &mut ahead.game {
         answer["shown"] = game.shown().into();
         if game.restarts() {
