@@ -1,9 +1,11 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import film from '../../assets/forest.jpg';
-import { url } from '../../engine';
+import { url, pathOptions, techniques } from '../../engine';
 const mountains = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountains-high-${w}.webp`)} ${w}w`).join(', ');
+import night from '../../assets/fire.jpg';
 ---
 <Feature id="light" docs="#methods" how="How the path tracing methods differ">
   <div class="wrap big"><Shot first src={film} alt="Morning light in a misty fir forest with ferns and a fallen trunk, path traced by Maximus" /></div>
@@ -16,5 +18,36 @@ const mountains = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountain
     <h2>One switch for the final picture.</h2><p>Choose Path Traced above the scene. A denoiser cleans up the grain while the light is still being worked out. Cameras save pictures at the size you need.</p>
     <a href={url('img/scenes/mountains-high-3840.webp')}><img src={url('img/scenes/mountains-high-1920.webp')} srcset={mountains} sizes="(max-width: 1300px) 100vw, 1240px" width="3840" height="2160" loading="lazy" alt="The snowy summit of Glacier Peak in low sun, path traced by Maximus" /></a>
   </section>
+  <section class="wrap wide">
+    <h2>After dark.</h2><p>A fire, a street lamp and faint moonlight, drawn in realtime. Each lamp has its own color, strength and range.</p>
+    <Shot src={night} alt="A brick yard at night, lit by a fire pit and a street lamp" />
+  </section>
   <section class="wrap aside"><h2>A hundred lamps, a hundred shadows.</h2><p>With Many Lights, every lamp can cast shadows, however many there are, and large lamps cast soft ones. It needs a graphics card with ray tracing.</p></section>
+  <Details title={'Lights you can place'} items={[
+    ['Sun', 'One for each scene. Set its direction, its height, its color and its strength. A physical sky decides the last two by itself.'],
+    ['Lamps', 'As many as you like, with a color, an intensity and a range.'],
+    ['Large lamps', 'A Source Radius makes a lamp bigger, which makes its shadows softer with Many Lights and in Path Traced.'],
+    ['Things that glow', 'Any surface can glow. With a material made of nodes, its light also reaches other things, in Path Traced and with Bounced Light.'],
+    ['A plain sky', 'A color above and one at the horizon.'],
+    ['A physical sky', 'The light of a clear day, which follows from how high the sun stands.'],
+    ['An HDRI', 'A photo from all around that lights the scene and shows in reflections. Turn it, or hide it behind a plain background.'],
+    ['Match to HDRI', 'Turns the sun to the brightest place of the photo, so that shadows fit.'],
+  ]} />
+  <Details title="Light in realtime" text="Each of these is a switch in the Render tab. Presets from Low to Cinematic choose most of them for you. Automatic Exposure you switch on yourself." items={techniques('gi', 'demandprobes', 'reflections', 'gtao', 'subsurface', 'volumetrics', 'autoexposure', 'clusters')} />
+  <Details title="Shadows in realtime" text="Many Lights is off in every preset, so that you decide when to use it." items={techniques('shadows', 'virtualshadows', 'lampshadows', 'manylights', 'contactshadows')} />
+  <Details title={'Three ways to follow light'} text={'Path Traced is there in the same window, for the same scene. Choose how it finds the light.'} items={[
+    ['Brute Force', 'Follows every path on its own. The most exact picture, for final images and to check the others.'],
+    ['ReSTIR GI', 'Pixels share the bounced light they find with their neighbors. Calmer after a few samples, mostly indoors and at night, while nothing moves. Corners can be too dark at first.'],
+    ['Light Cache', 'Remembers how bright places are and ends paths there. Often faster in rooms.'],
+    ['Graphics card or processor', 'Both follow the same light. The processor is slower, but works without a card that can trace rays. It needs macOS 15, a recent Windows, or lavapipe on Linux.'],
+  ]} />
+  <Details title="Path tracing: samples" items={pathOptions(0).filter(([name]) => name !== 'Device' && name !== 'Method')} />
+  <Details title="Path tracing: a clean picture" text="Two denoisers work together: one while things move, and Open Image Denoise once they stand still." items={pathOptions(1)} />
+  <Details title="Path tracing: how light travels" items={[...pathOptions(2), ...pathOptions(3).map(([name, what]) => [`${name} limit`, what] as [string, string])]} />
+  <Details title={'What each way needs'} items={[
+    ['Realtime', 'A graphics card with Metal, Vulkan or DirectX 12.'],
+    ['Bounced Light and Many Lights', 'A graphics card with ray queries.'],
+    ['Path Traced', 'A graphics card with ray queries, or the processor of a system that is recent enough.'],
+    ['Static', 'Looks like Realtime, but rests until something changes. Good for a laptop on battery.'],
+  ]} />
 </Feature>

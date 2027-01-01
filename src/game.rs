@@ -111,6 +111,8 @@ struct Following {
     object: usize,
     distance: f32,
     height: f32,
+    /// How far to the right of the object the camera looks, for a view over a shoulder.
+    side: f32,
 }
 
 /// What scripts remember from scene to scene, by its name.
@@ -644,10 +646,17 @@ impl Game {
         let Some(middle) = physics.shown_at(following.object, time) else {
             return camera;
         };
-        let target = middle + Vec3::Y * following.height;
+        let mut target = middle + Vec3::Y * following.height;
         let back = -camera.forward();
         let far = following.distance.max(0.0);
         let own = Some(following.object);
+        // Not into a wall beside the object either.
+        let aside = camera.sides()[0] * following.side.signum();
+        let most = following.side.abs();
+        if most > 0.0 {
+            let wall = physics.ray(target, aside, most + WALL, own);
+            target += aside * wall.map_or(most, |(.., wall)| (wall - WALL).clamp(0.0, most));
+        }
         let wall = physics.ray(target, back, far + WALL, own);
         let far = wall.map_or(far, |(.., wall)| (wall - WALL).clamp(0.0, far));
         camera.position = target + back * far;
@@ -1550,7 +1559,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(
         M,
         "follow",
-        |mut caller: Of, object: u32, distance: f32, height: f32| {
+        |mut caller: Of, object: u32, distance: f32, height: f32, side: f32| {
             let host = caller.data_mut();
             let Some(index) = host.object(object) else {
                 return;
@@ -1568,6 +1577,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 object: index,
                 distance: if distance.is_finite() { distance } else { 0.0 },
                 height: if height.is_finite() { height } else { 0.0 },
+                side: if side.is_finite() { side } else { 0.0 },
             });
         },
     )?;
@@ -2398,6 +2408,44 @@ impl Script for Test {{
         assert!((far(vec![]) - 5.0).abs() < 0.05);
         let near = far(vec![wall]);
         assert!((2.0..3.2).contains(&near), "{near}");
+    }
+
+    #[test]
+    fn the_camera_looks_past_a_shoulder_but_not_into_a_wall() {
+        let code = |side: &str| {
+            format!(
+                "use maximus::*;
+script! {{ pub struct Aim {{ }} }}
+impl Script for Aim {{
+    fn update(&mut self, me: Object, _dt: f32) {{ camera::follow_beside(me, 2.0, 1.0, {side}); }}
+}}"
+            )
+        };
+        // How far to the right of the object the camera is, with a wall 0.5 m beside it.
+        let aside = |side: &str, wall: bool| {
+            let mut document = Document::default();
+            document.objects.truncate(1);
+            document.objects.push(object("Aim", Body::Fixed, Vec3::Y));
+            if wall {
+                document.objects.push(Object {
+                    scale: vec3(1.0, 6.0, 8.0),
+                    ..object("Wall", Body::Fixed, vec3(1.0, 3.0, 0.0))
+                });
+            }
+            let aim = document.add_script("aim", Some(&code(side)));
+            document.objects[1].scripts = vec![AttachedScript::new(aim)];
+            let mut test = Test::of(document);
+            test.play(0.5);
+            let physics = test.physics.as_ref().unwrap();
+            let camera = test.game.as_ref().unwrap().camera(physics, 0.5);
+            let way = camera.position - (test.at(1) + Vec3::Y);
+            way.dot(camera.sides()[0])
+        };
+        assert!((aside("0.8", false) - 0.8).abs() < 0.01);
+        assert!((aside("-0.8", true) + 0.8).abs() < 0.01);
+        let near = aside("0.8", true);
+        assert!((0.05..0.5).contains(&near), "{near}");
+        assert_eq!(aside("f32::NAN", false), 0.0);
     }
 
     #[test]

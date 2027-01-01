@@ -371,6 +371,8 @@ pub const KINDS: [Info; 114] = [
             takes("clear_coat_roughness", "Coat Roughness", ONE),
             takes("fuzz_color", "Fuzz Color", THREE),
             takes("cloth", "Cloth", ONE),
+            takes("scatter", "Scatter", ONE),
+            takes("backlit", "Backlit", ONE),
             // Without a connection, the surface stays where it is.
             takes("displacement", "Displacement", ONE),
         ],
@@ -397,6 +399,8 @@ pub const KINDS: [Info; 114] = [
             setting("clear_coat_roughness", "Coat Roughness", Usual::Number(0.1)),
             setting("fuzz_color", "Fuzz Color", Usual::Color([0.5; 3])),
             setting("cloth", "Cloth", Usual::Number(1.0)),
+            setting("scatter", "Scatter", Usual::Number(0.5)),
+            setting("backlit", "Backlit", Usual::Number(1.0)),
         ],
     },
     Info {
@@ -2326,16 +2330,20 @@ pub enum Shading {
     ClearCoat,
     /// Soft fibers that are bright at the edges, as on velvet and wool.
     Cloth,
+    /// Strands that mirror light in two bands, one of them in their own color, and let it shine through.
+    /// They run from the top of the image to its bottom.
+    Hair,
 }
 
 impl Shading {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::DefaultLit,
         Self::Unlit,
         Self::Subsurface,
         Self::Foliage,
         Self::ClearCoat,
         Self::Cloth,
+        Self::Hair,
     ];
 
     pub fn name(self) -> &'static str {
@@ -2346,6 +2354,7 @@ impl Shading {
             Self::Foliage => "Two Sided Foliage",
             Self::ClearCoat => "Clear Coat",
             Self::Cloth => "Cloth",
+            Self::Hair => "Hair",
         }
     }
 
@@ -2358,6 +2367,7 @@ impl Shading {
             Self::Foliage => "leaves, paper",
             Self::ClearCoat => "car paint, lacquer",
             Self::Cloth => "velvet, wool",
+            Self::Hair => "hair, fur",
         }
     }
 
@@ -3062,7 +3072,7 @@ impl Graph {
 
     /// Why an input of the Material node changes nothing, because of how the material is set.
     pub fn why_idle(&self, input: &str) -> Option<String> {
-        use Shading::{ClearCoat, Cloth, Foliage, Subsurface, Unlit};
+        use Shading::{ClearCoat, Cloth, Foliage, Hair, Subsurface, Unlit};
         let blends = |known: &[Blend]| {
             let names: Vec<_> = known.iter().map(|blend| blend.name()).collect();
             let text = format!("Blend Mode is {}", names.join(" or "));
@@ -3083,6 +3093,12 @@ impl Graph {
             }
             "clear_coat" | "clear_coat_roughness" => only(&[ClearCoat]),
             "fuzz_color" | "cloth" => only(&[Cloth]),
+            "scatter" | "backlit" => {
+                only(&[Hair]).or_else(|| blends(&[Blend::Opaque, Blend::Masked]))
+            }
+            "metallic" | "anisotropy" if self.shading == Hair => {
+                Some("Shading Model isn't Hair".into())
+            }
             "emissive_color" | "displacement" => None,
             _ => lit(),
         }
@@ -3137,7 +3153,10 @@ impl Graph {
             let is_set = main.settings.contains_key(id);
             self.why_idle(id).is_none() && (is_set || self.wire_to(main.id, id).is_some())
         };
-        let coats = matches!(self.shading, Shading::ClearCoat | Shading::Cloth);
+        let coats = matches!(
+            self.shading,
+            Shading::ClearCoat | Shading::Cloth | Shading::Hair
+        );
         // Less than the usual specular has room elsewhere.
         let shines = self.wire_to(main.id, "specular").is_some() && differs("specular")
             || differs("specular") && main.get("specular").number() > 0.5;
@@ -3364,6 +3383,7 @@ impl Graph {
             glows: !see_through
                 && (self.wire_to(main.id, "emissive_color").is_some()
                     || main.get("emissive_color").color() != [0.0; 3]),
+            hair: self.shading == Shading::Hair && !see_through,
             traits: !see_through && shown.is_none() && self.has_traits(),
             see_through,
             two_sided: self.two_sided,
@@ -3482,6 +3502,8 @@ pub struct Compiled {
     /// It has something that only few materials have, such as clear varnish: see `pack_traits` in
     /// common.wgsl.
     pub traits: bool,
+    /// Light acts on it as on hair.
+    pub hair: bool,
     /// It looks different as time passes.
     pub changes: bool,
     pub used: Vec<u32>,
@@ -4359,6 +4381,9 @@ impl<'a> Builder<'a> {
         if traits {
             out += "out.special = true;\n";
         }
+        if self.graph.shading == Shading::Hair {
+            out += "out.hair = true;\n";
+        }
         if self.graph.two_sided {
             out += "out.two_sided = true;\n";
         }
@@ -4383,6 +4408,8 @@ impl<'a> Builder<'a> {
             ("coat_roughness", "clear_coat_roughness"),
             ("tint", "fuzz_color"),
             ("cloth", "cloth"),
+            ("scatter", "scatter"),
+            ("backlit", "backlit"),
             ("color", "shown"),
         ] {
             if let Some((_, part)) = find(id) {

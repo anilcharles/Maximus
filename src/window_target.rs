@@ -21,7 +21,7 @@ use crate::{
     pictures::{Saved, Source, Still},
     processor,
     processor_tracer::ProcessorTracer,
-    profiler::FrameTimer,
+    profiler::{FrameTimer, Work},
     reference::{Live, Reference},
     renderer::{Frame, Renderer, Side},
     scene::Scene,
@@ -235,9 +235,9 @@ impl WindowTarget {
         memory.follow(&self.gpu);
     }
 
-    /// How long the graphics card worked on a frame, in seconds, once that is known. Each time is
+    /// How long the graphics card worked on a frame, once that is known. Each time is
     /// only told once. The path tracer decides itself how long it works, so it has none.
-    pub fn work_time(&mut self) -> Option<f32> {
+    pub fn work_time(&mut self) -> Option<Work> {
         self.timer.as_mut()?.read(&self.gpu)
     }
 
@@ -628,7 +628,7 @@ impl WindowTarget {
         } else {
             renderer.stream(frame.settings.has("streaming"));
             // Upscaling gets sharper with every frame.
-            let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
+            let upscales = frame.settings.has("upscaling");
             for _ in 1..if upscales { 32 } else { 1 } {
                 renderer.draw(&canvas.view, frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;

@@ -4,6 +4,7 @@
 //! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -90,8 +91,8 @@ it, and go on no object.
 
 Movement: simple motions such as turning are properties of an object. Clips have keys (add_clip, set_keys), \
 which replace those values. With the body moving, an object falls and collides while the scene plays, \
-whatever its motions and keys say. change_characters chooses animations of models with a skeleton, and \
-puts things in their hands. get_scene and get_objects give the places from before playing, so use try_game \
+whatever its motions and keys say. change_characters chooses animations of models with a skeleton, \
+puts things in their hands, and lets cloaks, skirts and hair swing. get_scene and get_objects give the places from before playing, so use try_game \
 or a picture with a time to see where things went.
 
 Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
@@ -333,8 +334,8 @@ const TOOLS: &[Tool] = &[
         ChangeCharacters,
         change_characters,
         "Changes which animation models with a skeleton play, adds animations from other files, \
-         previews them in the viewport, and attaches objects to a character's bones, such as a sword to \
-         its hand. get_objects says which animations and bones an object has. What isn't named \
+         previews them in the viewport, lets parts such as a cloak or hair swing, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations, parts and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -1249,7 +1250,7 @@ const WORLD: &[Field] = &[
         "wind",
         Kind::Number(0.0, 40.0),
         "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
-         and moves plants with the technique wind.",
+         moves cloaks and hair, and moves plants with the technique wind.",
     ),
     field(
         "wind_direction",
@@ -2007,7 +2008,7 @@ struct ViewSettings {
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
     /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on.
+    /// `vsync` is on. Path Traced always shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
@@ -2233,6 +2234,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
         "name": editor.name(),
         "file": editor.path(),
@@ -2249,10 +2253,16 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
-            "frame_rate": editor.frame_rate.text(),
+            "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
