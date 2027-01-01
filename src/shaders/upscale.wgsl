@@ -15,6 +15,14 @@
 // How many frames count at most, where nothing moves and where something does.
 const LONGEST = 24.0;
 const MOVING = 8.0;
+// How quickly a pixel counts less the further away it is.
+const NARROW = 4.0;
+const NARROW_MOVING = 2.0;
+// How far earlier colors may be from those nearby, in standard deviations.
+const REACH = 2.0;
+const REACH_MOVING = 1.0;
+// How many times as close as the farthest neighbour something may be to belong to the same surface.
+const SAME = 1.05;
 
 // Very bright pixels would flicker if they counted as much as the others.
 fn tame(light: vec3f) -> vec3f {
@@ -73,16 +81,42 @@ fn upscale(@builtin(global_invocation_id) id: vec3u) {
     let place = uv * small + frame.jitter.xy * vec2f(0.5, -0.5) * small;
     let middle = vec2i(floor(place));
 
+    // Edges move with what is in front.
+    var nearest = -1.0;
+    var farthest = 2.0;
+    var nearest_at = middle;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = clamp(middle + vec2i(x, y), vec2i(0), last);
+            let depth = textureLoad(depth_texture, at, 0);
+            farthest = min(farthest, depth);
+            if depth > nearest {
+                nearest = depth;
+                nearest_at = at;
+            }
+        }
+    }
+    var motion = textureLoad(motion_texture, nearest_at, 0).xy;
+    if nearest <= 0.0 {
+        // The sky only moves when the camera turns.
+        let direction = world_position(uv, 1e-4) - frame.camera_position.xyz;
+        let before = frame.previous_view_projection * vec4f(direction, 0.0);
+        let here = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        motion = select(vec2f(0.0), (here - before.xy / before.w) * vec2f(0.5, -0.5), before.w > 0.0);
+    } else if nearest < farthest * SAME {
+        // On one surface, a neighbour moves a little differently. Taking that for this place would add
+        // up over the frames, and blur everything that the camera goes past.
+        motion = textureSampleLevel(motion_texture, linear_sampler, place / small, 0.0).xy;
+    }
+    let still = 1.0 - saturate(length(motion * vec2f(size)));
+
     var sum = vec3f(0.0);
     var weights = 0.0;
     var closest_weight = 0.0;
     var mean = vec3f(0.0);
     var squares = vec3f(0.0);
-    var nearest = -1.0;
-    var nearest_at = middle;
     // Narrower than a small pixel, so that each frame adds what it shows best.
-    let ratio = f32(size.y) / small.y;
-    let narrow = 1.6 * ratio;
+    let narrow = mix(NARROW_MOVING, NARROW, still) * f32(size.y) / small.y;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = clamp(middle + vec2i(x, y), vec2i(0), last);
@@ -94,36 +128,20 @@ fn upscale(@builtin(global_invocation_id) id: vec3u) {
             closest_weight = max(closest_weight, weight);
             mean += color;
             squares += color * color;
-            // Edges move with what is in front.
-            let depth = textureLoad(depth_texture, at, 0);
-            if depth > nearest {
-                nearest = depth;
-                nearest_at = at;
-            }
         }
     }
     let now = sum / max(weights, 1e-6);
     mean /= 9.0;
     let spread = sqrt(max(squares / 9.0 - mean * mean, vec3f(0.0)));
 
-    var motion = textureLoad(motion_texture, nearest_at, 0).xy;
-    if nearest <= 0.0 {
-        // The sky only moves when the camera turns.
-        let direction = world_position(uv, 1e-4) - frame.camera_position.xyz;
-        let before = frame.previous_view_projection * vec4f(direction, 0.0);
-        let here = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-        motion = select(vec2f(0.0), (here - before.xy / before.w) * vec2f(0.5, -0.5), before.w > 0.0);
-    }
     let before = uv - motion;
     var color = now;
     var known = 0.0;
     if start.x == 0.0 && all(before > vec2f(0.0)) && all(before < vec2f(1.0)) {
         let found = known_at(before);
-        let moved = length(motion * vec2f(size));
-        let still = 1.0 - saturate(moved);
         // Something else may have been there. Where nothing moves, thin things are only in some of
         // the frames, and must not be lost in the others.
-        let reach = spread * mix(1.0, 2.0, still) + 0.002;
+        let reach = spread * mix(REACH_MOVING, REACH, still) + 0.002;
         let old = clamp(split(tame(found.rgb)), mean - reach, mean + reach);
         known = min(found.a, mix(MOVING, LONGEST, still));
         color = mix(old, now, closest_weight / (known + closest_weight));
