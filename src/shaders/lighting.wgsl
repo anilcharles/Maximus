@@ -263,7 +263,7 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
 // The light from all around: `diffuse` is all light on the surface, and `reflected` the
 // brightness in the direction it mirrors. `varnished` is the same for clear varnish on it.
 fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f, varnished: vec3f) -> vec3f {
-    if surface.hair {
+    if HAS_HAIR && surface.hair {
         let sent = hair_around(surface);
         return (sent.matte + sent.glossy) * diffuse / PI;
     }
@@ -363,7 +363,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             let blur = surface.roughness * surface.roughness;
             // Hair gets light from every side that the camera can see of a strand.
             var facing = surface.normal;
-            if surface.hair {
+            if HAS_HAIR && surface.hair {
                 facing = normalize(view - surface.along * dot(surface.along, view) + surface.normal * 0.5);
             }
             var mirrored = reflect(-view, surface.normal);

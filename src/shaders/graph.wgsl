@@ -149,7 +149,7 @@ fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
         surface.along = image_lies(plain.normal, place)[0];
         surface.fuzz = saturate(made.cloth);
         surface.tint = saturate(made.tint);
-        if made.hair {
+        if HAS_HAIR && made.hair {
             surface.hair = true;
             // Strands run from the top of the image to its bottom.
             let strands = image_lies(plain.normal, place)[1];

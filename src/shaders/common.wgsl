@@ -703,7 +703,7 @@ fn pack_traits(surface: Surface) -> vec2u {
         return vec2u(0u);
     }
     let axes = basis(surface.normal);
-    if surface.hair {
+    if HAS_HAIR && surface.hair {
         // Here the way counts: what it mirrors is closer to the root. The roughness of varnish is never 0,
         // which tells both apart.
         let way = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / (2.0 * PI) + 1.0);
@@ -732,7 +732,7 @@ fn unpack_traits(packed: vec2u, plain: Surface) -> Surface {
     surface.special = true;
     surface.occluded = f32(packed.x & 255u) / 255.0;
     surface.shiny = f32(packed.x >> 8u & 15u) / 15.0;
-    if (packed.x >> 18u & 255u) == 0u {
+    if HAS_HAIR && (packed.x >> 18u & 255u) == 0u {
         surface.hair = true;
         surface.messy = f32(packed.x >> 26u) / 63.0;
         surface.backlit = f32(packed.y >> 16u & 255u) / 255.0;
@@ -904,7 +904,7 @@ fn hair_around(surface: Surface) -> Sent {
 
 // Light can come out on any side of it.
 fn lets_through(surface: Surface) -> bool {
-    return surface.translucent > 0.0 || surface.hair;
+    return surface.translucent > 0.0 || (HAS_HAIR && surface.hair);
 }
 
 // How much light from `light` a surface sends to the camera, including the cosine.
