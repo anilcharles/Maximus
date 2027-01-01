@@ -7,6 +7,7 @@ use glam::{Mat4, Vec3};
 use crate::{
     attached,
     camera::Camera,
+    cloth::Loose,
     environment::Environment,
     materials::Graphs,
     mesh::Mesh,
@@ -457,6 +458,8 @@ pub struct Character {
     pub meshes: Vec<usize>,
     /// A ball around it, wherever its animations move it, in the space of the object.
     pub reach: (Vec3, f32),
+    /// Those of its meshes that swing, by their places in `Scene::meshes`.
+    pub loose: Vec<(usize, Loose)>,
 }
 
 impl Character {
@@ -474,9 +477,10 @@ impl Character {
         let is_still = !playing.moves() && !playing.changed_after(a.min(b));
         // Something else can have started since, in the same pose at both times.
         a == b
-            || is_still
+            // The wind never rests.
+            || self.loose.is_empty() && (is_still
             || !playing.changed_after(a.min(b))
-                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig))
     }
 }
 
