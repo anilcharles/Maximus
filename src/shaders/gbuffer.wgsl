@@ -21,6 +21,7 @@ struct VertexOutput {
     @location(4) uv: vec2f,
     // Not 0 to show which cluster of virtualized geometry this is.
     @location(5) @interpolate(flat) tint: u32,
+    @location(6) @interpolate(flat) object: u32,
 }
 
 // Where a vertex was in the previous frame, in the space of its object.
@@ -51,6 +52,7 @@ fn vs_main(
     out.clip_position = clip;
     out.normal = transform_normal((*object).model, normal);
     out.material = (*object).material;
+    out.object = visible[instance];
     out.now = clip.xyw;
     out.before = previous.xyw;
     out.uv = image_place(*object, uvs[vertex], position, normal);
@@ -72,12 +74,14 @@ struct FragmentOutput {
     //#virtual @location(5) wanted: u32,
 }
 
-fn graph_place(in: VertexOutput, normal: vec3f, place: Place) -> GraphPlace {
+fn graph_place(in: VertexOutput, normal: vec3f, front: bool, place: Place) -> GraphPlace {
+    let object = &objects[in.object];
     let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
     return GraphPlace(
         place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
         normalize(frame.camera_position.xyz - position), frame.jitter.z,
-        image_lies(normal, place));
+        graph_lies(normal, place), (*object).model, (*object).random, select(-1.0, 1.0, front),
+        FAR_BEHIND, vec3f(0.0));
 }
 
 fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
@@ -94,7 +98,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     var glow = vec3f(0.0);
     if material.graph != 0u {
         let made = run_graph(
-            material.graph, material.parameters, graph_place(in, surface.normal, place));
+            material.graph, material.parameters, graph_place(in, surface.normal, front, place));
         surface = graph_surface(surface, made, place);
         emission = select(0.0, 1.0, made.is_flat);
         glow = max(made.glow, vec3f(0.0));
@@ -143,7 +147,7 @@ fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOu
     if material.graph != 0u {
         let normal = normalize(in.normal) * select(-1.0, 1.0, front);
         if !graph_is_solid(
-            material.graph, material.parameters, graph_place(in, normal, place)) {
+            material.graph, material.parameters, graph_place(in, normal, front, place)) {
             discard;
         }
     } else {

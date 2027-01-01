@@ -245,6 +245,8 @@ pub struct Object {
     pub sway: f32,
     /// How many meters one can see into it, if it is water.
     pub clear: f32,
+    /// From 0 to 1, to make copies look different.
+    pub random: f32,
 }
 
 impl Object {
@@ -274,6 +276,12 @@ impl Object {
             Some(motion @ Motion::Keys(_)) => motion.at(time),
         }
     }
+}
+
+/// Always the same number from 0 to 1 for the same index.
+pub fn random_of(index: usize) -> f32 {
+    // The steps of the golden ratio, so that neighbors differ a lot.
+    ((index as u32).wrapping_mul(2_654_435_769) >> 8) as f32 / 16_777_216.0
 }
 
 /// What a light is like at a time.
@@ -555,6 +563,7 @@ impl Scene {
             motion: None,
             sway: 0.0,
             clear: 0.0,
+            random: random_of(self.objects.len()),
         });
         self.objects.last_mut().expect("just added")
     }
@@ -635,6 +644,7 @@ mod tests {
         let object = |motion| Object {
             sway: 0.0,
             clear: 0.0,
+            random: 0.5,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),

@@ -60,7 +60,9 @@ fn corners(mesh: vec4u, triangle: u32) -> vec3u {
 }
 
 // Many samples of the largest images look better than smaller ones, so nothing moves within a pixel.
-fn graph_place(lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
+fn graph_place(
+    object: Object, front: f32, lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: vec3f,
+) -> GraphPlace {
     var place: GraphPlace;
     place.lies = lies;
     place.uv = uv;
@@ -68,6 +70,10 @@ fn graph_place(lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: v
     place.normal = normal;
     place.view = view;
     place.time = frame.jitter.z;
+    place.model = object.model;
+    place.random = object.random;
+    place.front = front;
+    place.behind = FAR_BEHIND;
     return place;
 }
 
@@ -85,14 +91,25 @@ fn is_solid(found: RayIntersection) -> bool {
             + load_vertex(corner.y, 0u) * w.y + load_vertex(corner.z, 0u) * w.z;
         let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
         let seen = image_place(object, uv, position, normal);
+        let a = load_vertex(corner.x, 0u);
+        let b = load_vertex(corner.y, 0u);
+        let c = load_vertex(corner.z, 0u);
+        let uv_a = image_place(object, uvs[corner.x], a, load_vertex(corner.x, 3u));
+        let sides = Place(
+            seen,
+            image_place(object, uvs[corner.y], b, load_vertex(corner.y, 3u)) - uv_a,
+            image_place(object, uvs[corner.z], c, load_vertex(corner.z, 3u)) - uv_a,
+            transform_point(object.model, b) - transform_point(object.model, a),
+            transform_point(object.model, c) - transform_point(object.model, a));
         // As in shadow.wgsl.
         let place = transform_point(object.model, position);
         let to_camera = normalize(frame.camera_position.xyz - place);
         let own = normalize(transform_normal(object.model, normal));
         let side = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
         return graph_is_solid(
-            material.graph, material.parameters, 
-                graph_place(mat2x3f(), seen, place, own * side, to_camera));
+            material.graph, material.parameters,
+            graph_place(
+                object, side, graph_lies(own * side, sides), seen, place, own * side, to_camera));
     }
     if image == 0u {
         return true;
@@ -195,7 +212,9 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             let normal = (*hit).surface.normal;
             let made = run_graph(
                 material.graph, material.parameters,
-                graph_place(image_lies(normal, place), place.uv, (*hit).surface.position, normal, -direction));
+                graph_place(
+                    object, side, graph_lies(normal, place), place.uv, (*hit).surface.position,
+                    normal, -direction));
             (*hit).surface = graph_surface((*hit).surface, made, place);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));

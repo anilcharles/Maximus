@@ -17,8 +17,7 @@ use crate::{
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{
-        Blend, Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Shading,
-        Value,
+        Blend, Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, Shading, Value,
     },
     material_preview::{PREVIEW, ball},
     materials::Source,
@@ -540,16 +539,21 @@ impl Editor {
                     (kind, "image") if kind.has_image() => {
                         edits.extend(self.image_details(ui, node));
                     }
-                    (_, "read_as") => {
+                    (kind, id) if let Some(choices) = kind.choices(id) => {
                         wide_property(ui, setting.name, NAMES, false, |ui| {
-                            let known = node.get("read_as");
+                            let known = node.get(id);
                             Popup::menu(&drop_button(ui, known.text())).show(|ui| {
-                                let uses = ["pictures", "one value each", "bumps"];
-                                for (reading, about) in READINGS.into_iter().zip(uses) {
-                                    let on = reading == known.text();
-                                    if menu_item(ui, reading, about, on, true) {
-                                        let value = Value::Text(reading.into());
-                                        edits.push(Edit::Set(node.id, "read_as".into(), value));
+                                for choice in choices {
+                                    let about = match *choice {
+                                        "Color" => "pictures",
+                                        "Linear" => "one value each",
+                                        "Normal" => "bumps",
+                                        _ => "",
+                                    };
+                                    let on = *choice == known.text();
+                                    if menu_item(ui, choice, about, on, true) {
+                                        let value = Value::Text((*choice).into());
+                                        edits.push(Edit::Set(node.id, id.into(), value));
                                     }
                                 }
                             });

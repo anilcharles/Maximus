@@ -30,7 +30,7 @@ pub struct ObjectData {
     clear: f32,
     /// How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
     before: u32,
-    padding: u32,
+    random: f32,
 }
 
 /// Must match `Decal` in decal.wgsl.
@@ -168,7 +168,7 @@ impl ObjectData {
             sway: 0.0,
             clear: 0.0,
             before: 0,
-            padding: 0,
+            random: 0.5,
             model: rows(place),
             previous_model: rows(place),
             material: material as u32,
@@ -207,7 +207,7 @@ fn object_data(
         } else {
             0
         },
-        padding: 0,
+        random: object.random,
     }
 }
 

@@ -10,7 +10,7 @@ with Windows and stands in for a graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
-animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
+animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
@@ -76,6 +76,8 @@ Do these by hand:
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
    of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
+   Add a Blend between two colors, choose other Modes and look at its heading. Connect Voronoi to Normal From Height and that to
+   Normal: the ball should have bumps, also when path traced. Connect Per Instance Random to a Hue Shift on several objects.
    Choose each Shading Model and look at it in Realtime and Path Traced: the inputs it doesn't use are dimmed. Connect
    Noise to Ambient Occlusion: only light from all around gets darker.
    Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the

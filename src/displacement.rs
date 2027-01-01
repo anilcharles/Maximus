@@ -227,6 +227,7 @@ fn depends_on_place(graph: &Graph) -> bool {
     graph.nodes.iter().any(|node| {
         let takes_place = node.kind.info().input("position").is_some();
         takes_place && graph.wire_to(node.id, "position").is_none()
+            || node.kind == Kind::Fresnel && graph.wire_to(node.id, "normal").is_some()
             || matches!(
                 node.kind,
                 Kind::WorldPosition
@@ -234,6 +235,17 @@ fn depends_on_place(graph: &Graph) -> bool {
                     | Kind::VertexNormal
                     | Kind::CameraVector
                     | Kind::Slope
+                    | Kind::ReflectionVector
+                    | Kind::VertexTangent
+                    | Kind::CameraPosition
+                    | Kind::CameraDirection
+                    | Kind::ObjectPosition
+                    | Kind::ObjectOrientation
+                    | Kind::Transform
+                    | Kind::TransformPosition
+                    | Kind::WorldAlignedBlend
+                    | Kind::RotateAboutAxis
+                    | Kind::FuzzyShading
             )
     })
 }
@@ -278,6 +290,7 @@ fn displaced(
         uvs: &uvs,
         places: &places,
         normals: &normals,
+        object: transform,
         pairs: &pairs,
     };
     let values = evaluate(graph, "displacement", &points, heights)?;

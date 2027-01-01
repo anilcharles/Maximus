@@ -366,7 +366,8 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_material_nodes,
-        "Gives every kind of node that a material can be made of, with its inputs, outputs and settings. \
+        "Gives every kind of node that a material can be made of, with its inputs, outputs and settings, \
+         and the choices of settings that are words. \
          They work like those of Unreal's material editor."
     ),
     tool!(

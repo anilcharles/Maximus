@@ -1850,7 +1850,8 @@ impl Library {
                 )?;
                 scene_mesh(&mut scene, &made[0])
             });
-            scene.add(moved.unwrap_or(mesh), material, transform);
+            // The same in every picture of a material, whatever else is in the scene.
+            scene.add(moved.unwrap_or(mesh), material, transform).random = 0.5;
         }
         scene.graphs = maker.graphs;
         scene.finish()
@@ -1914,9 +1915,14 @@ impl Library {
         let own = document.objects.iter().flat_map(own_meshes);
         let own = own.filter(|mesh| counted.insert(Arc::as_ptr(mesh)));
         room = room.saturating_sub(bytes_of(own));
-        let made = made.iter().flat_map(|made| &made.objects);
-        let objects = document.objects.iter().chain(made).enumerate();
-        for (place, object) in objects.filter(|(_, object)| {
+        // Numbers of their own, so that they look the same when something is added to the scene.
+        let made = made.iter().enumerate().flat_map(|(maker, made)| {
+            let first = (maker + 1) * 1_000_003;
+            let numbered = made.objects.iter().enumerate();
+            numbered.map(move |(index, object)| (first + index, object))
+        });
+        let objects = document.objects.iter().enumerate().chain(made).enumerate();
+        for (place, (number, object)) in objects.filter(|(_, (_, object))| {
             !object.hidden
                 && !matches!(
                     object.shape,
@@ -1957,6 +1963,7 @@ impl Library {
                     motion,
                     sway: 0.0,
                     clear: 0.0,
+                    random: 0.5,
                 });
                 continue;
             }
@@ -1968,6 +1975,7 @@ impl Library {
                     motion,
                     sway: object.sway,
                     clear: object.reach,
+                    random: 0.5,
                 });
                 continue;
             }
@@ -1981,6 +1989,7 @@ impl Library {
                         motion,
                         sway: object.sway,
                         clear: 0.0,
+                        random: 0.5,
                     },
                     amount: object.power,
                     reach: object.reach,
@@ -2084,6 +2093,8 @@ impl Library {
                     None => material,
                 };
                 let part = scene.add(*mesh, material, object.transform());
+                // The same for all parts of an object.
+                part.random = crate::scene::random_of(number);
                 part.motion = motion.clone();
                 part.sway = object.sway;
             }

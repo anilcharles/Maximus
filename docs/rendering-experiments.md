@@ -418,6 +418,25 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Nodes of materials
+
+The nodes are named as in Unreal Engine (`src/material_graph.rs`). Each becomes shader code, and the same formula on the
+processor for displacement (`src/material_values.rs`). A test compares both (`the_graphics_card_gives_the_same`).
+
+- **Scene Depth**, **Scene Color** and **Depth Fade** know what is behind a see-through surface only in realtime. Path
+  tracing takes it for very far away and black, so nothing fades there. **DDX** and **DDY** give 0 when path traced.
+- **Normal From Height** and **Bump Offset** look deep, but move nothing. Displacement does.
+- **Per Instance Random** is the same for all parts of an object, and changes if objects before it are deleted. It is
+  always 0.5 in previews and decals, and in displacement, where objects that look the same share their shape.
+- **DDX**, **DDY**, **Antialiased Mask** and **Normal From Height** work out everything before them several times. No more
+  than four can follow each other.
+- With virtual shadow maps, the shadow of a mask that depends on the camera, such as one with **Pixel Depth**, is only drawn
+  again when something else changes.
+- Displacement has no camera. It takes each point as seen from straight above.
+
+Not built: **Vertex Color**, because meshes keep none, **Custom** code, because a mistake in it would stop every shader,
+and the size of an object's box. **World Position Offset** is missing too: wind and displacement move surfaces.
+
 ### Shading models
 
 **Shading Model** of a material says how light and its surface act on each other, as in Unreal Engine: Default Lit, Unlit,
