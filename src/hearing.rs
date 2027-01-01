@@ -552,8 +552,8 @@ impl Hearing {
             return;
         }
         if let Order::Play(script, sound, at) = order {
-            if (MOMENTS..OWN).contains(&script) && self.is_endless(document, sound) {
-                return;
+            if (MOMENTS..OWN).contains(&script) {
+                self.end_endless(document, sound);
             }
             let number = self.new_number();
             self.live
@@ -635,11 +635,15 @@ impl Hearing {
         }
     }
 
-    /// If a sound never ends by itself and plays already. Another one at each step or key would be heard on top
-    /// of it for good.
-    fn is_endless(&self, document: &Document, sound: u32) -> bool {
-        let mut live = self.live.iter().filter(|live| live.is_of_moment());
-        live.any(|live| live.sound == sound) && never_ends(document, sound)
+    /// Ends a sound that never ends by itself when a step, a key or something around the camera starts it again.
+    /// Else there would be more and more of it.
+    fn end_endless(&mut self, document: &Document, sound: u32) {
+        if never_ends(document, sound) {
+            let live = self.live.iter_mut();
+            for live in live.filter(|live| live.sound == sound && live.is_of_moment()) {
+                live.end();
+            }
+        }
     }
 
     /// Ends what the viewport started, some time after it stopped.
@@ -649,10 +653,7 @@ impl Hearing {
         let stopped = *self.stopped.get_or_insert_with(clock);
         self.live.retain(|live| !never_ends(document, live.sound));
         if clock() - stopped > RINGS {
-            for live in self.live.iter_mut().filter(|live| !live.said.ends) {
-                live.said.fade(0.0, 0.5);
-                live.said.ends = true;
-            }
+            self.live.iter_mut().for_each(Live::end);
         }
     }
 
@@ -708,10 +709,18 @@ impl Hearing {
             said.repeats = Some(false);
             new.push((live.sound, At::Place(place), said, given));
         }
-        for (sound, at, said, given) in new {
-            if self.is_endless(document, sound) {
-                continue;
+        // An endless one ends with the sound of its object.
+        let plays: Vec<_> = self.live.iter().map(|live| live.script).collect();
+        for live in &mut self.live {
+            let given = live.given.as_ref();
+            if given.is_some_and(|given| !plays.contains(&given.0))
+                && never_ends(document, live.sound)
+            {
+                live.end();
             }
+        }
+        for (sound, at, said, given) in new {
+            self.end_endless(document, sound);
             let number = self.new_number();
             // Scripts know nothing of it.
             let mut live = Live::new(number, 0, sound, at, said);
@@ -1118,6 +1127,14 @@ impl Live {
         self.given.as_ref().map_or(self.script, |given| given.0)
     }
 
+    /// Lets it fade away, unless it does already.
+    fn end(&mut self) {
+        if !self.said.ends {
+            self.said.fade(0.0, 0.5);
+            self.said.ends = true;
+        }
+    }
+
     /// If it started at a moment, so that nothing ends it but itself.
     fn is_of_moment(&self) -> bool {
         self.script == 0 || (MOMENTS..OWN).contains(&self.script)
@@ -1277,7 +1294,9 @@ impl Editor {
                 || self.is_previewing_characters());
         // The frame that comes to the end of a clip has its last sounds.
         let showed = std::mem::replace(&mut self.hearing.showed, shows);
-        let shows = shows || showed && !plays;
+        let clip = self.previewed_clip().and_then(|id| self.document.clip(id));
+        let is_over = clip.is_some_and(|clip| self.timeline.time >= clip.length);
+        let shows = shows || showed && !plays && is_over;
         // What was started there can still come to its end.
         let rings = !plays && self.hearing.rings();
         match rings && !shows {
@@ -1958,12 +1977,35 @@ mod tests {
         }
         let count = |test: &Test, sound| {
             let live = test.hearing.live.iter();
-            live.filter(|live| live.sound == sound).count()
+            live.filter(|live| live.sound == sound && !live.said.ends)
+                .count()
         };
         assert_eq!((count(&test, 8), count(&test, 7)), (1, 4));
         // The viewport stops, and only what ends by itself may go on.
         test.hearing.fade_away(&test.document);
         assert_eq!((count(&test, 8), count(&test, 7)), (0, 4));
+    }
+
+    #[test]
+    fn an_endless_sound_around_the_camera_ends_with_its_object() {
+        let mut test = with_cue(hum_through(CueKind::Loop { times: 0 }));
+        let own = test.document.objects[0].sound.as_mut().unwrap();
+        own.around = Some(crate::sounds::Ambience {
+            wait: [0.5, 0.5],
+            distance: [2.0, 5.0],
+            above: 0.0,
+        });
+        test.after(3.0);
+        let count = |test: &Test| {
+            let live = test.hearing.live.iter();
+            live.filter(|live| live.given.is_some() && !live.said.ends)
+                .count()
+        };
+        assert_eq!(count(&test), 1);
+        test.orders = vec![Order::Stop(OWN, 0.0)];
+        test.after(1.0);
+        test.after(1.0);
+        assert_eq!(count(&test), 0);
     }
 
     #[test]
