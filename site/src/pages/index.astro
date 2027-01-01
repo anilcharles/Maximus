@@ -50,7 +50,7 @@ const gallery = [
       <div class="large">
         <a href={url('img/scenes/mountains-high-3840.webp')}><img src={url('img/scenes/mountains-high-1920.webp')} srcset={srcset('mountains')} sizes="(max-width: 1250px) 100vw, 1200px" width="3840" height="2160" alt="The snowy summit of Glacier Peak from above, one side in blue shadow and one in low sun, with hazy mountains to the horizon" loading="lazy" /></a>
         <h3>A landscape 131 km wide</h3>
-        <p>Glacier Peak and the mountains around it, shaped from real height data, with more than a million plants. Path traced by Maximus.</p>
+        <p>Glacier Peak and the mountains around it, shaped from real height data. Path traced by Maximus.</p>
       </div>
       <div class="gallery">
         {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={srcset(scene)} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}

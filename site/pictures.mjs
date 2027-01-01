@@ -10,16 +10,19 @@ const root = path.join(import.meta.dirname, '..');
 const bench = path.resolve(process.argv[2] ?? path.join(root, 'target/bench'));
 const out = path.join(import.meta.dirname, 'public/img');
 fs.mkdirSync(path.join(out, 'scenes'), { recursive: true });
+// The mountains aren't one of the engine's own scenes. Their picture is Glacier Peak from height maps, with
+// the ground of docs/mountains on the branch feature/mountain-ground, drawn with
+//   maximus --reference --open website-view.json --size 3840x2160 --samples 200
+// That scene isn't in the repository yet. This only makes its files: node pictures.mjs --mountains summit.png
+if (process.argv[2] === '--mountains') {
+  for (const width of [960, 1920, 3840]) {
+    await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `mountains-high-${width}.webp`));
+  }
+  process.exit();
+}
 for (const scene of ['outdoor', 'night', 'stress']) {
   for (const width of [960, 1920, 3840]) {
     await sharp(path.join(bench, `${scene}-270-high.png`)).resize(width).webp({ quality: 80 }).toFile(path.join(out, 'scenes', `${scene}-high-${width}.webp`));
-  }
-}
-// The mountains use scans that can't be in the repository, so their picture is made in the editor:
-// 3840x2160, Path Traced, 200 samples. Then: node pictures.mjs ../target/bench summit.png
-if (process.argv[3]) {
-  for (const width of [960, 1920, 3840]) {
-    await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `mountains-high-${width}.webp`));
   }
 }
 await sharp(path.join(root, 'docs/images/forest.jpg')).resize(1200, 630).jpeg({ quality: 85 }).toFile(path.join(out, 'social.jpg'));
