@@ -466,6 +466,21 @@ fn fog(color: vec3f, direction: vec3f, distance: f32) -> vec3f {
     return mix(color, far, amount);
 }
 
+// How much light a meter takes away.
+fn fog_density(height: f32) -> f32 {
+    return frame.horizon.w * exp(-clamp(height * frame.air.x, -4.0, 60.0));
+}
+
+// The same for all the way to somewhere.
+fn fog_depth(start: f32, end: f32, distance: f32) -> f32 {
+    let rise = (end - start) * frame.air.x;
+    var average = fog_density((start + end) * 0.5);
+    if abs(rise) > 0.01 {
+        average = abs(fog_density(start) - fog_density(end)) / abs(rise);
+    }
+    return average * distance;
+}
+
 // How much of a lamp's light arrives, reaching zero at its range.
 fn falloff(distance: f32, range: f32) -> f32 {
     let window = saturate(1.0 - pow(distance / range, 4.0));

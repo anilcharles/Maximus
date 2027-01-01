@@ -1500,7 +1500,7 @@ impl Renderer {
                 ..self.glass_inputs()
             };
             let place = glass::Place::BehindWater;
-            glass.draw(encoder, &inputs, &from, place, &mut None);
+            glass.draw(encoder, &inputs, &from, place, &mut profiler);
         }
         if let Some(water) = &self.targets.water {
             water.draw(encoder, &self.water_inputs(), &mut profiler);
@@ -5504,36 +5504,83 @@ mod tests {
     fn glass_is_seen_through_water() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
         let canvas = Canvas::new(&gpu, SIZE);
-        let draw = |height: f32, settings: &str| {
-            let graph = Graph {
-                blend: Blend::Additive,
+        // With an opacity of 1, it should look like something solid, in the same fog.
+        let draw = |height: f32, settings: &str, blend: Blend, hidden: bool| {
+            let mut graph = Graph {
+                blend,
                 ..Graph::default()
             };
+            graph.set(1, "opacity", Value::Number(1.0)).unwrap();
             let mut document = with_graph(graph);
+            document.world.fog = 0.05;
             document.objects[1].position.y = height;
+            document.objects[1].hidden = hidden;
             let mut water = Object::new(Shape::Water);
             water.scale = Vec3::new(30.0, 1.0, 30.0);
             water.position = Vec3::Y * 1.5;
             document.objects.push(water);
-            let [with, without] = [true, false].map(|there| {
-                document.objects[1].hidden = !there;
-                let scene = Library::new().scene(&document, Moves::Game);
-                let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
-                let mut frame = Frame {
-                    settings: Settings::parse(settings).unwrap(),
-                    ..frame(&renderer, 0.0)
-                };
-                frame.camera = Camera::new(Vec3::new(0.0, 5.0, 4.0), Vec3::Y);
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 5.0, 4.0), Vec3::Y);
+            for _ in 0..3 {
                 renderer.draw(&canvas.view, &frame, None);
-                canvas.read(&gpu).unwrap()
-            });
-            with.difference(&without)
+            }
+            canvas.read(&gpu).unwrap()
         };
         for settings in ["none+sun+sky", "none+sun+sky+volumetrics"] {
-            let [below, above] = [0.6, 2.5].map(|height| draw(height, settings));
-            println!("{settings}: {below} below, {above} above");
-            assert!(below > 0.3 && above > 0.3, "{settings}");
+            for height in [0.6, 2.5] {
+                let solid = draw(height, settings, Blend::Opaque, false);
+                let there = solid.difference(&draw(height, settings, Blend::Opaque, true));
+                let other = solid.difference(&draw(height, settings, Blend::Translucent, false));
+                println!("{settings}, {height}: {there} to nothing, {other} to solid");
+                assert!(there > 0.3 && other < there * 0.1, "{settings}, {height}");
+            }
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn rough_glass_shows_what_is_far_away() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // The wall grows with the distance, so it always looks the same.
+        let [near, far] = [20.0, 600.0].map(|distance| {
+            let mut graph = Graph {
+                blend: Blend::Translucent,
+                ..Graph::default()
+            };
+            graph.set(1, "roughness", Value::Number(0.4)).unwrap();
+            graph.set(1, "opacity", Value::Number(0.0)).unwrap();
+            graph.set(1, "refraction", Value::Number(1.5)).unwrap();
+            let mut document = with_graph(graph);
+            document.world.fog = 0.0;
+            document.objects[1].shape = Shape::Cube;
+            document.objects[1].scale = Vec3::new(1.0, 1.0, 0.1);
+            document.objects[1].position = Vec3::Y * 50.0;
+            let mut wall = Object::new(Shape::Cube);
+            wall.color = [0.8, 0.02, 0.02];
+            wall.scale = Vec3::new(distance * 4.0, distance * 4.0, 1.0);
+            wall.position = Vec3::new(0.0, 50.0, -distance);
+            document.objects.push(wall);
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse("none+sky").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 50.0, 2.0), Vec3::Y * 50.0);
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("rough-{distance}"));
+            picture
+        });
+        let difference = near.difference(&far);
+        println!("{difference}");
+        assert!(difference < 3.0);
     }
 
     /// Such a material needs another picture for its light, next to the one for what pixels ask for.

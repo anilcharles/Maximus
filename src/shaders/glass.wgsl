@@ -136,16 +136,29 @@ fn sun_reaches(position: vec3f) -> f32 {
 const FOG_NEAREST = 0.5;
 const FOG_FARTHEST = 400.0;
 
-// As in particles.wgsl: the light of the fog before something, and how much shines through that.
+// As in particles.wgsl: the light of the fog before something, and how much shines through that. None with
+// `volumetrics` for what is behind water, because air.wgsl adds it later.
 fn fog_before(uv: vec2f, direction: vec3f, distance: f32) -> vec4f {
     if !uses(USE_VOLUMETRICS) {
         let light = fog(vec3f(0.0), direction, distance);
         return vec4f(light, saturate(fog(vec3f(1.0), direction, distance).g - light.g));
     }
     let deep = f32(textureDimensions(fog_cells).z);
+    if deep < 2.0 {
+        return NO_FOG;
+    }
     let slice = log(max(distance, FOG_NEAREST) / FOG_NEAREST) / log(FOG_FARTHEST / FOG_NEAREST);
     let place = clamp(slice, 0.0, 1.0) - 0.5 / deep;
-    return textureSampleLevel(fog_cells, linear_sampler, vec3f(uv, max(place, 0.5 / deep)), 0.0);
+    let near = textureSampleLevel(
+        fog_cells, linear_sampler, vec3f(uv, max(place, 0.5 / deep)), 0.0);
+    if distance <= FOG_FARTHEST {
+        return near;
+    }
+    // As in air.wgsl, what is further away than the cells fades into the sky.
+    let start = frame.camera_position.y + direction.y * FOG_FARTHEST;
+    let end = frame.camera_position.y + direction.y * distance;
+    let visible = exp(-fog_depth(start, end, distance - FOG_FARTHEST));
+    return vec4f(near.rgb + near.a * (1.0 - visible) * background(direction), near.a * visible);
 }
 
 // Further than anything where there is only sky.
@@ -163,6 +176,11 @@ fn on_picture(position: vec3f) -> vec3f {
 
 fn is_inside(uv: vec2f) -> bool {
     return all(uv > vec2f(0.0)) && all(uv < vec2f(1.0));
+}
+
+// Less near the edges, so that what is known doesn't end suddenly there.
+fn known_at(uv: vec2f) -> f32 {
+    return saturate(min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)) * 12.0);
 }
 
 // Where a ray meets something in the picture.
@@ -199,8 +217,7 @@ fn meet(position: vec3f, direction: vec3f) -> Met {
             let hit = on_picture(position + direction * far);
             // Or it only went on behind the edge of something nearer.
             if hit.z - distance_below(hit.xy) < 0.05 + 0.02 * hit.z {
-                let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-                return Met(hit.xy, far, saturate(edge * 12.0));
+                return Met(hit.xy, far, known_at(hit.xy));
             }
         }
         was_in_front = is_in_front;
@@ -210,15 +227,21 @@ fn meet(position: vec3f, direction: vec3f) -> Met {
     return Met();
 }
 
-// Or the sky, if the ray goes there.
+// How far `meet` looks at least.
+const NEAR_ENOUGH = 250.0;
+
+// Or what is further away, such as mountains and the sky, if the ray goes there.
 fn meet_or_sky(position: vec3f, direction: vec3f) -> Met {
     let met = meet(position, direction);
     if met.known > 0.0 {
         return met;
     }
     let end = on_picture(position + direction * 1000.0);
-    if end.z > 0.0 && is_inside(end.xy) && distance_below(end.xy) > 5000.0 {
-        return Met(end.xy, 1000.0, 1.0);
+    if end.z > 0.0 && is_inside(end.xy) {
+        let there = distance_below(end.xy);
+        if there > NEAR_ENOUGH + on_picture(position).z {
+            return Met(end.xy, min(there, 1000.0), known_at(end.xy));
+        }
     }
     return Met();
 }
@@ -235,22 +258,28 @@ fn is_behind(uv: vec2f, distance: f32) -> bool {
 fn spread_out(way: Way, spread: f32, far: vec3f, distance: f32, shift: f32) -> vec3f {
     let axes = basis(way.direction);
     var sum = vec3f(0.0);
+    var count = 0.0;
     for (var ray = 0u; ray < ROUGH_RAYS; ray++) {
         let aside = disc(ray, ROUGH_RAYS, shift) * spread;
         let direction = normalize(axes * vec3f(aside, 1.0));
         let met = meet_or_sky(way.start, direction);
+        if met.known <= 0.0 {
+            sum += far * f32(ROUGH_PLACES);
+            count += f32(ROUGH_PLACES);
+            continue;
+        }
         let wide = 0.5 * spread * met.distance / min(max(distance_below(met.uv), 0.01), 1000.0);
         for (var i = 0u; i < ROUGH_PLACES; i++) {
             let at = met.uv + disc(i, ROUGH_PLACES, fract(shift + f32(ray) * 0.618)) * wide
                 / (2.0 * frame.slopes.xy);
-            var found = far;
-            if met.known > 0.0 && is_inside(at) && is_behind(at, distance) {
-                found = mix(far, textureSampleLevel(below, linear_sampler, at, 0.0).rgb, met.known);
+            if is_inside(at) && is_behind(at, distance) {
+                let found = textureSampleLevel(below, linear_sampler, at, 0.0).rgb;
+                sum += mix(far, found, met.known);
+                count += 1.0;
             }
-            sum += found;
         }
     }
-    return sum / f32(ROUGH_RAYS * ROUGH_PLACES);
+    return select(far, sum / max(count, 1.0), count > 0.0);
 }
 
 // One of `count` places around the middle, more of them near it, as rough glass spreads light.
@@ -260,11 +289,14 @@ fn disc(index: u32, count: u32, shift: f32) -> vec2f {
     return vec2f(cos(angle), sin(angle)) * sqrt(part / (1.0 - part));
 }
 
-// What comes from a direction, if it isn't in the picture.
-fn from_afar(position: vec3f, normal: vec3f, view: vec3f, direction: vec3f, roughness: f32) -> vec3f {
+const NO_FOG = vec4f(0.0, 0.0, 0.0, 1.0);
+
+// What comes from a direction, if it isn't in the picture. `air` is the fog before the sky.
+fn from_afar(position: vec3f, normal: vec3f, view: vec3f, direction: vec3f, roughness: f32,
+    air: vec4f) -> vec3f {
     var found = vec3f(0.0);
     if uses(USE_SKY) {
-        found = sky_reflection(direction, roughness);
+        found = sky_reflection(direction, roughness) * air.a + air.rgb;
     }
     if uses(USE_GI) && frame.probe_levels[0].w > 0.0 {
         let around = probe_light_at(position, normal, view, direction);
@@ -407,7 +439,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         * fract(dot(floor(in.clip_position.xy), vec2f(0.06711056, 0.00583715)))
         + select(0.0, f32(frame.number % 16u) * 0.618, uses(USE_UPSCALING)));
 
-    // What is behind it.
+    // What is behind it. As in air.wgsl, the sky is twice as far away as the cells.
+    var sky_air = NO_FOG;
+    if uses(USE_VOLUMETRICS) && frame.jitter.w == 0.0 {
+        sky_air = fog_before(uv, direction, 2.0 * FOG_FARTHEST);
+    }
     var behind = textureSampleLevel(below, linear_sampler, uv, 0.0).rgb;
     if bends > 1.001 && !made.adds {
         let way = way_through(in, object, surface.normal, direction, bends, made.two_sided);
@@ -431,7 +467,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         var far = vec3f(0.0);
         if there.known < 1.0 || is_rough {
             far = from_afar(in.position, -flat, direction, way.direction,
-                surface.roughness * saturate((bends - 1.0) * 2.0));
+                surface.roughness * saturate((bends - 1.0) * 2.0), sky_air);
         }
         if is_rough {
             behind = spread_out(way, spread, far, in.now.z, shift);
@@ -440,7 +476,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
             behind = mix(far, found, there.known);
         }
     } else if !is_behind(uv, in.now.z) {
-        behind = from_afar(in.position, -flat, direction, direction, 0.5);
+        behind = from_afar(in.position, -flat, direction, direction, 0.5, sky_air);
     }
 
     var kept = vec3f(1.0);
@@ -474,7 +510,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         }
         let away = reflect(direction, surface.normal);
         let roughness = outer_roughness(surface);
-        var mirrored = from_afar(in.position, surface.normal, surface.view, away, roughness);
+        var mirrored = from_afar(in.position, surface.normal, surface.view, away, roughness,
+            NO_FOG);
         if roughness < 0.5 {
             let met = meet(in.position, away);
             let seen = textureSampleLevel(below, linear_sampler, met.uv, 0.0).rgb;

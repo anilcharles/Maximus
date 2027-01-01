@@ -38,7 +38,8 @@ pub struct Pipelines {
 
 pub struct Glass {
     pipelines: Pipelines,
-    bindings: [wgpu::BindGroup; 2],
+    /// For both places, and for the back and the front.
+    bindings: [[wgpu::BindGroup; 2]; 2],
     surface_bindings: wgpu::BindGroup,
     /// Copies of the picture and its depths without what is drawn next.
     below: TextureView,
@@ -320,11 +321,26 @@ impl Glass {
             (24, view(&inputs.cloud_noise.texture)),
             (25, sampler(&inputs.cloud_noise.sampler)),
             (26, data.vertices.as_entire_binding()),
-            (27, view(inputs.fog)),
         ];
-        let bindings = (pipelines.lit)
-            .each_ref()
-            .map(|pipeline| gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources));
+        // What is behind water gets its fog later, with the water.
+        let no_fog = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("no fog"),
+            size: Default::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let no_fog = no_fog.create_view(&Default::default());
+        let bindings = [&no_fog, inputs.fog].map(|fog| {
+            let resources = [&resources[..], &[(27, view(fog))]].concat();
+            (pipelines.lit)
+                .each_ref()
+                .map(|pipeline| gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources))
+        });
         let surface_bindings = gfx::bind(
             device,
             &pipelines.surfaces.get_bind_group_layout(0),
@@ -356,6 +372,10 @@ impl Glass {
         let panes = panes(inputs.scene, inputs.data, camera, place);
         let groups = groups(panes.len());
         let count = groups.len();
+        let name = match place {
+            Place::BehindWater => "glass behind water",
+            Place::BeforeWater => "glass",
+        };
         for (number, group) in groups.into_iter().enumerate() {
             for (from, to) in [(inputs.lit, &self.below), (inputs.depth, &self.depth_below)] {
                 let (from, to) = (from.texture(), to.texture());
@@ -388,7 +408,7 @@ impl Glass {
                     stencil_ops: None,
                 }),
                 timestamp_writes: timed
-                    .and_then(|profiler| profiler.render_part("glass", is_first, is_last)),
+                    .and_then(|profiler| profiler.render_part(name, is_first, is_last)),
                 ..Default::default()
             });
             let data = inputs.data;
@@ -396,7 +416,7 @@ impl Glass {
             for pane in &panes[group] {
                 let side = usize::from(pane.is_front);
                 pass.set_pipeline(&self.pipelines.lit[side]);
-                pass.set_bind_group(0, &self.bindings[side], &[]);
+                pass.set_bind_group(0, &self.bindings[place as usize][side], &[]);
                 draw_object(&mut pass, inputs.scene, data, pane.object);
             }
         }

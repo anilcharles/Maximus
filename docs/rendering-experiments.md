@@ -453,11 +453,12 @@ first, and looks up what is behind them in the picture (`src/shaders/glass.wgsl`
 - shadows: see-through things cast none, and lamps shine on them through walls,
 - the eight nearest sides see each other, but of those further away only what is solid,
 - light of their own on other things: only path tracing finds their **Emissive Color**,
-- the part on the other side of the surface, if something is half in **Water**,
+- parts seen through **Water**, if the middle of the thing isn't: when it is half in it, or at its edge,
+- themselves in mirrors: `reflections` shows what is solid, and see-through things only behind water,
 - that smoke, dust and sparks can be before it: it takes all of them for being behind.
 
 Bounced light goes through them as through air, and so does `manylights`. They are drawn after fog, clouds and
-particles, or before water if they are on its other side. Each of the eight needs a copy of the picture
+particles, or before water if they are on its other side. Then both places have eight. Each of them needs a copy of the picture
 and its depths, about 24 MB to read and write at 1920×1080. Without such a material in the scene it costs nothing. **The
 speed on the M1 Max is not measured yet.**
 
