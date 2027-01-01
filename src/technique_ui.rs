@@ -265,7 +265,7 @@ impl Editor {
     /// What to say beside a technique, and about it.
     fn tag(&self, name: &str) -> Option<(String, Color32, String)> {
         if let Some(why) = self.why_idle(name) {
-            return Some(("Nothing here".into(), DIM, why.into()));
+            return Some(("No effect".into(), DIM, why.into()));
         }
         if let Some(time) = self.costs.of(name).filter(|_| self.has(name)) {
             let why = "How long the graphics card works on it in this scene, measured now. It works \
@@ -603,7 +603,7 @@ mod tests {
         editor.set_technique("gtao", false);
         assert_eq!(editor.tag("gtao").unwrap().0, "Costs time");
         editor.idle = vec![("gtao", "Why not.")];
-        assert_eq!(editor.tag("gtao").unwrap().0, "Nothing here");
+        assert_eq!(editor.tag("gtao").unwrap().0, "No effect");
         assert_eq!(editor.why_idle("gtao"), Some("Why not."));
         editor.costs.add(&Work {
             whole: 0.01,

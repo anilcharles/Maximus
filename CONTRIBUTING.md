@@ -156,6 +156,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/idle.rs` | Which techniques can't change the picture of a scene, and why |
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
@@ -199,6 +200,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/wood.py` | Building the fir wood on the website's page about procedural generation |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
+| `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |

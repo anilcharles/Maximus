@@ -526,9 +526,13 @@ Render tab, or with `--with high+depthoffield+motionblur`.
 ### Contact shadows
 
 A shadow map can't show the shadow of a pebble or a coin, because its texels are larger, and it has to look a
-little above each surface. With `contactshadows`, the light is also followed for the last 20 cm to 1.5 m in what the
-picture shows, in 16 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
-In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 303 squares of 4×4 pixels instead of 681.
+little above each surface. With `contactshadows`, the light is also followed for the last 20 to 30 cm in what the
+picture shows, in 12 steps. It works for the sun, and for the two lamps with shadow maps. It needs no memory of its own.
+In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 333 squares of 4×4 pixels instead of 681.
+
+Until 1 January 2027 it looked up to 1.5 m far and took everything for very thick, which turned grass and leaves nearly black:
+in `outdoor` at 1280×720, FLIP from the path tracer went from 0.205 to 0.160 with less of both. Without contact shadows it
+is 0.143, because the shadow maps know the shadows of grass better.
 
 It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
 and some can be too wide. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic.
@@ -606,12 +610,23 @@ automatic exposure as well. The technique is called `film` and is on in every pr
 `--with high-film` shows a scene without its look. Path tracing has the look too. **The speed on the M1 Max is
 not measured yet.**
 
+### What has nothing to do is left out
+
+Many techniques need something in the scene to work on. Before each frame, `src/idle.rs` looks for those that can't change
+the picture, such as fog without `Fog` and `Clouds`, subsurface scattering without skin or wax, or shadows while the sun gives no
+light. They are left out as if they were switched off, and the Render tab says **No effect** beside them, and why. One that had
+something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
+
+While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
+
 ### Cheaper ambient occlusion and far shadows
 
 - **GTAO** is worked out for every second pixel in each direction, a quarter of them, and spread to the others where they lie on the
   same surface. Lit by the sun and the sky only, at 1280×720 on a software graphics card, the usual difference from
   working it out for every pixel is 1.6 of 255 in `indoor`, where GTAO itself changes 10.5. In the grass of `outdoor` it is 7.4,
   where GTAO changes 26.4: as bright as before, but with more grain.
+- **Thin things:** light comes in behind a blade of grass, which GTAO took for a wall. Since 1 January 2027 the horizon sinks again
+  behind it, as the paper suggests. In `outdoor` at 1280×720 on a software graphics card, FLIP of High went from 0.165 to 0.143.
 - **Far shadows:** the sun's shadow has four parts. While the camera moves slowly, the two far ones take turns, one in each frame.
   The largest difference from drawing all four was 0.2 of 255 in a flight through `outdoor`. They are all drawn when the scene is edited,
   the camera jumps or turns quickly, or everything stands still.
