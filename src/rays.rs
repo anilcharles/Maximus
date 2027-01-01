@@ -41,8 +41,6 @@ pub struct World {
     changed: Vec<bool>,
     /// Where the camera was when all objects were placed.
     around: Vec3,
-    /// One of `FAR`.
-    far: f32,
     detail: Detail,
 }
 
@@ -61,8 +59,8 @@ const ROUGH: f32 = 0.02;
 /// Objects with a smaller radius than this, in meters, are left out of a rough world.
 const SMALL: f32 = 0.35;
 /// Further than this from the camera, in meters, a rough world only has what is `LARGE`. The points
-/// that know the light are at most 65 m away. Without `Savings::rays`, it is the second.
-const FAR: [f32; 2] = [160.0, 300.0];
+/// that know the light are much closer.
+const FAR: f32 = 300.0;
 /// The radius of what is never left out, such as the parts of a terrain, in meters.
 const LARGE: f32 = 20.0;
 /// How far the camera goes before a rough world is made around it again.
@@ -79,7 +77,7 @@ impl Detail {
     }
 
     /// `around` is where the camera is.
-    fn shows(self, mesh: &MeshRange, transform: Mat4, (around, far): (Vec3, f32)) -> bool {
+    fn shows(self, mesh: &MeshRange, transform: Mat4, around: Vec3) -> bool {
         if self == Self::Everything {
             return true;
         }
@@ -89,7 +87,7 @@ impl Detail {
                 .map(|axis| axis.length())
                 .into_iter()
                 .fold(0.0, f32::max);
-        let near = || transform.transform_point3(mesh.center).distance(around) < far + radius;
+        let near = || transform.transform_point3(mesh.center).distance(around) < FAR + radius;
         radius >= LARGE || radius >= SMALL && near()
     }
 }
@@ -120,7 +118,6 @@ impl World {
             placed: None,
             changed: Vec::new(),
             around: Vec3::ZERO,
-            far: FAR[0],
             detail,
         }
     }
@@ -204,15 +201,6 @@ impl World {
         self.changed.resize(self.blases.len(), false);
         for &mesh in moved {
             self.changed[mesh] = true;
-        }
-    }
-
-    /// See `Savings::rays`.
-    pub fn sees_less(&mut self, less: bool) {
-        let far = FAR[usize::from(!less)];
-        if self.far != far {
-            self.far = far;
-            self.placed = None;
         }
     }
 
@@ -309,11 +297,10 @@ impl World {
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
             };
             let transform = object.transform_at(time);
-            if !self.detail.shows(
-                &data.meshes[object.mesh],
-                transform,
-                (self.around, self.far),
-            ) {
+            if !self
+                .detail
+                .shows(&data.meshes[object.mesh], transform, self.around)
+            {
                 self.tlas[index] = None;
                 continue;
             }
