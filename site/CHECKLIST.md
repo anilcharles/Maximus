@@ -25,7 +25,7 @@ Go through this for every change to the website before calling it done.
    - procedural generation, `src/assets/editor-wood.jpg` and `editor-wood-2.jpg`: open the scene of
      `docs/wood.py`, select Fir Wood and switch to Path Traced. The second one has seed 8
    - the forest, `src/assets/forest.jpg`: the scene of `docs/forest.py`, drawn with
-     `--reference --size 3840x2160 --samples 8`, then cleaned with Open Image Denoise. `docs/images/forest.jpg`
+     `--reference --size 3840x2160 --samples 8`, then cleaned with `docs/denoise.py`. `docs/images/forest.jpg`
      is the same picture, 1600 pixels wide
    - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`,
      with `WINIT_X11_SCALE_FACTOR=1.75`)
