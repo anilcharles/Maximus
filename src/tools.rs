@@ -2264,9 +2264,10 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "grid": editor.show_grid,
             "snapping": editor.snapping,
             "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
-            "path_traced_samples": editor.path_samples.map(|(samples, enough)| {
-                json!({ "samples": samples, "samples_needed": enough })
-            }),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
