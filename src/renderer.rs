@@ -5668,7 +5668,7 @@ mod tests {
         let memory = streamed.data().mesh_memory();
         println!("memory in path tracer: {everything}, streamed {memory}");
         assert!(memory < everything * 7 / 10);
-        let draw = |renderer: &mut Renderer, z: f32, gi: bool| {
+        let draw_with = |renderer: &mut Renderer, z: f32, gi: bool, flat: bool| {
             let from = Vec3::new(0.0, 1.6, z);
             let mut frame = Frame {
                 camera: Camera::new(from, from + Vec3::new(0.0, -0.05, -1.0)),
@@ -5677,6 +5677,7 @@ mod tests {
             frame.settings.switch("upscaling", false);
             frame.settings.switch("gi", gi);
             frame.settings.switch("streaming", true);
+            frame.settings.switch("impostors", flat);
             if gpu_traces(&gpu) {
                 frame.settings.switch("manylights", true);
             }
@@ -5685,6 +5686,8 @@ mod tests {
             renderer.draw(&canvas.view, &frame, None);
             canvas.read(&gpu).unwrap()
         };
+        // Balls that were never close enough to need details have no impostor while they are streamed.
+        let draw = |renderer: &mut Renderer, z: f32, gi: bool| draw_with(renderer, z, gi, false);
         let mut seen = std::collections::HashSet::new();
         // Past every ball, and back to the first. By then, others need its place.
         for step in 0..=60 {
@@ -5716,6 +5719,15 @@ mod tests {
         assert!(seen.len() > 30, "{}", seen.len());
         assert!(streamed.stream(false));
         assert!(draw(&mut streamed, 5.0, false) == draw(&mut whole, 5.0, false));
+        // Now that all are whole, both have the same impostors.
+        let [expected, found] = [&mut whole, &mut streamed].map(|renderer| {
+            let picture = draw_with(renderer, 5.0, false, true);
+            let impostors = renderer.shared.impostors.as_ref().unwrap();
+            (picture, impostors.count(&gpu))
+        });
+        println!("impostors: {}, after streaming {}", expected.1, found.1);
+        assert!(found.1 > 0 && found.1 == expected.1);
+        assert!(found.0.difference(&expected.0) < 0.5);
         // Bounced light reads what its rays hit from the meshes.
         let [expected, found] =
             [&mut whole, &mut streamed].map(|renderer| draw(renderer, 5.0, true));
