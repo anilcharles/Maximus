@@ -1359,6 +1359,8 @@ impl Editor {
         match asset {
             Asset::Shape(_) | Asset::Hdri => {}
             Asset::Code(id) => self.code_inspector(ui, id, rename),
+            Asset::Sound(id) => self.sound_inspector(ui, id, rename),
+            Asset::Attenuation(id) => self.attenuation_inspector(ui, id, rename),
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
                     return;
@@ -1585,7 +1587,7 @@ impl Editor {
     pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
         let Some(point) = point else { return };
-        if self.drop_code(ui, response, point) {
+        if self.drop_code(ui, response, point) || self.drop_sound(ui, response, point) {
             return;
         }
         let hovered = response.dnd_hover_payload::<Asset>();
@@ -1626,8 +1628,8 @@ impl Editor {
                     self.commands.push(Command::SetHdri(file));
                 }
             }
-            // See `drop_code`.
-            (Asset::Code(_), _) | (_, None) => {}
+            // See `drop_code` and `drop_sound`.
+            (Asset::Code(_) | Asset::Sound(_) | Asset::Attenuation(_), _) | (_, None) => {}
         }
     }
 

@@ -369,10 +369,11 @@ impl Editor {
         }
         if !self.document.has_running_scripts() {
             let shown = self.codes.shown.and_then(|id| self.document.script(id));
-            // What moves without code can still be played.
+            // What moves or is heard without code can still be played.
             let moves = |object: &Object| {
                 !object.tracks.is_empty()
                     || object.motion().is_some()
+                    || object.sound.as_ref().is_some_and(|own| own.sound.is_some())
                     || !object.hidden
                         && (object.body == Body::Moving
                             || object.sway > 0.0
@@ -489,6 +490,7 @@ impl Editor {
                     game.input.held = std::mem::take(&mut old.input.held);
                 }
                 self.physics = Physics::new(&self.document, &self.library);
+                self.hearing.clear();
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;

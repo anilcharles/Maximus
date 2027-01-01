@@ -35,6 +35,7 @@ mod glass;
 mod gpu;
 mod graph_layout;
 mod graph_ui;
+mod hearing;
 mod icons;
 mod impostors;
 mod install;
@@ -96,6 +97,11 @@ mod skinning;
 mod sky;
 mod sky_ui;
 mod solid;
+mod sound_editor;
+mod sound_tools;
+mod sound_ui;
+mod sounds;
+mod speakers;
 mod still_denoiser;
 mod streaming;
 mod subsurface;
@@ -139,6 +145,8 @@ use path_settings::{Device, NEEDED, PathSettings};
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
+use sound_editor::SoundAct;
+use sounds::is_sound;
 use ui_painter::Picture;
 use window_target::WindowTarget;
 
@@ -352,6 +360,7 @@ impl App {
         }
         // Scripts can change what is there.
         self.editor.go_on_playing();
+        self.editor.hear();
         if !target.is_tracing_still()
             && let Some(scene) = self.editor.take_changed_scene()
         {
@@ -403,6 +412,7 @@ impl App {
             || target.is_catching_up()
             || self.editor.pictures.is_drawing()
             || self.editor.walk.is_moving()
+            || self.editor.hearing.is_previewing()
             || self.editor.flying && !self.keys.is_empty();
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
@@ -652,6 +662,8 @@ impl ApplicationHandler for App {
                     Command::SetHdri(path)
                 } else if path.extension().is_some_and(|ending| ending == "rs") {
                     Command::Code(CodeAct::ImportFile(path))
+                } else if is_sound(&path) {
+                    Command::Sound(SoundAct::ImportFile(path, Vec::new()))
                 } else if is_image(&path) {
                     Command::Material(Act::ImportFile(path))
                 } else {

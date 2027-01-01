@@ -70,6 +70,9 @@ jobs:
         with: { ref: "${{ needs.release-please.outputs.tag }}" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
+      - name: The header files for sound
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
       - name: What the processor needs to follow light, which Linux has as a package

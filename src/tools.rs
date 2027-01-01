@@ -40,6 +40,7 @@ use crate::{
     },
     settings::Settings,
     sky::Lighting,
+    sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
     subsurface::FURTHEST,
     timeline::{Action, set_key, take_key},
 };
@@ -58,7 +59,7 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
+in with import_image. Folders sort objects, and materials, images, code files and sounds: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
 Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
@@ -89,8 +90,13 @@ A model that it should place has to be in the scene once first, and can be delet
 
 An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
 with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
-shape volume is a Post Process Volume: a box in which the fog, the exposure or the look is different \
-while the camera is inside. Set it with change_volume.
+shape volume is a Post Process Volume: a box in which the fog, the exposure, the look or the echo of sounds \
+is different while the camera is inside. Set it with change_volume.
+
+Sounds are files in the assets. change_sounds imports them, lets any object play one while the scene \
+plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
+is only a place that a sound comes from, such as a stream. Scripts play sounds by their name, and try_game tells \
+which ones. Nobody can hear them through these tools, so ask the person how they sound.
 
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
@@ -283,9 +289,19 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeVolume,
         change_volume,
-        "Changes an object with the shape volume: a box with its own fog, exposure and look while the \
+        "Changes an object with the shape volume: a box with its own fog, exposure, look and echo while the \
          camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
          it is. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_sounds",
+        "Change sounds",
+        Changes,
+        ChangeSounds,
+        change_sounds,
+        "Imports sounds, changes them and how they get quieter with the distance, lets objects play them, \
+         and deletes them, in this order. What isn't named stays as it is. Answers with all sounds and \
+         attenuations of the scene. If anything is wrong, nothing is changed."
     ),
     tool!(
         "change_characters",
@@ -556,8 +572,8 @@ const TOOLS: &[Tool] = &[
         TryGame,
         try_game,
         "Plays the scene from its start without showing it, with keys that are pressed at certain \
-         times. Gives what scripts wrote to the console, what went wrong, and where objects are \
-         at the end. take_picture takes the same keys."
+         times. Gives what scripts wrote to the console, what went wrong, which sounds they played, and \
+         where objects are at the end. take_picture takes the same keys."
     ),
     tool!(
         "play",
@@ -761,7 +777,7 @@ const OBJECT: &[Field] = &[
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
          changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
-         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. Water is a level surface with waves. Smoke and sparks \
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke and sparks \
          come out of the object's box, and dust fills it. Path tracing shows none of these.",
     ),
     field(
@@ -784,7 +800,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, water, particles, cameras, generators and volumes can't have one.",
+         do nothing while it has one. Lamps, water, particles, cameras, generators, volumes and sounds can't have one.",
     ),
     field(
         "color",
@@ -956,7 +972,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let allowed: &[&str] = match shape {
         Shape::Sun => &FOR_SUNS,
         Shape::Sky => &FOR_SKIES,
-        Shape::Generator | Shape::Volume => &FOR_GENERATORS,
+        Shape::Generator | Shape::Volume | Shape::Sound => &FOR_GENERATORS,
         _ => return Ok(()),
     };
     let mut names = set.keys().map(String::as_str);
@@ -967,6 +983,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
             match shape {
                 Shape::Generator => "a generator".into(),
                 Shape::Volume => "a volume".into(),
+                Shape::Sound => "a sound".into(),
                 _ => format!("the {}", shape.name().to_lowercase()),
             }
         )),
@@ -2182,6 +2199,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         });
         answer["clips"] = clips.collect();
         [answer["materials"], answer["images"]] = overview(&editor.document);
+        let mut sounds = shown_sounds(&editor.document);
+        answer["sounds"] = sounds["sounds"].take();
+        answer["attenuations"] = sounds["attenuations"].take();
         answer["folders"] = folders_of(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
         answer["selected"] = selected.map(|object| object.name.clone()).collect();
@@ -2213,7 +2233,14 @@ fn folders_of(document: &Document) -> Value {
         let code = (document.scripts.iter())
             .filter(|known| known.folder.as_ref() == Some(folder))
             .map(|known| known.file());
-        let named = materials.chain(images).map(String::from);
+        let sounds = (document.sounds.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let attenuations = (document.attenuations.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let sounds = sounds.chain(attenuations);
+        let named = materials.chain(images).chain(sounds).map(String::from);
         let inside: Vec<_> = named.chain(code).take(PAGE).collect();
         (folder.clone(), json!(inside))
     });
@@ -2255,7 +2282,10 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                             let mut images = document.images.iter();
                             let image = images.find(|image| image.name == *name);
                             let image = image.map(|image| Asset::Image(image.id));
-                            image.or_else(|| code_asset(&document, name)).ok_or(error)
+                            image
+                                .or_else(|| code_asset(&document, name))
+                                .or_else(|| sound_asset(&document, name))
+                                .ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
                     }
@@ -2290,6 +2320,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value.remove("tracks");
             value.remove("sky");
             value.remove("animator");
+            value.remove("sound");
+            if let Some(sound) = shown_object_sound(&editor.document, object) {
+                value.insert("sound".into(), sound);
+            }
             if let Some(character) = shown_character(editor, object) {
                 value.insert("character".into(), character);
             }
@@ -2305,6 +2339,12 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                     !is_volume
                         || ["shape", "volume"].contains(&name)
                         || FOR_GENERATORS.contains(&name)
+                });
+            }
+            if object.shape == Shape::Sound {
+                value.retain(|name, _| {
+                    let name = name.as_str();
+                    ["shape", "sound", "keys"].contains(&name) || FOR_GENERATORS.contains(&name)
                 });
             }
             if let Some(generation) = shown_generation(editor, object) {
@@ -2648,7 +2688,8 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
         return Err(
-            "lamps, water, particles, cameras, generators and volumes have no material".into(),
+            "lamps, water, particles, cameras, generators, volumes and sounds have no material"
+                .into(),
         );
     }
     Ok(())
@@ -2732,13 +2773,18 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .set
             .get("shape")
             .and_then(Value::as_str)
-            .is_some_and(|shape| ["sun", "sky", "generator", "terrain", "volume"].contains(&shape))
+            .is_some_and(|shape| {
+                ["sun", "sky", "generator", "terrain", "volume", "sound"].contains(&shape)
+            })
             || (old.shape.is_far()
-                || matches!(old.shape, Shape::Generator | Shape::Terrain | Shape::Volume))
+                || matches!(
+                    old.shape,
+                    Shape::Generator | Shape::Terrain | Shape::Volume | Shape::Sound
+                ))
                 && change.set.contains_key("shape")
         {
             return Err(format!(
-                "{}: the sun, the sky, generators, terrain and volumes keep their shape, and nothing else becomes one.",
+                "{}: the sun, the sky, generators, terrain, volumes and sounds keep their shape, and nothing else becomes one.",
                 change.object
             ));
         }
@@ -3496,6 +3542,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::sound_editor::SoundAct;
     use crate::{
         code_editor::CodeAct,
         document::Body,
@@ -3569,6 +3616,9 @@ pub mod tests {
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
+        // What the person hears in the assets.
+        Command::Sound(SoundAct::Listen(_)) => "",
+        Command::Sound(_) => "change_sounds",
         Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
@@ -3700,6 +3750,8 @@ pub mod tests {
             scripts: _,
             // For change_characters.
             animator: _,
+            // For change_sounds.
+            sound: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
@@ -3725,6 +3777,8 @@ pub mod tests {
             all.remove("generation");
             all.remove("terrain");
             all.remove("volume");
+            // Changed with `change_sounds`.
+            all.remove("sound");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
         let world = Lighting::default();

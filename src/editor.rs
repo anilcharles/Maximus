@@ -27,6 +27,7 @@ use crate::{
     folder_ui::Renaming,
     folders::{FolderAct, Kind as FolderKind},
     game::Game,
+    hearing::Hearing,
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
@@ -45,6 +46,7 @@ use crate::{
     scripts::Builds,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
+    sound_editor::{SoundAct, SoundFacts},
     technique_ui::Pointed,
     terrain::Terrain,
     texture_cache::TextureCache,
@@ -161,6 +163,8 @@ pub enum Command {
     Folder(FolderAct),
     /// Something for the code files, or for the scripts of objects.
     Code(CodeAct),
+    /// Something for the sounds and attenuations of the assets.
+    Sound(SoundAct),
     /// Puts the selected nodes into the clipboard.
     CopyNodes,
 }
@@ -553,6 +557,9 @@ pub struct Editor {
     pub codes: CodeTabs,
     /// Compiles the code files.
     pub builds: Builds,
+    /// What is heard while the scene plays.
+    pub hearing: Hearing,
+    pub sound_facts: SoundFacts,
     /// Where the nodes of a material are in the window.
     pub graph_rect: Rect,
     pub settings_page: Option<Page>,
@@ -695,6 +702,8 @@ impl Editor {
             materials: MaterialTabs::default(),
             codes: CodeTabs::default(),
             builds: Builds::default(),
+            hearing: Hearing::default(),
+            sound_facts: SoundFacts::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
@@ -1296,6 +1305,7 @@ impl Editor {
                 self.animate(Action::DeleteKeys);
             }
             Command::Material(act) => self.run_act(act),
+            Command::Sound(act) => self.run_sound_act(act),
             Command::Folder(act) => {
                 // A shut folder stays shut under its new name.
                 let shut = match &act {
@@ -1323,12 +1333,20 @@ impl Editor {
             Command::Duplicate if self.materials.asset.is_some() => match self.materials.asset {
                 Some(Asset::Material(id)) => self.run_act(Act::Duplicate(id)),
                 Some(Asset::Code(id)) => self.run_code_act(CodeAct::Duplicate(id)),
+                Some(Asset::Sound(id)) => self.run_sound_act(SoundAct::Duplicate(id)),
+                Some(Asset::Attenuation(id)) => {
+                    self.run_sound_act(SoundAct::DuplicateAttenuation(id));
+                }
                 _ => {}
             },
             Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
                 Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
                 Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
                 Some(Asset::Code(id)) => self.run_code_act(CodeAct::Delete(id)),
+                Some(Asset::Sound(id)) => self.run_sound_act(SoundAct::Delete(id)),
+                Some(Asset::Attenuation(id)) => {
+                    self.run_sound_act(SoundAct::DeleteAttenuation(id));
+                }
                 _ => {}
             },
             Command::Duplicate => {
@@ -1404,7 +1422,12 @@ impl Editor {
             objects.filter(|(_, object)| {
                 !matches!(
                     object.shape,
-                    Shape::Plane | Shape::Water | Shape::Camera | Shape::Terrain | Shape::Volume
+                    Shape::Plane
+                        | Shape::Water
+                        | Shape::Camera
+                        | Shape::Terrain
+                        | Shape::Volume
+                        | Shape::Sound
                 ) && !object.shape.is_far()
             })
         };
@@ -1444,6 +1467,8 @@ impl Editor {
             self.timeline.select_nothing();
             self.show_viewport();
             self.camera_before_play = Some((self.camera, self.view));
+            self.hearing.clear();
+            self.hearing.preview(None);
             self.time = 0.0;
             if self.example.is_none() {
                 self.physics = Physics::new(&self.document, &self.library);
@@ -1519,6 +1544,7 @@ impl Editor {
         self.play = Play::Stopped;
         self.changed |= self.physics.take().is_some() || self.game.is_some();
         self.game = None;
+        self.hearing.clear();
         self.grabbed = false;
         self.waits_to_play = None;
         self.time = 0.0;
@@ -1550,6 +1576,8 @@ impl Editor {
         // Lamps hang above.
         let above = match shape {
             Shape::Lamp => 2.0,
+            // Around the head of someone who stands there.
+            Shape::Sound => 1.5,
             // Around the floor, which can go up and down.
             Shape::Generator | Shape::Terrain => 0.0,
             // Its middle is on the surface.
@@ -1587,7 +1615,8 @@ impl Editor {
                     | Shape::Sky
                     | Shape::Generator
                     | Shape::Terrain
-                    | Shape::Volume => {
+                    | Shape::Volume
+                    | Shape::Sound => {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
@@ -2107,9 +2136,12 @@ impl Editor {
 
     /// The object at a point in the window that is closest to the camera.
     pub fn pick(&self, point: Pos2) -> Option<usize> {
-        // The sun's icon is drawn over everything.
+        // The icons of the sun and of sounds are drawn over everything.
         if let Some(sun) = self.sun_at(point) {
             return Some(sun);
+        }
+        if let Some(sound) = self.sound_at(point) {
+            return Some(sound);
         }
         self.hit(point).map(|(index, _)| index)
     }

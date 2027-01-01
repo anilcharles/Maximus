@@ -27,6 +27,7 @@ half = "2.7"
 image = { version = "0.25", default-features = false, features = ["exr", "hdr", "jpeg", "png", "tga"] }
 intel_tex_2 = "0.5"
 jiff = "1"
+kira = { version = "0.12", default-features = false, features = ["cpal", "flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 libloading = "0.8"
 log = "0.4"
 meshopt = "0.7"
@@ -70,3 +71,12 @@ wasmi = { opt-level = 3 }
 wasmi_core = { opt-level = 3 }
 wasmi_ir = { opt-level = 3 }
 wasmi_collections = { opt-level = 3 }
+# So do sounds, which would stutter.
+kira = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
+symphonia-codec-vorbis = { opt-level = 3 }
+symphonia-bundle-mp3 = { opt-level = 3 }
+symphonia-bundle-flac = { opt-level = 3 }
+symphonia-codec-pcm = { opt-level = 3 }
+symphonia-format-ogg = { opt-level = 3 }
+symphonia-format-riff = { opt-level = 3 }

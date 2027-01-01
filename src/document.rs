@@ -29,6 +29,7 @@ use crate::{
     scripts::{AttachedScript, ScriptAsset},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
+    sounds::{AttenuationAsset, ObjectSound, SoundAsset},
     terrain::{SharedTerrain, Terrain},
     texture_cache::TextureCache,
     volumes::{Volume, VolumeSettings},
@@ -47,7 +48,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -88,12 +89,14 @@ pub enum Shape {
     Terrain,
     /// A box in which the picture has another mood. See `Object::volume`.
     Volume,
+    /// Only the place that a sound comes from. See `Object::sound`, which every shape can have.
+    Sound,
     /// From a file: see `Object::model`.
     Model,
 }
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 20] = [
+pub const SHAPES: [(&str, Shape); 21] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -114,6 +117,7 @@ pub const SHAPES: [(&str, Shape); 20] = [
     ("Sky", Shape::Sky),
     ("Procedural Generation", Shape::Generator),
     ("Post Process Volume", Shape::Volume),
+    ("Ambient Sound", Shape::Sound),
 ];
 
 impl Shape {
@@ -130,12 +134,12 @@ impl Shape {
         }
     }
 
-    /// Lamps, water and particles only have a color, and cameras, generators and volumes can't be
-    /// seen.
+    /// Lamps, water and particles only have a color, and cameras, generators, volumes and sounds
+    /// can't be seen.
     pub fn has_material(self) -> bool {
         !matches!(
             self,
-            Self::Lamp | Self::Camera | Self::Water | Self::Generator | Self::Volume
+            Self::Lamp | Self::Camera | Self::Water | Self::Generator | Self::Volume | Self::Sound
         ) && !self.is_far()
             && !self.is_particles()
     }
@@ -172,6 +176,7 @@ impl Shape {
                 | Self::Generator
                 | Self::Terrain
                 | Self::Volume
+                | Self::Sound
         )
     }
 
@@ -197,7 +202,8 @@ impl Shape {
             | Self::Sky
             | Self::Generator
             | Self::Terrain
-            | Self::Volume => &[],
+            | Self::Volume
+            | Self::Sound => &[],
         }
     }
 }
@@ -279,6 +285,9 @@ pub struct Object {
     /// What a `Shape::Volume` changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeSettings>,
+    /// What it plays while the scene plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<ObjectSound>,
     /// What a camera takes its picture with.
     pub filmback: Filmback,
     /// In millimeters.
@@ -344,6 +353,7 @@ impl Default for Object {
             generation: None,
             terrain: None,
             volume: None,
+            sound: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
             f_stop: 2.8,
@@ -424,6 +434,10 @@ impl Object {
                 object.scale = vec3(10.0, 5.0, 10.0);
                 object.volume = Some(VolumeSettings::default());
             }
+            Shape::Sound => {
+                object.scale = Vec3::splat(0.4);
+                object.sound = Some(ObjectSound::default());
+            }
         }
         object
     }
@@ -435,6 +449,7 @@ impl Object {
             // Its name is too long for a column.
             None if self.shape == Shape::Generator => "Generator",
             None if self.shape == Shape::Volume => "Volume",
+            None if self.shape == Shape::Sound => "Sound",
             None => self.shape.name(),
         }
     }
@@ -506,6 +521,9 @@ impl Object {
                 .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if let Some(sound) = &self.sound {
+            (sound.check()).map_err(|error| format!("{:?} {error}", self.name))?;
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -575,7 +593,17 @@ impl Object {
         if self.shape == Shape::Volume && before.volume != after.volume {
             self.volume = after.volume;
         }
-        if matches!(self.shape, Shape::Camera | Shape::Generator | Shape::Volume) {
+        match (&mut self.sound, &before.sound, &after.sound) {
+            (Some(own), Some(before), Some(after)) => own.take_changes(before, after),
+            // It is nothing but its sound.
+            (_, Some(_), None) if self.shape == Shape::Sound => {}
+            (own, before, after) if before != after => own.clone_from(after),
+            _ => {}
+        }
+        if matches!(
+            self.shape,
+            Shape::Camera | Shape::Generator | Shape::Volume | Shape::Sound
+        ) {
             // It stays what it is, and has no material or motion.
             return;
         }
@@ -761,10 +789,14 @@ pub struct Document {
     pub materials: Vec<Arc<MaterialAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Arc<ImageAsset>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<Arc<SoundAsset>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attenuations: Vec<Arc<AttenuationAsset>>,
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
-    /// The folders that sort the hierarchy, and those of the materials, images and code files.
+    /// The folders that sort the hierarchy, and those of the assets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -803,6 +835,8 @@ impl Default for Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            sounds: Vec::new(),
+            attenuations: Vec::new(),
             scripts: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
@@ -895,6 +929,8 @@ impl Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            sounds: Vec::new(),
+            attenuations: Vec::new(),
             scripts: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
@@ -933,6 +969,9 @@ impl Document {
         }
         for image in &mut self.images {
             change(&mut Arc::make_mut(image).file);
+        }
+        for sound in &mut self.sounds {
+            change(&mut Arc::make_mut(sound).file);
         }
         for other in &mut self.others {
             other.change_files(change);
@@ -982,6 +1021,9 @@ impl Document {
             if object.shape == Shape::Volume {
                 object.volume.get_or_insert_default();
             }
+            if object.shape == Shape::Sound {
+                object.sound.get_or_insert_default();
+            }
         }
         self.objects.iter().try_for_each(Object::check)?;
         let had_small_nodes = self.version < WITH_LARGE_NODES;
@@ -994,6 +1036,7 @@ impl Document {
         }
         self.check_clips()?;
         self.check_scripts()?;
+        self.check_sounds()?;
         self.check_materials()?;
         if had_small_nodes {
             for material in &mut self.materials {
@@ -1170,8 +1213,8 @@ impl Document {
         Ok(kept)
     }
 
-    /// How it is written to a file. Models and images near the file are named relative to it, so that a
-    /// folder with both can be moved.
+    /// How it is written to a file. Models, images and sounds near the file are named relative to it, so that a
+    /// folder with all of them can be moved.
     fn for_file(&self, path: &Path) -> Self {
         let folder = folder_of(path);
         let mut document = self.clone();
@@ -1182,6 +1225,21 @@ impl Document {
             }
         });
         document
+    }
+
+    /// The post process volumes that count, in order of their priority.
+    pub fn volumes(&self) -> Vec<Volume> {
+        let objects = self.objects.iter().filter(|object| !object.hidden);
+        let volumes = objects.filter_map(|object| {
+            let settings = object.volume.filter(|_| object.shape == Shape::Volume)?;
+            Some(Volume {
+                transform: object.transform(),
+                settings,
+            })
+        });
+        let mut volumes: Vec<_> = volumes.collect();
+        volumes.sort_by(|a, b| a.settings.priority.total_cmp(&b.settings.priority));
+        volumes
     }
 
     /// The files of its HDRIs.
@@ -1195,12 +1253,13 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
-        // Folders only sort, and scripts wait for the game, so neither draws anything else.
+        // Folders only sort, and scripts and sounds wait for the game, so none draws anything else.
         let object = |(a, b): (&Object, &Object)| {
             a == b || {
                 let mut a = a.clone();
                 a.folder.clone_from(&b.folder);
                 a.scripts.clone_from(&b.scripts);
+                a.sound.clone_from(&b.sound);
                 a == *b
             }
         };
@@ -1375,7 +1434,7 @@ impl Library {
                     if shape.is_far() {
                         look.corners = [Vec3::splat(-0.3), Vec3::splat(0.3)];
                     }
-                    if matches!(shape, Shape::Generator | Shape::Volume) {
+                    if matches!(shape, Shape::Generator | Shape::Volume | Shape::Sound) {
                         look.corners = procedural::HALF_BOX;
                         look.outer_points = outer_points(mesh::cube().vertices.iter());
                     }
@@ -1927,7 +1986,7 @@ impl Library {
             !object.hidden
                 && !matches!(
                     object.shape,
-                    Shape::Camera | Shape::Generator | Shape::Volume
+                    Shape::Camera | Shape::Generator | Shape::Volume | Shape::Sound
                 )
                 && !object.shape.is_far()
         }) {
@@ -2113,17 +2172,7 @@ impl Library {
                 scene.lights.push(lamp);
             }
         }
-        let volumes = document.objects.iter().filter(|object| !object.hidden);
-        scene.volumes = volumes
-            .filter_map(|object| {
-                let settings = object.volume.filter(|_| object.shape == Shape::Volume)?;
-                Some(Volume {
-                    transform: object.transform(),
-                    settings,
-                })
-            })
-            .collect();
-        (scene.volumes).sort_by(|a, b| a.settings.priority.total_cmp(&b.settings.priority));
+        scene.volumes = document.volumes();
         scene.graphs = maker.graphs;
         scene.finish()
     }
@@ -2664,6 +2713,9 @@ mod tests {
             clips: _,
             materials: _,
             images: _,
+            // For change_sounds.
+            sounds: _,
+            attenuations: _,
             // For change_folders.
             object_folders: _,
             asset_folders: _,

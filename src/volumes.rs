@@ -1,5 +1,5 @@
-//! Post process volumes: boxes in which the fog, the exposure or the look is different. They change
-//! softly as the camera comes near. As in other engines, it only counts where the camera is.
+//! Post process volumes: boxes in which the fog, the exposure, the look or the echo is different. They
+//! change softly as the camera comes near. As in other engines, it only counts where the camera is.
 
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     procedural::HALF_BOX,
     sky::{LOOKS, Look},
+    sounds::{Echo, PART},
 };
 
 /// The limits of the numbers. The inspector and the AI tools have the same.
@@ -34,6 +35,12 @@ pub struct VolumeSettings {
     pub exposure: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// How it gives sounds back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub echo: Option<Echo>,
+    /// How much its walls muffle what is heard from outside, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<f32>,
 }
 
 impl Default for VolumeSettings {
@@ -47,6 +54,8 @@ impl Default for VolumeSettings {
             exposure: None,
             // So that a new one can be seen.
             look: Some(LOOKS[2].1),
+            echo: None,
+            outside: None,
         }
     }
 }
@@ -62,7 +71,9 @@ impl VolumeSettings {
             && self
                 .exposure
                 .is_none_or(|exposure| within(exposure, EXPOSURE))
-            && self.look.is_none_or(|look| look.is_possible());
+            && self.look.is_none_or(|look| look.is_possible())
+            && self.echo.is_none_or(|echo| echo.is_possible())
+            && self.outside.is_none_or(|outside| within(outside, PART));
         match is_right {
             true => Ok(()),
             false => Err("has a volume with a number that is too large or too small".into()),
@@ -80,7 +91,7 @@ pub struct Volume {
 
 impl Volume {
     /// How much it counts for a camera, from 0 to 1.
-    fn weight_at(&self, camera: Vec3) -> f32 {
+    pub fn weight_at(&self, camera: Vec3) -> f32 {
         let settings = &self.settings;
         if settings.everywhere {
             return settings.weight;
@@ -96,9 +107,15 @@ impl Volume {
         let part = part.clamp(0.0, 1.0);
         settings.weight * part * part * (3.0 - 2.0 * part)
     }
+
+    /// If a place is in its box.
+    pub fn holds(&self, place: Vec3) -> bool {
+        let inside = self.transform.inverse().transform_point3(place);
+        self.settings.everywhere || inside == inside.clamp(HALF_BOX[0], HALF_BOX[1])
+    }
 }
 
-/// What volumes can change.
+/// What volumes can change of the picture.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Mood {
     pub fog: f32,

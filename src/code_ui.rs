@@ -48,7 +48,7 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 6] = [
+const PIECES: [(&str, &[(&str, &str)]); 7] = [
     (
         "Keys and mouse",
         &[
@@ -117,6 +117,29 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
             (
                 "Shoot where the camera looks",
                 "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
+            ),
+        ],
+    ),
+    (
+        "Sounds",
+        &[
+            ("Play a sound of the assets", "sound(\"Click\");\n"),
+            (
+                "Play it where this object is",
+                "me.sound(\"Steps\").pitch(random(0.9, 1.1));\n",
+            ),
+            (
+                "Play it in a place",
+                "sound_at(\"Bang\", vec3(0.0, 1.0, -8.0)).volume(0.5);\n",
+            ),
+            (
+                "Play music, and end it softly later",
+                "let music = sound(\"Theme\").repeat();\nmusic.fade_out(2.0);\n",
+            ),
+            ("Start the sound of this object", "me.start_sound();\n"),
+            (
+                "Make its sound higher, as of an engine",
+                "me.own_sound().pitch(1.5);\n",
             ),
         ],
     ),
@@ -997,7 +1020,7 @@ impl Editor {
     }
 
     /// What every tile with a file of the person does: it can be chosen and dragged.
-    fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
+    pub fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
         if self.materials.reveal == Some(asset) {
             self.materials.reveal = None;
             response.scroll_to_me(None);

@@ -6,6 +6,7 @@ use crate::{
     document::Object,
     editor::Editor,
     sky::{LOOKS, Look},
+    sound_ui::echo_rows,
     terrain::{self, Terrain},
     volumes::{self, VolumeSettings},
     widgets::{
@@ -134,7 +135,7 @@ pub fn volume_sections(ui: &mut Ui, volume: &mut VolumeSettings) {
     section(ui, "Volume", |ui| {
         ui.label(soft(
             "While the camera is in this box, the picture has what is set here instead of what is \
-             in the World tab.",
+             in the World tab, and sounds have its echo.",
         ));
         flag(ui, "Everywhere", &mut volume.everywhere, usual.everywhere);
         if !volume.everywhere {
@@ -173,6 +174,9 @@ pub fn volume_sections(ui: &mut Ui, volume: &mut VolumeSettings) {
         if let Some(look) = &mut volume.look {
             look_rows(ui, look, &Look::default());
         }
+    });
+    section(ui, "Sound", |ui| {
+        echo_rows(ui, &mut volume.echo, &mut volume.outside);
     });
 }
 

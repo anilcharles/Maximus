@@ -5,7 +5,8 @@
 You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 The tests of scripts, and scenes with scripts, also need `rustup target add wasm32-unknown-unknown`.
-On Linux, opening and saving scenes, and choosing a folder for pictures, also needs `zenity` or `xdg-desktop-portal`.
+On Linux, building also needs `libasound2-dev` and `pkg-config` for sound (`alsa-lib-devel` on Fedora), and opening and saving
+scenes, and choosing a folder for pictures, needs `zenity` or `xdg-desktop-portal`.
 
 ```sh
 cargo run --release                          # start the engine
@@ -77,9 +78,15 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/procedural_ui.rs` | How it looks in the inspector |
 | `src/procedural_tools.rs` | What AI tools can do with it |
 | `src/terrain.rs` | Terrain: hills carved by water, and their material |
-| `src/volumes.rs` | Post process volumes: places with their own fog, exposure and look |
+| `src/volumes.rs` | Post process volumes: places with their own fog, exposure, look and echo |
 | `src/scenery_ui.rs` | How both look in the inspector |
 | `src/scenery_tools.rs` | What AI tools can do with them |
+| `src/sounds.rs` | Sounds as they are saved, how they get quieter with the distance, and the echo of places |
+| `src/hearing.rs` | What is heard while a scene plays: distance, walls, echo, and what scripts say |
+| `src/speakers.rs` | Giving sounds to the sound device, with Kira |
+| `src/sound_editor.rs` | What the editor does with sounds: importing them and giving them to objects |
+| `src/sound_ui.rs` | How they look in the assets, the inspector and the scene |
+| `src/sound_tools.rs` | What AI tools can do with them |
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |

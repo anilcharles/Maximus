@@ -1,0 +1,824 @@
+//! Gives sounds to the sound device.
+//!
+//! In every frame, `Speakers` is told what should be heard and how, and starts, changes and stops
+//! sounds to match. Opening the sound device and reading files happens on other threads, so that no
+//! frame waits for it. hearing.rs works out what it is told.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+    path::{Path, PathBuf},
+    thread::JoinHandle,
+    time::{Duration, SystemTime},
+};
+
+use kira::{
+    AudioManager, AudioManagerSettings, Capacities, Decibels, DefaultBackend, Easing, Mix, Panning,
+    PlaybackRate, StartTime, Tween,
+    backend::Backend,
+    effect::{
+        filter::{FilterBuilder, FilterHandle},
+        reverb::{ReverbBuilder, ReverbHandle},
+    },
+    sound::{
+        FromFileError, PlaybackState, Region,
+        static_sound::{StaticSoundData, StaticSoundHandle},
+        streaming::{StreamingSoundData, StreamingSoundHandle},
+    },
+    track::{MainTrackBuilder, SendTrackBuilder, SendTrackHandle, TrackBuilder, TrackHandle},
+};
+
+use crate::sounds::{CLEAR, Echo, SOUND_FILES, is_sound};
+
+/// How many sounds can play at once.
+pub const MOST: usize = 256;
+/// Sudden changes would click.
+const SMOOTH: Tween = Tween {
+    start_time: StartTime::Immediate,
+    duration: Duration::from_millis(30),
+    easing: Easing::Linear,
+};
+/// For a place that sounds different.
+const SLOW: Tween = Tween {
+    duration: Duration::from_millis(300),
+    ..SMOOTH
+};
+/// How many parts of a sound its picture shows.
+const PEAKS: usize = 512;
+
+/// Something that should be heard now.
+#[derive(Clone, Copy, Debug)]
+pub struct Heard<'a> {
+    /// A sound starts when its number is new, and stops when it is no longer there.
+    pub number: u64,
+    pub file: &'a Path,
+    /// It is read while it plays.
+    pub streams: bool,
+    pub repeats: bool,
+    /// 1 is as loud as the file.
+    pub volume: f32,
+    /// 2 is twice as fast.
+    pub pitch: f32,
+    pub paused: bool,
+    /// Where it is. Without this, it is as it is in the file.
+    pub place: Option<Placed>,
+}
+
+/// How a sound comes from where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Placed {
+    /// From -1 for the left side to 1 for the right one.
+    pub side: f32,
+    /// The highest tone that is left, in hertz.
+    pub clear_to: f32,
+    /// How much of it goes to the echo, from 0 to 1.
+    pub echo: f32,
+}
+
+/// Opens a file to play it while it is read. Only its start is read here.
+pub fn open(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
+    let failed = |error: &dyn Display| format!("Could not read {}: {error}", path.display());
+    if !is_sound(path) {
+        let (_, endings) = SOUND_FILES;
+        let known = endings.join(", .");
+        return Err(failed(&format!("only .{known} files can be played")));
+    }
+    let sound = StreamingSoundData::from_file(path).map_err(|error| failed(&error))?;
+    if sound.num_frames() == 0 {
+        return Err(failed(&"it is empty"));
+    }
+    Ok(sound)
+}
+
+/// Reads a whole file. A minute in stereo takes about 20 MB of memory.
+fn read(path: &Path) -> Result<StaticSoundData, String> {
+    open(path)?;
+    StaticSoundData::from_file(path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))
+}
+
+/// What the editor shows of a file.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Facts {
+    /// In seconds.
+    pub length: f32,
+    /// How loud each part of it is, from 0 to 1.
+    pub peaks: Vec<f32>,
+}
+
+impl Facts {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let sound = read(path)?;
+        let frames = &sound.frames;
+        let peaks = (0..PEAKS).map(|part| {
+            let place = |part: usize| part * frames.len() / PEAKS;
+            let part = &frames[place(part)..place(part + 1).max(place(part) + 1).min(frames.len())];
+            let loud = part
+                .iter()
+                .map(|frame| frame.left.abs().max(frame.right.abs()));
+            loud.fold(0.0, f32::max).min(1.0)
+        });
+        Ok(Self {
+            length: sound.duration().as_secs_f32(),
+            peaks: peaks.collect(),
+        })
+    }
+}
+
+enum Device<B: Backend> {
+    /// Until the first sound.
+    Closed,
+    Opening(JoinHandle<Result<Open<B>, String>>),
+    Open(Box<Open<B>>),
+    Missing,
+}
+
+struct Open<B: Backend> {
+    manager: AudioManager<B>,
+    /// All sounds of the place give a part of themselves to this.
+    echo: SendTrackHandle,
+    room: ReverbHandle,
+}
+
+impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
+    fn new() -> Result<Self, String> {
+        let settings = AudioManagerSettings {
+            capacities: Capacities {
+                sub_track_capacity: MOST,
+                ..Capacities::default()
+            },
+            main_track_builder: MainTrackBuilder::new().sound_capacity(MOST),
+            ..AudioManagerSettings::default()
+        };
+        let mut manager =
+            AudioManager::new(settings).map_err(|error: B::Error| error.to_string())?;
+        let mut echo = SendTrackBuilder::new().volume(Decibels::SILENCE);
+        let room = echo.add_effect(ReverbBuilder::new().mix(Mix::WET));
+        let echo = manager.add_send_track(echo);
+        Ok(Self {
+            manager,
+            echo: echo.map_err(|error| error.to_string())?,
+            room,
+        })
+    }
+}
+
+enum File {
+    Reading(JoinHandle<Result<StaticSoundData, String>>),
+    Known(Box<StaticSoundData>),
+    Broken,
+}
+
+enum Handle {
+    Whole(StaticSoundHandle),
+    Streamed(StreamingSoundHandle<FromFileError>),
+}
+
+macro_rules! each {
+    ($handle:expr, $sound:ident => $act:expr) => {
+        match $handle {
+            Handle::Whole($sound) => $act,
+            Handle::Streamed($sound) => $act,
+        }
+    };
+}
+
+/// What a sound goes through if it is somewhere.
+struct Way {
+    /// Lets go of it when the sound is over.
+    track: TrackHandle,
+    filter: FilterHandle,
+}
+
+struct Playing {
+    handle: Handle,
+    way: Option<Way>,
+    /// As it was told last.
+    now: Now,
+}
+
+/// What can change while a sound plays.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Now {
+    volume: f32,
+    pitch: f32,
+    repeats: bool,
+    paused: bool,
+    place: Placed,
+}
+
+enum Voice {
+    /// A streamed one, until its file is open.
+    Opening(JoinHandle<Result<StreamingSoundData<FromFileError>, String>>),
+    Playing(Box<Playing>),
+    /// It came to its end, or can't be played.
+    Over,
+}
+
+pub struct Speakers<B: Backend = DefaultBackend> {
+    device: Device<B>,
+    /// With when each was changed, to notice when it is exported again.
+    files: HashMap<PathBuf, (Option<SystemTime>, File)>,
+    voices: HashMap<u64, Voice>,
+    echo: Echo,
+    said: HashSet<String>,
+    problems: Vec<String>,
+}
+
+impl<B: Backend> Default for Speakers<B> {
+    fn default() -> Self {
+        Self {
+            device: Device::Closed,
+            files: HashMap::new(),
+            voices: HashMap::new(),
+            echo: Echo::NONE,
+            said: HashSet::new(),
+            problems: Vec::new(),
+        }
+    }
+}
+
+impl Heard<'_> {
+    fn now(&self) -> Now {
+        let place = self.place.unwrap_or(Placed {
+            side: 0.0,
+            clear_to: CLEAR,
+            echo: 0.0,
+        });
+        // `Panning` makes the nearer side louder than the file, which would distort. This way the
+        // other side is quieter instead.
+        let most = (1.0 + place.side.abs()).sqrt();
+        Now {
+            volume: self.volume.max(0.0) / most,
+            pitch: self.pitch,
+            repeats: self.repeats,
+            paused: self.paused,
+            place,
+        }
+    }
+}
+
+impl<B> Speakers<B>
+where
+    B: Backend<Settings: Default, Error: Display> + Send + 'static,
+{
+    /// Makes what is heard match `sounds`, in a place with this echo. Returns what went wrong, and
+    /// each problem only once.
+    pub fn update(&mut self, sounds: &[Heard], echo: Echo) -> Vec<String> {
+        if sounds.is_empty() && self.voices.is_empty() {
+            return Vec::new();
+        }
+        let wanted: HashSet<u64> = sounds.iter().map(|sound| sound.number).collect();
+        self.voices.retain(|number, voice| {
+            let stays = wanted.contains(number);
+            if let (false, Voice::Playing(playing)) = (stays, voice) {
+                each!(&mut playing.handle, sound => sound.stop(SMOOTH));
+            }
+            stays
+        });
+        for sound in sounds {
+            match self.voices.get_mut(&sound.number) {
+                Some(Voice::Over) => {}
+                Some(Voice::Playing(playing)) => {
+                    if let Some(problem) = playing.change(sound.now()) {
+                        self.voices.insert(sound.number, Voice::Over);
+                        self.say(problem);
+                    } else if playing.has_ended() {
+                        self.voices.insert(sound.number, Voice::Over);
+                    }
+                }
+                // What starts during a pause would be heard for a moment.
+                Some(Voice::Opening(_)) | None if !sound.paused => self.start(sound),
+                Some(Voice::Opening(_)) | None => {}
+            }
+        }
+        self.set_echo(echo);
+        std::mem::take(&mut self.problems)
+    }
+
+    /// True once a sound came to its end, or can't be played.
+    pub fn is_over(&self, number: u64) -> bool {
+        matches!(self.voices.get(&number), Some(Voice::Over))
+    }
+
+    /// How far a sound is, in seconds.
+    pub fn position(&self, number: u64) -> Option<f32> {
+        match self.voices.get(&number)? {
+            Voice::Playing(playing) => {
+                Some(each!(&playing.handle, sound => sound.position()) as f32)
+            }
+            _ => None,
+        }
+    }
+
+    fn set_echo(&mut self, echo: Echo) {
+        let Device::Open(device) = &mut self.device else {
+            return;
+        };
+        if echo == self.echo {
+            return;
+        }
+        self.echo = echo;
+        device.echo.set_volume(decibels(echo.amount), SLOW);
+        if echo.amount > 0.0 {
+            // At 1 it would never end.
+            let feedback = 0.6 + 0.36 * f64::from(echo.size);
+            device.room.set_feedback(feedback, SLOW);
+            device.room.set_damping(f64::from(echo.softness), SLOW);
+        }
+    }
+
+    /// Starts a sound, if the device is open and the file is read. Otherwise the next frame tries
+    /// it again.
+    fn start(&mut self, sound: &Heard) {
+        self.open();
+        // Also while the device is opening, so that both take their time together.
+        if matches!(self.device, Device::Missing) {
+            self.voices.insert(sound.number, Voice::Over);
+            return;
+        }
+        enum Ready {
+            Whole(StaticSoundData),
+            Streamed(StreamingSoundData<FromFileError>),
+        }
+        let is_open = matches!(self.device, Device::Open(_));
+        let ready = if sound.streams {
+            let voice = self.voices.remove(&sound.number);
+            let thread = match voice {
+                Some(Voice::Opening(thread)) => thread,
+                _ => {
+                    let path = sound.file.to_path_buf();
+                    std::thread::spawn(move || open(&path))
+                }
+            };
+            if !thread.is_finished() || !is_open {
+                self.voices.insert(sound.number, Voice::Opening(thread));
+                return;
+            }
+            match joined(thread, sound.file) {
+                Ok(data) => Ready::Streamed(data),
+                Err(error) => {
+                    self.say(error);
+                    self.voices.insert(sound.number, Voice::Over);
+                    return;
+                }
+            }
+        } else {
+            match self.file(sound.file) {
+                File::Known(data) if is_open => Ready::Whole((**data).clone()),
+                File::Known(_) | File::Reading(_) => return,
+                File::Broken => {
+                    self.voices.insert(sound.number, Voice::Over);
+                    return;
+                }
+            }
+        };
+        let Device::Open(device) = &mut self.device else {
+            return;
+        };
+        let now = sound.now();
+        macro_rules! set {
+            ($data:expr) => {
+                $data
+                    .volume(decibels(now.volume))
+                    .panning(Panning(now.place.side))
+                    .playback_rate(PlaybackRate(now.pitch.into()))
+                    .loop_region(now.repeats.then_some(Region::from(..)))
+            };
+        }
+        let mut way = None;
+        let mut full = false;
+        if sound.place.is_some() {
+            let mut track = TrackBuilder::new()
+                .sound_capacity(1)
+                .sub_track_capacity(1)
+                .persist_until_sounds_finish(true)
+                .with_send(&device.echo, decibels(now.place.echo));
+            let filter =
+                track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to)));
+            match device.manager.add_sub_track(track) {
+                Ok(track) => way = Some(Way { track, filter }),
+                Err(_) => full = true,
+            }
+        }
+        macro_rules! play {
+            ($data:expr) => {
+                match &mut way {
+                    Some(way) => way.track.play($data).ok(),
+                    None => device.manager.play($data).ok(),
+                }
+            };
+        }
+        let handle = match ready {
+            _ if full => None,
+            Ready::Whole(data) => play!(set!(data)).map(Handle::Whole),
+            Ready::Streamed(data) => play!(set!(data)).map(Handle::Streamed),
+        };
+        let voice = match handle {
+            Some(handle) => Voice::Playing(Playing { handle, way, now }.into()),
+            None => {
+                self.say(format!("Only {MOST} sounds can play at once."));
+                // One that repeats gets its turn when another ends.
+                if sound.repeats {
+                    return;
+                }
+                Voice::Over
+            }
+        };
+        self.voices.insert(sound.number, voice);
+    }
+
+    fn open(&mut self) {
+        self.device = match std::mem::replace(&mut self.device, Device::Missing) {
+            Device::Closed => Device::Opening(std::thread::spawn(Open::new)),
+            Device::Opening(thread) if thread.is_finished() => {
+                match thread.join().unwrap_or(Err("it stopped working".into())) {
+                    Ok(device) => Device::Open(device.into()),
+                    Err(error) => {
+                        let error = error.trim_end_matches('.');
+                        self.say(format!(
+                            "There is no sound, because no sound device could be opened: {error}. \
+                             After connecting one, start again."
+                        ));
+                        Device::Missing
+                    }
+                }
+            }
+            same => same,
+        };
+    }
+
+    /// The file as far as it is read by now.
+    fn file(&mut self, path: &Path) -> &File {
+        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let known = self.files.remove(path).filter(|(time, _)| *time == changed);
+        let file = match known {
+            None => {
+                let path = path.to_path_buf();
+                File::Reading(std::thread::spawn(move || read(&path)))
+            }
+            Some((_, File::Reading(thread))) if thread.is_finished() => {
+                match joined(thread, path) {
+                    Ok(data) => File::Known(data.into()),
+                    Err(error) => {
+                        self.say(error);
+                        File::Broken
+                    }
+                }
+            }
+            Some((_, file)) => file,
+        };
+        let entry = self.files.entry(path.into());
+        &entry.insert_entry((changed, file)).into_mut().1
+    }
+
+    fn say(&mut self, problem: String) {
+        if self.said.insert(problem.clone()) {
+            self.problems.push(problem);
+        }
+    }
+}
+
+/// What a thread made of a file. A broken file can stop it.
+fn joined<T>(thread: JoinHandle<Result<T, String>>, path: &Path) -> Result<T, String> {
+    let broken = |_| Err(format!("Could not read {}: it is broken", path.display()));
+    thread.join().unwrap_or_else(broken)
+}
+
+impl Playing {
+    fn has_ended(&self) -> bool {
+        each!(&self.handle, sound => sound.state()) == PlaybackState::Stopped
+    }
+
+    /// Returns what went wrong since the last time.
+    fn change(&mut self, now: Now) -> Option<String> {
+        let before = std::mem::replace(&mut self.now, now);
+        each!(&mut self.handle, sound => {
+            if now.volume != before.volume {
+                sound.set_volume(decibels(now.volume), SMOOTH);
+            }
+            if now.pitch != before.pitch {
+                sound.set_playback_rate(PlaybackRate(now.pitch.into()), SMOOTH);
+            }
+            if now.place.side != before.place.side {
+                sound.set_panning(Panning(now.place.side), SMOOTH);
+            }
+            if now.repeats != before.repeats {
+                sound.set_loop_region(now.repeats.then_some(Region::from(..)));
+            }
+            match (before.paused, now.paused) {
+                (false, true) => sound.pause(SMOOTH),
+                (true, false) => sound.resume(SMOOTH),
+                _ => {}
+            }
+        });
+        if let Some(way) = &mut self.way
+            && now.place.clear_to != before.place.clear_to
+        {
+            way.filter.set_cutoff(f64::from(now.place.clear_to), SMOOTH);
+        }
+        match &mut self.handle {
+            Handle::Streamed(sound) => sound.pop_error().map(|error| error.to_string()),
+            Handle::Whole(_) => None,
+        }
+    }
+}
+
+fn decibels(volume: f32) -> Decibels {
+    Decibels((20.0 * volume.log10()).max(Decibels::SILENCE.0))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use kira::backend::Renderer;
+
+    const RATE: u32 = 48_000;
+
+    /// A sound device that keeps what it is given.
+    #[derive(Default)]
+    struct Recorder(Option<Renderer>);
+
+    impl Backend for Recorder {
+        type Settings = ();
+        type Error = String;
+
+        fn setup((): (), _: usize) -> Result<(Self, u32), String> {
+            Ok((Self::default(), RATE))
+        }
+
+        fn start(&mut self, renderer: Renderer) -> Result<(), String> {
+            self.0 = Some(renderer);
+            Ok(())
+        }
+    }
+
+    /// A computer without a sound device.
+    struct Nothing;
+
+    impl Backend for Nothing {
+        type Settings = ();
+        type Error = String;
+
+        fn setup((): (), _: usize) -> Result<(Self, u32), String> {
+            Err("none".into())
+        }
+
+        fn start(&mut self, _: Renderer) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Writes a tone of 480 Hz, half as loud as possible, and returns where. In 16 bits and mono.
+    pub fn write_tone(name: &str, seconds: f32) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("maximus-{}-{name}", std::process::id()));
+        let count = (seconds * RATE as f32) as u32;
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + count * 2).to_le_bytes());
+        bytes.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        bytes.extend(RATE.to_le_bytes());
+        bytes.extend((RATE * 2).to_le_bytes());
+        bytes.extend(b"\x02\0\x10\0data");
+        bytes.extend((count * 2).to_le_bytes());
+        for index in 0..count {
+            let angle = index as f32 / 100.0 * std::f32::consts::TAU;
+            bytes.extend(((angle.sin() * 16_384.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn at(file: &Path, side: f32) -> Heard<'_> {
+        Heard {
+            number: 1,
+            file,
+            streams: false,
+            repeats: true,
+            volume: 1.0,
+            pitch: 1.0,
+            paused: false,
+            place: Some(Placed {
+                side,
+                clear_to: CLEAR,
+                echo: 1.0,
+            }),
+        }
+    }
+
+    impl Speakers<Recorder> {
+        /// Tells it the same until the device and the files are there.
+        fn settle(&mut self, sounds: &[Heard], echo: Echo) {
+            for _ in 0..2000 {
+                assert_eq!(self.update(sounds, echo), [""; 0]);
+                let plays = |sound: &Heard| {
+                    matches!(self.voices.get(&sound.number), Some(Voice::Playing(_)))
+                };
+                if sounds.iter().all(plays) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("it never started");
+        }
+
+        /// Plays a tenth of a second, and then returns another.
+        fn hear(&mut self) -> Vec<f32> {
+            let Device::Open(device) = &mut self.device else {
+                panic!("the device is not open")
+            };
+            let renderer = device.manager.backend_mut().0.as_mut().unwrap();
+            let mut out = vec![0.0; RATE as usize * 2 / 5];
+            for part in out.chunks_mut(960) {
+                renderer.on_start_processing();
+                renderer.process(part, 2);
+            }
+            out.split_off(out.len() / 2)
+        }
+
+        /// How loud each side is after a tenth of a second.
+        fn listen(&mut self) -> [f32; 2] {
+            let end = self.hear();
+            [0, 1].map(|side| {
+                let one = end.iter().skip(side).step_by(2);
+                one.fold(0.0, |most, value| value.abs().max(most))
+            })
+        }
+    }
+
+    /// How often a wave goes up through the middle in a tenth of a second.
+    fn waves(sound: &[f32]) -> usize {
+        let left: Vec<_> = sound.iter().step_by(2).collect();
+        let ups = left
+            .windows(2)
+            .filter(|pair| *pair[0] <= 0.0 && *pair[1] > 0.0);
+        ups.count()
+    }
+
+    #[test]
+    fn it_comes_from_the_side_where_it_is() {
+        let file = write_tone("side.wav", 1.0);
+        let mut speakers = Speakers::<Recorder>::default();
+        speakers.settle(&[at(&file, 0.0)], Echo::NONE);
+        let [left, right] = speakers.listen();
+        assert!(
+            (left - 0.5).abs() < 0.01 && (left - right).abs() < 1e-3,
+            "{left} {right}"
+        );
+        speakers.update(&[at(&file, 0.8)], Echo::NONE);
+        let [left, right] = speakers.listen();
+        assert!(right > 2.0 * left && left > 0.0, "{left} {right}");
+        // As loud as straight ahead, and no louder.
+        assert!((right - 0.5).abs() < 0.01, "{right}");
+        speakers.update(&[at(&file, -0.8)], Echo::NONE);
+        let [left, right] = speakers.listen();
+        assert!(left > 2.0 * right && right > 0.0, "{left} {right}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn volume_pitch_and_dullness_change_while_it_plays() {
+        let file = write_tone("change.wav", 1.0);
+        for streams in [false, true] {
+            let mut speakers = Speakers::<Recorder>::default();
+            let mut sound = Heard {
+                streams,
+                ..at(&file, 0.0)
+            };
+            speakers.settle(&[sound], Echo::NONE);
+            // A streamed one needs a moment to read ahead.
+            for _ in 0..200 {
+                if speakers.listen()[0] > 0.4 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            sound.volume = 0.5;
+            speakers.update(&[sound], Echo::NONE);
+            let [left, _] = speakers.listen();
+            assert!((left - 0.25).abs() < 0.01, "{left}");
+            sound.pitch = 2.0;
+            speakers.update(&[sound], Echo::NONE);
+            if !streams {
+                let count = waves(&speakers.hear());
+                assert!((95..=97).contains(&count), "{count}");
+            }
+            sound.place = Some(Placed {
+                side: 0.0,
+                clear_to: 100.0,
+                echo: 0.0,
+            });
+            speakers.update(&[sound], Echo::NONE);
+            let [left, _] = speakers.listen();
+            assert!(left < 0.05, "{left}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_place_echoes_after_a_sound_is_over() {
+        let file = write_tone("echo.wav", 0.15);
+        let mut left = [0.0; 2];
+        for (left, echo) in left.iter_mut().zip([Echo::NONE, Echo::PLACES[3].1]) {
+            let mut speakers = Speakers::<Recorder>::default();
+            let sound = Heard {
+                repeats: false,
+                ..at(&file, 0.0)
+            };
+            speakers.settle(&[sound], echo);
+            speakers.hear();
+            speakers.update(&[sound], echo);
+            *left = speakers.listen()[0];
+        }
+        assert!(left[0] < 1e-4 && left[1] > 0.01, "{left:?}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn it_pauses_goes_on_and_stops() {
+        let file = write_tone("pause.wav", 0.05);
+        let mut speakers = Speakers::<Recorder>::default();
+        let mut sound = at(&file, 0.0);
+        speakers.settle(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4, "it repeats");
+        sound.paused = true;
+        speakers.update(&[sound], Echo::NONE);
+        speakers.listen();
+        assert_eq!(speakers.listen(), [0.0; 2]);
+        sound.paused = false;
+        speakers.update(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4);
+        speakers.update(&[], Echo::NONE);
+        speakers.listen();
+        assert_eq!(speakers.listen(), [0.0; 2]);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn it_plays_once_until_it_has_a_new_number() {
+        let file = write_tone("once.wav", 0.15);
+        let mut speakers = Speakers::<Recorder>::default();
+        let mut sound = Heard {
+            repeats: false,
+            place: None,
+            ..at(&file, 0.0)
+        };
+        speakers.settle(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4);
+        for _ in 0..3 {
+            speakers.update(&[sound], Echo::NONE);
+            assert_eq!(speakers.listen(), [0.0; 2]);
+        }
+        speakers.update(&[sound], Echo::NONE);
+        assert!(speakers.is_over(1));
+        sound.number = 2;
+        speakers.settle(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// Everything that is said within a while.
+    fn said<B>(speakers: &mut Speakers<B>, sounds: &[Heard]) -> Vec<String>
+    where
+        B: Backend<Settings: Default, Error: Display> + Send + 'static,
+    {
+        let mut said = Vec::new();
+        for _ in 0..100 {
+            said.extend(speakers.update(sounds, Echo::NONE));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        said
+    }
+
+    #[test]
+    fn what_is_missing_is_said_once() {
+        let nowhere = Path::new("nowhere.ogg");
+        let found = said(&mut Speakers::<Nothing>::default(), &[at(nowhere, 0.0)]);
+        assert!(found.iter().any(|text| text.contains("no sound device")));
+        assert!(found.len() <= 2, "{found:?}");
+
+        let broken = write_tone("broken.ogg", 0.1);
+        std::fs::write(&broken, "nothing like a sound").unwrap();
+        let sounds = [
+            at(nowhere, 0.0),
+            Heard {
+                number: 2,
+                ..at(&broken, 0.0)
+            },
+            Heard {
+                number: 3,
+                streams: true,
+                ..at(nowhere, 0.0)
+            },
+            Heard {
+                number: 4,
+                ..at(Path::new("song.txt"), 0.0)
+            },
+        ];
+        let found = said(&mut Speakers::<Recorder>::default(), &sounds);
+        assert!(found.iter().any(|text| text.contains("nowhere.ogg")));
+        assert!(found.iter().any(|text| text.contains("broken.ogg")));
+        assert!(found.iter().any(|text| text.contains("only .wav")));
+        std::fs::remove_file(broken).unwrap();
+    }
+}

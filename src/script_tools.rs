@@ -12,9 +12,11 @@ use crate::{
     document::{Document, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS},
+    hearing::Order,
     material_editor::Asset,
     physics::{self, Physics, STEP},
     scripts::{Outcome as Build, Start, Value as Setting, module_name},
+    sound_tools::shown_orders,
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
 
@@ -106,6 +108,8 @@ pub struct Held {
 pub struct Ahead {
     pub physics: Option<Physics>,
     pub game: Option<Game>,
+    /// What scripts said about sounds, and when.
+    pub sounds: Vec<(f32, Order)>,
 }
 
 impl Ahead {
@@ -143,6 +147,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
             "With scripts or objects that fall, the time should be up to {LONGEST_FALL} seconds."
         ));
     }
+    let mut sounds = Vec::new();
     if game.is_none() {
         physics::advance(&mut physics, &mut game, time);
     } else {
@@ -157,12 +162,23 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
                 }
             }
             physics::advance(&mut physics, &mut game, now + STEP * 0.5);
+            let orders = game.as_mut().map(Game::take_sound_orders);
+            sounds.extend(
+                orders
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|order| (now, order)),
+            );
             if game.as_ref().is_some_and(Game::has_ended) {
                 break;
             }
         }
     }
-    Ok(Ahead { physics, game })
+    Ok(Ahead {
+        physics,
+        game,
+        sounds,
+    })
 }
 
 fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
@@ -412,6 +428,7 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         }));
     }
     answer["objects"] = things.into();
+    answer["sounds"] = shown_orders(ahead.document(editor), &ahead.sounds);
     if let Some(game) = &mut ahead.game {
         answer["shown"] = game.shown().into();
         if game.restarts() {

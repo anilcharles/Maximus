@@ -89,7 +89,7 @@ pub struct Physics {
 }
 
 impl Physics {
-    /// Nothing if no object moves and none has a script, because then nothing can happen.
+    /// Nothing if no object moves and none has a script or a sound, because then nothing can happen.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
@@ -108,9 +108,12 @@ impl Physics {
                         | Shape::Generator
                         | Shape::Terrain
                         | Shape::Volume
+                        | Shape::Sound
                 )
         };
-        let scripted = document.has_running_scripts();
+        // Walls muffle sounds, so those have to know what is where too.
+        let heard = |object: &Object| object.sound.as_ref().is_some_and(|own| own.sound.is_some());
+        let scripted = document.has_running_scripts() || document.objects.iter().any(heard);
         if !scripted && !document.objects.iter().any(falls) {
             return None;
         }
@@ -723,7 +726,8 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         | Shape::Sun
         | Shape::Sky
         | Shape::Generator
-        | Shape::Volume => return None,
+        | Shape::Volume
+        | Shape::Sound => return None,
         Shape::Terrain => return hulls.surface(object, library),
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {

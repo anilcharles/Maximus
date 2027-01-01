@@ -8,6 +8,8 @@ screen too. The denoiser for pictures that stand still cleans up a small pattern
 graphics card. The processor also path traces a small picture on Windows, with a program that comes
 with Windows and stands in for a graphics card.
 
+What is heard is checked without speakers, in the numbers that a sound device would get.
+
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
@@ -168,3 +170,10 @@ Do these by hand:
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
+24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
+   it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
+   Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.
+   Try each Shape and Curve, draw a Custom one, and share an Attenuation between two objects. Put a Post Process Volume with the
+   echo of a Cave around the camera. In a script, play one with `sound`, `me.sound` and `sound_at`, and fade it out. Take the
+   headphones off the computer while it plays, and start Maximus without a sound device: it goes on, and the Console says why it is silent.
+   Save, move the folder with the sounds, and open it again.

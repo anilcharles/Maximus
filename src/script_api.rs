@@ -1119,6 +1119,103 @@ pub fn show(text: impl std::fmt::Display) {
     say(2, &text.to_string());
 }
 
+// ---------------------------------------------------------------- Sounds
+
+/// A sound that plays. It can be forgotten, or kept to change it later.
+///
+/// ```
+/// sound("Click");
+/// me.sound("Steps").volume(0.5).pitch(random(0.9, 1.1));
+/// self.music = Some(sound("Theme").repeat());
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Sound(u32);
+
+/// Plays a sound of the assets, equally loud everywhere, such as music or a click.
+pub fn sound(name: &str) -> Sound {
+    play_sound(name, 0, 0, Vec3::ZERO)
+}
+
+/// Plays a sound of the assets in a place. It gets quieter with the distance, as its Attenuation in
+/// the assets says.
+pub fn sound_at(name: &str, place: Vec3) -> Sound {
+    play_sound(name, 2, 0, place)
+}
+
+fn play_sound(name: &str, what: u32, object: u32, place: Vec3) -> Sound {
+    let place = [place.x, place.y, place.z];
+    let length = name.len() as u32;
+    Sound(unsafe { host::sound(name.as_ptr(), length, what, object, place.as_ptr()) })
+}
+
+impl Object {
+    /// Plays a sound of the assets where this object is, and moves along with it.
+    pub fn sound(self, name: &str) -> Sound {
+        play_sound(name, 1, self.0, Vec3::ZERO)
+    }
+
+    /// The sound that it has in the Inspector, such as the engine of a car. It can be changed also
+    /// before it starts.
+    pub fn own_sound(self) -> Sound {
+        Sound(OWN_SOUND | self.0)
+    }
+
+    /// Plays the sound that it has in the Inspector from its start.
+    pub fn start_sound(self) -> Sound {
+        let own = self.own_sound();
+        own.change(0, 0.0, 0.0);
+        own
+    }
+
+    pub fn stop_sound(self) {
+        self.own_sound().stop();
+    }
+}
+
+impl Sound {
+    /// 1 is as loud as in the assets, and 0 is silent.
+    pub fn volume(self, volume: f32) -> Self {
+        self.fade(volume, 0.0)
+    }
+
+    /// Changes its volume slowly, in this many seconds.
+    pub fn fade(self, volume: f32, seconds: f32) -> Self {
+        self.change(1, volume, seconds)
+    }
+
+    /// 2 is twice as fast and an octave higher, and 0.5 the other way around.
+    pub fn pitch(self, pitch: f32) -> Self {
+        self.change(2, pitch, 0.0)
+    }
+
+    /// Plays it again and again until it is stopped.
+    pub fn repeat(self) -> Self {
+        self.change(3, 1.0, 0.0)
+    }
+
+    pub fn stop(self) {
+        self.fade_out(0.0);
+    }
+
+    /// Gets quieter for this many seconds, and stops then.
+    pub fn fade_out(self, seconds: f32) {
+        self.change(4, 0.0, seconds);
+    }
+
+    /// False once it is over.
+    pub fn is_playing(self) -> bool {
+        unsafe { host::is_sounding(self.0) != 0 }
+    }
+
+    fn change(self, what: u32, value: f32, seconds: f32) -> Self {
+        unsafe { host::change_sound(self.0, what, value, seconds) };
+        self
+    }
+}
+
+/// `OWN` in hearing.rs.
+const OWN_SOUND: u32 = 1 << 31;
+
 /// Seconds since the game started.
 pub fn time() -> f32 {
     unsafe { host::time() }
@@ -1172,6 +1269,15 @@ mod host {
         pub fn time() -> f32;
         pub fn random() -> f32;
         pub fn restart();
+        pub fn sound(
+            name: *const u8,
+            length: u32,
+            what: u32,
+            object: u32,
+            place: *const f32,
+        ) -> u32;
+        pub fn change_sound(sound: u32, what: u32, value: f32, seconds: f32);
+        pub fn is_sounding(sound: u32) -> u32;
         /// 0 for something with a script, and 1 for what stays apart from others.
         pub fn join(object: u32, what: u32);
         pub fn apart(object: u32, room: f32, out: *mut f32);

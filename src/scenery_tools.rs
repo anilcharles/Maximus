@@ -9,6 +9,7 @@ use crate::{
     document::Object,
     editor::Editor,
     sky::LOOKS,
+    sound_tools::read_echo,
     tools::{Outcome, find, needs_editing, shown},
 };
 
@@ -74,7 +75,10 @@ pub struct ChangeVolume {
     blend: Option<f32>,
     /// How much it counts inside, from 0 to 1.
     weight: Option<f32>,
-    /// What it changes: fog (0 to 0.5), exposure (0.05 to 10) and look. null leaves one as the world has it.
+    /// What it changes: fog (0 to 0.5), exposure (0.05 to 10), look, echo and outside. null leaves one as the
+    /// world has it. echo is how sounds echo while the camera is inside: Small Room, Hall, Bathroom, Cave,
+    /// Cathedral or Forest, or an object with some of amount, size and softness, from 0 to 1. outside is how
+    /// much its walls muffle sounds from outside, from 0 to 1.
     /// look is Plain, Film, Warm or Bleak, or an object with some of film_tone, bloom, contrast,
     /// saturation, temperature, tint, vignette and grain, with the limits of change_world.
     #[serde(default)]
@@ -96,6 +100,8 @@ pub fn change_volume(editor: &mut Editor, given: ChangeVolume) -> Result<Outcome
         match (name.as_str(), new) {
             ("fog", new) => volume.fog = serde_json::from_value(new).map_err(wrong)?,
             ("exposure", new) => volume.exposure = serde_json::from_value(new).map_err(wrong)?,
+            ("echo", new) => volume.echo = read_echo(volume.echo, new)?,
+            ("outside", new) => volume.outside = serde_json::from_value(new).map_err(wrong)?,
             ("look", Value::Null) => volume.look = None,
             ("look", Value::String(name)) => {
                 let known = LOOKS.iter().find(|(known, _)| *known == name);
@@ -139,6 +145,8 @@ pub fn shown_scenery(object: &Object) -> Option<Value> {
             "fog": shown(&volume.fog),
             "exposure": shown(&volume.exposure),
             "look": shown(&volume.look),
+            "echo": shown(&volume.echo),
+            "outside": shown(&volume.outside),
         },
     }))
 }
