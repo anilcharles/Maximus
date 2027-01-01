@@ -16,8 +16,9 @@ if (what === '--parts') {
     .jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toFile(path.join(assets, to));
   await part(path.join(assets, 'editor-code.jpg'), 'code.jpg', 24, 262, 1740, 1130);
   await part(path.join(root, 'assets/material-editor.png'), 'nodes.jpg', 790, 330, 2490, 1215);
-  await part(path.join(assets, 'editor-wood.jpg'), 'wood-rules.jpg', 3012, 1180, 820, 1030);
+  await part(path.join(assets, 'editor-wood.jpg'), 'wood-rules.jpg', 3012, 1062, 820, 1030);
   await part(path.join(assets, 'editor-animation.jpg'), 'timeline.jpg', 8, 1606, 2400, 448);
+  await part(path.join(assets, 'editor-search.jpg'), 'search.jpg', 1000, 110, 1840, 1160);
   // What the cards that lead to the pages show.
   for (const [from, left, top, width, height] of [
     ['editor-models', 1080, 870, 2000, 1250], ['editor-physics', 1100, 340, 2000, 1250],
