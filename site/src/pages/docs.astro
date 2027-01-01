@@ -164,7 +164,7 @@ cargo run --release</code></pre>
         <tr><td><code>me.hide()</code>, <code>me.remove()</code>, <code>me.copy()</code></td><td>Hides it, takes it out of the game, or makes another one. The copy of a character holds nothing</td></tr>
         <tr><td><code>Object::find("Door")</code></td><td>Another object, by its name</td></tr>
         <tr><td><code>door.with(|door: &amp;mut Door| …)</code></td><td>Uses the script of another object. Its file is a module: <code>use crate::door::Door;</code></td></tr>
-        <tr><td><code>me.way_to(place)</code></td><td>Where it has to go next to get to a place, around walls. Loose things, and everything that always turns or walks, don't count as walls. <code>None</code> while it is still looking, or if there is no way</td></tr>
+        <tr><td><code>me.way_to(place)</code></td><td>Where it has to go next to get to a place, around walls. Loose things, and everything that an animation moves or that always turns or walks, don't count as walls. <code>None</code> while it is still looking, or if there is no way</td></tr>
         <tr><td><code>other.hurt(25.0, me)</code></td><td>Takes health from an enemy or the player. Any script can react to it with <code>fn hurt</code></td></tr>
         <tr><td><code>me.nearby(5.0)</code></td><td>Objects with a script that are this close, the closest first</td></tr>
         <tr><td><code>spawn("Drone", place)</code></td><td>Makes a reusable object somewhere, or a copy of an object in the scene</td></tr>

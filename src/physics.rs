@@ -285,7 +285,7 @@ impl Physics {
         for falling in self.falling.iter_mut().flatten() {
             falling.before = place_of(&self.world.bodies, falling.handle);
         }
-        // What turns or goes in a circle all the time is no wall.
+        // What an animation moves, or what turns or circles all the time, is no wall.
         let moving = self.pushing.iter().map(|pushing| pushing.handle);
         self.routes.step(&self.world, &self.bodies, moving);
     }

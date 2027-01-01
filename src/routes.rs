@@ -36,7 +36,7 @@ const BELOW: f32 = 4.0;
 /// How many tiles are looked at and how many columns are searched in each step of the game.
 const TILES: u32 = 4;
 const SEARCHED: u32 = 6000;
-/// A search for a way ends after so many columns: at most, which is about 80 m in all directions.
+/// A search for a way ends after so many columns: at most, which is about 40 m in all directions.
 const MOST_SEARCHED: usize = 150_000;
 const MOST_SEARCHES: usize = 32;
 const MOST_TILES: usize = 4000;
