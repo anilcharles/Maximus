@@ -32,7 +32,8 @@ const WAVE: Color32 = Color32::from_rgb(126, 178, 206);
 const INNER: Color32 = Color32::from_rgb(126, 190, 222);
 const OUTER: Color32 = Color32::from_rgb(92, 128, 150);
 
-fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
+/// The range for a bar.
+pub fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
     low..=high
 }
 
@@ -67,6 +68,10 @@ pub fn check_row(ui: &mut Ui, name: &str, names: f32, on: &mut bool, usual: bool
 
 /// The picture of a sound, with how far it is played.
 pub fn paint_wave(painter: &Painter, rect: Rect, facts: &Facts, played: Option<f32>) {
+    // A folder can have hundreds that are not in sight.
+    if !painter.clip_rect().intersects(rect) {
+        return;
+    }
     let middle = rect.center().y;
     let columns = (rect.width() / 2.0).max(1.0) as usize;
     let part = played.map(|time| (time / facts.length.max(1e-3)).fract());
@@ -83,7 +88,17 @@ pub fn paint_wave(painter: &Painter, rect: Rect, facts: &Facts, played: Option<f
     }
 }
 
-/// A curve from loud on the left to silent on the right. Returns points that were moved.
+/// The button that plays a sound, or stops it.
+pub fn play_button(ui: &mut Ui, plays: bool, width: f32) -> Response {
+    let (icon, text) = match plays {
+        true => (icons::STOP, "Stop"),
+        false => (icons::PLAY, "Play"),
+    };
+    wide_button(ui, icon, text, false, width)
+}
+
+/// A curve from loud on the left to silent on the right. The points of a custom one can be dragged, added
+/// and removed.
 fn curve_view(ui: &mut Ui, attenuation: &mut Attenuation) {
     let size = vec2(ui.available_width(), 84.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -635,10 +650,8 @@ impl Editor {
             self.sound_act(SoundAct::Listen(id));
         }
         section(ui, "Sound", |ui| {
-            let icon = if plays { icons::STOP } else { icons::PLAY };
-            let text = if plays { "Stop" } else { "Play" };
             let width = ui.available_width();
-            if wide_button(ui, icon, text, false, width).clicked() {
+            if play_button(ui, plays, width).clicked() {
                 self.sound_act(SoundAct::Listen(id));
             }
             ui.add_space(4.0);

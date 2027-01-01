@@ -673,10 +673,10 @@ impl Walls {
         still: &Triangles,
         moving: &[(Triangles, (Vec3, Quat))],
     ) -> Result<Self, String> {
-        let scene = Self::scene(audio, Some(still))?;
+        let scene = Self::scene(audio, still)?;
         let mut movers = Vec::new();
         for (triangles, place) in moving {
-            let own = Self::scene(audio, Some(triangles))?;
+            let own = Self::scene(audio, triangles)?;
             // SAFETY: what an instance shows has to be ready.
             unsafe { (audio.call.scene_commit)(own.handle) };
             let settings = InstanceSettings {
@@ -704,7 +704,8 @@ impl Walls {
         })
     }
 
-    fn scene(audio: &'static SteamAudio, triangles: Option<&Triangles>) -> Result<Owned, String> {
+    /// A scene of its own for some triangles, or an empty one without any.
+    fn scene(audio: &'static SteamAudio, all: &Triangles) -> Result<Owned, String> {
         let settings = SceneSettings {
             kind: 0,
             callbacks: [ptr::null_mut(); 4],
@@ -716,7 +717,7 @@ impl Walls {
             made(|made| unsafe { (audio.call.scene_create)(audio.context, &settings, made) })?;
         let release = audio.call.scene_release;
         let scene = Owned { handle, release };
-        if let Some(all) = triangles.filter(|all| !all.triangles.is_empty()) {
+        if !all.triangles.is_empty() {
             let settings = MeshSettings {
                 points: all.points.len() as c_int,
                 triangles: all.triangles.len() as c_int,
