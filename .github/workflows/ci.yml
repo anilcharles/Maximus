@@ -113,15 +113,13 @@ jobs:
         shell: bash
       - run: ./get-cpu-renderer.sh ${{ matrix.target }}
         shell: bash
-      - name: The processor follows light on Windows
-        if: runner.os == 'Windows'
-        run: cargo test --locked --target ${{ matrix.target }} the_processor_draws -- --ignored --test-threads 1
-        env: { NEEDS_CPU_RENDERER: 1 }
       - name: Glass and wax, several times (only for now)
         if: runner.os == 'Windows'
-        run: for i in 1 2 3 4 5 6; do cargo test --locked --target ${{ matrix.target }} glass_and_wax -- --ignored || exit 1; done
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do cargo test --locked --target ${{ matrix.target }} glass_and_wax -- --ignored --nocapture 2>&1 | grep -v Compiling || true; done
+          exit 1
         shell: bash
-        env: { NEEDS_CPU_RENDERER: 1 }
+        env: { NEEDS_CPU_RENDERER: 1, RUST_LOG: "warn" }
       - name: The denoiser for pictures that stand still works on Windows
         if: runner.os == 'Windows'
         run: cargo test --locked --target ${{ matrix.target }} noise_is_removed
