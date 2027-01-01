@@ -18,6 +18,7 @@ use crate::{
     gfx::{self, view},
     glass::{self, Glass},
     gpu::Gpu,
+    idle::{Facts, Idle},
     impostors::{self, Impostors},
     lamp_shadows::{self, FACES, LampShadows},
     lens::{self, Lens},
@@ -32,7 +33,7 @@ use crate::{
     reflections::{self, Reflections},
     scene::{Scene, Sky},
     scene_data::{Edit, SceneData},
-    settings::Settings,
+    settings::{Settings, TECHNIQUES},
     shadows::{self, Shadows},
     sky::Look,
     streaming,
@@ -356,6 +357,12 @@ pub struct Renderer {
     output_size: UVec2,
     previous: Option<Previous>,
     number: u32,
+    /// What the scene has for techniques to work on.
+    facts: Facts,
+    /// The techniques that would do nothing in the last frame of the window, and why.
+    pub idle: Vec<Idle>,
+    /// The techniques that had something to do since the scene was edited, as in `Settings::bits`.
+    needed: u32,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
     /// How many times the scene was edited.
@@ -494,6 +501,9 @@ impl Renderer {
         };
         let extra = Extra::of(&scene.graphs);
         Self {
+            facts: Facts::of(&scene),
+            idle: Vec::new(),
+            needed: 0,
             device: device.clone(),
             queue: gpu.queue.clone(),
             scene,
@@ -546,6 +556,7 @@ impl Renderer {
         }
         let mut edit = shared.data.edit(device, &self.queue, &scene, time);
         let old_scene = std::mem::replace(&mut self.scene, scene);
+        (self.facts, self.needed) = (Facts::of(&self.scene), 0);
         let old = &old_scene.graphs;
         let graphs = &self.scene.graphs;
         let new_graphs = old.shader_code() != graphs.shader_code();
@@ -949,7 +960,7 @@ impl Renderer {
 
     /// True if the wind moves something.
     fn is_windy(&self, frame: &Frame) -> bool {
-        frame.settings.has("wind") && self.scene.objects.iter().any(|object| object.sway > 0.0)
+        frame.settings.has("wind") && self.facts.sways
     }
 
     /// False if the graphics card can't draw virtual shadow maps.
@@ -1096,6 +1107,10 @@ impl Renderer {
         if self.targets.subsurface.is_none() {
             settings.switch("subsurface", false);
         }
+        if self.targets.many_lights.is_some() && self.targets.air.is_none() {
+            // Rays find the shadows, and nothing looks into the shadow maps of lamps.
+            settings.switch("lampshadows", false);
+        }
         self.measures = settings.has("autoexposure");
         let now = std::time::Instant::now();
         // Previews in between don't count.
@@ -1157,12 +1172,14 @@ impl Renderer {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
                 // Fog, water, glass and particles look into the usual shadow map.
-                let has_maps = self.targets.sun.is_none()
+                let is_read = self.targets.sun.is_none()
                     || self.targets.air.is_some()
                     || !self.scene.waters.is_empty()
                     || self.targets.glass.is_some()
                     || !self.scene.emitters.is_empty();
-                let has_maps = f32::from(u8::from(has_maps));
+                // At night there is nothing to block.
+                let is_lit = settings.has("sun") && sky.sun_color.max_element() > 0.0;
+                let has_maps = f32::from(u8::from(is_read && is_lit));
                 Vec4::new(
                     blur,
                     frame.camera.focus,
@@ -1283,6 +1300,35 @@ impl Renderer {
         }
     }
 
+    /// The same frame with only those techniques that can change it. One that had something to do stays
+    /// until the scene is edited: starting anew each time fog comes and goes would be seen.
+    fn without_idle(&mut self, frame: &Frame) -> Frame {
+        let (sky, _) = (self.scene).sky_around(frame.time, frame.camera.position);
+        let mut settings = frame.settings;
+        if !self.can_bounce_light() {
+            // Then shadow maps are used instead.
+            settings.switch("manylights", false);
+        }
+        let idle = self.facts.idle(&sky, settings, frame.camera.aperture);
+        let is_idle = |name: &str| idle.iter().any(|(idle, _)| *idle == name);
+        for (name, _) in TECHNIQUES {
+            let bit = Settings::bit(name).expect("a known technique");
+            if !is_idle(name) {
+                // Each camera has its own lens, and previews of others are drawn in between.
+                if *name != "depthoffield" {
+                    self.needed |= bit;
+                }
+            } else if self.needed & bit == 0 {
+                settings.switch(name, false);
+            }
+        }
+        // Not what the camera of a preview sees.
+        if self.takes_time {
+            self.idle = idle;
+        }
+        Frame { settings, ..*frame }
+    }
+
     /// Draws one frame to `output`.
     pub fn draw(
         &mut self,
@@ -1290,6 +1336,7 @@ impl Renderer {
         frame: &Frame,
         profiler: Option<&mut Profiler>,
     ) {
+        let frame = &self.without_idle(frame);
         self.fit(frame.settings);
         if self.targets.reflections.is_some() && !self.targets.has_history {
             // Mirrors show the frame before, so the first picture needs one too.
@@ -1303,6 +1350,7 @@ impl Renderer {
     pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {
         // This picture has to have everything.
         let later = std::mem::replace(&mut self.builds_in_background, false);
+        let frame = &self.without_idle(frame);
         self.fit(frame.settings);
         if self.targets.many_lights.is_some() {
             self.targets.has_history = false;
@@ -2596,6 +2644,34 @@ mod tests {
         frame.settings.switch("upscaling", false);
         renderer.draw(&canvas.view, &frame, None);
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn techniques_without_work_are_left_out() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let mut document = Document::default();
+        document.world.fog = 0.0;
+        (document.objects).retain(|object| object.shape != Shape::Lamp);
+        let scene = Library::new().scene(&document, Moves::Nothing);
+        let size = UVec2::new(160, 90);
+        let picture = |settings: &str| {
+            let mut renderer = Renderer::new(&gpu, scene.clone(), picture::FORMAT, size);
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            (canvas.read(&gpu).unwrap(), renderer)
+        };
+        let plain = "sun+sky+shadows";
+        let (without, _) = picture(plain);
+        let (with, renderer) = picture(&format!(
+            "{plain}+volumetrics+subsurface+film+wind+clusters+lights"
+        ));
+        assert!(renderer.targets.air.is_none() && renderer.targets.subsurface.is_none());
+        assert!(without.difference(&with) < 0.01);
     }
 
     #[test]
