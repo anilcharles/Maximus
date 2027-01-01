@@ -3,14 +3,23 @@
 use egui::{Key, Vec2};
 use glam::Vec3;
 
-use crate::editor::{Editor, Play, Tool};
+use crate::{
+    editor::{Editor, Play, Tool},
+    widgets::short_number,
+};
 
 /// In meters per second.
 pub const USUAL_SPEED: f32 = 4.0;
-const SLOWEST: f32 = 0.25;
-const FASTEST: f32 = 5000.0;
+pub const SLOWEST: f32 = 0.25;
+pub const FASTEST: f32 = 5000.0;
 /// The speeds in the menus.
 pub const SPEEDS: [f32; 7] = [1.0, 4.0, 15.0, 60.0, 250.0, 1000.0, 4000.0];
+/// How much scrolling does, compared with what is usual.
+pub const USUAL_SCROLLING: f32 = 1.0;
+pub const LEAST_SCROLLING: f32 = 0.1;
+pub const MOST_SCROLLING: f32 = 10.0;
+/// The choices in the menus.
+pub const SCROLLING: [f32; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 const FAST_MULTIPLIER: f32 = 4.0;
 /// How long it takes to get most of the way to where the view is going, in seconds.
 const SOFTNESS: f32 = 0.07;
@@ -24,6 +33,8 @@ pub const KEYS: [Key; 4] = [Key::W, Key::A, Key::S, Key::D];
 pub struct Walk {
     /// In meters per second.
     pub speed: f32,
+    /// How much the mouse wheel, two fingers on a trackpad and pinching do. 1 is usual.
+    pub scrolling: f32,
     /// The keys that are held: right, up and forward, each from -1 to 1.
     pub way: Vec3,
     /// Which of `KEYS` are held without a button of the mouse.
@@ -40,9 +51,10 @@ pub struct Walk {
 }
 
 impl Walk {
-    pub fn new(speed: Option<f32>) -> Self {
+    pub fn new(speed: Option<f32>, scrolling: Option<f32>) -> Self {
         let mut walk = Self {
             speed: USUAL_SPEED,
+            scrolling: USUAL_SCROLLING,
             way: Vec3::ZERO,
             held: [false; 4],
             went: 0.0,
@@ -53,12 +65,19 @@ impl Walk {
             tapped: None,
         };
         walk.set_speed(speed.unwrap_or(USUAL_SPEED));
+        walk.set_scrolling(scrolling.unwrap_or(USUAL_SCROLLING));
         walk
     }
 
     pub fn set_speed(&mut self, speed: f32) {
         if speed.is_finite() {
             self.speed = speed.clamp(SLOWEST, FASTEST);
+        }
+    }
+
+    pub fn set_scrolling(&mut self, scrolling: f32) {
+        if scrolling.is_finite() {
+            self.scrolling = scrolling.clamp(LEAST_SCROLLING, MOST_SCROLLING);
         }
     }
 
@@ -81,6 +100,10 @@ impl Walk {
         (self.zoom, self.turn) = (0.0, Vec2::ZERO);
     }
 
+    pub fn is_zooming(&self) -> bool {
+        self.zoom != 0.0
+    }
+
     pub fn zoom(&mut self, amount: f32) {
         self.zoom += amount;
     }
@@ -98,6 +121,11 @@ pub fn speed_text(speed: f32) -> String {
     } else {
         format!("{speed:.0} m/s")
     }
+}
+
+/// How much scrolling does, as the interface shows it.
+pub fn scrolling_text(scrolling: f32) -> String {
+    format!("{}×", short_number(f64::from(scrolling)))
 }
 
 impl Editor {
@@ -201,7 +229,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Object, editor::Command, mesh_edit::MeshCommand};
+    use crate::{
+        document::{Object, Shape},
+        editor::Command,
+        mesh_edit::MeshCommand,
+    };
     use egui::{Event, Modifiers, RawInput};
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -384,6 +416,57 @@ mod tests {
         assert!((test.editor.distance - before / 0.5f32.exp()).abs() < 1e-3 * before);
     }
 
+    /// How far each of some turns of the wheel moves the view.
+    fn turns(test: &mut Test, count: usize) -> Vec<f32> {
+        let turns = (0..count).map(|_| {
+            let before = test.editor.camera.position;
+            test.editor.zoom_softly(0.12);
+            while test.editor.walk.is_zooming() {
+                test.wait(1);
+            }
+            before.distance(test.editor.camera.position)
+        });
+        turns.collect()
+    }
+
+    #[test]
+    fn the_wheel_always_finds_a_way_forward() {
+        let mut test = Test::new();
+        let place = Vec3::new(3.0, 1.0, 3.0);
+        // At the sky, however close the point to turn around got.
+        test.editor
+            .look_from(place, place + Vec3::new(0.0, 1.0, -1.0) * 300.0);
+        let steps = turns(&mut test, 60);
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
+        // Also if that was already very close.
+        test.editor.look_from(place, place + Vec3::Y * 0.2);
+        let steps = turns(&mut test, 9);
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
+        // At the ground, from far up: quickly at first, and slowly at the end.
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.999));
+        let steps = turns(&mut test, 60);
+        assert!(steps[2] > 30.0, "{steps:?}");
+        assert!(steps[52] < 0.3, "{steps:?}");
+        assert!(steps.iter().all(|step| *step > 0.02), "{steps:?}");
+        // What is focused on counts, also where the ground is seen through its hole.
+        let mut ring = Object::new(Shape::Torus);
+        ring.position = Vec3::new(3.0, 40.0, 3.0);
+        test.editor.document.objects.push(ring);
+        test.editor.selected = vec![test.editor.document.objects.len() - 1];
+        test.editor
+            .look_from(Vec3::new(3.0, 43.0, 3.0), Vec3::new(3.0, 40.0, 2.999));
+        let steps = turns(&mut test, 3);
+        assert!(steps[0] < 0.4, "{steps:?}");
+        // But not something large that the view is inside of.
+        let index = test.editor.selected[0];
+        test.editor.document.objects[index].scale = Vec3::splat(900.0);
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 499.0, 2.999));
+        let steps = turns(&mut test, 60);
+        assert!(test.editor.camera.position.y < 2.0, "{steps:?}");
+    }
+
     #[test]
     fn it_is_as_fast_at_any_frame_rate() {
         let went = |frames: usize| {
@@ -400,8 +483,14 @@ mod tests {
 
     #[test]
     fn the_speed_has_limits() {
-        let mut walk = Walk::new(Some(f32::NAN));
+        let mut walk = Walk::new(Some(f32::NAN), Some(f32::NAN));
         assert_eq!(walk.speed, USUAL_SPEED);
+        assert_eq!(walk.scrolling, USUAL_SCROLLING);
+        walk.set_scrolling(0.0);
+        assert_eq!(walk.scrolling, LEAST_SCROLLING);
+        walk.set_scrolling(1e9);
+        assert_eq!(walk.scrolling, MOST_SCROLLING);
+        assert_eq!(scrolling_text(0.25), "0.25×");
         walk.change_speed(1000.0);
         assert_eq!(walk.speed, FASTEST);
         walk.change_speed(-1000.0);
