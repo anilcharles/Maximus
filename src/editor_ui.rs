@@ -2911,7 +2911,7 @@ pub const EXPLAINED: [Technique; 30] = [
         title: "Wind",
         about: "Trees and grass sway in the wind.",
         more: "Moves everything whose Sway is above 0, while the scene plays. World says how the \
-               wind blows. Bounced light, impostors and path tracing show plants standing still.",
+               wind blows. Bounced light and path tracing show plants standing still.",
     },
     Technique {
         name: "occlusion",

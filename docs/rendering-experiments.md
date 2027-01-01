@@ -534,7 +534,7 @@ Trees and grass from the Add menu have a sway of 1, also in older scenes. For im
 their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
 maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
 
-Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
+Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still. Impostors lean as a whole and don't tremble. With
 virtual shadow maps, pages with plants in them are drawn again in each frame. It costs nothing that can be
 measured in a small scene on the M1 Max, and about 3 ms in a large landscape. It is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
