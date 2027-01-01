@@ -1,0 +1,18 @@
+---
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import editor from '../../../../assets/material-editor.png';
+import nodes from '../../assets/nodes.jpg';
+---
+<Feature id="materials" docs="#materials" how="How to make a material">
+  <div class="wrap big"><Shot first src={editor} alt="The Material Editor of Maximus with a brick material that has moss on it: a preview, its settings and its nodes" /></div>
+  <div class="wrap facts">
+    <div><h2>Made of nodes</h2><p>Connect images, noise and math by wire. Most nodes are named as in Unreal Engine, so what you know still counts.</p></div>
+    <div><h2>Any surface</h2><p>Glass, skin, leaves, car paint, velvet and brushed metal each have a way that light acts on them.</p></div>
+    <div><h2>Real bumps</h2><p>Connect an image of heights, and the surface itself moves. Its outline and its shadows change too.</p></div>
+  </div>
+  <section class="wrap feature">
+    <div><h2>Build once, use everywhere.</h2><p>Collapse nodes into a function and drop it into other materials. Change the function, and they all follow.</p><p>An instance is a copy with its own colors and numbers.</p></div>
+    <Shot half src={nodes} opens={editor} alt="The nodes of a brick material with moss on it" />
+  </section>
+</Feature>

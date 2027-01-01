@@ -1,0 +1,10 @@
+---
+// A picture that opens with all of its pixels when it is clicked.
+import { getImage, Image } from 'astro:assets';
+interface Props { src: ImageMetadata; alt: string; opens?: ImageMetadata; half?: boolean; first?: boolean }
+const { src, alt, opens = src, half, first } = Astro.props;
+const widths = (half ? [480, 760, 1100, 1700] : [640, 960, 1440, 2480, 3840]).filter((width) => width <= src.width);
+const sizes = half ? '(max-width: 860px) 100vw, 680px' : '(max-width: 1300px) 100vw, 1240px';
+const full = await getImage({ src: opens, quality: 90 });
+---
+<a href={full.src}><Image {src} {alt} {widths} {sizes} quality={90} loading={first ? 'eager' : 'lazy'} /></a>

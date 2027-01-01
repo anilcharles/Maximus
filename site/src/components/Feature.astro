@@ -1,0 +1,19 @@
+---
+// A page about one feature: its name, a large picture, what it does, and the way to the next one.
+import Site from '../layouts/Site.astro';
+import { FEATURES, type Id } from '../features';
+import { url } from '../engine';
+interface Props { id: Id; docs: string; how: string }
+const { id, docs, how } = Astro.props;
+const at = FEATURES.findIndex((feature) => feature.id === id);
+const { name, line } = FEATURES[at];
+const next = FEATURES[(at + 1) % FEATURES.length];
+---
+<Site title={`${name}: Maximus`} description={line}>
+  <header class="wrap feature-head"><p><a href={url('features/')}>Features</a></p><h1>{name}</h1><p>{line}</p></header>
+  <slot />
+  <nav class="wrap next" aria-label="Read on">
+    <a href={url('docs/') + docs}><span>In the docs</span>{how}</a>
+    <a href={url(`features/${next.id}/`)}><span>Next feature</span>{next.name}</a>
+  </nav>
+</Site>
