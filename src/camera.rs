@@ -96,7 +96,8 @@ impl Camera {
         Self { straight, ..self }
     }
 
-    /// A camera that sees everything around it. The middle of the picture is where it looks.
+    /// A camera that sees everything around it. The middle of the picture is the
+    /// horizon in the direction where it looks.
     pub fn with_panorama(self, panorama: bool) -> Self {
         // For the shaders, which ask how large a pixel is: half the circle is as high as the picture.
         let slope = if panorama { FRAC_PI_2 } else { self.slope };
@@ -169,7 +170,7 @@ impl Camera {
     }
 
     /// To the right and up on the film.
-    fn film_sides(&self) -> [Vec3; 2] {
+    pub fn film_sides(&self) -> [Vec3; 2] {
         if self.panorama || self.keeps_straight() {
             Self {
                 roll: 0.0,

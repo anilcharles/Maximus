@@ -404,8 +404,8 @@ impl Editor {
             if camera.panorama {
                 ui.label(soft(
                     "The Render Queue saves everything around the camera, to look around in on the web, \
-                     on a phone or with a headset. It is always path traced. The viewport shows its \
-                     middle.",
+                     on a phone or with a headset. It is always path traced. The horizon is in its \
+                     middle, in the direction where the camera looks.",
                 ));
                 return self.camera_buttons(ui, index);
             }

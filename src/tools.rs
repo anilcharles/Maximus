@@ -1010,7 +1010,7 @@ const OBJECT: &[Field] = &[
         "panorama",
         Kind::Flag,
         "Makes a camera take 360° pictures of everything around it, always path traced. Only its \
-         position and where it looks count then. Seen in what render_cameras saves.",
+         position and the direction it faces count then, not how far it looks up or down. Seen in what render_cameras saves.",
     ),
 ];
 
@@ -1705,10 +1705,12 @@ struct RenderCameras {
     /// The names of the cameras. All of them if left out.
     #[serde(default)]
     cameras: Vec<String>,
-    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the filmback.
+    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the
+    /// filmback, and is half the width for a camera with `panorama`.
     width: Option<u32>,
     /// Follows this many paths of light for each pixel, from 1 to 16384. 1024 looks clean. Drawn
-    /// like in the game if left out, which is much faster.
+    /// like in the game if left out, which is much faster. Cameras with `panorama` are always path
+    /// traced, with 1024 if left out.
     path_traced_samples: Option<u32>,
 }
 
@@ -2780,12 +2782,18 @@ fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, 
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
+    let around = |place: &usize| (editor.camera_at(*place)).is_some_and(|camera| camera.panorama);
+    if !editor.can_path_trace && places.iter().any(around) {
+        return Err(
+            "This computer can't trace paths of light, which cameras with panorama need.".into(),
+        );
+    }
     let folder = folder(editor)?;
     let output = Output {
         folder: folder.to_string_lossy().into_owned(),
         width,
         path_traced: samples.is_some(),
-        samples: samples.unwrap_or(1),
+        samples: samples.unwrap_or(Output::default().samples),
         ..Output::default()
     };
     editor.render_like(&places, &output);

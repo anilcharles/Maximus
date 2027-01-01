@@ -464,6 +464,9 @@ impl Editor {
             },
         };
         self.selected = vec![index];
+        if self.tool == Tool::Measure {
+            self.tool = Tool::Move;
+        }
         self.editing = Some(MeshEdit {
             index,
             shape,

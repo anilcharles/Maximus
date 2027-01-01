@@ -51,6 +51,11 @@ pub fn in_words(from: Vec3, to: Vec3) -> String {
 }
 
 impl Editor {
+    /// If the mouse measures now.
+    pub fn measures(&self) -> bool {
+        self.tool == Tool::Measure && self.editing.is_none() && self.can_edit()
+    }
+
     /// The point of the scene at a point of the window: the corner of a mesh if one is near, else the
     /// surface or the floor. Says if it is a corner.
     pub fn measured_point(&self, point: Pos2) -> Option<(Vec3, bool)> {
@@ -113,7 +118,7 @@ impl Editor {
     }
 
     pub fn paint_measured(&self, ui: &Ui, response: &Response) {
-        if self.tool != Tool::Measure {
+        if !self.measures() {
             return;
         }
         let painter = ui.painter_at(self.viewport.rect);

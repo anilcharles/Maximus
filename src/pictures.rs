@@ -400,7 +400,7 @@ impl Editor {
             false => Source::Realtime,
         };
         let width = output.width.clamp(*WIDTHS.start(), *WIDTHS.end());
-        let cameras: Vec<_> = (cameras.iter())
+        let mut cameras: Vec<_> = (cameras.iter())
             .filter_map(|&index| self.camera_at(index))
             .collect();
         if cameras.iter().any(|camera| camera.panorama) && !self.can_path_trace {
@@ -408,7 +408,10 @@ impl Editor {
                 "360° pictures are always path traced. {}",
                 crate::path_settings::NEEDED
             ));
-            return;
+            cameras.retain(|camera| !camera.panorama);
+            if cameras.is_empty() {
+                return;
+            }
         }
         let cameras = cameras.into_iter();
         let stills = cameras.map(|camera| {

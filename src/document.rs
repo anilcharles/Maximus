@@ -2060,6 +2060,8 @@ impl Library {
         let meshes: Vec<&Mesh> = match (&object.mesh, object.ground()) {
             (Some(mesh), _) => vec![&mesh.drawn().mesh],
             (None, Some(_)) => return None,
+            // Its corners are elsewhere while it moves.
+            _ if object.animator.is_some() => return None,
             _ => {
                 let meshes = self.look(object).meshes.iter();
                 meshes.map(|(mesh, _)| &*self.meshes[*mesh]).collect()

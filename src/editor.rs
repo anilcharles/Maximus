@@ -1838,6 +1838,7 @@ impl Editor {
         redo: Vec<Document>,
     ) -> Vec<String> {
         self.editing = None;
+        self.measured = None;
         self.closed_folders.clear();
         self.renaming = None;
         self.name_new_folder = None;
@@ -2154,7 +2155,7 @@ impl Editor {
     pub fn pan(&mut self, moved: egui::Vec2) {
         let center = self.camera.position + self.camera.forward() * self.distance;
         let size = self.viewport.point_size(center);
-        let [right, up] = self.camera.sides();
+        let [right, up] = self.camera.film_sides();
         self.camera.position += (up * moved.y - right * moved.x) * size;
     }
 
@@ -2523,7 +2524,7 @@ impl Editor {
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
-                } else if self.tool == Tool::Measure && self.measured.take().is_some() {
+                } else if self.measures() && self.measured.take().is_some() {
                     // The next click starts again.
                 } else if self.select_box.take().is_some() {
                     // The box is gone, and everything is still selected.
@@ -2709,7 +2710,7 @@ impl Drag {
                         Vec3::AXES[index] * part * length
                     }
                     None => {
-                        let [right, up] = viewport.camera.sides();
+                        let [right, up] = viewport.camera.film_sides();
                         (right * moved.x - up * moved.y) * viewport.point_size(center)
                     }
                 };

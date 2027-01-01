@@ -384,6 +384,9 @@ impl Editor {
 
     fn output_settings(&mut self, ui: &mut Ui) {
         let usual = crate::pictures::Output::default();
+        let mut ticked = self.pictures.jobs.iter().filter(|job| job.ticked);
+        let around = self.can_path_trace
+            && ticked.any(|job| (self.camera_at(job.camera)).is_some_and(|camera| camera.panorama));
         let chosen = self.pictures.chosen.and_then(|index| self.camera_at(index));
         section(ui, "Output", |ui| {
             let changed = self.pictures.output.folder != usual.folder;
@@ -425,7 +428,8 @@ impl Editor {
                 let width = &mut self.pictures.output.width;
                 let field = DragValue::new(width).speed(4.0).range(WIDTHS);
                 ui.add_sized(vec2(58.0, 22.0), field).on_hover_text(
-                    "The width. The height follows from the filmback of each camera.",
+                    "The width. The height follows from the filmback of each camera. \
+                     A 360° picture is half as high as wide.",
                 );
                 let height = chosen.map(|camera| camera.picture_height(*width).to_string());
                 let height = height.unwrap_or("-".into());
@@ -451,9 +455,13 @@ impl Editor {
                     }
                 }
             });
+            if around && !self.renders_path_traced() {
+                ui.add_space(3.0);
+                ui.label(soft("360° pictures are path traced anyway."));
+            }
         });
         section(ui, "Anti-aliasing", |ui| {
-            let traced = self.renders_path_traced();
+            let traced = self.renders_path_traced() || around;
             wide_property(ui, "Samples", NAMES, false, |ui| {
                 if !traced {
                     ui.label(soft("Only for Path Traced"));

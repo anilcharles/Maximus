@@ -240,6 +240,14 @@ fn limited(light: vec3f, bounces: u32) -> vec3f {
     return light;
 }
 
+// How far a place is from the camera, along where it faces. All around the camera, just how far.
+fn depth_of(position: vec3f) -> f32 {
+    if frame.previous_jitter.w > 0.0 {
+        return length(position - frame.camera_position.xyz);
+    }
+    return -(frame.view * vec4f(position, 1.0)).z;
+}
+
 // How far away the see-through surface is that the camera sees first, or 0 if it sees none. For the
 // denoiser it is a mirror that shows all the light of the path, so that the picture behind it, which
 // the denoiser doesn't know, stays as it is.
@@ -270,7 +278,7 @@ fn look(origin: vec3f, direction: ptr<function, vec3f>, mask: u32, no_mirrors: b
         }
         let surface = (*hit).surface;
         if i == 0u && mask == EVERYTHING {
-            seen_pane = -(frame.view * vec4f(surface.position, 1.0)).z;
+            seen_pane = depth_of(surface.position);
         }
         var mirrors = vec3f(0.0);
         if !(*hit).inside {
@@ -639,7 +647,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.
     parts.glossy = max(light - matte - first.glow, vec3f(0.0)) / glossy_color(first.surface);
-    parts.distance = -(frame.view * vec4f(first.surface.position, 1.0)).z;
+    parts.distance = depth_of(first.surface.position);
     return fog(light, start_direction, first.distance);
 }
 

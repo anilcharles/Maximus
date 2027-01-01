@@ -835,7 +835,8 @@ impl Editor {
                     true => "A camera has no size",
                     false => hint,
                 };
-                let editable = editable && !sizes_camera;
+                let editable =
+                    editable && !sizes_camera && (tool != Tool::Measure || self.editing.is_none());
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -974,6 +975,7 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.measures()
             && !self.is_following()
             && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
@@ -1009,7 +1011,7 @@ impl Editor {
         if self.model_with_mouse(ui, response) {
             return;
         }
-        if self.tool == Tool::Measure && self.editing.is_none() {
+        if self.measures() {
             self.measure_with_mouse(ui, response);
             return self.drop_on_scene(ui, response);
         }

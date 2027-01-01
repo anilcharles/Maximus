@@ -51,7 +51,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, end a box, stop piloting, or select nothing",
+                "Put back what is dragged, clear what is measured, end a box, stop piloting, or select nothing",
             ),
             (
                 "Click the right mouse button",
