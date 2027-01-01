@@ -20,7 +20,7 @@ exr = { version = "1", default-features = false }
 flate2 = "1.2"
 getrandom = "0.4"
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
-gltf = { version = "1.4", default-features = false, features = ["extensions", "import", "KHR_texture_transform", "names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["extensions", "import", "KHR_materials_emissive_strength", "KHR_texture_transform", "names", "utils"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

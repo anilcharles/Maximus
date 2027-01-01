@@ -1139,6 +1139,7 @@ impl Document {
             }
         }
         self.objects.iter().try_for_each(Object::check)?;
+        self.objects.iter_mut().for_each(Object::follow_daylight);
         let had_small_nodes = self.version < WITH_LARGE_NODES;
         if self.version < WITH_FILES {
             self.register_files();
@@ -2613,6 +2614,17 @@ mod tests {
     use crate::animation::{Easing, Key};
     use crate::{scene, scenes};
     use std::time::SystemTime;
+
+    #[test]
+    fn a_sun_with_a_place_is_where_it_belongs_from_the_start() {
+        let text = r#"{"version": 10, "objects": [{"name": "Sun", "shape": "sun", "daylight":
+            {"city": "Singapore", "latitude": 1.35, "longitude": 103.82, "utc_offset": 8.0,
+             "year": 2027, "month": 3, "day": 21, "hour": 17.2}}]}"#;
+        let sun = &Document::parse(text).unwrap().objects[0];
+        let (height, _) = sun.daylight.as_ref().unwrap().sun();
+        assert!((20.0..40.0).contains(&height), "{height}");
+        assert!((sun.sun().0 - height).abs() < 0.01);
+    }
 
     #[test]
     fn a_file_from_an_older_version_is_kept_when_its_format_changes() {

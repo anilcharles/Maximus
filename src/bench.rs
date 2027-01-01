@@ -18,7 +18,7 @@ use glam::{Quat, UVec2, uvec2};
 use crate::{
     animation::Moves,
     camera::Camera,
-    document::{Document, Library},
+    document::{Document, Library, Shape},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
     profiler::{PassTime, Profiler},
@@ -429,24 +429,47 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
+/// Draws a path-traced picture of a saved scene: what one of its cameras sees, or what the editor shows
+/// when it opens it.
 pub fn picture_of(
     gpu: &Gpu,
     file: &Path,
+    camera: Option<&str>,
     settings: Settings,
     samples: u32,
     size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
-    let (mut renderer, camera) = open(gpu, file, Moves::Nothing, size)?;
+    let (mut renderer, mut view) = open(gpu, file, Moves::Nothing, size)?;
+    if let Some(name) = camera {
+        let objects = Document::open(file)?.objects;
+        let found = objects
+            .iter()
+            .find(|object| object.shape == Shape::Camera && object.name == name);
+        view = found
+            .ok_or(format!("The scene has no camera named {name:?}"))?
+            .as_picture();
+    }
     let mut reference = Reference::new(gpu, &renderer)?;
     let canvas = Canvas::new(gpu, size);
     let start = Instant::now();
     let frame = Frame {
-        camera,
+        camera: view,
         ..frame(&renderer, 0, settings)
     };
     reference.draw(gpu, &mut renderer, &canvas.view, &frame, samples)?;
-    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let mut name = file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if let Some(camera) = camera {
+        name += "_";
+        name.extend(
+            camera
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' }),
+        );
+    }
     let path = Path::new(REFERENCE_DIR).join(format!("{name}.png"));
     canvas.read(gpu)?.save(&path)?;
     println!("{} ({:.0?})", path.display(), start.elapsed());

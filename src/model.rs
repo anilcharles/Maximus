@@ -84,6 +84,7 @@ const ONE_LEVEL: &str =
 const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
 const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
 const NO_GLOW: &str = "Its glow is left out.";
+const NO_GLOW_IMAGES: &str = "The images of what glows are left out.";
 const NO_TRIANGLES: &str = "it has no triangles";
 
 /// Says once that something in a file is not shown.
@@ -403,6 +404,17 @@ fn dull(material: &gltf::Material) -> f32 {
     (1.0 - factor * brightest).clamp(0.0, 1.0) as f32
 }
 
+/// How brightly it glows, by color. Its strength is in an extension, and is 1 without that.
+fn glow(material: &gltf::Material) -> Vec3 {
+    Vec3::from(material.emissive_factor()) * material.emissive_strength().unwrap_or(1.0)
+}
+
+/// If it becomes something that glows, which has no color of its own. What only glimmers keeps its
+/// color, and so does what has an image of where it glows.
+fn glows(material: &gltf::Material) -> bool {
+    material.emissive_texture().is_none() && glow(material).max_element() >= 0.1
+}
+
 /// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
 fn has_leaf_images(material: &gltf::Material) -> bool {
     [
@@ -481,6 +493,11 @@ impl Known<'_> {
             )?,
             cutoff,
         };
+        if glows(material) {
+            let glow = glow(material);
+            let strength = glow.max_element();
+            return Ok(Material::glowing(glow / strength, strength));
+        }
         Ok(Material {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
@@ -566,7 +583,11 @@ impl Model {
                             "Its images of what shines through or mirrors less are left out.",
                         );
                     }
-                    if material.emissive_factor() != [0.0; 3] {
+                    if material.emissive_texture().is_some()
+                        && material.emissive_factor() != [0.0; 3]
+                    {
+                        note(&mut notes, NO_GLOW_IMAGES);
+                    } else if glow(&material) != Vec3::ZERO && !glows(&material) {
                         note(&mut notes, NO_GLOW);
                     }
                     if primitive.morph_targets().next().is_some() {
@@ -1275,6 +1296,29 @@ pub mod tests {
         let images = model.pieces[0].parts[0].1.images;
         assert_eq!((images.color, images.normal), (Some(0), Some(1)));
         assert_eq!(model.images.len(), 2);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_glows_keeps_its_color_and_strength() {
+        let path = write_square("glow", [0, 1, 2, 0, 2, 3]);
+        let plain = fs::read_to_string(&path).unwrap();
+        let read = |extra: &str| {
+            let start = r#""materials": [{"#;
+            fs::write(&path, plain.replace(start, &format!("{start}{extra}, "))).unwrap();
+            let model = Model::open(&path, None).unwrap();
+            let material = model.pieces[0].parts[0].1;
+            (material.color, material.emission, model.notes)
+        };
+        let lamp = r#""emissiveFactor": [1, 0.5, 0.25], "extensions":
+            {"KHR_materials_emissive_strength": {"emissiveStrength": 8}}"#;
+        assert_eq!(read(lamp), (Vec3::new(1.0, 0.5, 0.25), 8.0, vec![]));
+        let sign = r#""emissiveFactor": [0, 0.5, 0]"#;
+        assert_eq!(read(sign), (Vec3::Y, 0.5, vec![]));
+        let faint = r#""emissiveFactor": [0.01, 0, 0]"#;
+        assert_eq!(read(faint), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        let image = r#""emissiveFactor": [1, 1, 1], "emissiveTexture": {"index": 0}"#;
+        assert_eq!(read(image), (Vec3::ONE, 0.0, vec![NO_GLOW_IMAGES]));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

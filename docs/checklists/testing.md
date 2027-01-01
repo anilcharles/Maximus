@@ -77,7 +77,8 @@ Do these by hand:
    Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
-7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
+7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window. What has an
+   emissive color in a glTF file glows.
    Both only put it into Models in Assets, with a picture. Drag it into the scene, double click it, and place it from its menu. Rename it,
    and try to delete it while something uses it: that is refused. Open a scene from an older version: its models and its HDRI are in Assets.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
