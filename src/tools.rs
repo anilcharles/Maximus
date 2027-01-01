@@ -456,7 +456,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         RenameImage,
         rename_image,
-        "Changes the name of an image in the scene. Its file keeps its own."
+        "Changes the name of an image, a model or an HDRI in the assets. Its file keeps its own."
     ),
     tool!(
         "show_material",
@@ -665,7 +665,8 @@ const TOOLS: &[Tool] = &[
         "A project has one or more scenes, each with its own objects, and a tab for each. They are \
          the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code and \
          reusable objects belong to all scenes, and so do the materials that those need or that \
-         change_material shares. Other materials belong to one scene. \
+         change_material shares. Other materials, and imported models, images and HDRIs, belong to one scene: import them \
+         again in another, or save a reusable object, which takes its model along. \
          This opens another one, or adds, duplicates, moves, renames or deletes one. A new or duplicated scene is \
          opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
          person first. get_scene lists the scenes."

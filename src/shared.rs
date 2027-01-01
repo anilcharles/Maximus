@@ -1,5 +1,5 @@
-//! What all scenes of a project have together: code files, reusable objects, and the materials and
-//! images that those need or that were chosen for it.
+//! What all scenes of a project have together: code files, reusable objects with the models they are made
+//! of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it

@@ -85,7 +85,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scenery_tools.rs` | What AI tools can do with them |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
-| `src/shared.rs` | What all scenes of a project have together: code, reusable objects and their materials |
+| `src/shared.rs` | What all scenes of a project have together: code, reusable objects, and their materials and models |
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |

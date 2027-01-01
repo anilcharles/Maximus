@@ -64,6 +64,7 @@ Do these by hand:
    With large models and images in one of them, going back to it takes well under a second. Export a model again
    while another scene is open: it is new when you go back.
    Code and reusable objects are in all of them, and still there after one is deleted.
+   Save an imported model as a reusable object: the other scene has its model in Assets, and can place it.
    Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
