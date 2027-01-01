@@ -291,13 +291,7 @@ fn change_cue(editor: &mut Editor, change: CueChange) -> Result<(), String> {
     if !has_places {
         arrange(&mut cue);
     }
-    let id = match find_sound(&editor.document, &change.name) {
-        Ok(id) => id,
-        Err(_) => {
-            let made = editor.sound_act_quietly(SoundAct::NewCue(Vec::new()))?;
-            made.ok_or("It is gone.")?
-        }
-    };
+    let id = find_or_make(editor, &change.name, SoundAct::NewCue(Vec::new()))?;
     let mut new = (**editor.document.sound(id).ok_or("It is gone.")?).clone();
     if !new.is_cue() {
         return Err(format!("This is a {}, not a Sound Cue.", new.kind()));
@@ -305,6 +299,14 @@ fn change_cue(editor: &mut Editor, change: CueChange) -> Result<(), String> {
     (new.name, new.cue) = (change.name, Some(cue));
     editor.sound_act_quietly(SoundAct::Change(new.into()))?;
     Ok(())
+}
+
+/// The sound with this name, or a new one.
+pub fn find_or_make(editor: &mut Editor, name: &str, act: SoundAct) -> Result<u32, String> {
+    match find_sound(&editor.document, name) {
+        Ok(id) => Ok(id),
+        Err(_) => Ok(editor.sound_act_quietly(act)?.ok_or("It is gone.")?),
+    }
 }
 
 /// The nodes of a cue, with the names of what they use.

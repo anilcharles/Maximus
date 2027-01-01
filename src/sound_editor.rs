@@ -323,22 +323,10 @@ impl Editor {
         }
         self.say(Level::Info, format!("Imported {}", path.display()));
         let folder = self.seen_asset_folder();
-        Ok(self.add_sound(SoundAsset {
-            id: 0,
-            name: image_name(&path),
-            file: path,
-            cue: None,
-            music: None,
-            volume: 1.0,
-            pitch: 1.0,
-            repeats: false,
-            streams: length > LONG,
-            plays_in_pause: false,
-            group: None,
-            priority: crate::mixer::USUAL_PRIORITY,
-            attenuation: None,
-            folder: folder.filter(|_| !self.materials.quiet),
-        }))
+        let folder = folder.filter(|_| !self.materials.quiet);
+        let mut new = SoundAsset::of_file(image_name(&path), path, folder);
+        new.streams = length > LONG;
+        Ok(self.add_sound(new))
     }
 
     /// Gives it an id and a name of its own.

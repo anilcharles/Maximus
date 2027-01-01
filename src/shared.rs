@@ -744,23 +744,10 @@ mod tests {
             settings: Default::default(),
             folder: Some("Noises".into()),
         }));
-        let file: std::path::PathBuf = "horn.ogg".into();
-        first.sounds.push(Arc::new(SoundAsset {
-            id: 7,
-            name: "Horn".into(),
-            file,
-            cue: None,
-            music: None,
-            volume: 1.0,
-            pitch: 1.0,
-            repeats: false,
-            streams: false,
-            plays_in_pause: false,
-            group: None,
-            priority: crate::mixer::USUAL_PRIORITY,
-            attenuation: Some(3),
-            folder: None,
-        }));
+        let mut horn = SoundAsset::of_file("Horn".into(), "horn.ogg".into(), None);
+        (horn.id, horn.attenuation) = (7, Some(3));
+        first.sounds.push(Arc::new(horn));
+
         // A reusable object plays it, also where it is placed in another scene.
         first.objects[1].sound = Some(ObjectSound {
             sound: Some(7),

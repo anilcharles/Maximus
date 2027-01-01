@@ -88,13 +88,37 @@ pub fn paint_wave(painter: &Painter, rect: Rect, facts: &Facts, played: Option<f
     }
 }
 
-/// The button that plays a sound, or stops it.
-pub fn play_button(ui: &mut Ui, plays: bool, width: f32) -> Response {
-    let (icon, text) = match plays {
+fn play_look(plays: bool) -> (icons::Icon, &'static str) {
+    match plays {
         true => (icons::STOP, "Stop"),
         false => (icons::PLAY, "Play"),
-    };
+    }
+}
+
+/// The button that plays a sound, or stops it.
+pub fn play_button(ui: &mut Ui, plays: bool, width: f32) -> Response {
+    let (icon, text) = play_look(plays);
     wide_button(ui, icon, text, false, width)
+}
+
+/// The same in a toolbar, where it is lit while it plays. Returns true after a click.
+pub fn play_tool(ui: &mut Ui, plays: bool) -> bool {
+    let (icon, text) = play_look(plays);
+    let button = wide_button(ui, icon, text, plays, 78.0);
+    button.on_hover_text(format!("{text}  Enter")).clicked()
+}
+
+/// A line around something that is empty or waits.
+pub fn dashed(painter: &Painter, rect: Rect, color: Color32) {
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    let line = Stroke::new(1.0, color);
+    painter.extend(egui::Shape::dashed_line(&corners, line, 3.0, 3.0));
 }
 
 /// A curve from loud on the left to silent on the right. The points of a custom one can be dragged, added

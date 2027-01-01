@@ -1681,22 +1681,10 @@ mod tests {
         fn new(objects: Vec<Object>) -> Self {
             let mut document = Document::default();
             document.objects = objects;
-            document.sounds.push(Arc::new(SoundAsset {
-                id: 7,
-                name: "Hum".into(),
-                file: "hum.ogg".into(),
-                cue: None,
-                music: None,
-                volume: 1.0,
-                pitch: 1.0,
-                repeats: false,
-                streams: false,
-                plays_in_pause: false,
-                group: None,
-                priority: crate::mixer::USUAL_PRIORITY,
-                attenuation: None,
-                folder: None,
-            }));
+            let mut hum = SoundAsset::of_file("Hum".into(), "hum.ogg".into(), None);
+            hum.id = 7;
+            document.sounds.push(Arc::new(hum));
+
             Self {
                 physics: Physics::new(&document, &Library::new()),
                 document,

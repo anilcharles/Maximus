@@ -98,6 +98,14 @@ impl SoundAsset {
         }
     }
 
+    pub fn of_file(name: String, file: PathBuf, folder: Option<String>) -> Self {
+        Self {
+            file,
+            cue: None,
+            ..Self::of_cue(name, Cue::default(), folder)
+        }
+    }
+
     pub fn of_music(name: String, music: Music, folder: Option<String>) -> Self {
         Self {
             cue: None,

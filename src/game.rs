@@ -2730,22 +2730,10 @@ impl Script for Horn {
         let own = horn.sound.as_mut().unwrap();
         (own.starts, own.sound) = (false, Some(7));
         document.objects.push(horn);
-        document.sounds.push(Arc::new(SoundAsset {
-            id: 7,
-            name: "Hum".into(),
-            file: "hum.ogg".into(),
-            cue: None,
-            music: None,
-            volume: 1.0,
-            pitch: 1.0,
-            repeats: false,
-            streams: false,
-            plays_in_pause: false,
-            group: None,
-            priority: crate::mixer::USUAL_PRIORITY,
-            attenuation: None,
-            folder: None,
-        }));
+        let mut hum = SoundAsset::of_file("Hum".into(), "hum.ogg".into(), None);
+        hum.id = 7;
+        document.sounds.push(Arc::new(hum));
+
         let parameter = |name: &str, choices: &[&str]| CueKind::Parameter {
             name: name.into(),
             choices: choices.iter().map(|name| name.to_string()).collect(),

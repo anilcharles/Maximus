@@ -17,7 +17,7 @@ use crate::{
     mixer::{PRIORITY, USUAL_PRIORITY},
     mixer_ui::{GroupRow, Users},
     sound_editor::SoundAct,
-    sound_ui::{bar_row, check_row, length_text, paint_wave, play_button},
+    sound_ui::{bar_row, check_row, length_text, paint_wave, play_button, play_tool},
     sounds::SoundAsset,
     synth::SynthKind,
     widgets::*,
@@ -737,12 +737,7 @@ impl Editor {
         let plays = self.hearing.previews(id);
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 6.0, |ui| {
-            let (icon, text) = match plays {
-                true => (icons::STOP, "Stop"),
-                false => (icons::PLAY, "Play"),
-            };
-            let play = wide_button(ui, icon, text, plays, 78.0);
-            if play.on_hover_text(format!("{text}  Enter")).clicked() {
+            if play_tool(ui, plays) {
                 self.listen_to_cue();
             }
             ui.add_enabled_ui(editable, |ui| {
