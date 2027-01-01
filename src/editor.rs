@@ -497,7 +497,6 @@ pub struct Editor {
     pub can_path_trace: bool,
     /// What it can do that with.
     pub devices: Devices,
-    pub can_upscale: bool,
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
@@ -678,7 +677,6 @@ impl Editor {
             settings: settings_now,
             can_path_trace: false,
             devices: Devices::default(),
-            can_upscale: false,
             can_bounce_light: false,
             can_page_shadows: false,
             idle: Vec::new(),

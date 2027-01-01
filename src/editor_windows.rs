@@ -1001,7 +1001,7 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         2 => (
             "Resolution",
             "The size the picture is rendered at, in percent of the final width and height.",
-            "With Upscaling on, a lower size still gives a sharp picture. That needs MetalFX.",
+            "With Upscaling on, a lower size still gives a sharp picture.",
         ),
         _ => {
             let technique = &EXPLAINED[index - 3];
