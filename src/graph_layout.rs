@@ -10,6 +10,7 @@ use crate::{
     material_graph::{Graph, Kind, Pin},
 };
 
+/// How the selected nodes are put in line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arrange {
     Left,
