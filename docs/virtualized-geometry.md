@@ -31,6 +31,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Large Scen
 
 `maximus --gpu-info` says whether the graphics card can do step 5. Without it, step 4 draws everything.
 To measure, `MAXIMUS_SMALL_CLUSTERS` sets another width than 48, up to 64, and 0 switches it off.
+It takes 8 bytes for each pixel, 28 MiB at 2560 x 1440. If the graphics card allows no buffer that
+large, as for very large screenshots, step 4 draws everything too.
 
 With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters.
 
@@ -73,7 +75,21 @@ them, and 21% of the pixels change clearly. There was no room for all clusters a
 made everything coarser for a while, but the crowns were also thinner once the detail was back. Its memory
 is not given back when it is switched off.
 
-In the benchmark, `stress` and `outdoor` were about 10% slower, measured before plants got their room for
+On an RTX 5070 Ti at 2560 x 1440 and High, drawing tiny triangles with the compute shader (step 5) helps
+only the scene with many dense meshes, and virtualized geometry is still not faster than whole meshes there:
+
+| | Off | On, without step 5 | On |
+|---|---|---|---|
+| `stress` | 1.38 ms | 1.62 ms | 1.47 ms |
+| `outdoor` | 2.82 ms | 2.84 ms | 2.82 ms |
+| Forest | 13.25 ms | 12.58 ms | 12.74 ms |
+| Fir Wood | 11.71 ms | 11.70 ms | 11.80 ms |
+
+In `stress`, choosing and drawing clusters went from 0.49 to 0.32 ms. In the forests the compute shader
+had almost nothing to do, probably because most of their triangles are leaves with holes. Widths of 24
+and 64 pixels instead of 48 made no clear difference.
+
+On the M1 Max, `stress` and `outdoor` were about 10% slower, measured before plants got their room for
 32 million triangles. Compare with:
 
 ```sh

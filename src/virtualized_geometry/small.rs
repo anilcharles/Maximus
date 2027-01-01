@@ -12,6 +12,15 @@ use crate::{gfx, profiler::Profiler, scene_data::SceneData};
 /// What the graphics card needs.
 pub const NEEDED: Features = Features::SHADER_INT64.union(Features::SHADER_INT64_ATOMIC_MIN_MAX);
 
+/// So many buffers `fs_small` reads at once, with the one of virtual texturing. Usually 8 is the most.
+pub const BUFFERS: u32 = 9;
+
+/// True if a graphics card can do it.
+pub fn fits(adapter: &wgpu::Adapter) -> bool {
+    adapter.features().contains(NEEDED)
+        && adapter.limits().max_storage_buffers_per_shader_stage >= BUFFERS
+}
+
 /// Clusters that are fewer pixels wide are drawn here.
 const SMALL: f32 = 48.0;
 /// For larger ones, the numbers in small.wgsl could get too large for 32 bits. A wide view stretches
@@ -82,6 +91,7 @@ fn chosen<'a>(
 impl SmallTriangles {
     pub fn is_possible(device: &wgpu::Device) -> bool {
         device.features().contains(NEEDED)
+            && device.limits().max_storage_buffers_per_shader_stage >= BUFFERS
     }
 
     /// `resolve` is the pipeline of the G-buffer with `resolve_source`.
@@ -115,11 +125,24 @@ impl SmallTriangles {
         }
     }
 
-    /// Makes room for a picture of this size.
+    /// Clusters that are fewer pixels wide are drawn here. 0 if none are.
+    pub fn size(&self, buffers: &Buffers) -> f32 {
+        buffers.pixels.as_ref().map_or(0.0, |_| self.size)
+    }
+
+    /// Makes room for a picture of this size. If the graphics card allows no buffer that large, all
+    /// clusters are drawn the usual way.
     pub fn fit(&self, device: &wgpu::Device, data: &SceneData, buffers: &mut Buffers, size: UVec2) {
         let used = u64::from(size.x) * u64::from(size.y) * 8;
+        let limits = device.limits();
+        let most = (limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        if self.size == 0.0 || used > most {
+            buffers.pixels = None;
+            return;
+        }
+        // One that is much too large was for a screenshot.
         if let Some(pixels) = &mut buffers.pixels
-            && pixels.buffer.size() >= used
+            && (used..=used * 4).contains(&pixels.buffer.size())
         {
             pixels.used = used;
             return;
@@ -155,7 +178,7 @@ impl SmallTriangles {
         profiler: &mut Option<&mut Profiler>,
         buffers: &Buffers,
     ) {
-        let Some(pixels) = buffers.pixels.as_ref().filter(|_| self.size > 0.0) else {
+        let Some(pixels) = &buffers.pixels else {
             return;
         };
         encoder.clear_buffer(&pixels.buffer, 0, Some(pixels.used));
@@ -174,7 +197,7 @@ impl SmallTriangles {
 
     /// Puts it into the G-buffer.
     pub fn resolve(&self, pass: &mut wgpu::RenderPass, buffers: &Buffers) {
-        if let Some(pixels) = buffers.pixels.as_ref().filter(|_| self.size > 0.0) {
+        if let Some(pixels) = &buffers.pixels {
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, &pixels.resolve, &[]);
             pass.draw(0..3, 0..1);

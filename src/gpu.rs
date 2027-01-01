@@ -45,12 +45,12 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::TEXTURE_ATOMIC,
         "32-bit texture atomics",
-        "software rasterizing",
+        "not used yet",
     ),
     (
         Features::TEXTURE_INT64_ATOMIC,
         "64-bit texture atomics",
-        "Nanite-style software rasterizing",
+        "not used yet",
     ),
     (
         Features::SHADER_INT64_ATOMIC_MIN_MAX,
@@ -123,10 +123,14 @@ impl Gpu {
             // The clusters of a large scene take more than usual.
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+            max_storage_buffers_per_shader_stage: match small::fits(&adapter) {
+                true => small::BUFFERS,
+                false => wgpu::Limits::default().max_storage_buffers_per_shader_stage,
+            },
             ..wgpu::Limits::default()
         };
-        // Both or none: one alone is of no use.
-        let tiny = match adapter.features().contains(small::NEEDED) {
+        // All or nothing: a part of it is of no use.
+        let tiny = match small::fits(&adapter) {
             true => small::NEEDED,
             false => Features::empty(),
         };
@@ -277,7 +281,7 @@ impl Gpu {
             line(format!("| {name} | {supported} | {purpose} |"));
         }
         line(String::new());
-        let how = if features.contains(small::NEEDED) {
+        let how = if small::fits(&self.adapter) {
             "a compute shader where they are tiny, and by the card's own triangle drawing elsewhere"
         } else {
             "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics"

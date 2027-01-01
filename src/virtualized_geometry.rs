@@ -100,7 +100,7 @@ struct Params {
     padding: u32,
 }
 
-/// Must match `ClusterVertex` in draw.wgsl.
+/// Must match `ClusterVertex` in corners.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ClusterVertex {
@@ -762,7 +762,10 @@ impl VirtualizedGeometry {
                 false => choice.error_per_meter,
             },
             show_clusters: u32::from(choice.show_clusters),
-            small: self.small.as_ref().map_or(0.0, |small| small.size),
+            small: match (&self.small, &buffers.small) {
+                (Some(small), Some(buffers)) => small.size(buffers),
+                _ => 0.0,
+            },
             padding: 0,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
