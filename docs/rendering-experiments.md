@@ -872,7 +872,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   the processor: the whole frame always took slightly longer than its GPU time, as it should.
 - Passes can overlap on this chip, so the times of single passes don't add up. The cost of a
   technique is the difference in the whole frame with it on and off.
-- CPU time covers recording and submitting a frame, not waiting for the graphics card.
+- CPU time covers recording and submitting a frame, not waiting for the graphics card, except on a Mac when rays are used
+  and a character bends or a mesh is streamed in.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
   techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
@@ -911,6 +912,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out. How many a scene can have was not measured.
+  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

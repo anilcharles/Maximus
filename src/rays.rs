@@ -36,6 +36,16 @@ pub struct World {
     placed: Option<f32>,
 }
 
+/// On Metal, nothing else keeps rays and the placing of objects from using a mesh while it is being
+/// prepared: wgpu only tells Metal where the meshes are, and its barrier does nothing there. Rays then
+/// missed characters that bend, or the graphics card hung. Elsewhere the barrier works.
+fn wait_for_meshes(device: &wgpu::Device) {
+    if cfg!(target_vendor = "apple") {
+        // A lost device is noticed when the next frame is drawn.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}
+
 impl World {
     pub fn is_possible(device: &wgpu::Device) -> bool {
         let needed = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
@@ -128,8 +138,7 @@ impl World {
         let meshes = mesh_places(scene, data);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
         queue.submit([encoder.finish()]);
-        // See `bend`.
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        wait_for_meshes(device);
         self.placed = None;
     }
 
@@ -160,13 +169,7 @@ impl World {
         if pairs.all(|(known, mesh)| known.pose == mesh.pose) {
             return false;
         }
-        // On Metal, nothing else keeps rays and the placing of objects from using a mesh while it is
-        // being prepared: wgpu only tells Metal where the meshes are. Rays then missed the characters,
-        // or the graphics card hung. A lost device is noticed when the next frame is drawn.
-        let wait = || {
-            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        };
-        wait();
+        wait_for_meshes(&self.device);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (number, (prepared, mesh)) in self.blases.iter_mut().zip(&data.meshes).enumerate() {
             if prepared.pose != mesh.pose {
@@ -175,7 +178,7 @@ impl World {
             }
         }
         self.queue.submit([encoder.finish()]);
-        wait();
+        wait_for_meshes(&self.device);
         true
     }
 
