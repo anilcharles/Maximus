@@ -1,4 +1,5 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import mountains from '../../assets/editor-mountains.jpg';
@@ -12,7 +13,31 @@ import wood from '../../assets/editor-wood.jpg';
     <div><h2>Another seed, another land</h2><p>Every seed gives different mountains. The same seed always gives the same ones.</p></div>
   </div>
   <section class="wrap feature">
-    <div><h2>Then let the woods grow.</h2><p>One box of Procedural Generation covers the slopes with trees and rocks. Put Water into the valley, and fog that lies only there.</p><p>You shape the land by its numbers. Brushes to sculpt it by hand are not there yet.</p></div>
+    <div><h2>Then let the woods grow.</h2><p>One box of Procedural Generation covers the slopes with trees and rocks. Put Water into the valley, and let low fog lie over it.</p><p>You shape the land by its numbers. Brushes to sculpt it by hand are not there yet.</p></div>
     <Shot half src={wood} alt="A wood of firs in the Maximus editor, grown by rules inside an orange box" />
   </section>
+  <Details title={'Everything you can set'} text={'The mountains are computed: the ground is lifted, and water that runs down to the river carves it.'} items={[
+    ['Seed', 'Another number, another land.'],
+    ['Size', 'From 50 m to 4 km on each side.'],
+    ['Height', 'How high the mountains are, up to 1,500 m.'],
+    ['Valley', 'How wide the level ground along the river is. It is the place for a village or a road.'],
+    ['River bed', 'How wide the river is. Put Water just below 0 to fill it.'],
+    ['Erosion', 'From soft hills to ridges and ravines that water carved.'],
+    ['Roughness', 'How many ledges and bumps there are.'],
+    ['Detail', 'How close the points of the ground are: down to 25 cm on a small terrain, and about 4 m on the largest.'],
+  ]} />
+  <Details title={'The ground'} items={[
+    ['By slope and height', 'The material Landscape puts grass, dry grass, soil, rock and gravel where they belong.'],
+    ['Scanned ground', 'World Aligned Texture lays an image over the land without stretching it on cliffs.'],
+    ['Mixed by height', 'Height Blend lets grass grow in the cracks of a rock, instead of fading over it.'],
+    ['Snow and moss', 'World Aligned Blend finds what faces up.'],
+    ['Solid', 'The player walks on it, and things fall and roll down its slopes.'],
+    ['Decals', 'Put a path, a crack or a puddle of mud on top.'],
+  ]} />
+  <Details title={'Water, air and plants'} items={[
+    ['Water', 'Rivers, lakes and seas, with waves that the wind makes.'],
+    ['Woods', 'Procedural Generation covers the slopes by rules.'],
+    ['Fog in the valley', 'With Fog and Clouds on, it can lie low. A Post Process Volume changes the fog while the camera is in its box.'],
+    ['Clouds', 'With Fog and Clouds on, they drift over the mountains and throw shadows on them.'],
+  ]} />
 </Feature>

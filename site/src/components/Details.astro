@@ -1,0 +1,12 @@
+---
+// Everything that belongs to one part of a feature, each with its name and what it does.
+interface Props { title: string; text?: string; items: readonly (readonly [string, string])[]; note?: string }
+const { title, text, items, note } = Astro.props;
+---
+<section class="wrap details">
+  <div><h2>{title}</h2>{text && <p>{text}</p>}</div>
+  <div>
+    <dl>{items.map(([name, what]) => <div><dt>{name}</dt><dd>{what}</dd></div>)}</dl>
+    {note && <p class="note">{note}</p>}
+  </div>
+</section>

@@ -1,8 +1,12 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import editor from '../../assets/editor-yard.jpg';
 import code from '../../assets/editor-code.jpg';
+import { CONTROLS } from '../../engine';
+import search from '../../assets/search.jpg';
+import found from '../../assets/editor-search.jpg';
 ---
 <Feature id="editor" docs="#build" how="Build and start Maximus">
   <div class="wrap big"><Shot first src={editor} alt="The Maximus editor with an old brick yard: its objects in folders on the left, the scene in the middle, the settings of the air, the camera and the look on the right, and the models in Assets below" /></div>
@@ -12,7 +16,41 @@ import code from '../../assets/editor-code.jpg';
     <div><h2>Press Play</h2><p>The scene runs right where you built it. Stop puts everything back as it was.</p></div>
   </div>
   <section class="wrap feature">
-    <div><h2>One window, many tabs.</h2><p>Scenes, code, materials, Sound Cues, synths and music each open in a tab. Press Ctrl K, or Cmd K on a Mac, to find any object, command or setting by its name.</p></div>
+    <div><h2>One window, many tabs.</h2><p>Scenes, code, materials, Sound Cues, synths and music each open in a tab. Press Ctrl K, or Cmd K on a Mac, to find objects, commands and render techniques by name.</p></div>
     <Shot half src={code} alt="A script open in a tab of the editor, with a tab of the scene beside it" />
   </section>
+  <section class="wrap feature flip">
+    <div><h2>Find it by its name.</h2><p>Type a few letters, and the list shows every object, command and render technique that fits. Press Enter to go there.</p></div>
+    <Shot half src={search} opens={found} alt="The search of Maximus with the word light: it finds Many Lights, Bounced Light and a lamp called Firelight" />
+  </section>
+  <Details title={'The parts of the window'} text={'Each part has its place, and the lower panel folds away when you need room.'} items={[
+    ['Hierarchy', 'Every object of the scene by name, in folders if you like. Search it, hide things, and drag them from one folder to another.'],
+    ['Viewport', 'The scene itself. Click things, drag them by their handles, or right click them for a menu.'],
+    ['Inspector', 'Everything that can be set for what you selected. Values you changed have a button that puts them back.'],
+    ['World', 'The air, the exposure and the film look of the whole scene.'],
+    ['Render', 'How the picture is made: the quality, the resolution, and a switch for each technique with what it does.'],
+    ['Assets', 'Shapes, models, materials, images, sounds, code and reusable objects, with a picture of each and a search.'],
+    ['Console', 'Messages, warnings and errors, each of which you can show or hide.'],
+    ['Animation and Mixer', 'The timeline for keys and the strips for groups of sounds, in tabs beside Assets and the Console.'],
+  ]} />
+  <Details title={'Place things exactly'} items={[
+    ['Move, turn and scale', 'Handles for each axis, and one in the middle to move freely or scale all sides. The keys are W, E and R, and Q only selects.'],
+    ['Snap to steps', 'Steps of 0.25 m, 15° and 0.1, always or only while you hold a key.'],
+    ['Many at once', 'Select with a box or with Shift, and change, copy or delete them together.'],
+    ['Four views', 'Perspective, front, right and top, with a grid.'],
+    ['Fly through the scene', 'Hold the right mouse button and use W A S D, as in a game. Camera and scroll speed are yours to set.'],
+    ['Focus', 'Press F to bring what you selected into view.'],
+  ]} />
+  <Details title={'Work without worry'} items={[
+    ['Undo and redo', 'For changes to the scene, its materials, its animation and its sounds.'],
+    ['Recovery', 'Unsaved work is kept aside. If the computer stops, the start screen offers it again.'],
+    ['Templates', 'A new project starts empty, as a furnished house, or as a game that can be played.'],
+    ['Projects with many scenes', 'Each scene has its tab above the viewport. Add, copy, rename and reorder them. All are saved in one file.'],
+    ['Examples', 'Open one from the start screen and look at how it is made. Edit a Copy gives you your own.'],
+    ['Find anything', 'Ctrl K, or Cmd K on a Mac, finds objects, the commands of all menus and render techniques.'],
+    ['Play and step', 'Play in the viewport or in the full window, pause, or go on one frame at a time.'],
+    ['Frame rate and memory', 'See how long each picture takes and how much memory is used while you work.'],
+    ['Updates', 'Maximus can look for a new version once a day and install it. You can turn that off.'],
+  ]} />
+  {CONTROLS.filter(({ title }) => ['Editing', 'Looking around', 'Playing'].includes(title)).map(({ title, keys }) => <Details title={`Keys: ${title.toLowerCase()}`} items={keys as [string, string][]} />)}
 </Feature>

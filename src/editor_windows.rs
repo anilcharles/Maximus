@@ -677,7 +677,7 @@ impl Editor {
             ui.spacing_mut().button_padding = vec2(12.0, 5.0);
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
-                "An AI tool such as Claude Code can then look at the open scene, change it, model \
+                "For AI tools outside of Maximus: those in the Agents panel connect by themselves. An AI tool such as Claude Code can then look at the open scene, change it, model \
                  objects, make materials, write and run its code, play it, import models, images, HDRIs and sounds, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
                  changes, and can undo its changes to the objects, materials, sounds and code of a scene. Only programs on this computer that \

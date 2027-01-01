@@ -110,7 +110,9 @@ mod tests {
             preferences.used(Path::new(&format!("/scenes/{}.json", number % 10)));
         }
         assert_eq!(preferences.recent.len(), RECENT);
-        assert_eq!(preferences.recent[0], Path::new("/scenes/9.json"));
+        // Windows puts a drive in front.
+        let last = std::path::absolute("/scenes/9.json").unwrap();
+        assert_eq!(preferences.recent[0], last);
         let text = serde_json::to_string(&preferences).unwrap();
         assert_eq!(
             serde_json::from_str::<Preferences>(&text).unwrap(),

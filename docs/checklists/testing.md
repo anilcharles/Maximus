@@ -1,8 +1,8 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
-software graphics card and only checks that the engine keeps running, not how it looks. When the
+audit, builds for macOS and Windows with a test that replaces a program there, all tests that don't draw on Windows too, and a start of the engine on Linux and on Windows, with the start screen and with a scene. These starts use a
+software graphics card and only check that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
 graphics card. The processor also path traces a small picture on Windows, with a program that comes
@@ -20,13 +20,17 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
-work with a software graphics card.
+work with a software graphics card, though not all of them with the one of Windows: it is slow, and on 2027-01-01 it
+failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
+`exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.
+   On Windows, no black window opens with a release build, the title bar is dark, a small screen is filled, `maximus --version` can be
+   read in a command line, and an option that doesn't exist opens a window that says so when a shortcut has it.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
@@ -34,7 +38,8 @@ Do these by hand:
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
-4. Choose every preset in the Render menu. The picture should change without a break. Then choose
+4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
+   milliseconds they take, and **No effect** if the scene has nothing for them, such as Film Look in a new scene. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
@@ -53,6 +58,7 @@ Do these by hand:
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
+   In Path Traced, the samples should be at the top left instead of the frame rate, with and without View > Frame Rate.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
 5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
    Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
@@ -123,24 +129,29 @@ Do these by hand:
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Undo what it did, then turn it off: the tool should lose its connection.
-16. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
+    connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
+    answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
+    changes. Select an object and click its name below. Open a Terminal, copy and paste with the keys of a terminal, scroll, and
+    close both with their x and by closing the window: nothing of them still runs.
+17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
    folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-17. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+18. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-18. After a change to Last Light, run `python3 docs/last_light_game.py` and
+19. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-19. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
+20. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
    click it in Assets with a changed scene open.
-20. Change a scene, wait half a minute and end Maximus by force. Start it again: the start screen offers the
+21. Change a scene, wait half a minute and end Maximus by force. Start it again: the start screen offers the
    unsaved work. Recover it, save it, and start again: nothing is offered. Do it once more, choose Don't Save when
    quitting, and once with two windows of Maximus open at the same time.
-21. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+22. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
    the website's are made:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
@@ -160,7 +171,7 @@ Do these by hand:
    - `docs/images/valley.jpg`: run `docs/valley.py`, then `--reference --open target/valley/valley.json`,
      1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
-22. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
+23. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
@@ -178,7 +189,7 @@ Do these by hand:
    Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
    `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
-23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
+24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
    animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
@@ -187,7 +198,7 @@ Do these by hand:
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
    Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
    both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
-24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
+25. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.
    Try each Shape and Curve, draw a Custom one, and share an Attenuation between two objects. Put a Post Process Volume with the

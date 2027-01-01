@@ -32,6 +32,7 @@ use crate::{
     folders::{FolderAct, Kind as FolderKind},
     game::{Game, Memories},
     hearing::Hearing,
+    idle::Idle,
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
@@ -53,7 +54,7 @@ use crate::{
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
-    technique_ui::Pointed,
+    technique_ui::{Costs, Pointed},
     templates::Template,
     terrain::Terrain,
     texture_cache::TextureCache,
@@ -500,6 +501,10 @@ pub struct Editor {
     pub can_bounce_light: bool,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
+    /// The techniques that do nothing in this scene, and why.
+    pub idle: Vec<Idle>,
+    /// How long techniques take on this computer.
+    pub costs: Costs,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The path-traced picture has all of its samples, but is still being denoised.
@@ -676,6 +681,8 @@ impl Editor {
             can_upscale: false,
             can_bounce_light: false,
             can_page_shadows: false,
+            idle: Vec::new(),
+            costs: Costs::default(),
             path_samples: None,
             is_cleaning: false,
             camera,
