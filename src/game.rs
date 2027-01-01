@@ -19,7 +19,7 @@ use crate::{
     cues::{CueKind, Value as CueValue, word},
     document::{Document, Library, Object, Shape},
     editor::Level,
-    hearing::{At, OWN, Order as SoundOrder},
+    hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     physics::{Physics, STEP},
     scripts::{Built, Described},
 };
@@ -926,8 +926,8 @@ impl Host {
             return NOTHING;
         };
         self.sounds += 1;
-        // The others belong to objects.
-        let number = self.sounds % OWN;
+        // The others belong to objects and moments.
+        let number = self.sounds % MOMENTS;
         if self.order(SoundOrder::Play(number, id, at)) {
             self.sounding.insert(number);
             self.played.insert(number, id);

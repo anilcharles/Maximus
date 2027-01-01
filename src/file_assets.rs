@@ -334,7 +334,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::{
-        document::{Shape, VERSION},
+        document::{Shape, VERSION, WITH_FILES},
         editor::Command,
         model::tests::{write_pillar, write_square},
     };
@@ -394,7 +394,7 @@ mod tests {
             ))
         };
         // Older scenes get what they use as assets.
-        let old = with(VERSION - 1, "").unwrap();
+        let old = with(WITH_FILES - 1, "").unwrap();
         let names: Vec<_> = old.files.iter().map(|known| known.name.as_str()).collect();
         assert_eq!(names, ["Fir", "Wave", "Noon"]);
         assert_eq!(old.files[2].kind, FileKind::Hdri);
@@ -428,7 +428,7 @@ mod tests {
             format!(r#"{{"version": {VERSION}, "others": [{{"version": {version}, {scene}}}]}}"#)
         };
         assert!(Document::parse(&text(VERSION)).is_err());
-        let old = Document::parse(&text(VERSION - 1)).unwrap();
+        let old = Document::parse(&text(WITH_FILES - 1)).unwrap();
         assert_eq!(old.others[0].files.len(), 1);
     }
 
@@ -469,7 +469,7 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
         for scene in ["", "/others/0"] {
             let scene = value.pointer_mut(scene).unwrap();
-            scene["version"] = (VERSION - 1).into();
+            scene["version"] = (WITH_FILES - 1).into();
             scene.as_object_mut().unwrap().remove("files");
         }
         let old = Document::parse(&value.to_string()).unwrap();

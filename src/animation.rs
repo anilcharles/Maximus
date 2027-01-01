@@ -61,10 +61,12 @@ pub enum Property {
     Glow,
     Power,
     Reach,
+    /// A sound that plays at each key: the number of one of `Document::sounds`, how loud it is, and nothing.
+    Sound,
 }
 
 impl Property {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Location,
         Self::Rotation,
         Self::Scale,
@@ -73,6 +75,7 @@ impl Property {
         Self::Glow,
         Self::Power,
         Self::Reach,
+        Self::Sound,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,12 +88,15 @@ impl Property {
             Self::Glow => "Glow",
             Self::Power => "Power",
             Self::Reach => "Reach",
+            Self::Sound => "Sound",
         }
     }
 
     /// Whether it does anything for a shape.
     pub fn fits(self, shape: Shape) -> bool {
         match self {
+            // It isn't a value of the object.
+            Self::Sound => false,
             _ if matches!(
                 shape,
                 Shape::Sky | Shape::Generator | Shape::Volume | Shape::Sound
@@ -123,6 +129,7 @@ impl Property {
             Self::Glow => Vec3::splat(object.glow),
             Self::Power => Vec3::splat(object.power),
             Self::Reach => Vec3::splat(object.reach),
+            Self::Sound => Vec3::ZERO,
         }
     }
 
@@ -136,6 +143,7 @@ impl Property {
             Self::Glow => object.glow = value.x,
             Self::Power => object.power = value.x,
             Self::Reach => object.reach = value.x,
+            Self::Sound => {}
         }
     }
 }
@@ -296,7 +304,10 @@ impl Animated {
         // In the order of the clips, so that a later one wins.
         let tracks: Vec<_> = (document.clips.iter().filter(counts))
             .flat_map(|clip| {
-                let own = object.tracks.iter().filter(|track| track.clip == clip.id);
+                let own = object.tracks.iter();
+                // A sound changes nothing that is seen.
+                let own = own.filter(|track| track.property != Property::Sound);
+                let own = own.filter(|track| track.clip == clip.id);
                 own.map(|track| (clip.clone(), track.clone()))
             })
             .collect();

@@ -168,9 +168,8 @@ impl Editor {
                     return Err(format!("{name} can't be deleted: {cue} plays it."));
                 }
                 let uses = |scene: &Document| {
-                    let objects = scene.objects.iter();
-                    let mut sounds = objects.filter_map(|object| object.sound.as_ref());
-                    sounds.any(|own| own.sound == Some(id))
+                    let mut sounds = scene.objects.iter().flat_map(Object::sounds);
+                    sounds.any(|sound| sound == id)
                 };
                 if let Some(scene) = self.scenes.others().find(|scene| uses(scene)) {
                     let (name, scene) = (&known.name, &scene.name);

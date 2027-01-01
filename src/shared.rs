@@ -103,8 +103,8 @@ impl Document {
         self.forget_sources();
         for object in &mut self.objects {
             object.scripts.retain(|given| is_known(given.script));
+            object.keep_sounds(|id| from.sound(id).is_some());
             if let Some(own) = &mut object.sound {
-                own.sound = own.sound.filter(|id| from.sound(*id).is_some());
                 own.shared = own.shared.filter(|id| from.attenuation(*id).is_some());
                 own.group = own.group.filter(|id| from.mixer.group(*id).is_some());
             }

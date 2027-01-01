@@ -52,14 +52,14 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
 /// larger, and more inputs the Material node.
 const WITH_LARGE_NODES: u32 = 12;
 /// The first one whose models and HDRIs all have to be in the assets.
-const WITH_FILES: u32 = 16;
+pub const WITH_FILES: u32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

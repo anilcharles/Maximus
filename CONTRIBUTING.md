@@ -86,6 +86,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scenery_tools.rs` | What AI tools can do with them |
 | `src/sounds.rs` | Sounds as they are saved, how they get quieter with the distance, and the echo of places |
 | `src/hearing.rs` | What is heard while a scene plays: distance, walls, echo, and what scripts say |
+| `src/moments.rs` | Sounds that start at a moment: those on the timeline, and the steps of characters |
 | `src/sound_files.rs` | Reading sounds piece by piece |
 | `src/speakers.rs` | Giving sounds to the sound device, with Kira |
 | `src/mixer.rs` | The Mixer as it is saved: groups of sounds with a volume, a limit and effects |

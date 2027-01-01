@@ -45,7 +45,11 @@ pub struct ChangeSounds {
     sounds: Vec<Changed>,
     /// Objects that play a sound, or stop doing so. What can be set: sound (the name of one), volume, pitch,
     /// starts (false waits for a script), everywhere (equally loud wherever the camera is, such as
-    /// music), group (the name of one of the Mixer, or null for that of the sound), and attenuation: the name of a shared one, or an object with what one can have, for this
+    /// music), group (the name of one of the Mixer, or null for that of the sound), around (null, or an
+    /// object with wait, distance and above, for a sound that plays again and again around the camera, such as
+    /// birds: wait has the least and the most seconds in between, distance the same in meters from the camera,
+    /// and above is how many meters higher it can be. The attenuation is then the area where the camera
+    /// has to be), and attenuation: the name of a shared one, or an object with what one can have, for this
     /// object alone. With set null, the object has no sound any more.
     #[serde(default)]
     objects: Vec<ObjectChange>,
@@ -75,7 +79,8 @@ struct Changed {
     /// there to silence, 0.1 to 5000), curve (linear, logarithmic, inverse, log_reverse, natural or
     /// custom), points (of a custom curve: pairs of the part of the way and how loud it is, from 0 to 1),
     /// directional, and from 0 to 1: air (duller with the distance), walls (quieter behind something)
-    /// and echo (how much goes to the echo of a volume).
+    /// and echo (how much goes to the echo of a volume). And doppler, from 0 to 5: higher while it comes
+    /// closer and lower while it goes away, where 1 is as in the air.
     set: JsonObject,
 }
 
@@ -108,7 +113,7 @@ struct ObjectChange {
     set: Option<JsonObject>,
 }
 
-fn find_sound(document: &Document, name: &str) -> Result<u32, String> {
+pub fn find_sound(document: &Document, name: &str) -> Result<u32, String> {
     let known = document.sounds.iter().find(|known| known.name == name);
     let known = known.map(|known| known.id);
     known.ok_or_else(|| format!("There is no sound called {name:?} in the assets."))
@@ -156,7 +161,8 @@ pub fn is_within(what: &str, value: f32, [low, high]: [f32; 2]) -> Result<(), St
     }
 }
 
-const ATTENUATION: [&str; 10] = [
+const ATTENUATION: [&str; 11] = [
+    "doppler",
     "form",
     "size",
     "angles",
@@ -337,10 +343,12 @@ fn change_object(editor: &mut Editor, change: ObjectChange) -> Result<(), String
     if let Some(value) = set.get_mut("group") {
         *value = with_group(&editor.document, value)?;
     }
-    let names = ["group", "volume", "pitch", "starts", "everywhere"];
+    let names = ["group", "volume", "pitch", "starts", "everywhere", "around"];
     let own: ObjectSound = with(&own, set, &names)?;
     is_within("volume", own.volume, VOLUME)?;
     is_within("pitch", own.pitch, PITCH)?;
+    own.check()
+        .map_err(|error| format!("{} {error}.", change.object))?;
     editor.document.objects[place].sound = Some(own);
     Ok(())
 }
@@ -650,6 +658,57 @@ mod tests {
         }
         let gone = json!({ "delete": ["Steps", "Stone"] });
         call(&mut editor, "change_sounds", gone).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn sounds_play_at_keys_and_around_the_camera() {
+        let file = write_tone("moment_tool.wav", 0.1);
+        let mut editor = editor();
+        let around = json!({ "wait": [1, 4], "distance": [3, 9], "above": 2 });
+        let birds = json!({
+            "import": [{ "file": file, "name": "Bird" }],
+            "objects": [{ "object": "Cube", "set": {
+                "sound": "Bird", "around": around, "attenuation": { "doppler": 1 },
+            }}],
+        });
+        call(&mut editor, "change_sounds", birds).unwrap();
+        let get = json!({ "objects": ["Cube"] });
+        let cube = call(&mut editor, "get_objects", get.clone()).unwrap();
+        assert_eq!(cube[0]["sound"]["around"]["wait"], json!([1.0, 4.0]));
+        assert_eq!(cube[0]["sound"]["attenuation"]["doppler"], 1.0);
+        let key = |value: Value, volume: Value| {
+            json!({ "name": "Opens", "keys": [{
+                "object": "Cube", "property": "sound", "time": 0.5, "value": value, "volume": volume,
+            }]})
+        };
+        call(&mut editor, "add_clip", key(json!("Bird"), json!(0.5))).unwrap();
+        let cube = call(&mut editor, "get_objects", get).unwrap();
+        let keys = cube[0].to_string();
+        assert!(
+            keys.contains(r#""value":"Bird""#) && keys.contains(r#""volume":0.5"#),
+            "{keys}"
+        );
+        let before = editor.document.clone();
+        for wrong in [
+            key(json!("Cat"), json!(1)),
+            key(json!(3), json!(1)),
+            key(json!("Bird"), json!(9)),
+        ] {
+            assert!(
+                call(&mut editor, "add_clip", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+        let far = json!({ "wait": [1, 4], "distance": [3, -9] });
+        let far = json!({ "objects": [{ "object": "Cube", "set": { "around": far } }] });
+        assert!(call(&mut editor, "change_sounds", far).is_err());
+        assert!(editor.document == before);
+        // The key still needs it.
+        let gone = json!({ "objects": [{ "object": "Cube", "set": null }], "delete": ["Bird"] });
+        assert!(call(&mut editor, "change_sounds", gone).is_err());
+        let keys = json!({ "clip": "Opens", "keys": [{ "object": "Cube", "property": "sound" }] });
+        call(&mut editor, "delete_keys", keys).unwrap();
         std::fs::remove_file(file).unwrap();
     }
 

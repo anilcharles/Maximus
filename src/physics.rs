@@ -114,7 +114,7 @@ impl Physics {
                 )
         };
         // Walls muffle sounds, so those have to know what is where too.
-        let heard = |object: &Object| object.sound.as_ref().is_some_and(|own| own.sound.is_some());
+        let heard = |object: &Object| object.sounds().next().is_some();
         let scripted = document.has_running_scripts() || document.objects.iter().any(heard);
         if !scripted && !document.objects.iter().any(falls) {
             return None;

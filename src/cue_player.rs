@@ -80,16 +80,21 @@ impl Around<'_> {
 
     /// From 0 to 1, and another one each time.
     fn chance(&mut self) -> f32 {
-        // SplitMix64, from the number of sounds that were started so far.
-        let mut mixed = self.new_number().wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1u32 << 24) as f32
+        chance(self.new_number())
     }
 
     fn between(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.chance()
     }
+}
+
+/// From 0 to 1, and very different for numbers that are alike.
+pub fn chance(number: u64) -> f32 {
+    // SplitMix64.
+    let mut mixed = number.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1u32 << 24) as f32
 }
 
 /// A node that plays.

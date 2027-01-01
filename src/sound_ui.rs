@@ -7,6 +7,7 @@ use egui::{
 use glam::{Mat4, Vec3, vec3};
 
 use crate::{
+    cues::DOPPLER,
     document::{Object, Shape},
     editor::{Command, Editor},
     editor_ui::{COMMAND, SOUND_FOLDER, count, label_at, tile},
@@ -17,8 +18,8 @@ use crate::{
     mixer_ui::{GroupRow, Users},
     sound_editor::SoundAct,
     sounds::{
-        self, ANGLE, Attenuation, Curve, Echo, FALLOFF, Form, MOST_POINTS, PART, PITCH, SIZE,
-        SoundAsset, VOLUME,
+        self, ANGLE, AROUND, Ambience, Attenuation, Curve, Echo, FALLOFF, Form, MOST_POINTS, PART,
+        PITCH, SIZE, SoundAsset, VOLUME, WAIT,
     },
     speakers::Facts,
     widgets::*,
@@ -295,6 +296,60 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
         "",
         "How much of it the echo of a place gives back. A Post Process Volume has that echo",
     );
+    bar_row(
+        ui,
+        "Doppler",
+        NAMES,
+        &mut own.doppler,
+        usual.doppler,
+        DOPPLER,
+        "",
+        "How much higher it gets while it comes closer, and lower while it goes away. 1 is as in the air",
+    );
+}
+
+/// The rows of a sound that plays around the camera.
+fn ambience_rows(ui: &mut Ui, own: &mut Ambience) {
+    let usual = Ambience::default();
+    let [least, most] = &mut own.wait;
+    let hint = "How long it waits at least until it plays again";
+    bar_row(ui, "Wait", NAMES, least, usual.wait[0], WAIT, " s", hint);
+    let hint = "How long it waits at most";
+    bar_row(ui, "At Most", NAMES, most, usual.wait[1], WAIT, " s", hint);
+    let [near, far] = &mut own.distance;
+    let hint = "How far from the camera it is at least";
+    bar_row(
+        ui,
+        "Nearest",
+        NAMES,
+        near,
+        usual.distance[0],
+        AROUND,
+        " m",
+        hint,
+    );
+    let hint = "How far from the camera it is at most";
+    bar_row(
+        ui,
+        "Farthest",
+        NAMES,
+        far,
+        usual.distance[1],
+        AROUND,
+        " m",
+        hint,
+    );
+    let hint = "How far above the camera it can be";
+    bar_row(
+        ui,
+        "Above",
+        NAMES,
+        &mut own.above,
+        usual.above,
+        AROUND,
+        " m",
+        hint,
+    );
 }
 
 /// How a place sounds, for the section of a volume.
@@ -351,7 +406,12 @@ pub fn echo_rows(ui: &mut Ui, echo: &mut Option<Echo>, outside: &mut Option<f32>
 
 impl Editor {
     /// A menu with all sounds. Returns what was chosen.
-    fn choose_sound(&mut self, ui: &mut Ui, known: Option<u32>, objects: &[usize]) -> Option<u32> {
+    pub fn choose_sound(
+        &mut self,
+        ui: &mut Ui,
+        known: Option<u32>,
+        objects: &[usize],
+    ) -> Option<u32> {
         let name = known.and_then(|id| self.document.sound(id));
         let name = name.map_or("Choose…", |sound| &sound.name).to_string();
         let mut chosen = None;
@@ -438,6 +498,16 @@ impl Editor {
                 everywhere,
                 hint,
             );
+            let hint = "Plays again and again in places around the camera, such as birds in a forest. \
+                        Attenuation says where the camera has to be for that";
+            let mut is_around = own.around.is_some();
+            check_row(ui, "Around Camera", NAMES, &mut is_around, false, hint);
+            if is_around != own.around.is_some() {
+                own.around = is_around.then(Ambience::default);
+            }
+            if let Some(ambience) = &mut own.around {
+                ambience_rows(ui, ambience);
+            }
             if !is_only_sound && !is_searching(ui) && ui.button("Remove").clicked() {
                 self.sound_act(SoundAct::Remove(objects.clone()));
             }
