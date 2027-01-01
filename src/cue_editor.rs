@@ -328,30 +328,38 @@ impl Editor {
 
     /// What keeps the seen cue from being heard, each with its node.
     pub fn cue_problems(&mut self) -> Vec<(u32, String)> {
-        let Some((_, cue)) = self.shown_cue() else {
+        // Not with `shown_cue`, because `sound_facts` is changed here.
+        let document = &self.document;
+        let shown = self.cues.shown.and_then(|id| document.sound(id));
+        let Some(cue) = shown.and_then(|sound| sound.cue.as_ref()) else {
             return Vec::new();
         };
-        let (cue, document) = (cue.clone(), &self.document);
         let mut problems = Vec::new();
         for node in &cue.nodes {
-            let title = document.cue_title(node);
+            let title = || document.cue_title(node);
             let problem = match node.kind {
                 CueKind::Output { .. } if node.inputs[0].from.is_none() => {
                     "Nothing is connected to the Output, so nothing is heard.".into()
                 }
                 CueKind::Sound { sound } => match sound.and_then(|id| document.sound(id)) {
-                    None => format!("{title} has no sound yet. Choose one in the Details."),
+                    None => format!("{} has no sound yet. Choose one in the Details.", title()),
                     Some(sound) if sound.cue.is_none() => match self.sound_facts.get(&sound.file) {
-                        Some(Err(_)) => format!("The file of {title} could not be read."),
+                        Some(Err(_)) => format!("The file of {} could not be read.", title()),
                         _ => continue,
                     },
                     Some(_) => continue,
                 },
                 CueKind::Switch if node.by.is_none() => {
-                    format!("{title} always plays its first sound. Connect a Parameter to On.")
+                    format!(
+                        "{} always plays its first sound. Connect a Parameter to On.",
+                        title()
+                    )
                 }
                 CueKind::Attenuation { attenuation: None } => {
-                    format!("{title} changes nothing yet. Choose one in the Details.")
+                    format!(
+                        "{} changes nothing yet. Choose one in the Details.",
+                        title()
+                    )
                 }
                 _ => continue,
             };
