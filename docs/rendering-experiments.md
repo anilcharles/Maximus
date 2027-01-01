@@ -55,7 +55,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 
 | Feature | M1 Max | Effect |
 |---|---|---|
-| 64-bit atomics | No. They need Apple8 (M2) or newer | Nanite's usual software rasterizer can't be used as published |
+| 64-bit atomics | No. They need Apple8 (M2) or newer | Virtualized geometry can't draw tiny triangles with a compute shader there, [as it does elsewhere](virtualized-geometry.md#how-it-works) |
 | Ray queries | Reported on macOS 15 or newer, but **the chip has no ray tracing hardware**, so they run in software | The flag must never be read as "has hardware ray tracing" |
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
@@ -114,8 +114,8 @@ Foundations first, then techniques that others depend on, then the most complex.
     memory, but a frame takes longer.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
-    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, without 64-bit atomics, and off by
-    default. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
+    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, and off by
+    default. Where there are 64-bit atomics, it draws tiny triangles with a compute shader. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
