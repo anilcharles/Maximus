@@ -295,6 +295,8 @@ pub struct Light {
     pub color: Vec3,
     /// Beyond this distance it lights nothing.
     pub range: f32,
+    /// The radius of what shines, in meters. A large one gives soft shadows, 0 sharp ones.
+    pub size: f32,
     pub motion: Option<Motion>,
     /// Also its color and range can change. Then nothing else of it counts.
     pub keys: Option<LightKeys>,
@@ -483,7 +485,8 @@ impl Scene {
         };
         let same_light = |light: &Light| {
             let [a, b] = [a, b].map(|time| light.at(time));
-            known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
+            known(&light.motion)
+                && (a.position, a.color, a.range, a.size) == (b.position, b.color, b.range, b.size)
         };
         a == b
             || self.objects.iter().all(same_object)

@@ -18,7 +18,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -640,25 +640,62 @@ copy of all meshes, so with both on little is saved. Path tracing always has all
 M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render tab, or with
 `--with high+streaming`.
 
-### Shadows for every lamp
+### Many Lights
 
 Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
-every lamp casts shadows, at a price that hardly depends on how many there are. The lamps' light without
-shadows is known exactly. Each pixel then picks one lamp, more likely one that shines there brightly, and
-follows a single ray to it (Heitz et al., 2018). Earlier frames and neighbouring pixels turn that into
-smooth shadows. Where nothing is in the way there is no noise at all, because every ray says the same.
+**Many Lights** in the Render tab, every lamp casts shadows, with one ray for each pixel however many there are.
+It does the work of Unreal's MegaLights
+([Narkowicz and Costa, 2025](https://advances.realtimerendering.com/s2025/index.html)), by mixing two ways:
 
-`night` with its 160 lamps, and only their light, at 320×180 after 40 frames of moving, compared with 32
-samples of the path tracer, from 0 to 255, on a software graphics card. Most of what is left are edges,
-which only the path tracer smooths there:
+- **Up to 256 lamps at one place**, the light without shadows is known exactly. Each pixel picks one lamp, more
+  likely one that shines there brightly, and follows a ray to it
+  ([Heitz et al., 2018](https://research.nvidia.com/publication/2018-05_combining-analytic-direct-illumination-and-stochastic-shadows)).
+  That says which part of the light arrives. Where nothing is in the way there is no noise at all, because every ray says the same.
+- **Where more overlap**, adding them all up would take longer than the rays. So 64 lamps are chosen for each block
+  of the view, more often bright and close ones. A pixel looks at 8 of those, and at up to 16 that rays reached
+  close by in the frame before. The ray then finds the light itself.
 
-| Shadows | Difference |
-|---|---|
-| None | 22.4 |
-| The two strongest lamps, with shadow maps | 8.1 |
-| Every lamp, with one ray for each pixel | 7.0 |
+Earlier frames and neighbouring pixels make both smooth.
+
+**Size** of a lamp is the radius of what shines. Rays go to any place on it, so shadows are sharp where things touch
+and soft further away, and highlights get larger. Path Traced does the same. New lamps are 10 cm large, and those
+of older scenes stay points. Shadow maps don't know the size.
+
+Only the lamps' light at 320×180 after 40 frames of moving, compared with the path tracer, from 0 to 255, on a
+software graphics card. Most of what is left are edges, which only the path tracer smooths there, and the path
+tracer's own noise:
+
+| Scene | Shadows | Difference |
+|---|---|---|
+| `night`, 160 lamps | None | 22.4 |
+| | The two strongest lamps, with shadow maps | 8.0 |
+| | Many Lights | 7.0 |
+| `night`, lamps with a Size of 0.5 | Many Lights, as if they were points | 21.3 |
+| | Many Lights | 9.2 |
+| `night` with 1,000 lamps in its streets | Many Lights | 9.5 |
+
+What was tried with lamps spread over the streets of `night`. The times are for a whole frame on the software
+card, so they only say which way is cheaper, and the path tracer had more samples than above (64 for 4,000 lamps):
+
+| Lamps | Way | Difference | Time |
+|---|---|---|---|
+| 160 | All lamps, added up twice, as it was before | 6.6 | 70 ms |
+| | All lamps | 6.6 | 64 ms |
+| | All lamps, rays prefer lamps that were reached before | 6.6 | 68 ms |
+| 1,000 | All lamps, added up twice | 6.2 | 152 ms |
+| | All lamps | 6.2 | 136 ms |
+| | All lamps, rays prefer lamps that were reached before | 6.2 | 347 ms |
+| | Chosen lamps | 8.2 | 110 ms |
+| | Chosen lamps, and those that were reached before | 7.8 | 119 ms |
+| 4,000 | All lamps, added up twice | 7.6 | 547 ms |
+| | Chosen lamps, and those that were reached before | 9.7 | 228 ms |
+
+So knowing which lamps were reached, as MegaLights does, only helps where not all are looked at.
 
 It needs ray queries. Previews of cameras use shadow maps instead. Where something moves, shadows are up to about 12 frames behind and a little blurry.
+Small highlights on smooth floors, and on skin, get blurred where more than 256 lamps overlap. Surfaces right next to a large lamp, such as its post, stay too dark.
+Smoke and glass show the light of lamps without these shadows, and fog has those of **Lamp shadows**, if that is on too.
+In a scene without lamps it does nothing and costs nothing.
 **The speed on the M1 Max is not measured yet**, and that chip follows rays in software, so it is off in
 every preset. Switch it on in the Render tab, or with `--with high+manylights`.
 
@@ -924,7 +961,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 
 1. Measure screen-space reflections: `--bench --with high,high+reflections`.
 2. Measure impostors: `--bench --scene outdoor,stress --with high,high+impostors`, and the forest.
-3. Measure shadows for every lamp: `--bench --scene night --with high,high+manylights`.
+3. Measure Many Lights: `--bench --scene night --with high,high+manylights`.
 4. Measure virtual shadow maps: `--bench --scene outdoor,stress --with high,high+virtualshadows`.
 5. Measure occlusion culling: `--bench --scene stress --with high,high+occlusion`.
 6. Measure fog and clouds: `--bench --scene outdoor,night --with high,high+volumetrics`.
