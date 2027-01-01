@@ -75,6 +75,14 @@ struct GraphResult {
     // With fuzz, the color is that of the fuzz.
     inner: f32,
     tint: vec3f,
+    // How much of the surface is there, how much stronger light bends in it than in air, and what color
+    // what is behind it gets. 1 if nothing behind it is seen.
+    opacity: f32,
+    bends: f32,
+    passes: vec3f,
+    // Its light is added to what is behind it.
+    adds: bool,
+    two_sided: bool,
     // The rest only counts if it is `special`.
     special: bool,
     occlusion: f32,
@@ -92,6 +100,9 @@ fn graph_plain() -> GraphResult {
     out.inner = 1.0;
     out.tint = vec3f(1.0);
     out.occlusion = 1.0;
+    out.opacity = 1.0;
+    out.bends = 1.0;
+    out.passes = vec3f(1.0);
     return out;
 }
 

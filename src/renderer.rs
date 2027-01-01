@@ -16,6 +16,7 @@ use crate::{
     exposure::{self, Exposure, Meter},
     film,
     gfx::{self, view},
+    glass::{self, Glass},
     gpu::Gpu,
     impostors::{self, Impostors},
     lamp_shadows::{self, FACES, LampShadows},
@@ -192,6 +193,7 @@ struct Targets {
     subsurface: Option<Subsurface>,
     /// The same as for `decals`.
     water: Option<Water>,
+    glass: Option<Glass>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -304,6 +306,8 @@ pub struct Renderer {
     particles: Option<Particles>,
     /// Made when it is first wanted.
     subsurface_pipeline: Option<wgpu::RenderPipeline>,
+    /// Made when something is see-through, for its material's nodes.
+    glass_pipelines: Option<glass::Pipelines>,
     /// Made when there is some water.
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
@@ -458,6 +462,7 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            glass_pipelines: None,
             water_pipeline: None,
             subsurface_pipeline: None,
             particles: None,
@@ -509,9 +514,13 @@ impl Renderer {
         if extra_changed || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
             self.decal_pipeline = None;
+            self.glass_pipelines = None;
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
+        }
+        if !glass::meshes(&old_scene).eq(glass::meshes(&self.scene)) {
+            self.targets.glass = None;
         }
         if extra_changed {
             [self.targets.glow, self.targets.traits] = extra.create(device, self.targets.size);
@@ -537,6 +546,7 @@ impl Renderer {
         if edit != Edit::Kept {
             self.targets.decals = None;
             self.targets.water = None;
+            self.targets.glass = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -590,6 +600,8 @@ impl Renderer {
             return;
         }
         if tiles != known {
+            self.glass_pipelines = None;
+            self.targets.glass = None;
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
             if let Some(mut impostors) = shared.impostors.take() {
                 let inputs = self.impostor_inputs();
@@ -726,6 +738,7 @@ impl Renderer {
             // It may have been away as a `Side` while the images were replaced.
             self.targets.images = images;
             self.targets.decals = None;
+            self.targets.glass = None;
             self.targets.bind_many_lights(&self.device, &self.shared);
         }
         let known = self.targets.settings;
@@ -865,6 +878,15 @@ impl Renderer {
             let water = Water::new(device, pipeline.clone(), &self.water_inputs());
             self.targets.water = Some(water);
         }
+        if self.targets.glass.is_none() && self.scene.solid_count() < self.scene.objects.len() {
+            let (device, graphs) = (&self.device, &self.scene.graphs);
+            let pipelines = self.glass_pipelines.get_or_insert_with(|| {
+                let tiles = self.shared.data.virtual_textures.is_some();
+                glass::create_pipelines(device, graphs, &gbuffer_formats(graphs, tiles))
+            });
+            let glass = Glass::new(device, pipelines.clone(), &self.glass_inputs());
+            self.targets.glass = Some(glass);
+        }
     }
 
     fn water_inputs(&self) -> water::Inputs<'_> {
@@ -879,6 +901,28 @@ impl Renderer {
             environment: &shared.panorama.view,
             environment_sampler: &shared.panorama.sampler,
             cloud_noise: &shared.cloud_noise,
+            lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
+            depth: &targets.depth,
+            motion: &targets.gbuffer[2],
+        }
+    }
+
+    fn glass_inputs(&self) -> glass::Inputs<'_> {
+        let (shared, targets) = (&self.shared, &self.targets);
+        glass::Inputs {
+            scene: &self.scene,
+            data: &shared.data,
+            frame_buffer: &shared.frame_buffer,
+            views: shared.visibility.views(),
+            shadow_map: &shared.shadows.map,
+            shadow_sampler: &shared.shadows.sampler,
+            linear_sampler: &shared.linear_sampler,
+            environment: &shared.panorama.view,
+            environment_sampler: &shared.panorama.sampler,
+            cloud_noise: &shared.cloud_noise,
+            reflection_table: &shared.reflection_table,
+            clusters: &shared.clusters,
+            probes: (shared.probes.as_ref()).map_or(&shared.no_probes, |probes| &probes.textures),
             lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
             depth: &targets.depth,
             motion: &targets.gbuffer[2],
@@ -1091,10 +1135,11 @@ impl Renderer {
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
-                // Fog, water and particles look into the usual shadow map.
+                // Fog, water, glass and particles look into the usual shadow map.
                 let has_maps = self.targets.sun.is_none()
                     || self.targets.air.is_some()
                     || !self.scene.waters.is_empty()
+                    || self.targets.glass.is_some()
                     || !self.scene.emitters.is_empty();
                 Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
@@ -1438,6 +1483,14 @@ impl Renderer {
         if let Some(water) = &self.targets.water {
             water.draw(encoder, &self.water_inputs(), &mut profiler);
         }
+        if let Some(glass) = &self.targets.glass {
+            let camera = (
+                uniform.view,
+                [uniform.slopes.x, uniform.slopes.y],
+                frame.time,
+            );
+            glass.draw(encoder, &self.glass_inputs(), camera, &mut profiler);
+        }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
                 frame_buffer: &shared.frame_buffer,
@@ -1609,7 +1662,7 @@ impl Renderer {
             scene: &self.scene,
             data: &self.shared.data,
             pipelines: (!self.shared.data.has_tiles()).then_some(&self.gbuffer_pipelines),
-            formats: gbuffer_formats(&self.scene.graphs),
+            formats: gbuffer_formats(&self.scene.graphs, false),
             depth_format: DEPTH_FORMAT,
             frame_buffer: &self.shared.frame_buffer,
             visibility: &self.shared.visibility,
@@ -1725,6 +1778,9 @@ impl Renderer {
         let flat = self.flat && part == Part::Seen;
         if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
             impostors.draw(&mut pass);
+        }
+        if let Some(glass) = self.targets.glass.as_ref().filter(|_| from_behind) {
+            glass.draw_surfaces(&mut pass, &self.scene, &self.shared.data);
         }
         let virtualized = self.shared.virtualized.as_ref();
         if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
@@ -1989,6 +2045,7 @@ impl Targets {
             matte,
             subsurface: None,
             water: None,
+            glass: None,
             sun,
             has_history: false,
             nothing_known,
@@ -2251,21 +2308,14 @@ pub fn with_extra(graphs: &Graphs, source: &str) -> String {
     source.replace("@location(5) wanted", &format!("@location({last}) wanted"))
 }
 
-fn gbuffer_formats(graphs: &Graphs) -> &'static [Format] {
-    const ALL: [Format; 5] = {
-        let [color, normal, motion] = GBUFFER_FORMATS;
-        [color, normal, motion, HDR_FORMAT, TRAITS_FORMAT]
-    };
-    const WITH_TRAITS: [Format; 4] = {
-        let [color, normal, motion] = GBUFFER_FORMATS;
-        [color, normal, motion, TRAITS_FORMAT]
-    };
-    match (graphs.glow, graphs.traits) {
-        (true, true) => &ALL,
-        (true, false) => &ALL[..4],
-        (false, true) => &WITH_TRAITS,
-        (false, false) => &GBUFFER_FORMATS,
-    }
+fn gbuffer_formats(graphs: &Graphs, tiles: bool) -> Vec<Format> {
+    let extra = [
+        graphs.glow.then_some(HDR_FORMAT),
+        graphs.traits.then_some(TRAITS_FORMAT),
+        tiles.then_some(WANTED_FORMAT),
+    ];
+    let all = GBUFFER_FORMATS.into_iter();
+    all.chain(extra.into_iter().flatten()).collect()
 }
 
 fn gbuffer_pipelines_of(
@@ -2276,10 +2326,7 @@ fn gbuffer_pipelines_of(
     vertex: &str,
     buffers: &[Option<wgpu::VertexBufferLayout>],
 ) -> [wgpu::RenderPipeline; 3] {
-    let mut formats = gbuffer_formats(graphs).to_vec();
-    if tiles {
-        formats.push(WANTED_FORMAT);
-    }
+    let formats = gbuffer_formats(graphs, tiles);
     [
         (Some(wgpu::Face::Back), "fs_main"),
         (None, "fs_main"),
@@ -2447,7 +2494,7 @@ mod tests {
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
-        material_graph::{Graph, Kind, Shading, Value, tests::everything},
+        material_graph::{Blend, Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
         path_settings::{Method, PathSettings},
         picture::{self, Canvas, Picture},
@@ -2581,7 +2628,7 @@ mod tests {
         };
         let mut documents = edits();
         documents.push(with_graph(Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         }));
         let mut edited = new(&documents[0]);
@@ -2778,7 +2825,7 @@ mod tests {
         let mut documents = edits();
         // A material made of nodes needs other shaders for following rays.
         let mut graph = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         };
         let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
@@ -3179,7 +3226,7 @@ mod tests {
         };
         // It cuts nothing out, but is drawn as if it could.
         let masked = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..graph.clone()
         };
         let [mut plain, mut nodes, mut masked] = [plain, with_graph(graph), with_graph(masked)]
@@ -4592,7 +4639,7 @@ mod tests {
         graph.set(node, "image", Value::Number(1.0)).unwrap();
         graph.connect(node, "rgb", 1, "base_color").unwrap();
         graph.connect(node, "a", 1, "opacity_mask").unwrap();
-        graph.masked = true;
+        graph.blend = Blend::Masked;
         document.materials.push(Arc::new(MaterialAsset {
             id: 1,
             name: String::new(),

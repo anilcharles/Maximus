@@ -150,6 +150,9 @@ fn page_entry(level: u32, page: vec2i) -> u32 {
     return (level * SUN_WINDOW + wrapped.y) * SUN_WINDOW + wrapped.x;
 }
 
+// The `batch` of an object that is see-through, which is drawn by glass.wgsl.
+const SEE_THROUGH = 0xffffffffu;
+
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
 struct Object {
     model: array<vec4f, 3>,
@@ -481,6 +484,12 @@ fn grazing_reflectance(surface: Surface) -> f32 {
 fn fresnel(surface: Surface, cosine: f32) -> vec3f {
     let f0 = reflectance(surface);
     return f0 + (grazing_reflectance(surface) - f0) * pow(saturate(1.0 - cosine), 5.0);
+}
+
+// Which way light goes on that gets through a surface. `bends` is how much stronger light bends in the
+// thing than in air. 0 if all of it is mirrored back inside.
+fn bent(direction: vec3f, normal: vec3f, bends: f32, inside: bool) -> vec3f {
+    return refract(direction, normal, select(1.0 / bends, bends, inside));
 }
 
 // GGX, from "Microfacet Models for Refraction through Rough Surfaces" (Walter et al., 2007).

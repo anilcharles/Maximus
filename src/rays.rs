@@ -18,6 +18,8 @@ use crate::{
 /// What rays can hit. Must match the masks in rays.wgsl.
 const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
+/// What is see-through.
+const GLASS: u8 = 4;
 /// The most triangles that stay prepared for scenes that aren't shown.
 const MOST_RESTING: usize = 8_000_000;
 
@@ -166,7 +168,11 @@ impl World {
                 &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
                 index as u32,
-                if glows { GLOWING } else { NOT_GLOWING },
+                match (material.see_through, glows) {
+                    (true, _) => GLASS,
+                    (_, true) => GLOWING,
+                    _ => NOT_GLOWING,
+                },
                 0,
                 flags,
             ));

@@ -132,6 +132,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/subsurface.rs` | Light that gets into skin and wax |
 | `src/particles.rs` | Smoke, dust and sparks |
 | `src/water.rs` | Water with waves |
+| `src/glass.rs` | See-through objects, which bend what is behind them |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |

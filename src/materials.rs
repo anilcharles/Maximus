@@ -171,6 +171,8 @@ pub struct Graphs {
     pub glow: bool,
     /// Some have what only few materials have: see `Compiled::traits`.
     pub traits: bool,
+    /// Some are see-through.
+    pub see_through: bool,
 }
 
 impl Graphs {
@@ -184,6 +186,7 @@ impl Graphs {
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
         self.traits |= compiled.traits;
+        self.see_through |= compiled.see_through;
         Some(self.count)
     }
 
@@ -200,7 +203,7 @@ impl Graphs {
             }
         }
         format!(
-            "{}\n{}
+            "const HAS_GLASS = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -223,6 +226,7 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.see_through,
             include_str!("shaders/graph.wgsl"),
             self.code,
         )
@@ -316,6 +320,8 @@ impl<'a> Maker<'a> {
             parameters: first,
             translucent,
             scatter: subsurface / 1000.0,
+            see_through: compiled.see_through,
+            two_sided: compiled.two_sided,
             images: Images {
                 cutoff: if compiled.masked { 1.0 } else { 0.0 },
                 ..Images::NONE

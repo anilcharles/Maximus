@@ -17,7 +17,7 @@ use crate::{
     editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
-    material_graph::{Displacement, Graph, Kind, Pin, Shading, Value},
+    material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
@@ -96,7 +96,8 @@ pub enum Edit {
     /// How the displacement moves the surface.
     Displace(Displacement),
     /// Whether there are holes, and from which value of the mask on.
-    Blend(bool, f32),
+    Blend(Blend, f32),
+    TwoSided(bool),
     /// How light acts on it.
     Shade(Shading),
     /// How much light shines through, and how far it gets inside.
@@ -486,7 +487,7 @@ impl Editor {
                     object.is_some_and(|object| object.shape == Shape::Decal)
                 };
                 if input == "base_color" && !objects.is_empty() && objects.iter().all(is_decal) {
-                    graph.masked = true;
+                    graph.blend = Blend::Masked;
                     graph.connect(node, "a", 1, "opacity_mask")?;
                 }
                 let source = Source::Nodes { graph, draft: None };
@@ -773,11 +774,12 @@ impl Editor {
                 selected = Some(vec![node]);
             }
             Edit::Displace(displacement) => next.displacement = displacement.limited(),
-            Edit::Blend(masked, clip) => {
+            Edit::TwoSided(two_sided) => next.two_sided = two_sided,
+            Edit::Blend(blend, clip) => {
                 if !clip.is_finite() {
                     return Err("That number is too large.".into());
                 }
-                (next.masked, next.clip) = (masked, clip);
+                (next.blend, next.clip) = (blend, clip);
             }
             Edit::Inside(translucent, subsurface) => {
                 if !translucent.is_finite() || !subsurface.is_finite() {

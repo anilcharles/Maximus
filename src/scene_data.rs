@@ -122,6 +122,7 @@ pub struct SceneData {
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
+    /// How many are in `batches`. Those that are see-through come after them in `objects`.
     pub object_count: u32,
     pub light_count: u32,
     pub decals: wgpu::Buffer,
@@ -179,7 +180,11 @@ fn object_data(
         previous_model: rows(object.transform_at(previous_time)),
         material: object.material as u32,
         mesh: object.mesh as u32,
-        batch: batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
+        // What is see-through is in none.
+        batch: match scene.materials[object.material].see_through {
+            true => u32::MAX,
+            false => batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
+        },
         tiled: u32::from(scene.meshes[object.mesh].tiled),
         sway: object.sway,
         clear: 0.0,
@@ -286,13 +291,18 @@ fn moving(scene: &Scene) -> Vec<usize> {
 fn batches(scene: &Scene) -> Vec<Batch> {
     let mut batches = Vec::new();
     let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
-    let same = |a: &Object, b: &Object| a.mesh == b.mesh && cutout(a) == cutout(b);
-    for group in scene.objects.chunk_by(same) {
+    let two_sided = |object: &Object| {
+        scene.meshes[object.mesh].two_sided || scene.materials[object.material].two_sided
+    };
+    let same = |a: &Object, b: &Object| {
+        a.mesh == b.mesh && cutout(a) == cutout(b) && two_sided(a) == two_sided(b)
+    };
+    for group in scene.objects[..scene.solid_count()].chunk_by(same) {
         let first = batches.last().map_or(0, |batch: &Batch| batch.objects.end);
         batches.push(Batch {
             mesh: group[0].mesh,
             objects: first..first + group.len() as u32,
-            two_sided: scene.meshes[group[0].mesh].two_sided,
+            two_sided: two_sided(&group[0]),
             cutout: cutout(&group[0]),
         });
     }
@@ -383,7 +393,7 @@ impl SceneData {
             batches,
             streaming,
             streams: false,
-            object_count: scene.objects.len() as u32,
+            object_count: scene.solid_count() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
             material_count: scene.materials.len(),
@@ -507,6 +517,7 @@ impl SceneData {
             || self.light_count as usize != scene.lights.len()
             || self.decal_count as usize != scene.decals.len()
             || self.water_count as usize != scene.waters.len()
+            || self.object_count as usize != scene.solid_count()
             || self.material_count != scene.materials.len()
         {
             let new = Changing::new(device, scene, &batches, time);
@@ -521,7 +532,7 @@ impl SceneData {
             self.water_count = scene.waters.len() as u32;
             self.object_copy = new.object_copy;
             self.batches = batches;
-            self.object_count = scene.objects.len() as u32;
+            self.object_count = scene.solid_count() as u32;
             self.light_count = scene.lights.len() as u32;
             self.material_count = scene.materials.len();
             self.parameter_count = scene.graphs.parameters.len();
