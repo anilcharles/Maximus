@@ -597,8 +597,17 @@ impl Graph {
                 (wire.from, wire.output) = (*from, output.clone());
             }
         }
-        let checked = next.check();
-        for node in function.nodes.iter().filter(|node| is_input(node)) {
+        let mut inputs: Vec<&Node> = function.nodes.iter().filter(|n| is_input(n)).collect();
+        // What an input is without a connection can come from another one, which has to be first.
+        while !inputs.is_empty() {
+            let is_first = |node: &&Node| {
+                let before = next.before(ids[&node.id]);
+                let mut others = inputs.iter().filter(|other| other.id != node.id);
+                others.all(|other| !before.contains(&ids[&other.id]))
+            };
+            let first = inputs.iter().position(is_first).unwrap_or(0);
+            let node = inputs.remove(first);
+            let checked = next.check();
             let own = ids[&node.id];
             let pin = INPUTS.get(pin_number(node)).copied().unwrap_or_default();
             let wire = next.wire_to(call, pin).cloned();
@@ -650,6 +659,20 @@ impl Graph {
         *self = next;
         added.sort_unstable();
         Ok(added)
+    }
+
+    /// All nodes that lead to this one.
+    fn before(&self, node: u32) -> HashSet<u32> {
+        let mut found = HashSet::new();
+        let mut waiting = vec![node];
+        while let Some(node) = waiting.pop() {
+            for wire in self.wires.iter().filter(|wire| wire.to == node) {
+                if found.insert(wire.from) {
+                    waiting.push(wire.from);
+                }
+            }
+        }
+        found
     }
 
     /// Adds the nodes that do what a Function Input does with a value of another length.
@@ -1026,6 +1049,42 @@ mod tests {
             let problems = graph.compile(None).problems;
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(roughness(&graph), before, "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_input_can_lead_to_another() {
+        for is_connected in [false, true] {
+            let mut function = Graph::new_function();
+            let second = only(&function, Kind::FunctionInput);
+            let first = function.add(Kind::FunctionInput, [0.0; 2]).unwrap();
+            for input in [first, second] {
+                let text = Value::Text("Vector3".into());
+                function.set(input, "type", text).unwrap();
+            }
+            function.set(first, "x", Value::Number(0.5)).unwrap();
+            let between = function.add(Kind::Saturate, [0.0; 2]).unwrap();
+            function.connect(first, "out", between, "input").unwrap();
+            function.connect(between, "out", second, "preview").unwrap();
+            let functions = [(7, function)];
+            let mut graph = Graph::default();
+            let color = graph.add(Kind::Constant3Vector, [0.0; 2]).unwrap();
+            let node = call(&mut graph, 7, &functions);
+            if is_connected {
+                graph.connect(color, "out", node, "in2").unwrap();
+            }
+            let part = graph.add(Kind::ComponentMask, [0.0; 2]).unwrap();
+            for name in ["r", "g", "b", "a"] {
+                graph.set(part, name, Value::Flag(name == "r")).unwrap();
+            }
+            graph.connect(node, "out1", part, "input").unwrap();
+            graph.connect(part, "out", 1, "roughness").unwrap();
+            link(&mut graph, &functions);
+            let before = roughness(&graph);
+            graph.expand(node).unwrap();
+            link(&mut graph, &functions);
+            assert!(graph.nodes.iter().all(|node| node.kind != Kind::Append));
+            assert_eq!(roughness(&graph), before);
         }
     }
 

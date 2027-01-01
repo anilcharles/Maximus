@@ -910,23 +910,30 @@ impl Editor {
                 if graph.linked.functions.contains_key(&id))
         };
         let users = self.document.materials.iter().filter(uses);
-        let users: Vec<u32> = users.map(|material| material.id).collect();
+        let names = |material: &MaterialAsset| -> Vec<String> {
+            let Source::Nodes { graph, .. } = &material.source else {
+                return Vec::new();
+            };
+            let parameters = graph.parameters().into_iter();
+            parameters.map(|node| node.title()).collect()
+        };
+        let users: Vec<(u32, Vec<String>)> = users
+            .map(|material| (material.id, names(material)))
+            .collect();
         self.document.rename_values(id, renamed);
         self.document.link_functions();
-        for user in users {
-            let Some(Source::Nodes { graph, .. }) =
-                self.document.material(user).map(|known| &known.source)
-            else {
+        for (user, before) in users {
+            // It can have parameters of its own with the old name or the new one.
+            let Some(known) = self.document.material(user) else {
                 continue;
             };
-            // It can have a parameter of its own with the old name.
-            let names: Vec<String> = graph
-                .parameters()
-                .into_iter()
-                .map(|node| node.title())
-                .collect();
+            let names = names(known);
             let renamed: Vec<_> = renamed
                 .iter()
+                .filter(|(_, new, _)| {
+                    let is_gone = renamed.iter().any(|(old, ..)| old == new);
+                    is_gone || !before.contains(new)
+                })
                 .map(|(old, new, is_left)| {
                     (old.clone(), new.clone(), *is_left || names.contains(old))
                 })
