@@ -98,7 +98,9 @@ fn is_solid(found: RayIntersection) -> bool {
 }
 
 fn normal_of(object: Object, vertex: u32) -> vec3f {
-    return normalize(transform_normal(object.model, load_vertex(vertex, 3u)));
+    let normal = transform_normal(object.model, load_vertex(vertex, 3u));
+    // Something pressed flat can have some without a length.
+    return normal / max(length(normal), 1e-20);
 }
 
 // The way up from `position` to the plane that touches the round surface at `corner`, or nothing
@@ -147,9 +149,14 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     // Leaves and blades are flat, and their normals may be those of the whole plant.
     if mesh.z == 0u {
         let position = (*hit).surface.position;
-        (*hit).rise = above_triangle(position, pa, normal_of(object, a) * side) * (1.0 - w.x - w.y)
-            + above_triangle(position, pb, normal_of(object, b) * side) * w.x
-            + above_triangle(position, pc, normal_of(object, c) * side) * w.y;
+        let up = (*hit).flat_normal;
+        let na = normal_of(object, a) * side;
+        let nb = normal_of(object, b) * side;
+        let nc = normal_of(object, c) * side;
+        // A box with the normals of a ball is still a box.
+        let round = smoothstep(0.7, 0.85, min(dot(na, up), min(dot(nb, up), dot(nc, up))));
+        (*hit).rise = round * (above_triangle(position, pa, na) * (1.0 - w.x - w.y)
+            + above_triangle(position, pb, nb) * w.x + above_triangle(position, pc, nc) * w.y);
     }
     (*hit).surface.view = -direction;
     (*hit).surface.color = material.color;
@@ -207,18 +214,28 @@ fn leave(hit: Hit, direction: vec3f) -> vec3f {
     return hit.surface.position + hit.flat_normal * side * (2e-4 + 2e-6 * max(p.x, max(p.y, p.z)));
 }
 
-// Like `can_leave` and `leave`, for rays straight to a light. They start on the round surface,
-// because flat triangles would put their own edges into the shadows of low light.
-fn can_see(hit: Hit, direction: vec3f) -> bool {
-    return can_leave(hit, direction)
-        || (any(hit.rise != vec3f(0.0)) && dot(hit.round_normal, direction) > 0.0);
+// How far above the triangle a ray to the sun or a lamp starts, where flat triangles would put
+// their own edges into low light. Higher light needs less, and then the shadows of what stands
+// close to the surface stay whole. `away` is how far the light is.
+fn rise_to(hit: Hit, direction: vec3f, away: f32) -> vec3f {
+    let height = dot(hit.round_normal, direction);
+    if height <= 0.0 || all(hit.rise == vec3f(0.0)) {
+        return vec3f(0.0);
+    }
+    let low = 1.0 - smoothstep(0.1, 0.4, dot(hit.flat_normal, direction));
+    // Never past a lamp.
+    return hit.rise * low * min(0.5 * height * away / length(hit.rise), 1.0);
 }
 
-fn leave_round(hit: Hit, direction: vec3f) -> vec3f {
-    if dot(hit.round_normal, direction) <= 0.0 {
+fn can_see(hit: Hit, direction: vec3f, rise: vec3f) -> bool {
+    return can_leave(hit, direction) || any(rise != vec3f(0.0));
+}
+
+fn leave_round(hit: Hit, direction: vec3f, rise: vec3f) -> vec3f {
+    if all(rise == vec3f(0.0)) {
         return leave(hit, direction);
     }
-    return leave(hit, hit.flat_normal) + hit.rise;
+    return leave(hit, hit.flat_normal) + rise;
 }
 
 // How much light from `light` goes on to where the ray came from, including the cosine.
@@ -255,8 +272,9 @@ fn sunlight(hit: Hit) -> vec3f {
     let direction = normalize(basis(frame.sun_direction.xyz) * vec3f(around, 1.0));
     found_direction = direction;
     let light = reflected(hit, direction) * frame.sun_color.rgb;
-    if all(light == vec3f(0.0)) || !can_see(hit, direction)
-        || blocked(leave_round(hit, direction), direction, 1.0e5) {
+    let rise = rise_to(hit, direction, 1.0e5);
+    if all(light == vec3f(0.0)) || !can_see(hit, direction, rise)
+        || blocked(leave_round(hit, direction, rise), direction, 1.0e5) {
         return vec3f(0.0);
     }
     return light;
@@ -288,10 +306,11 @@ fn lamplight(hit: Hit) -> vec3f {
         return vec3f(0.0);
     }
     found_direction = normalize(chosen_position - hit.surface.position);
-    let origin = leave_round(hit, found_direction);
+    let rise = rise_to(hit, found_direction, distance(chosen_position, hit.surface.position));
+    let origin = leave_round(hit, found_direction, rise);
     let to_light = chosen_position - origin;
-    let distance = length(to_light);
-    if !can_see(hit, to_light) || blocked(origin, to_light / distance, distance) {
+    let away = length(to_light);
+    if !can_see(hit, found_direction, rise) || blocked(origin, to_light / away, away) {
         return vec3f(0.0);
     }
     return chosen * sum / chosen_weight;
