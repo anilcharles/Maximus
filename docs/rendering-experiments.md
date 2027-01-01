@@ -2,8 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -777,7 +776,7 @@ Smoke and glass show the light of lamps without these shadows, and fog has those
 In a scene without lamps it does nothing and costs nothing.
 
 On the M1 Max, which follows rays in software, a frame of `night` at 2560×1440 took the graphics card this many ms, on average over
-runs that agreed within 1.5%:
+runs that agreed within 1.5%. Measured on 1 January 2027, when High had no demand-driven probes yet:
 
 | | High | High with Many Lights |
 |---|---|---|
@@ -1055,7 +1054,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 2. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
 3. Make virtual shadow maps draw less while the camera moves: they take 6.1 ms in `outdoor`.
 4. Measure the methods of path tracing, as described in their section, also with an HDRI.
-5. Make the smoothing of Many Lights faster, which takes 5.4 ms on the M1 Max, and measure it with more than 256 lamps in one place.
+5. Make the smoothing of Many Lights faster, which takes 5.4 ms on the M1 Max, and measure it with more than 256 lamps in one place, in `indoor` and in `every-setting`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 
