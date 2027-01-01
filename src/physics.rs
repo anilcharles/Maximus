@@ -30,6 +30,7 @@ use crate::{
     animation::{Animated, Moves, Property},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
+    routes::{Route, Routes, Size},
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
     sound_walls::{Piece, Solids},
@@ -101,6 +102,7 @@ pub struct Physics {
     /// A new one for every start.
     number: u64,
     surfaces: HashMap<RigidBodyHandle, SoundsLike>,
+    routes: Routes,
 }
 
 impl Physics {
@@ -244,6 +246,7 @@ impl Physics {
             cost: Duration::ZERO,
             number: STARTS.fetch_add(1, Ordering::Relaxed),
             surfaces,
+            routes: Routes::default(),
         })
     }
 
@@ -282,6 +285,9 @@ impl Physics {
         for falling in self.falling.iter_mut().flatten() {
             falling.before = place_of(&self.world.bodies, falling.handle);
         }
+        // What an animation moves, or what turns or circles all the time, is no wall.
+        let moving = self.pushing.iter().map(|pushing| pushing.handle);
+        self.routes.step(&self.world, &self.bodies, moving);
     }
 
     fn end_step(&mut self) {
@@ -463,6 +469,7 @@ impl Physics {
             body.set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
         let from = *body.next_position();
+        self.routes.walks(handle);
         let way = Vector::from_array((velocity * STEP).to_array());
         let collider = body.colliders().first().copied();
         let shape = collider.map(|collider| &self.world.colliders[collider]);
@@ -543,6 +550,41 @@ impl Physics {
         Some((moved.grounded, is_new))
     }
 
+    /// Where something that walks has to go next to get to a place without bumping into what stands
+    /// around.
+    pub fn way(&mut self, index: usize, to: Vec3) -> Route {
+        let Some((at, _)) = self.place_now(index) else {
+            return Route::None;
+        };
+        let Some(handle) = self.handle(index) else {
+            return Route::None;
+        };
+        // Nobody is in their own way.
+        self.routes.walks(handle);
+        let body = &self.world.bodies[handle];
+        let collider = body.colliders().first();
+        let collider = collider.map(|&collider| &self.world.colliders[collider]);
+        let (size, feet) = match collider {
+            Some(collider) => {
+                let around = collider.shape().compute_local_aabb();
+                let own = collider.position_wrt_parent();
+                let middle = own.map_or(0.0, |own| own.translation.y) + around.center().y;
+                let half = around.half_extents();
+                let size = Size::new(half.x.min(half.z), half.y * 2.0);
+                (size, half.y - middle)
+            }
+            None => (Size::new(0.3, 1.0), 0.0),
+        };
+        let from = at - Vec3::Y * (feet - 0.1);
+        let route = self.routes.find(&self.world, size, from, to);
+        self.routes.tidy();
+        match route {
+            // As high above the floor as it is itself.
+            Route::Next(next) if next != to => Route::Next(next + Vec3::Y * feet),
+            route => route,
+        }
+    }
+
     /// Others of the crowd no longer stop it. Game scripts keep them apart, and in a large crowd
     /// looking for every touch would take most of the time.
     pub fn join_crowd(&mut self, index: usize) {
@@ -600,6 +642,7 @@ impl Physics {
     pub fn remove(&mut self, index: usize) {
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
+            self.routes.forget(handle);
             self.surfaces.remove(&handle);
             self.falling[index] = None;
             self.pushing.retain(|pushing| pushing.handle != handle);
