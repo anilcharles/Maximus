@@ -116,16 +116,19 @@ impl FrameUniform {
     }
 }
 
-/// The distant parts of the sun's shadow map, which take turns: each is drawn in every second frame,
-/// and stays as it was in between.
+/// The sun's shadow map. Its distant parts take turns: each is drawn in every second frame, and stays
+/// as it was in between. So does every part while nothing in it changes.
 #[derive(Clone, Copy)]
 struct FarShadows {
     /// The view from the sun of every part, and the size of its texels, as it was last drawn.
     views: [(Mat4, f32); shadows::CASCADES],
     /// Which parts this frame draws.
     drawn: [bool; shadows::CASCADES],
+    /// Which parts show everything where it is now. One that waits for its turn may not.
+    fresh: [bool; shadows::CASCADES],
     camera: Camera,
     time: f32,
+    settings: Settings,
     /// `Renderer::edits` then.
     edits: u32,
 }
@@ -688,6 +691,7 @@ impl Renderer {
             return;
         }
         shared.visibility.meshes_moved(&self.queue, &shared.data);
+        self.known_shadows = None;
         if let Some(shadows) = &mut shared.virtual_shadows {
             shadows.outdate_all();
         }
@@ -1240,8 +1244,10 @@ impl Renderer {
         let mut plan = FarShadows {
             views: new,
             drawn: [true; shadows::CASCADES],
+            fresh: [true; shadows::CASCADES],
             camera: frame.camera,
             time: frame.time,
+            settings: frame.settings,
             edits: self.edits,
         };
         // Whatever draws the map says so afterwards.
@@ -1273,6 +1279,16 @@ impl Renderer {
                 let kept = shadows::NEAR_PARTS + usize::from(!known.drawn[shadows::NEAR_PARTS]);
                 plan.views[kept] = known.views[kept];
                 plan.drawn[kept] = false;
+            }
+            let is_still = known.edits == self.edits
+                && known.settings == frame.settings
+                && (self.shared.data).is_same_at(&self.scene, known.time, frame.time)
+                && (known.time == frame.time || !self.is_windy(frame));
+            for (part, view) in known.views.iter().enumerate() {
+                let stays = is_still && known.fresh[part];
+                // The sun would see exactly the same again.
+                plan.drawn[part] &= !(stays && *view == new[part]);
+                plan.fresh[part] = plan.drawn[part] || stays;
             }
         }
         self.planned_shadows = Some(plan);
@@ -4456,6 +4472,9 @@ mod tests {
         for _ in 0..3 {
             renderer.draw(&canvas.view, &frame, None);
         }
+        // And nothing has to be drawn.
+        let known = renderer.known_shadows.unwrap();
+        assert_eq!(known.drawn, [false; shadows::CASCADES]);
         let still = canvas.read(&gpu).unwrap();
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
