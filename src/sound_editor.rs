@@ -277,6 +277,7 @@ impl Editor {
             id: 0,
             name: image_name(&path),
             file: path,
+            cue: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,

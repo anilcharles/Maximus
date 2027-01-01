@@ -13,6 +13,8 @@ mod character_ui;
 mod characters;
 mod code_editor;
 mod code_ui;
+mod cue_player;
+mod cues;
 mod decals;
 mod demo_ui;
 mod demos;
