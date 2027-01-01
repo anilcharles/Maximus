@@ -5,7 +5,7 @@
 
 use std::{
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -144,17 +144,11 @@ impl Reflections {
 
     /// An effect that was made before, if there is still one.
     pub fn effect(&self) -> Option<Reflected> {
-        let stock = self.shared.stock.lock();
-        stock.unwrap_or_else(|stock| stock.into_inner()).pop()
+        locked(&self.shared.stock).pop()
     }
 
     fn tell(&self, change: impl FnOnce(&mut Ask)) {
-        let mut ask = self
-            .shared
-            .ask
-            .lock()
-            .unwrap_or_else(|ask| ask.into_inner());
-        change(&mut ask);
+        change(&mut locked(&self.shared.ask));
         self.shared.news.notify_one();
     }
 
@@ -193,22 +187,22 @@ impl Reflections {
     }
 }
 
+/// Also after another thread stopped while it had it. The thread of the sound device never does this.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// What the thread does: it waits for something to do, and follows all sounds once.
 fn work(audio: &'static SteamAudio, mut simulator: Simulator, head: &Arc<Head>, shared: &Shared) {
     let mut known: Vec<Arc<Spot>> = Vec::new();
     loop {
-        let stock = || {
-            shared
-                .stock
-                .lock()
-                .unwrap_or_else(|stock| stock.into_inner())
-        };
-        while stock().len() < STOCK
+        while locked(&shared.stock).len() < STOCK
             && let Ok(effect) = Reflected::new(head.clone(), SECONDS)
         {
-            stock().push(effect);
+            locked(&shared.stock).push(effect);
         }
         let ask = {
-            let ask = shared.ask.lock().unwrap_or_else(|ask| ask.into_inner());
+            let ask = locked(&shared.ask);
             let waits = |ask: &mut Ask| ask.ear.is_none() && !ask.ends;
             let ask = shared.news.wait_while(ask, waits);
             std::mem::take(&mut *ask.unwrap_or_else(|ask| ask.into_inner()))

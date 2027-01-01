@@ -21,7 +21,7 @@ use crate::{
     pictures::{Saved, Source, Still},
     processor,
     processor_tracer::ProcessorTracer,
-    profiler::FrameTimer,
+    profiler::{FrameTimer, Work},
     reference::{Live, Reference},
     renderer::{Frame, Renderer, Side},
     scene::Scene,
@@ -30,6 +30,7 @@ use crate::{
     ui_painter::{Picture, UiPainter},
 };
 
+/// The window, and everything that draws to it.
 pub struct WindowTarget {
     window: Arc<Window>,
     gpu: Gpu,
@@ -234,9 +235,9 @@ impl WindowTarget {
         memory.follow(&self.gpu);
     }
 
-    /// How long the graphics card worked on a frame, in seconds, once that is known. Each time is
+    /// How long the graphics card worked on a frame, once that is known. Each time is
     /// only told once. The path tracer decides itself how long it works, so it has none.
-    pub fn work_time(&mut self) -> Option<f32> {
+    pub fn work_time(&mut self) -> Option<Work> {
         self.timer.as_mut()?.read(&self.gpu)
     }
 

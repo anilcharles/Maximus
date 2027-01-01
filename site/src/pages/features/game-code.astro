@@ -1,4 +1,5 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import editor from '../../assets/editor-code.jpg';
@@ -7,7 +8,7 @@ import code from '../../assets/code.jpg';
 <Feature id="game-code" docs="#code" how="How to make a game">
   <div class="wrap big"><Shot first src={editor} alt="The script of a coin in the Maximus editor, with ready-made lines to put in on the right" /></div>
   <div class="wrap facts">
-    <div><h2>Start with a player</h2><p>Add Player gives you a figure that walks, runs, jumps and climbs stairs. Import a character with a skeleton to take its place.</p></div>
+    <div><h2>Start with a player</h2><p>Begin with a template, a level that can be played, or with an empty scene. Add Player gives you a figure that walks, runs, jumps and climbs stairs. Import a character with a skeleton to take its place.</p></div>
     <div><h2>Add what it meets</h2><p>Enemies, villagers, doors, things to collect and spawners are ready to play. Your code only says what is different.</p></div>
     <div><h2>Build levels</h2><p>Each scene is a level. What the player has collected comes along to the next one.</p></div>
   </div>
@@ -16,4 +17,50 @@ import code from '../../assets/code.jpg';
     <Shot half src={code} opens={editor} alt="The script of a coin that counts how many are left when the player touches it" />
   </section>
   <section class="wrap aside"><h2>Use an object again and again.</h2><p>Save an object with its look and its code, and place it in every level. Change one, press Update Everywhere, and all of them follow.</p></section>
+  <Details title={'Ready to play'} text={'Start from a template, or choose one from the Game menu and press F5.'} items={[
+    ['Game templates', 'Third Person Game and First Person Game are new projects with a level, made of code that you can read and change.'],
+    ['Player', 'Walks, runs, jumps, climbs stairs and pushes what is loose, with a camera that follows.'],
+    ['Enemy', 'Sees the player, comes closer and attacks. Health, speed, sight and damage are in the Inspector.'],
+    ['Character', 'Walks around near its place, and looks at the player who comes close.'],
+    ['Pickup', 'Is counted when the player touches it.'],
+    ['Projectile', 'Flies until it hits something, and hurts it.'],
+    ['Door', 'Opens for the player and shuts again. It can need a key.'],
+    ['Trigger', 'A box that nobody sees, which notices who goes in.'],
+    ['Spawner', 'Brings new enemies or other things from time to time, up to a number.'],
+    ['Game rules', 'Points, waves and everything else that belongs to no object.'],
+  ]} />
+  <Details title={'What your code can do'} items={[
+    ['Move and turn things', 'Place, rotate, scale, push, or walk with collisions.'],
+    ['React', 'When the game starts, in every step, on a touch and on damage.'],
+    ['Look around', 'Find objects by name or close by, or send a ray to see what is in the way.'],
+    ['Read the keys and the mouse', 'Held down, or just pressed.'],
+    ['Bring things in', 'Spawn, copy, hide and remove objects while the game runs.'],
+    ['Play animations', 'Start one, fade to the next, or mix walking and running by speed.'],
+    ['Play sounds and music', 'Start, fade and stop them, and send the music to another section.'],
+    ['Steer the camera', 'Let it follow somebody, or place it yourself.'],
+    ['Change levels', 'Go to the next scene, and remember coins, keys or names for later ones.'],
+    ['Talk to other scripts', 'Use what another object knows, or call what it can do.'],
+    ['Show text', 'Over the game, or in the Console.'],
+    ['Numbers in the Inspector', 'Mark a number of your script, and you can change it for each object without code.'],
+  ]} />
+  <Details title={'The code editor'} items={[
+    ['In a tab', 'Beside your scenes, in the same window.'],
+    ['Compiles while you type', 'Mistakes are marked in their line, with what the compiler says.'],
+    ['Ready-made lines', 'Click one on the side to put it in where the cursor is.'],
+    ['Where it is used', 'See every object that runs the script, and give it to more.'],
+    ['Files of your project', 'Scripts lie in Assets beside materials and sounds, and belong to all scenes.'],
+    ['Your own code', 'Import Rust files from another place.'],
+  ]} />
+  <Details title={'Safe to try'} note={'Menus, saved games and programs of their own are not there yet.'} items={[
+    ['Real Rust', 'Compiled by the real Rust compiler, with its standard library.'],
+    ['Kept apart', 'Scripts run as WebAssembly. They can\'t reach your files or the internet.'],
+    ['It can\'t take the editor down', 'A script that crashes or never ends stops the game with a message.'],
+    ['Steps of the same length', 'A slow computer gets the same result as a fast one.'],
+  ]} />
+  <Details title={'Reusable objects'} items={[
+    ['Save once', 'With its look, its scripts and their numbers, for all scenes of the project.'],
+    ['Update Everywhere', 'Change one and give the change to all others.'],
+    ['Only here', 'Or keep a change for this one. The Inspector lists what is different.'],
+    ['Variants', 'A stronger enemy that follows the first one in everything you didn\'t change.'],
+  ]} />
 </Feature>

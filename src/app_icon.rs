@@ -49,18 +49,18 @@ pub fn show(_: &Window) {
 /// On Wayland, the icon comes from the desktop instead, and this does nothing.
 #[cfg(not(target_os = "macos"))]
 pub fn show(window: &Window) {
-    match winit::window::Icon::from_rgba(picture().into_raw(), SIZE, SIZE) {
-        Ok(icon) => {
-            // Windows has a small one for the title bar and a large one for the taskbar.
-            #[cfg(windows)]
-            winit::platform::windows::WindowExtWindows::set_taskbar_icon(
-                window,
-                Some(icon.clone()),
-            );
-            window.set_window_icon(Some(icon));
-        }
-        Err(error) => log::warn!("could not make the icon: {error}"),
-    }
+    let icon = icon();
+    // Windows has a small one for the title bar and a large one for the taskbar.
+    #[cfg(windows)]
+    winit::platform::windows::WindowExtWindows::set_taskbar_icon(window, icon.clone());
+    window.set_window_icon(icon);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn icon() -> Option<winit::window::Icon> {
+    winit::window::Icon::from_rgba(picture().into_raw(), SIZE, SIZE)
+        .inspect_err(|error| log::warn!("could not make the icon: {error}"))
+        .ok()
 }
 
 #[cfg(test)]

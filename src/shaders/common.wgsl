@@ -1,7 +1,10 @@
 // Shared by every shader. Comes after the USE_ constants from settings.rs.
 
-// Must match `LEVELS` in probes.rs.
+// Must match `LEVELS` and `COUNT` in probes.rs.
 const PROBE_LEVELS = 3u;
+const PROBE_COUNT = vec3i(16, 8, 16);
+const PROBES_PER_LEVEL = 2048u;
+const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
 
 // Must match `FrameUniform` in renderer.rs.
 struct Frame {
@@ -429,6 +432,14 @@ fn panorama(direction: vec3f, level: f32) -> vec3f {
     let around = atan2(direction.x, direction.z) - frame.map.y;
     let uv = vec2f(fract(0.5 - around / (2.0 * PI)), acos(clamp(direction.y, -1.0, 1.0)) / PI);
     return textureSampleLevel(environment, environment_sampler, uv, level).rgb * frame.map.z;
+}
+
+// Where a probe is: xyz: its cell, counted from the center of the world, w: its level
+fn probe_cell(probe: u32) -> vec4i {
+    let level = probe / PROBES_PER_LEVEL;
+    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
+    let first = vec3i(frame.probe_levels[level].xyz);
+    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
 }
 
 // What is seen behind the scene.

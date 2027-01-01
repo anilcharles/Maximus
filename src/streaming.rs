@@ -307,6 +307,8 @@ impl Streaming {
         room[0] >= size[0] && room[1] >= size[1]
     }
 
+    /// Brings the meshes that the camera is close to, and lets others go for them. Gives the meshes that
+    /// have another place now. With `all`, nothing waits for the next frame, as for a single picture.
     pub fn update(
         &mut self,
         queue: &wgpu::Queue,

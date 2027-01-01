@@ -299,7 +299,7 @@ impl Editor {
         let editable = self.can_edit();
         let mut all = self.document.reusables.clone();
         all.retain(|known| own.is_none() || known.folder == own);
-        all.sort_by_key(|known| known.name.to_lowercase());
+        all.sort_by_cached_key(|known| known.name.to_lowercase());
         for known in all.iter().filter(|known| found(&known.name)) {
             self.reusable_tile(ui, known, editable);
         }
@@ -411,8 +411,11 @@ pub fn explain(ui: &Ui, before: Rect, text: &str) {
         .on_hover_text(text);
 }
 
-/// A small picture of an object.
+/// A small picture of an object. Does nothing where it can't be seen, because a mesh takes a while.
 fn paint_object(ui: &Ui, area: Rect, object: &Object) {
+    if !ui.is_rect_visible(area) {
+        return;
+    }
     let solid = object.mesh.as_deref();
     if let Some(solid) = solid.filter(|solid| solid.faces.len() <= MOST_FACES) {
         paint_solid(ui.painter(), area.shrink(5.0), solid, object);

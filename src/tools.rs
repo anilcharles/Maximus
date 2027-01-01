@@ -4,6 +4,7 @@
 //! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -52,6 +53,7 @@ use crate::{
     sounds::SOUND_FILES,
     sounds::VOLUME,
     subsurface::FURTHEST,
+    templates::{TEMPLATES, Template},
     timeline::{Action, set_key, take_key},
 };
 
@@ -681,8 +683,8 @@ const TOOLS: &[Tool] = &[
         Replaces,
         NewScene,
         new_scene,
-        "Closes the open project and starts a new one. It has one scene with a floor, a cube and a lamp. \
-         It is in no file until save_scene gives it a name. \
+        "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube and a lamp. \
+         Without a name, it is in no file until save_scene gives it one. \
          change_scenes adds a scene to the project that is open."
     ),
     tool!(
@@ -2094,7 +2096,7 @@ struct ViewSettings {
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
     /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on.
+    /// `vsync` is on. Path Traced always shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
@@ -2116,6 +2118,12 @@ struct Steps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewScene {
+    /// What it starts from: Empty, Architecture (a furnished house with cameras, to render and walk
+    /// through), Third Person Game or First Person Game (levels that can be played, with their scripts). All
+    /// but Empty need `name` too. Empty if left out.
+    template: Option<String>,
+    /// Saves the project under this name in the folder of scenes. It never replaces one that is there.
+    name: Option<String>,
     /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
@@ -2314,6 +2322,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
         "name": editor.name(),
         "file": editor.path(),
@@ -2330,10 +2341,16 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
-            "frame_rate": editor.frame_rate.text(),
+            "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
@@ -2420,36 +2437,26 @@ fn folders_of(document: &Document) -> Value {
         (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     let assets = document.asset_folders.iter().map(|folder| {
-        let materials = (document.materials.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let images = (document.images.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let code = (document.scripts.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.file());
-        let reusables = (document.reusables.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let files = (document.files.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = (document.sounds.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let attenuations = (document.attenuations.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = sounds.chain(attenuations);
-        let named = (materials
-            .chain(images)
-            .chain(files)
-            .chain(reusables)
-            .chain(sounds))
-        .map(String::from);
-        let inside: Vec<_> = named.chain(code).take(PAGE).collect();
-        (folder.clone(), json!(inside))
+        let named = |own: &Option<String>, name: &str| {
+            (own.as_ref() == Some(folder)).then(|| name.to_string())
+        };
+        let materials = document.materials.iter();
+        let materials = materials.filter_map(|known| named(&known.folder, &known.name));
+        let images = document.images.iter();
+        let images = images.filter_map(|known| named(&known.folder, &known.name));
+        let files = document.files.iter();
+        let files = files.filter_map(|known| named(&known.folder, &known.name));
+        let reusables = document.reusables.iter();
+        let reusables = reusables.filter_map(|known| named(&known.folder, &known.name));
+        let sounds = document.sounds.iter();
+        let sounds = sounds.filter_map(|known| named(&known.folder, &known.name));
+        let attenuations = document.attenuations.iter();
+        let attenuations = attenuations.filter_map(|known| named(&known.folder, &known.name));
+        let code = document.scripts.iter();
+        let code = code.filter_map(|known| named(&known.folder, &known.file()));
+        let inside = materials.chain(images).chain(files).chain(reusables);
+        let inside = inside.chain(sounds).chain(attenuations).chain(code);
+        (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     json!({
         "objects": objects.collect::<JsonObject>(),
@@ -3710,9 +3717,32 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
 }
 
 fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
+    let template = match &given.template {
+        Some(name) => Template::find(name).ok_or_else(|| {
+            let names: Vec<_> = Template::names().collect();
+            format!(
+                "There is no template {name:?}. There are: {}.",
+                names.join(", ")
+            )
+        })?,
+        None => &TEMPLATES[0],
+    };
+    let Some(name) = &given.name else {
+        if template.has_files() {
+            return Err("Give the project a name, because this template comes with files.".into());
+        }
+        may_close(editor, given.discard_changes)?;
+        editor.run_for_tool(Command::New);
+        return Ok(Outcome::Done("Made a new project".into(), Value::Null));
+    };
+    let file = file_in(&folder(editor)?, name)?;
     may_close(editor, given.discard_changes)?;
-    editor.run_for_tool(Command::New);
-    Ok(Outcome::Done("Made a new project".into(), Value::Null))
+    template.create(&file)?;
+    let missing = editor.open_file(&file)?;
+    Ok(Outcome::Done(
+        format!("Made {} from the template {}", editor.name(), template.name),
+        json!({ "file": file, "problems": missing }),
+    ))
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
@@ -3777,7 +3807,8 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     ))
 }
 
-fn scene_names(editor: &Editor) -> Vec<&str> {
+/// The names of the scenes in the order of their tabs.
+pub fn scene_names(editor: &Editor) -> Vec<&str> {
     let places = 0..editor.scenes.count();
     places
         .filter_map(|place| editor.scene_name(place))
@@ -3914,8 +3945,7 @@ pub mod tests {
 
     // An empty name is for what only makes sense for a person at the window.
     commands! {
-        Command::New | Command::NewProject => "new_scene",
-        Command::CreateProject(_) => "save_scene",
+        Command::New | Command::NewProject | Command::CreateProject(..) => "new_scene",
         Command::Scene(SceneAct::AskName(_) | SceneAct::AskDelete(_)) => "",
         Command::Scene(_) => "change_scenes",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
@@ -4612,6 +4642,30 @@ pub mod tests {
         let rest = call(&mut editor, "get_scene", json!({ "skip": PAGE })).unwrap();
         assert_eq!(rest["objects"].as_array().unwrap().len(), 5);
         assert!(rest["more"].is_null());
+    }
+
+    #[test]
+    fn a_new_project_can_start_from_a_template() {
+        let folder = std::env::temp_dir().join(format!("maximus-begins-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut editor = editor();
+        editor.save_file(folder.join("first.json")).unwrap();
+        for (given, problem) in [
+            (json!({ "template": "Castle" }), "Third Person Game"),
+            (json!({ "template": "Architecture" }), "name"),
+            (json!({ "name": "first" }), "exists"),
+            (json!({ "name": "../second" }), "Give only the name"),
+        ] {
+            let error = call(&mut editor, "new_scene", given).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
+        let given = json!({ "template": "first person game", "name": "Yard" });
+        call(&mut editor, "new_scene", given).unwrap();
+        assert_eq!(editor.path(), Some(folder.join("Yard.json").as_path()));
+        assert!(folder.join("Yard Files").join("drone.glb").exists());
+        call(&mut editor, "new_scene", json!({ "name": "Plain" })).unwrap();
+        assert_eq!(editor.document.objects.len(), 5);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
