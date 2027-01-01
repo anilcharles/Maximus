@@ -121,16 +121,11 @@ impl FrameUniform {
 pub struct Savings {
     /// A part of the sun's shadow map keeps what it has when it moves.
     pub shadows: bool,
-    /// In a large scene, fewer probes are lit in each frame.
-    pub probes: bool,
 }
 
 impl Default for Savings {
     fn default() -> Self {
-        Self {
-            shadows: true,
-            probes: true,
-        }
+        Self { shadows: true }
     }
 }
 
@@ -1971,7 +1966,7 @@ impl Renderer {
         }
         uniform.number = number;
         uniform.probe_turn = if frame.settings.has("demandprobes") {
-            probes.next_choice(still, shared.data.object_count, self.savings.probes)
+            probes.next_choice(still, shared.data.object_count)
         } else {
             probes.next_turn(still)
         };

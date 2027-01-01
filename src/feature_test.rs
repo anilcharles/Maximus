@@ -40,7 +40,6 @@ const LARGE: f32 = 40.0;
 const OWN: &str = "~own";
 /// The same, without one of `Savings`.
 const NO_SHADOWS_KEPT: &str = "~redrawn";
-const MORE_PROBES: &str = "~probes";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -342,7 +341,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     test.renderer.allow_metal_fx(!name.contains(OWN));
                     test.renderer.savings = Savings {
                         shadows: !name.contains(NO_SHADOWS_KEPT),
-                        probes: !name.contains(MORE_PROBES),
                     };
                     let (mut result, picture) =
                         test.run(camera, moves.then_some(&ground[..]), *settings)?;
