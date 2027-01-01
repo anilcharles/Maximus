@@ -22,6 +22,8 @@
 @group(0) @binding(19) var reflection_table: texture_2d<f32>;
 @group(0) @binding(22) var<storage, read> clusters: array<u32>;
 @group(0) @binding(23) var<storage, read> boxes: array<MeshBox>;
+// All vertices, with 6 numbers each, to find out where they were.
+@group(0) @binding(26) var<storage, read> vertices: array<f32>;
 
 // The box around a mesh. Must match `MeshBox` in glass.rs.
 struct MeshBox {
@@ -45,6 +47,15 @@ struct VertexOutput {
     @location(6) own_position: vec3f,
 }
 
+// As in gbuffer.wgsl.
+fn position_before(object: Object, vertex: u32, position: vec3f) -> vec3f {
+    if object.before == 0u {
+        return position;
+    }
+    let at = (vertex + object.before) * 6u;
+    return vec3f(vertices[at], vertices[at + 1u], vertices[at + 2u]);
+}
+
 @vertex
 fn vs_main(
     @location(0) position: vec3f,
@@ -56,7 +67,8 @@ fn vs_main(
     let still = transform_point(object.model, position);
     let world = swayed(object, object.model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
-    let previous_still = transform_point(object.previous_model, position);
+    let previous_still = transform_point(
+        object.previous_model, position_before(object, vertex, position));
     let previous = swayed(object, object.previous_model, previous_still, frame.wind.z);
     var out: VertexOutput;
     out.clip_position = clip;

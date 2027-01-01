@@ -436,6 +436,27 @@ each in both (`every_shading_looks_alike_in_realtime_and_path_traced`).
 What these need is in one more texture of 64 bits for each pixel, 16 MB at 1920×1080. It is only made if a material in
 the scene needs it. **The speed on the M1 Max is not measured yet.**
 
+### See-through materials
+
+**Blend Mode** of a material says what happens to what is behind it, as in Unreal Engine. Masked cuts holes. With
+**Translucent**, **Opacity** is how much of its own color is there, and the rest lets through what is behind it, in the
+color of **Transmittance**. **Refraction** is how much stronger light bends in it than in air: 1 is not at all, 1.33 is
+water and 1.5 is glass. What is rough also blurs what is behind it. **Additive** adds its light to what is behind it, for
+beams and holograms. **Two Sided** shows the back too, and then a thing is a thin shell without an inside, such as a
+bubble, and bends nothing.
+
+Path tracing follows light through such things. Realtime draws them one after another on the lit picture, the furthest
+first, and looks up what is behind them in the picture (`src/shaders/glass.wgsl`). A test compares both
+(`glass_looks_alike_in_realtime_and_path_traced`). Realtime leaves out:
+
+- what isn't in the picture, for which it takes the sky and the light probes,
+- shadows: see-through things cast none, and lamps shine on them through walls,
+- the eight nearest sides see each other, but of those further away only what is solid.
+
+Bounced light goes through them as through air, and so does `manylights`. Each of the eight needs a copy of the picture
+and its depths, about 24 MB to read and write at 1920×1080. Without such a material in the scene it costs nothing. **The
+speed on the M1 Max is not measured yet.**
+
 ### Subsurface scattering
 
 Light gets into skin, wax and marble, and comes out next to where it went in, red light the furthest. That softens

@@ -274,6 +274,7 @@ impl Glass {
             (23, boxes.as_entire_binding()),
             (24, view(&inputs.cloud_noise.texture)),
             (25, sampler(&inputs.cloud_noise.sampler)),
+            (26, data.vertices.as_entire_binding()),
         ];
         let bindings = (pipelines.lit)
             .each_ref()
@@ -285,6 +286,7 @@ impl Glass {
                 (0, inputs.frame_buffer.as_entire_binding()),
                 (1, data.objects.as_entire_binding()),
                 (4, data.uvs.as_entire_binding()),
+                (26, data.vertices.as_entire_binding()),
             ],
         );
         Self {
