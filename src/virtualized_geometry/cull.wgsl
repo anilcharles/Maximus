@@ -35,6 +35,10 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let object = objects[id.x];
+    // The last group of 64 can reach into the see-through ones, which come after all others.
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
