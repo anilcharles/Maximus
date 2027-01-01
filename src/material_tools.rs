@@ -11,7 +11,7 @@ use crate::{
     editor::Editor,
     material_editor::{Act, Edit, is_image},
     material_graph::{
-        Blend, Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Shading, Value as Setting,
+        Blend, Displacement, Graph, KINDS, Kind, Node, Pin, Shading, Value as Setting,
     },
     materials::Source,
     tools::{
@@ -375,17 +375,20 @@ pub fn list_material_nodes(_: &mut Editor, _: Nothing) -> Result<Outcome, String
         });
         let settings = info.settings.iter();
         let settings = settings.map(|setting| (setting.id.into(), shown(&setting.usual.value())));
+        let choices = info.settings.iter();
+        let choices = choices
+            .filter_map(|setting| Some((setting.id.into(), json!(info.kind.choices(setting.id)?))));
         json!({
             "kind": info.kind,
             "about": info.about,
             "inputs": inputs.collect::<Vec<_>>(),
             "outputs": info.outputs.iter().map(|output| output.id).collect::<Vec<_>>(),
             "settings": settings.collect::<Map<_, _>>(),
+            "choices": choices.collect::<Map<_, _>>(),
         })
     });
     Ok(Outcome::Tell(json!({
         "nodes": kinds.collect::<Vec<_>>(),
-        "read_as": READINGS,
         "note": "An input with a setting of the same name uses that while nothing is connected. \
                  Without wires, uvs are those of the surface, and position is that in the world.",
     })))

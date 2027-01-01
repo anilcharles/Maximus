@@ -56,8 +56,16 @@ struct GraphPlace {
     // Towards the camera.
     view: vec3f,
     time: f32,
-    // What `image_lies` says. Only for the direction of the surface.
+    // How much `uv` changes for each meter in every direction. Only for the direction of the surface.
     lies: mat2x3f,
+    // The transform of the object, and a random number for it.
+    model: array<vec4f, 3>,
+    random: f32,
+    // 1 on the front and -1 on the back.
+    front: f32,
+    // How far away what is behind a see-through surface is, and its color. Very far if that isn't known.
+    behind: f32,
+    color_behind: vec3f,
 }
 
 struct GraphResult {
@@ -90,6 +98,14 @@ struct GraphResult {
     coat: f32,
     coat_roughness: f32,
     cloth: f32,
+}
+
+const FAR_BEHIND = 1e5;
+
+fn graph_lies(normal: vec3f, place: Place) -> mat2x3f {
+    let lies = image_lies(normal, place);
+    let size = max(abs(dot(cross(place.x, place.y), normal)), 1e-20);
+    return mat2x3f(lies[0] / size, lies[1] / size);
 }
 
 // Before the inputs of the Material node are known.
@@ -145,6 +161,26 @@ fn graph_beside_y(place: GraphPlace) -> GraphPlace {
     p.uv += p.uv_y;
     p.position += p.y;
     return p;
+}
+
+fn graph_before_x(place: GraphPlace) -> GraphPlace {
+    var p = place;
+    p.uv -= p.uv_x;
+    p.position -= p.x;
+    return p;
+}
+
+fn graph_before_y(place: GraphPlace) -> GraphPlace {
+    var p = place;
+    p.uv -= p.uv_y;
+    p.position -= p.y;
+    return p;
+}
+
+// How far a place on an image moves within a pixel. Where it jumps back to the start, only one of both
+// sides is that far away.
+fn graph_shorter(after: vec2f, before: vec2f) -> vec2f {
+    return select(before, after, dot(after, after) < dot(before, before));
 }
 
 // `image` counts from 1. 0 is one that can't be read.
@@ -326,4 +362,254 @@ fn graph_cells(place: vec3f) -> vec2f {
         }
     }
     return vec2f(sqrt(nearest), found);
+}
+
+fn graph_unit(direction: vec3f) -> vec3f {
+    return direction / max(length(direction), 1e-20);
+}
+
+// The ways that an image goes to the right and down.
+fn graph_tangents(p: GraphPlace) -> mat2x3f {
+    return mat2x3f(graph_unit(p.lies[0]), graph_unit(p.lies[1]));
+}
+
+fn graph_view_on_image(p: GraphPlace) -> vec2f {
+    return p.view * graph_tangents(p);
+}
+
+fn graph_middle(p: GraphPlace) -> vec3f {
+    return vec3f(p.model[0].w, p.model[1].w, p.model[2].w);
+}
+
+fn graph_scale(p: GraphPlace) -> vec3f {
+    let x = vec3f(p.model[0].x, p.model[1].x, p.model[2].x);
+    let y = vec3f(p.model[0].y, p.model[1].y, p.model[2].y);
+    let z = vec3f(p.model[0].z, p.model[1].z, p.model[2].z);
+    return vec3f(length(x), length(y), length(z));
+}
+
+fn graph_up(p: GraphPlace) -> vec3f {
+    return graph_unit(vec3f(p.model[0].y, p.model[1].y, p.model[2].y));
+}
+
+// `w` is 1 for a place and 0 for a direction. The spaces are those of `SPACES` in material_graph.rs.
+fn graph_to_world(v: vec3f, w: f32, space: u32, p: GraphPlace) -> vec3f {
+    let whole = vec4f(v, w);
+    switch space {
+        case 1u: {
+            return vec3f(
+                dot(p.model[0], whole), dot(p.model[1], whole), dot(p.model[2], whole));
+        }
+        case 2u: {
+            return (vec4f(v, 0.0) * frame.view).xyz + w * frame.camera_position.xyz;
+        }
+        case 3u: {
+            let ways = graph_tangents(p);
+            return ways[0] * v.x - ways[1] * v.y + p.normal * v.z;
+        }
+        default: {
+            return v;
+        }
+    }
+}
+
+fn graph_from_world(v: vec3f, w: f32, space: u32, p: GraphPlace) -> vec3f {
+    switch space {
+        case 1u: {
+            let x = p.model[0].xyz;
+            let y = p.model[1].xyz;
+            let z = p.model[2].xyz;
+            let away = v - w * graph_middle(p);
+            let size = dot(x, cross(y, z));
+            return (cross(y, z) * away.x + cross(z, x) * away.y + cross(x, y) * away.z)
+                / select(size, 1e-20, abs(size) < 1e-20);
+        }
+        case 2u: {
+            return (frame.view * vec4f(v - w * frame.camera_position.xyz, 0.0)).xyz;
+        }
+        case 3u: {
+            let ways = graph_tangents(p);
+            return vec3f(dot(v, ways[0]), -dot(v, ways[1]), dot(v, p.normal));
+        }
+        default: {
+            return v;
+        }
+    }
+}
+
+fn graph_screen(p: GraphPlace) -> vec2f {
+    let clip = frame.view_projection * vec4f(p.position, 1.0);
+    return clip.xy / max(clip.w, 1e-6) * vec2f(0.5, -0.5) + 0.5;
+}
+
+fn graph_depth(p: GraphPlace) -> f32 {
+    return (frame.view_projection * vec4f(p.position, 1.0)).w;
+}
+
+fn graph_flipbook(uv: vec2f, phase: f32, sheet: vec2f) -> vec2f {
+    let size = max(round(sheet), vec2f(1.0));
+    // A little more, because a phase such as 0.3 is never exact.
+    let number = floor(fract(phase) * size.x * size.y + 1e-3);
+    let row = floor(number / size.x);
+    return (fract(uv) + vec2f(number - row * size.x, row)) / size;
+}
+
+// Goes from 0 to 1 within a pixel, in which `over` changes by `change`.
+fn graph_soft_step(over: f32, change: f32) -> f32 {
+    return saturate(over / max(change, 1e-6) + 0.5);
+}
+
+// The modes are those of `BLENDS` in material_graph.rs.
+fn graph_blend(mode: u32, a: vec3f, b: vec3f) -> vec3f {
+    let one = vec3f(1.0);
+    let screen = one - (one - a) * (one - b);
+    switch mode {
+        case 0u: { return saturate(one - (one - a) / max(b, vec3f(1e-4))); }
+        case 1u: { return saturate(a / max(one - b, vec3f(1e-4))); }
+        case 2u: { return min(a, b); }
+        case 3u: { return abs(a - b); }
+        case 4u: { return a + b - 2.0 * a * b; }
+        case 5u: { return select(2.0 * screen - one, 2.0 * a * b, b < vec3f(0.5)); }
+        case 6u: { return max(a, b); }
+        case 7u: { return max(a + b - one, vec3f(0.0)); }
+        case 8u: { return a + b; }
+        case 9u: { return max(a + 2.0 * b - one, vec3f(0.0)); }
+        case 10u: { return select(2.0 * screen - one, 2.0 * a * b, a < vec3f(0.5)); }
+        case 11u: {
+            return select(max(a, 2.0 * b - one), min(a, 2.0 * b), b < vec3f(0.5));
+        }
+        case 12u: { return screen; }
+        default: {
+            let dark = 2.0 * a * b + a * a * (one - 2.0 * b);
+            let bright = sqrt(max(a, vec3f(0.0))) * (2.0 * b - one) + 2.0 * a * (one - b);
+            return select(bright, dark, b < vec3f(0.5));
+        }
+    }
+}
+
+// The color and strength of what glows at a temperature, after Krystek, "An algorithm to calculate
+// correlated colour temperature" (1985). As strong as white at 2500 kelvins.
+fn graph_black_body(temperature: f32) -> vec3f {
+    let t = clamp(temperature, 0.0, 15000.0);
+    let u = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t)
+        / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t * t);
+    let v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t)
+        / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t * t);
+    let x = 3.0 * u / (2.0 * u - 8.0 * v + 4.0);
+    let y = 2.0 * v / (2.0 * u - 8.0 * v + 4.0);
+    let c = vec3f(x / y, 1.0, (1.0 - x - y) / y);
+    let color = vec3f(
+        dot(c, vec3f(3.2404542, -1.5371385, -0.4985314)),
+        dot(c, vec3f(-0.969266, 1.8760108, 0.041556)),
+        dot(c, vec3f(0.0556434, -0.2040259, 1.0572252)));
+    return max(color, vec3f(0.0)) * pow(0.0004 * t, 4.0);
+}
+
+fn graph_fuzzy(
+    color: vec3f, normal: vec3f, view: vec3f, dark: f32, power: f32, bright: f32,
+) -> vec3f {
+    let middle = saturate(dot(graph_unit(normal), view));
+    return color * (1.0 - dark * middle + bright * pow(1.0 - middle, max(power, 0.001)));
+}
+
+// Turns a place around a line through `pivot`.
+fn graph_turned_about(position: vec3f, axis: vec3f, pivot: vec3f, degrees: f32) -> vec3f {
+    let angle = degrees * (PI / 180.0);
+    let way = graph_unit(axis);
+    let away = position - pivot;
+    return pivot + away * cos(angle) + cross(way, away) * sin(angle)
+        + way * dot(way, away) * (1.0 - cos(angle));
+}
+
+// After "Blending in Detail" (Barré-Brisebois and Hill, 2012).
+fn graph_laid_on(base: vec3f, detail: vec3f) -> vec3f {
+    let t = vec3f(base.xy, max(base.z, 0.0) + 1.0);
+    let u = detail * vec3f(-1.0, -1.0, 1.0);
+    return normalize(t * dot(t, u) / t.z - u);
+}
+
+fn graph_whole_normal(xy: vec2f) -> vec3f {
+    return vec3f(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+
+// About as far as from a pixel to the next, in meters. Far from the middle of the world, places aren't
+// exact enough for very small steps.
+fn graph_step(p: GraphPlace) -> f32 {
+    let away = length(p.position - frame.camera_position.xyz);
+    let least = 1e-5 + 3e-5 * length(p.position);
+    return max(away * 2.0 * frame.slopes.y * frame.size.w, least);
+}
+
+// The place of a point a step to the right (0) or down (1) on the image.
+fn graph_moved(place: GraphPlace, side: u32) -> GraphPlace {
+    var p = place;
+    let ways = graph_tangents(p);
+    let along = select(ways[0], ways[1], side == 1u) * graph_step(p);
+    p.uv += along * p.lies;
+    p.position += along;
+    return p;
+}
+
+// The bump of a height that is known for `graph_moved` too. `depth` is how many meters 1 is.
+fn graph_slope(here: f32, right: f32, down: f32, depth: f32, p: GraphPlace) -> vec3f {
+    let sizes = vec2f(length(p.lies[0]), length(p.lies[1]));
+    if min(sizes.x, sizes.y) <= 0.0 {
+        return vec3f(0.0, 0.0, 1.0);
+    }
+    let rise = vec2f(here - right, down - here) * depth / graph_step(p);
+    // In the way that `bumpy_normal` reads it.
+    return normalize(vec3f(rise * max(sizes.x, sizes.y) / sizes, 1.0));
+}
+
+// Three random numbers for each cell of a grid.
+fn graph_randoms(place: vec3f) -> vec3f {
+    let cell = vec3i(floor(place));
+    return vec3f(graph_corner(cell), graph_corner(cell + vec3i(131, 0, 0)),
+        graph_corner(cell + vec3i(0, 131, 0)));
+}
+
+fn graph_noises(place: vec3f) -> vec3f {
+    return vec3f(graph_noise(place, 1u), graph_noise(place + 31.7, 1u), graph_noise(place + 74.3, 1u));
+}
+
+// Noise without the squares that `graph_noise` has, after "Improving Noise" (Perlin, 2002). With
+// `folds`, it has sharp creases.
+fn graph_gradient_noise(place: vec3f, levels: u32, folds: bool) -> f32 {
+    var p = place;
+    var sum = 0.0;
+    var size = 0.5;
+    var total = 0.0;
+    for (var i = 0u; i < levels; i++) {
+        let f = fract(p);
+        let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        var found = 0.0;
+        for (var j = 0; j < 8; j++) {
+            let step = vec3f(f32(j & 1), f32((j >> 1u) & 1), f32(j >> 2u));
+            let slope = graph_randoms(floor(p) + step) * 2.0 - 1.0;
+            let weight = mix(1.0 - s, s, step);
+            found += weight.x * weight.y * weight.z * dot(slope, f - step);
+        }
+        sum += size * select(found, abs(found) * 2.0 - 0.5, folds);
+        total += size;
+        size *= 0.5;
+        p = p * 2.0 + 17.0;
+    }
+    return saturate(sum / total + 0.5);
+}
+
+// The shapes are those of Gradient in material_graph.rs.
+fn graph_gradient(shape: u32, uv: vec2f) -> f32 {
+    let away = uv - 0.5;
+    switch shape {
+        case 0u: { return saturate(1.0 - 2.0 * length(away)); }
+        case 1u: { return saturate(1.0 - 2.0 * (abs(away.x) + abs(away.y))); }
+        case 2u: { return saturate(uv.x); }
+        case 3u: { return saturate(uv.y); }
+        default: {
+            if all(away == vec2f(0.0)) {
+                return 0.5;
+            }
+            return atan2(away.y, away.x) / (2.0 * PI) + 0.5;
+        }
+    }
 }

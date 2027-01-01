@@ -423,7 +423,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
     let flat = surface.normal;
     let made = run_graph(material.graph, material.parameters, GraphPlace(
         place.uv, place.uv_x, place.uv_y, place.x, place.y, in.position, flat, -direction,
-        frame.jitter.z, image_lies(flat, place)));
+        frame.jitter.z, graph_lies(flat, place), object.model, object.random,
+        select(-1.0, 1.0, front), distance_below(uv),
+        textureSampleLevel(below, linear_sampler, uv, 0.0).rgb));
     surface = graph_surface(surface, made, place);
     if material.graph == 0u {
         // Never happens, but shaders have to use everything that is bound to them.

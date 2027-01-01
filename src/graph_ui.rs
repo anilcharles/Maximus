@@ -122,6 +122,7 @@ pub fn group_color(group: &str) -> Color32 {
         "Parameters" => [74, 115, 64],
         "Coordinates" => [138, 74, 60],
         "Math" => [71, 75, 81],
+        "Color" => [52, 98, 128],
         "Vectors" => [92, 79, 140],
         "Patterns" => [125, 94, 48],
         // The Material node, where everything ends.
@@ -151,9 +152,29 @@ enum Part {
 }
 
 /// The settings that are seen in a node, besides those of its inputs. The others are in the details.
-const SEEN: [&str; 14] = [
-    "value", "x", "y", "z", "u_tiling", "v_tiling", "speed_x", "speed_y", "size", "vary", "scale",
-    "levels", "radius", "period",
+const SEEN: [&str; 22] = [
+    "value",
+    "x",
+    "y",
+    "z",
+    "u_tiling",
+    "v_tiling",
+    "speed_x",
+    "speed_y",
+    "size",
+    "vary",
+    "scale",
+    "levels",
+    "radius",
+    "period",
+    "threshold",
+    "bias",
+    "times",
+    "contrast",
+    "depth",
+    "columns",
+    "rows",
+    "height_ratio",
 ];
 
 /// The rows of a node with the middle of each, and how high the node is. The first output is in the
@@ -205,7 +226,10 @@ fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
 
 /// Whether it is a node for a color, with a bar for each part of it.
 fn has_color(kind: Kind) -> bool {
-    matches!(kind, Kind::Constant3Vector | Kind::VectorParameter)
+    matches!(
+        kind,
+        Kind::Constant3Vector | Kind::Constant4Vector | Kind::VectorParameter
+    )
 }
 
 /// Which setting a field of a node changes, and which part of it, if that is a color.
@@ -411,6 +435,7 @@ fn limits_of(node: &Node, id: &'static str) -> Option<[f32; 2]> {
         (Kind::Material, "anisotropy") => [-1.0, 1.0],
         (Kind::Material, "refraction") => [1.0, 2.5],
         (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
+        (_, "left" | "top" | "right" | "bottom" | "core_darkness" | "height") => [0.0, 1.0],
         (_, "base_reflect") => [0.0, 1.0],
         _ => return None,
     };
@@ -435,6 +460,8 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
         "levels" => [1.0, 8.0],
         "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
         "period" => [1e-3, 1e4],
+        "temperature" => [0.0, 15000.0],
+        "columns" | "rows" => [1.0, 64.0],
         "fraction" | "hardness" => [0.0, 1.0],
         _ => [-1e4, 1e4],
     }

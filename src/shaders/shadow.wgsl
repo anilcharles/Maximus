@@ -34,6 +34,7 @@ struct CutoutVertex {
     @location(1) @interpolate(flat) material: u32,
     @location(2) position: vec3f,
     @location(3) normal: vec3f,
+    @location(4) @interpolate(flat) object: u32,
 }
 
 @vertex
@@ -48,6 +49,7 @@ fn vs_cutout(
     let object = &objects[visible[instance]];
     out.uv = image_place(*object, uvs[vertex], position, normal);
     out.material = (*object).material;
+    out.object = visible[instance];
     out.position = place_now(*object, position);
     out.normal = transform_normal((*object).model, normal);
     return out;
@@ -65,10 +67,13 @@ fn fs_cutout(in: CutoutVertex) {
         let to_camera = normalize(frame.camera_position.xyz - in.position);
         let own = normalize(in.normal);
         // The side that the camera sees, as when its picture is drawn.
-        let normal = own * select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
+        let front = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
+        let normal = own * front;
+        let object = &objects[in.object];
+        let lies = graph_lies(normal, Place(in.uv, uv_x, uv_y, x, y));
         let place = GraphPlace(
             in.uv, uv_x, uv_y, x, y, in.position, normal, to_camera, frame.jitter.z,
-            mat2x3f());
+            lies, (*object).model, (*object).random, front, FAR_BEHIND, vec3f(0.0));
         if !graph_is_solid(material.graph, material.parameters, place) {
             discard;
         }
