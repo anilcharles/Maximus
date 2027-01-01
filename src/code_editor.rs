@@ -335,6 +335,7 @@ impl Editor {
         }
         self.editing = None;
         self.materials.shown = None;
+        self.cues.shown = None;
         self.codes.shown = Some(id);
         self.end_drag(false);
         self.timeline.select_nothing();

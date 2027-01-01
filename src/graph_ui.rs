@@ -145,8 +145,8 @@ pub const STEP: f32 = 8.0;
 pub const REROUTE: Vec2 = vec2(48.0, 16.0);
 /// The parts of a color, each with its own bar.
 const PARTS: [(&str, &str); 3] = [("red", "R"), ("green", "G"), ("blue", "B")];
-const NODE: Color32 = Color32::from_rgb(45, 48, 51);
-const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
+pub const NODE: Color32 = Color32::from_rgb(45, 48, 51);
+pub const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
 /// The colors of wires with one to four values.
 const WIDTHS: [Color32; 4] = [
     Color32::from_rgb(127, 182, 238),
@@ -624,7 +624,7 @@ fn held_kind(keys: &HashSet<Key>, modifiers: Modifiers) -> Option<Kind> {
 }
 
 /// A line between two pins, as points that are close enough to look round.
-fn curve(from: Pos2, to: Pos2) -> Vec<Pos2> {
+pub fn curve(from: Pos2, to: Pos2) -> Vec<Pos2> {
     const POINTS: usize = 28;
     let reach = ((to.x - from.x).abs() * 0.5).clamp(24.0, 160.0);
     let (a, b) = (from + vec2(reach, 0.0), to - vec2(reach, 0.0));
@@ -641,7 +641,7 @@ fn curve(from: Pos2, to: Pos2) -> Vec<Pos2> {
 }
 
 /// How far a point is from a line.
-fn distance(point: Pos2, line: &[Pos2]) -> f32 {
+pub fn distance(point: Pos2, line: &[Pos2]) -> f32 {
     let pieces = line.windows(2).map(|ends| {
         let along = ends[1] - ends[0];
         let part = (point - ends[0]).dot(along) / along.length_sq().max(1e-6);
@@ -2131,7 +2131,7 @@ pub fn addition_row(ui: &mut Ui, kind: Kind, name: &str, marked: bool) -> egui::
 }
 
 /// The background, with small crosses to see how far it moved.
-fn paint_grid(painter: &Painter, rect: Rect, view: View) {
+pub fn paint_grid(painter: &Painter, rect: Rect, view: View) {
     painter.rect_filled(rect, 0.0, Color32::from_rgb(27, 29, 31));
     let origin = rect.min + view.offset;
     let mut step = 128.0 * view.zoom;
@@ -2154,14 +2154,14 @@ fn paint_grid(painter: &Painter, rect: Rect, view: View) {
 }
 
 /// A wire with a dark edge, so that wires that cross stay apart.
-fn paint_wire(painter: &Painter, line: Vec<Pos2>, width: f32, color: Color32) {
+pub fn paint_wire(painter: &Painter, line: Vec<Pos2>, width: f32, color: Color32) {
     let edge = Stroke::new(width + 2.4, NODE_EDGE);
     painter.add(egui::Shape::line(line.clone(), edge));
     painter.add(egui::Shape::line(line, Stroke::new(width, color)));
 }
 
 /// Letters in steps, or every zoom would need new ones.
-fn letters(size: f32, zoom: f32) -> f32 {
+pub fn letters(size: f32, zoom: f32) -> f32 {
     ((size * zoom * 2.0).round() / 2.0).max(1.0)
 }
 

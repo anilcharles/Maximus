@@ -18,7 +18,7 @@ use crate::{
     sound_editor::SoundAct,
     sounds::{
         self, ANGLE, Attenuation, Curve, Echo, FALLOFF, Form, MOST_POINTS, PART, PITCH, SIZE,
-        VOLUME,
+        SoundAsset, VOLUME,
     },
     speakers::Facts,
     widgets::*,
@@ -35,9 +35,11 @@ fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
     low..=high
 }
 
-fn bar_row(
+#[allow(clippy::too_many_arguments)]
+pub fn bar_row(
     ui: &mut Ui,
     name: &str,
+    names: f32,
     value: &mut f32,
     usual: f32,
     range: [f32; 2],
@@ -45,7 +47,7 @@ fn bar_row(
     hint: &str,
 ) {
     let fine = range[1] > 1.0;
-    let reset = wide_property(ui, name, NAMES, *value != usual, |ui| {
+    let reset = wide_property(ui, name, names, *value != usual, |ui| {
         value_bar(ui, value, limits(range), fine, unit, Some(usual)).on_hover_text(hint);
     });
     if reset {
@@ -53,8 +55,8 @@ fn bar_row(
     }
 }
 
-fn check_row(ui: &mut Ui, name: &str, on: &mut bool, usual: bool, hint: &str) {
-    let reset = wide_property(ui, name, NAMES, *on != usual, |ui| {
+pub fn check_row(ui: &mut Ui, name: &str, names: f32, on: &mut bool, usual: bool, hint: &str) {
+    let reset = wide_property(ui, name, names, *on != usual, |ui| {
         check(ui, on, "").on_hover_text(hint);
     });
     if reset {
@@ -63,7 +65,7 @@ fn check_row(ui: &mut Ui, name: &str, on: &mut bool, usual: bool, hint: &str) {
 }
 
 /// The picture of a sound, with how far it is played.
-fn paint_wave(painter: &Painter, rect: Rect, facts: &Facts, played: Option<f32>) {
+pub fn paint_wave(painter: &Painter, rect: Rect, facts: &Facts, played: Option<f32>) {
     let middle = rect.center().y;
     let columns = (rect.width() / 2.0).max(1.0) as usize;
     let part = played.map(|time| (time / facts.length.max(1e-3)).fract());
@@ -193,6 +195,7 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
         bar_row(
             ui,
             name,
+            NAMES,
             &mut own.size[*axis],
             usual.size[*axis],
             SIZE,
@@ -204,13 +207,32 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
         let hint =
             "How wide it is where it is loud, from its middle. It points where the object does";
         let [inner, outer] = &mut own.angles;
-        bar_row(ui, "Inner Angle", inner, usual.angles[0], ANGLE, "°", hint);
+        bar_row(
+            ui,
+            "Inner Angle",
+            NAMES,
+            inner,
+            usual.angles[0],
+            ANGLE,
+            "°",
+            hint,
+        );
         let hint = "Nothing is heard beside this";
-        bar_row(ui, "Outer Angle", outer, usual.angles[1], ANGLE, "°", hint);
+        bar_row(
+            ui,
+            "Outer Angle",
+            NAMES,
+            outer,
+            usual.angles[1],
+            ANGLE,
+            "°",
+            hint,
+        );
     }
     bar_row(
         ui,
         "Falloff",
+        NAMES,
         &mut own.falloff,
         usual.falloff,
         FALLOFF,
@@ -238,6 +260,7 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
     check_row(
         ui,
         "Directional",
+        NAMES,
         &mut own.directional,
         usual.directional,
         "It is heard from the side where it is",
@@ -245,6 +268,7 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
     bar_row(
         ui,
         "Air",
+        NAMES,
         &mut own.air,
         usual.air,
         PART,
@@ -254,6 +278,7 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
     bar_row(
         ui,
         "Walls",
+        NAMES,
         &mut own.walls,
         usual.walls,
         PART,
@@ -263,6 +288,7 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
     bar_row(
         ui,
         "Echo",
+        NAMES,
         &mut own.echo,
         usual.echo,
         PART,
@@ -381,6 +407,7 @@ impl Editor {
             bar_row(
                 ui,
                 "Volume",
+                NAMES,
                 &mut own.volume,
                 usual.volume,
                 VOLUME,
@@ -388,13 +415,29 @@ impl Editor {
                 hint,
             );
             let hint = "2 is twice as fast, and an octave higher";
-            bar_row(ui, "Pitch", &mut own.pitch, usual.pitch, PITCH, "", hint);
+            bar_row(
+                ui,
+                "Pitch",
+                NAMES,
+                &mut own.pitch,
+                usual.pitch,
+                PITCH,
+                "",
+                hint,
+            );
             let hint = "As soon as the scene plays. Otherwise a script starts it with \
                         me.start_sound()";
-            check_row(ui, "At Start", &mut own.starts, usual.starts, hint);
+            check_row(ui, "At Start", NAMES, &mut own.starts, usual.starts, hint);
             let hint = "Equally loud wherever the camera is, such as music";
             let everywhere = usual.everywhere;
-            check_row(ui, "Everywhere", &mut own.everywhere, everywhere, hint);
+            check_row(
+                ui,
+                "Everywhere",
+                NAMES,
+                &mut own.everywhere,
+                everywhere,
+                hint,
+            );
             if !is_only_sound && !is_searching(ui) && ui.button("Remove").clicked() {
                 self.sound_act(SoundAct::Remove(objects.clone()));
             }
@@ -480,6 +523,9 @@ impl Editor {
         let Some(known) = self.document.sound(id).cloned() else {
             return;
         };
+        if known.cue.is_some() {
+            return self.cue_inspector(ui, id, rename);
+        }
         let mut sound = (*known).clone();
         let field = Id::unique(("sound name", id));
         let name = asset_name(ui, icons::SOUND, &sound.name, "Sound", field, rename);
@@ -532,15 +578,25 @@ impl Editor {
             };
             sound.group = self.group_row(ui, NAMES, groups);
             let hint = "1 is as loud as the file";
-            bar_row(ui, "Volume", &mut sound.volume, 1.0, VOLUME, "", hint);
+            bar_row(
+                ui,
+                "Volume",
+                NAMES,
+                &mut sound.volume,
+                1.0,
+                VOLUME,
+                "",
+                hint,
+            );
             let hint = "2 is twice as fast, and an octave higher";
-            bar_row(ui, "Pitch", &mut sound.pitch, 1.0, PITCH, "", hint);
+            bar_row(ui, "Pitch", NAMES, &mut sound.pitch, 1.0, PITCH, "", hint);
             let hint = "Which sounds are left out when a group of the Mixer is full. Those with 10 stay \
                         the longest";
             let usual = USUAL_PRIORITY;
             bar_row(
                 ui,
                 "Priority",
+                NAMES,
                 &mut sound.priority,
                 usual,
                 PRIORITY,
@@ -548,47 +604,67 @@ impl Editor {
                 hint,
             );
             let hint = "It starts again when it is over, without a gap";
-            check_row(ui, "Repeats", &mut sound.repeats, false, hint);
+            check_row(ui, "Repeats", NAMES, &mut sound.repeats, false, hint);
             let hint = "It is read from the disk while it plays. Good for music and other long \
                         sounds, which would take much memory";
             let usual = sound.streams;
-            check_row(ui, "Streams", &mut sound.streams, usual, hint);
+            check_row(ui, "Streams", NAMES, &mut sound.streams, usual, hint);
             let hint = "It goes on while the game is paused, such as music";
-            check_row(ui, "In Pause", &mut sound.plays_in_pause, false, hint);
-            wide_property(ui, "Attenuation", NAMES, false, |ui| {
-                let shared = sound
-                    .attenuation
-                    .and_then(|id| self.document.attenuation(id));
-                let name = shared.map_or("Usual", |shared| &shared.name);
-                let button = drop_button(ui, name);
-                let hint = "How it gets quieter when a script plays it in a place, and what objects \
-                            start with";
-                Popup::menu(&button.on_hover_text(hint)).show(|ui| {
-                    if menu_item(ui, "Usual", "", sound.attenuation.is_none(), true) {
-                        sound.attenuation = None;
+            check_row(
+                ui,
+                "In Pause",
+                NAMES,
+                &mut sound.plays_in_pause,
+                false,
+                hint,
+            );
+            self.attenuation_row(ui, NAMES, &mut sound);
+        });
+        self.sound_users(ui, id);
+        if sound != *known {
+            self.sound_act(SoundAct::Change(sound.into()));
+        }
+    }
+
+    /// Chooses how a sound gets quieter when a script plays it in a place.
+    pub fn attenuation_row(&self, ui: &mut Ui, names: f32, sound: &mut SoundAsset) {
+        wide_property(ui, "Attenuation", names, false, |ui| {
+            let shared = sound
+                .attenuation
+                .and_then(|id| self.document.attenuation(id));
+            let name = shared.map_or("Usual", |shared| &shared.name);
+            let button = drop_button(ui, name);
+            let hint = "How it gets quieter when a script plays it in a place, and what objects \
+                        start with";
+            Popup::menu(&button.on_hover_text(hint)).show(|ui| {
+                if menu_item(ui, "Usual", "", sound.attenuation.is_none(), true) {
+                    sound.attenuation = None;
+                }
+                for known in &self.document.attenuations {
+                    let chosen = sound.attenuation == Some(known.id);
+                    if menu_item(ui, &known.name, "", chosen, true) {
+                        sound.attenuation = Some(known.id);
                     }
-                    for known in &self.document.attenuations {
-                        let chosen = sound.attenuation == Some(known.id);
-                        if menu_item(ui, &known.name, "", chosen, true) {
-                            sound.attenuation = Some(known.id);
-                        }
-                    }
-                });
+                }
             });
         });
+    }
+
+    pub fn sound_users(&self, ui: &mut Ui, id: u32) {
         section(ui, "Used By", |ui| {
             let users = self.document.players(id).count();
+            let cues: Vec<_> = self.document.cues_with(id).collect();
             ui.label(soft(count(users, "object")));
-            if users == 0 {
+            if !cues.is_empty() {
+                ui.label(soft(format!("Sound Cues: {}", cues.join(", "))));
+            }
+            if users == 0 && cues.is_empty() {
                 ui.label(soft(
                     "Drag it from the assets into the scene or onto an object. Scripts play it with \
                      its name.",
                 ));
             }
         });
-        if sound != *known {
-            self.sound_act(SoundAct::Change(sound.into()));
-        }
     }
 
     /// An attenuation that was chosen in the assets.
@@ -633,8 +709,13 @@ impl Editor {
         sounds.sort_by_key(|known| known.name.to_lowercase());
         for sound in &sounds {
             let (id, asset) = (sound.id, Asset::Sound(sound.id));
-            let facts = self.sound_facts.get(&sound.file).cloned();
+            let is_cue = sound.cue.is_some();
+            let facts = match is_cue {
+                true => None,
+                false => self.sound_facts.get(&sound.file).cloned(),
+            };
             let icon = match &facts {
+                _ if is_cue => Some(icons::CUE),
                 Some(Ok(_)) => None,
                 Some(Err(_)) => Some(icons::WARN),
                 None => Some(icons::SOUND),
@@ -654,17 +735,26 @@ impl Editor {
                 let icon = if plays { icons::STOP } else { icons::PLAY };
                 icon.paint(ui.painter(), round.shrink(7.0), BRIGHT);
             }
-            if button.clicked() || response.double_clicked() {
+            if is_cue && response.double_clicked() && !button.hovered() {
+                self.sound_act(SoundAct::OpenCue(id));
+            } else if button.clicked() || response.double_clicked() {
                 self.sound_act(SoundAct::Listen(id));
             }
             self.tile_of(ui, &response, asset);
-            self.show_dragged(ui, &response, icons::SOUND);
+            let icon = if is_cue { icons::CUE } else { icons::SOUND };
+            self.show_dragged(ui, &response, icon);
             response.context_menu(|ui| {
+                if is_cue {
+                    let open = Command::Sound(SoundAct::OpenCue(id));
+                    self.item(ui, "Open", "", true, open);
+                }
                 let text = if plays { "Stop" } else { "Play" };
                 let listen = Command::Sound(SoundAct::Listen(id));
                 self.item(ui, text, "", true, listen);
                 let place = Command::Sound(SoundAct::Place(id, None));
                 self.item(ui, "Add to the Scene", "", editable, place);
+                let cue = Command::Sound(SoundAct::NewCue(vec![id]));
+                self.item(ui, "New Sound Cue with It", "", editable, cue);
                 menu_line(ui);
                 let copy = Command::Sound(SoundAct::Duplicate(id));
                 self.item(ui, "Duplicate", &format!("{COMMAND}D"), editable, copy);
@@ -674,6 +764,7 @@ impl Editor {
                 self.item(ui, "Delete", "Delete", editable, delete);
             });
             let length = match &facts {
+                _ if is_cue => ", a Sound Cue. Double click to open it".into(),
                 Some(Ok(facts)) => format!(", {}", length_text(facts.length)),
                 Some(Err(_)) => ", which could not be read".into(),
                 None => String::new(),
@@ -861,7 +952,7 @@ fn arc(middle: Vec3, a: Vec3, b: Vec3, part: f32) -> Vec<Vec3> {
     points.collect()
 }
 
-fn length_text(seconds: f32) -> String {
+pub fn length_text(seconds: f32) -> String {
     match seconds {
         ..60.0 => format!("{} s", short_number(seconds.into())),
         _ => format!("{}:{:02} min", seconds as u32 / 60, seconds as u32 % 60),

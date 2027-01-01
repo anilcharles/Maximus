@@ -16,6 +16,7 @@ use winit::keyboard::KeyCode;
 use crate::{
     camera::Camera,
     characters::{Characters, Order},
+    cues::{CueKind, Value as CueValue, word},
     document::{Document, Library, Object, Shape},
     editor::Level,
     hearing::{At, OWN, Order as SoundOrder},
@@ -222,6 +223,8 @@ struct Host {
     orders: Vec<SoundOrder>,
     /// The sounds that play, and how many scripts started.
     sounding: HashSet<u32>,
+    /// Which sound of the assets each of them is, for those that scripts started.
+    played: HashMap<u32, u32>,
     sounds: u32,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
@@ -279,6 +282,7 @@ impl Module {
             complained: HashSet::new(),
             orders: Vec::new(),
             sounding: HashSet::new(),
+            played: HashMap::new(),
             sounds: 0,
             runs: 0,
         };
@@ -495,11 +499,14 @@ impl Game {
 
     /// Tells scripts which sounds started, and which are over.
     pub fn hear(&mut self, news: &[(u32, bool)]) {
-        let sounding = &mut self.host_mut().sounding;
+        let host = self.host_mut();
         for &(sound, plays) in news {
             match plays {
-                true => sounding.insert(sound),
-                false => sounding.remove(&sound),
+                true => host.sounding.insert(sound),
+                false => {
+                    host.played.remove(&sound);
+                    host.sounding.remove(&sound)
+                }
             };
         }
     }
@@ -923,6 +930,7 @@ impl Host {
         let number = self.sounds % OWN;
         if self.order(SoundOrder::Play(number, id, at)) {
             self.sounding.insert(number);
+            self.played.insert(number, id);
         }
         number
     }
@@ -959,6 +967,41 @@ impl Host {
             self.sounding.insert(sound);
         }
         self.order(order);
+    }
+
+    /// Changes a parameter of a Sound Cue.
+    fn set_sound(&mut self, sound: u32, name: &str, value: CueValue, said: &str) {
+        if sound == NOTHING || matches!(value, CueValue::Number(number) if !number.is_finite()) {
+            return;
+        }
+        let object = self.object(sound.wrapping_sub(OWN));
+        let own = object.and_then(|index| self.document.objects[index].sound.as_ref());
+        let played = self.played.get(&sound).copied();
+        let Some(id) = own.and_then(|own| own.sound).or(played) else {
+            return;
+        };
+        let called = self.document.sound(id).map_or("", |known| &known.name);
+        let known = self.document.cue_parameters(id);
+        let known = known.iter().find_map(|kind| match kind {
+            CueKind::Parameter {
+                name: own, choices, ..
+            } if word(own) == word(name) => Some(choices),
+            _ => None,
+        });
+        let wrong = match (known, value) {
+            (None, _) => Some(format!(
+                "The sound {called} has no parameter called {name}."
+            )),
+            (Some(choices), CueValue::Word(wanted)) => {
+                let fits = choices.iter().any(|choice| word(choice) == wanted);
+                (!fits).then(|| format!("{name} of the sound {called} can't be {said}."))
+            }
+            _ => None,
+        };
+        match wrong {
+            Some(wrong) => self.complain(wrong),
+            None => drop(self.order(SoundOrder::Set(sound, word(name), value))),
+        }
     }
 
     /// Changes how loud a group of the Mixer is.
@@ -1413,6 +1456,21 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             caller.data_mut().change_sound(sound, what, value, seconds);
         },
     )?;
+    // A number, or a word if it has a length.
+    linker.func_wrap(
+        M,
+        "set_sound",
+        |mut caller: Of, sound: u32, name: u32, length: u32, text: u32, long: u32, value: f32| {
+            let name = read_text(&mut caller, name, length)?;
+            let said = read_text(&mut caller, text, long)?;
+            let value = match said.is_empty() {
+                true => CueValue::Number(value),
+                false => CueValue::Word(word(&said)),
+            };
+            caller.data_mut().set_sound(sound, &name, value, &said);
+            Ok::<_, wasmi::Error>(())
+        },
+    )?;
     linker.func_wrap(
         M,
         "change_group",
@@ -1477,6 +1535,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        cues::Cue,
         document::{Body, Library},
         physics,
         scripts::{API, AttachedScript, Value, tests::built},
@@ -2457,6 +2516,8 @@ impl Script for Horn {
         me.start_sound();
         group("Music").volume(0.5);
         group("Musik").volume(0.5);
+        let steps = sound("Steps").set("ground", "GRASS").set("Speed", 2.5);
+        steps.set("Ground", "Lava").set("Moon", 1.0);
     }
     fn update(&mut self, me: Object, _dt: f32) {
         if time() > 0.5 {
@@ -2477,6 +2538,7 @@ impl Script for Horn {
             id: 7,
             name: "Hum".into(),
             file: "hum.ogg".into(),
+            cue: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,
@@ -2487,6 +2549,17 @@ impl Script for Horn {
             attenuation: None,
             folder: None,
         }));
+        let parameter = |name: &str, choices: &[&str]| CueKind::Parameter {
+            name: name.into(),
+            choices: choices.iter().map(|name| name.to_string()).collect(),
+            value: 0.0,
+        };
+        let mut cue = Cue::of_sounds(&[7]);
+        cue.add(parameter("Ground", &["Stone", "Grass"]), [0.0; 2]);
+        cue.add(parameter("Speed", &[]), [0.0; 2]);
+        let mut steps = SoundAsset::of_cue("Steps".into(), cue, None);
+        steps.id = 8;
+        document.sounds.push(Arc::new(steps));
         let id = document.add_script("test", Some(code));
         document.attach(&[1], id).unwrap();
         let mut test = Test::of(document);
@@ -2502,9 +2575,18 @@ impl Script for Horn {
             SoundOrder::Play(3, 7, At::Place(vec3(1.0, 2.0, 3.0))),
             SoundOrder::Start(own),
             SoundOrder::Group(1, 0.5, 0.0),
+            SoundOrder::Play(4, 8, At::Everywhere),
+            SoundOrder::Set(4, word("Ground"), CueValue::Word(word("Grass"))),
+            SoundOrder::Set(4, word("Speed"), CueValue::Number(2.5)),
         ];
         assert_eq!(orders, expected);
         let said = test.said();
+        for wrong in [
+            "Ground of the sound Steps can't be Lava",
+            "no parameter called Moon",
+        ] {
+            assert!(said.iter().any(|text| text.contains(wrong)), "{said:?}");
+        }
         assert!(
             said.iter().any(|text| text.contains("no sound called Hmu")),
             "{said:?}"

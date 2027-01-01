@@ -2268,6 +2268,32 @@ impl Sound {
         self.change(4, 0.0, seconds);
     }
 
+    /// Changes a parameter of a Sound Cue: a number, or one of its choices. A Switch looks at it when it
+    /// starts, and a Blend all the time.
+    ///
+    /// ```
+    /// me.sound("Steps").set("Ground", "Grass");
+    /// self.engine.set("Speed", self.speed);
+    /// ```
+    pub fn set<'a>(self, name: &str, value: impl Into<SoundValue<'a>>) -> Self {
+        let (text, number) = match value.into() {
+            SoundValue::Number(number) => ("", number),
+            SoundValue::Choice(text) => (text, 0.0),
+        };
+        let (length, text_length) = (name.len() as u32, text.len() as u32);
+        unsafe {
+            host::set_sound(
+                self.0,
+                name.as_ptr(),
+                length,
+                text.as_ptr(),
+                text_length,
+                number,
+            )
+        };
+        self
+    }
+
     /// False once it is over.
     pub fn is_playing(self) -> bool {
         unsafe { host::is_sounding(self.0) != 0 }
@@ -2276,6 +2302,37 @@ impl Sound {
     fn change(self, what: u32, value: f32, seconds: f32) -> Self {
         unsafe { host::change_sound(self.0, what, value, seconds) };
         self
+    }
+}
+
+/// What a parameter of a Sound Cue can be.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SoundValue<'a> {
+    Number(f32),
+    Choice(&'a str),
+}
+
+impl From<f32> for SoundValue<'_> {
+    fn from(number: f32) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl From<i32> for SoundValue<'_> {
+    fn from(number: i32) -> Self {
+        Self::Number(number as f32)
+    }
+}
+
+impl<'a> From<&'a str> for SoundValue<'a> {
+    fn from(text: &'a str) -> Self {
+        Self::Choice(text)
+    }
+}
+
+impl<'a> From<&'a String> for SoundValue<'a> {
+    fn from(text: &'a String) -> Self {
+        Self::Choice(text)
     }
 }
 
@@ -2375,6 +2432,14 @@ mod host {
         ) -> u32;
         pub fn change_sound(sound: u32, what: u32, value: f32, seconds: f32);
         pub fn is_sounding(sound: u32) -> u32;
+        pub fn set_sound(
+            sound: u32,
+            name: *const u8,
+            length: u32,
+            text: *const u8,
+            text_length: u32,
+            value: f32,
+        );
         pub fn change_group(name: *const u8, length: u32, volume: f32, seconds: f32);
         pub fn go_on(name: *const u8, length: u32, what: u32);
         pub fn remember(name: *const u8, length: u32, value: *const u8, value_length: u32);

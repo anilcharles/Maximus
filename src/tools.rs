@@ -107,9 +107,10 @@ with change_terrain, put water just below 0 to fill the river, and a generator o
 shape volume is a Post Process Volume: a box in which the fog, the exposure, the look or the echo of sounds \
 is different while the camera is inside. Set it with change_volume.
 
-Sounds are files in the assets. change_sounds imports them, lets an object play one while the scene \
+Sounds are in the assets, most of them as files. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
-is only a place that a sound comes from, such as a stream. Scripts play sounds by their name, and try_game tells \
+is only a place that a sound comes from, such as a stream. A Sound Cue is a sound that plays others by rules: one \
+of several by chance, a little different each time, or what fits the ground. Scripts play sounds by their name, and try_game tells \
 which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
 a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.
 
@@ -324,7 +325,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeSounds,
         change_sounds,
-        "Imports sounds, changes them and how they get quieter with the distance, lets objects play them, \
+        "Imports sounds, makes Sound Cues, which play others by rules, changes them and how they get quieter with the distance, lets objects play them, \
          and deletes them, in this order. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
     ),
@@ -3778,7 +3779,7 @@ pub mod tests {
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
         Command::Reuse(_) => "change_reusables",
         // What the person hears in the assets.
-        Command::Sound(SoundAct::Listen(_)) => "",
+        Command::Sound(SoundAct::Listen(_) | SoundAct::OpenCue(_) | SoundAct::CloseCue(_)) => "",
         Command::Sound(_) => "change_sounds",
         // What the person looks at.
         Command::Mixer(MixerAct::Show(_)) => "",

@@ -61,6 +61,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   the viewport. Screenshots and the Render Queue save PNG files.
 - **Playing** happens inside the editor. Stop puts everything back as it was, except what was changed
   in the Mixer.
+- **Sound Cues** open in a tab of their own, like materials, with the same nodes: preview and details at
+  the left, the list of nodes at the right.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
   W A S D to move, also with the right mouse button to fly (a short tap on W is the Move tool, and the
   wheel sets the speed while flying); drag to turn around.

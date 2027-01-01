@@ -1017,7 +1017,7 @@ impl Document {
         for asset in &mut self.files {
             change(&mut Arc::make_mut(asset).file);
         }
-        for sound in &mut self.sounds {
+        for sound in (self.sounds.iter_mut()).filter(|sound| sound.cue.is_none()) {
             change(&mut Arc::make_mut(sound).file);
         }
         for other in &mut self.others {

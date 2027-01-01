@@ -1,4 +1,4 @@
-//! Sounds as they are saved: the files in the assets, what an object plays, how a sound gets quieter
+//! Sounds as they are saved: the files and Sound Cues in the assets, what an object plays, how a sound gets quieter
 //! with the distance, and how a place sounds. speakers.rs plays them, and hearing.rs says what is
 //! heard when.
 
@@ -12,6 +12,7 @@ use glam::{Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    cues::{Cue, CueKind},
     document::Document,
     mixer::{PRIORITY, USUAL_PRIORITY},
 };
@@ -33,12 +34,17 @@ pub const CLEAR: f32 = 20_000.0;
 /// What is left of it behind a wall, and far away in thick air.
 const DULL: f32 = 600.0;
 
-/// A file with a sound.
+/// A file with a sound, or a cue.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct SoundAsset {
     pub id: u32,
     pub name: String,
+    /// Empty for a cue.
+    #[serde(default, skip_serializing_if = "is_empty")]
     pub file: PathBuf,
+    /// Chooses and changes other sounds, instead of having a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<Cue>,
     /// 1 is as loud as the file.
     #[serde(default = "one")]
     pub volume: f32,
@@ -64,6 +70,31 @@ pub struct SoundAsset {
     pub attenuation: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+}
+
+impl SoundAsset {
+    /// One that plays other sounds.
+    pub fn of_cue(name: String, cue: Cue, folder: Option<String>) -> Self {
+        Self {
+            id: 0,
+            name,
+            file: PathBuf::new(),
+            cue: Some(cue),
+            volume: 1.0,
+            pitch: 1.0,
+            repeats: false,
+            streams: false,
+            plays_in_pause: false,
+            group: None,
+            priority: USUAL_PRIORITY,
+            attenuation: None,
+            folder,
+        }
+    }
+}
+
+fn is_empty(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 fn one() -> f32 {
@@ -481,7 +512,10 @@ impl Document {
         let objects = self.all_objects();
         let objects = objects.filter(move |object| object.sound.as_ref().is_some_and(uses));
         let sounds = self.sounds.iter();
-        let sounds = sounds.filter(move |sound| sound.attenuation == Some(id));
+        let sounds = sounds.filter(move |sound| {
+            let inside = sound.cue.as_ref().map(|cue| cue.attenuations());
+            sound.attenuation == Some(id) || inside.into_iter().flatten().any(|inside| inside == id)
+        });
         (objects.map(|object| object.name.as_str())).chain(sounds.map(|sound| sound.name.as_str()))
     }
 
@@ -512,6 +546,35 @@ impl Document {
             if !sound.attenuation.iter().all(has_attenuation) {
                 Arc::make_mut(sound).attenuation = None;
             }
+        }
+        for sound in &mut self.sounds {
+            let Some(cue) = &sound.cue else {
+                if is_empty(&sound.file) {
+                    return Err(format!("the sound {:?} has no file", sound.name));
+                }
+                continue;
+            };
+            let is_gone = |kind: &CueKind| match kind {
+                CueKind::Sound { sound } => sound.is_some_and(|id| !sounds.contains(&id)),
+                CueKind::Attenuation { attenuation } => {
+                    attenuation.is_some_and(|id| !has_attenuation(&id))
+                }
+                _ => false,
+            };
+            if cue.nodes.iter().any(|node| is_gone(&node.kind)) {
+                let cue = Arc::make_mut(sound).cue.as_mut().expect("it has one");
+                for node in cue.nodes.iter_mut().filter(|node| is_gone(&node.kind)) {
+                    match &mut node.kind {
+                        CueKind::Sound { sound } => *sound = None,
+                        CueKind::Attenuation { attenuation } => *attenuation = None,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for sound in &self.sounds {
+            self.check_cue(sound.id)
+                .map_err(|error| format!("the sound cue {:?} is broken: {error}", sound.name))?;
         }
         let reusables = self.reusables.iter_mut();
         let reusables = reusables.filter(|known| known.object.sound.is_some());

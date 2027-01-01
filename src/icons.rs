@@ -106,6 +106,11 @@ pub const SOUND: Icon = Icon(
     "M2.2 6L4.8 6L8.2 3L8.2 13L4.8 10L2.2 10ZM10.3 6C11.3 7.1 11.3 8.9 10.3 10\
      M12.2 4.2C14.3 6.3 14.3 9.7 12.2 11.8",
 );
+/// A Sound Cue: two boxes whose lines meet in a third.
+pub const CUE: Icon = Icon(
+    "M1.8 2.8L5.8 2.8L5.8 6.4L1.8 6.4ZM1.8 9.6L5.8 9.6L5.8 13.2L1.8 13.2Z \
+     M10.6 6.2L14.2 6.2L14.2 9.8L10.6 9.8ZM5.8 4.6L8.2 4.6L8.2 11.4L5.8 11.4M8.2 8L10.6 8",
+);
 /// Three sliders of a mixer.
 pub const GROUP: Icon = Icon("M3 13.5L3 8M8 13.5L8 2.5M13 13.5L13 6");
 pub const LOWER: Icon = Icon("M8 3L8 12.5M4.2 8.8L8 12.6L11.8 8.8");

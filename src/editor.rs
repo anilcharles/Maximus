@@ -20,6 +20,7 @@ use crate::{
     camera::{Camera, NEAR},
     cameras::Pilot,
     code_editor::{CodeAct, CodeTabs},
+    cue_editor::CueTabs,
     demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
     file_assets::FileAct,
@@ -566,6 +567,7 @@ pub struct Editor {
     pub timeline: Timeline,
     pub materials: MaterialTabs,
     pub codes: CodeTabs,
+    pub cues: CueTabs,
     /// Compiles the code files.
     pub builds: Builds,
     /// What is heard while the scene plays.
@@ -714,6 +716,7 @@ impl Editor {
             timeline: Timeline::default(),
             materials: MaterialTabs::default(),
             codes: CodeTabs::default(),
+            cues: CueTabs::default(),
             builds: Builds::default(),
             hearing: Hearing::default(),
             sound_facts: SoundFacts::default(),
@@ -789,15 +792,17 @@ impl Editor {
         self.materials.shown.is_some() && !self.full_window
     }
 
-    /// True if a material or code is where the viewport is.
+    /// True if a material, code or a Sound Cue is where the viewport is.
     pub fn is_tab_open(&self) -> bool {
-        self.is_material_open() || self.codes.shown.is_some() && !self.full_window
+        let other = self.codes.shown.is_some() || self.cues.shown.is_some();
+        self.is_material_open() || other && !self.full_window
     }
 
     /// Goes back to the scene, whatever is in its place.
     pub fn show_viewport(&mut self) {
         self.materials.shown = None;
         self.codes.shown = None;
+        self.cues.shown = None;
     }
 
     /// False if something else is in its place.
@@ -1061,10 +1066,12 @@ impl Editor {
         let selects = matches!(command, Command::Select(_) | Command::SelectAll);
         let shown = self.materials.shown.take();
         let code = self.codes.shown.take();
+        let cue = self.cues.shown.take();
         let asset = self.materials.asset.take();
         self.run_now(command);
         self.materials.shown = shown;
         self.codes.shown = code;
+        self.cues.shown = cue;
         self.materials.asset = asset.filter(|_| !selects);
     }
 
@@ -1118,6 +1125,7 @@ impl Editor {
                 self.stop();
                 self.materials = MaterialTabs::default();
                 self.codes = CodeTabs::default();
+                self.cues = CueTabs::default();
                 self.scenes = SceneTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
@@ -1165,6 +1173,7 @@ impl Editor {
             Command::ToggleFullscreen => return Some(Request::ToggleFullscreen),
             Command::ShowSettings(page) => self.settings_page = Some(page),
             Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
+            Command::Focus if self.cues.shown.is_some() => self.fit_cue(),
             // What they are for can't be seen behind code.
             Command::Focus | Command::Select(None) if self.codes.shown.is_some() => {}
             Command::Focus => self.focus(),
@@ -1199,6 +1208,7 @@ impl Editor {
             Command::Select(None) if self.materials.shown.is_some() => {
                 self.materials.nodes.clear();
             }
+            Command::Select(None) if self.cues.shown.is_some() => self.cues.nodes.clear(),
             Command::Pilot(None) => self.stop_piloting(),
             Command::ExactView => self.pilot.is_wide = !self.pilot.is_wide,
             Command::Thirds => self.pilot.thirds = !self.pilot.thirds,
@@ -1351,6 +1361,13 @@ impl Editor {
             Command::Reuse(act) => self.run_reuse_act(act),
             Command::Duplicate | Command::Delete | Command::SelectAll
                 if self.codes.shown.is_some() => {}
+            Command::CopyNodes if self.cues.shown.is_some() => {
+                return self.copy_cue_nodes().map(Request::Copy);
+            }
+            Command::Duplicate if self.cues.shown.is_some() => self.duplicate_cue_nodes(),
+            Command::Delete if self.cues.shown.is_some() => self.remove_cue_nodes(),
+            Command::Rename if self.cues.shown.is_some() => self.cues.rename = true,
+            Command::SelectAll if self.cues.shown.is_some() => self.select_all_cue_nodes(),
             Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
             Command::Duplicate if self.materials.shown.is_some() => self.duplicate_nodes(),
             Command::Delete if self.materials.shown.is_some() => self.remove_nodes(),
@@ -1776,8 +1793,10 @@ impl Editor {
         self.recall_selection();
         self.check_selected_keys();
         self.materials.held = None;
+        self.cues.held = None;
         self.materials.check(&self.document);
         self.codes.check(&self.document);
+        self.cues.check(&self.document);
         self.changed = true;
     }
 
@@ -1826,6 +1845,8 @@ impl Editor {
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
         self.codes = CodeTabs::default();
+        self.cues = CueTabs::default();
+        self.hearing.forget_preview();
         self.leave_cameras();
         self.go_to(document);
         self.selected.clear();
@@ -2470,7 +2491,8 @@ impl Editor {
     pub fn shortcuts(&mut self, input: &egui::InputState) {
         for event in &input.events {
             let in_graph = self.is_in_graph();
-            if in_graph && self.graph_shortcut(event) {
+            let in_cue = self.is_in_cue();
+            if in_graph && self.graph_shortcut(event) || in_cue && self.cue_shortcut(event) {
                 continue;
             }
             let egui::Event::Key {
@@ -2507,7 +2529,12 @@ impl Editor {
                 }
             } else if let Some(command) = shortcut(*key, *modifiers) {
                 self.commands.push(command);
-            } else if modifiers.is_none() && self.can_edit() && self.drag.is_none() && !in_graph {
+            } else if modifiers.is_none()
+                && self.can_edit()
+                && self.drag.is_none()
+                && !in_graph
+                && !in_cue
+            {
                 match key {
                     Key::Q => self.tool = Tool::Select,
                     // Otherwise, `walk_keys` sees if it is held to move the view.

@@ -95,6 +95,11 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/sound_editor.rs` | What the editor does with sounds: importing them and giving them to objects |
 | `src/sound_ui.rs` | How they look in the assets, the inspector and the scene |
 | `src/sound_tools.rs` | What AI tools can do with them |
+| `src/cues.rs` | Sound Cues as they are saved: nodes that say which sounds play, and how |
+| `src/cue_player.rs` | What a cue plays at each moment |
+| `src/cue_editor.rs` | What the editor does with cues: their tabs, selecting, copying and listening |
+| `src/cue_graph.rs` | The nodes and wires of a cue, and dragging them |
+| `src/cue_ui.rs` | What is around them: the preview, the details and the list of nodes |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
 | `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, reusable objects, and their materials and models |

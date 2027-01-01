@@ -37,6 +37,11 @@ pub enum SoundAct {
     Change(Box<SoundAsset>),
     Duplicate(u32),
     Delete(u32),
+    /// Makes a Sound Cue, without opening it. It plays one of these sounds each time.
+    NewCue(Vec<u32>),
+    /// Shows a cue in a tab, or closes its tab.
+    OpenCue(u32),
+    CloseCue(u32),
     /// Plays it in the editor, or stops it.
     Listen(u32),
     /// Lets objects play a sound.
@@ -117,7 +122,7 @@ impl Editor {
     }
 
     /// Returns the id of what was made, if anything was.
-    fn sound_act_now(&mut self, act: SoundAct) -> Result<Option<u32>, String> {
+    pub fn sound_act_now(&mut self, act: SoundAct) -> Result<Option<u32>, String> {
         match act {
             SoundAct::Import(objects) => self.ask_for_file(Purpose::Sound(objects)),
             SoundAct::ImportFile(path, objects) => {
@@ -135,9 +140,17 @@ impl Editor {
                 let others = others.filter(|known| known.id != new.id);
                 let others: Vec<_> = others.map(|known| known.name.as_str()).collect();
                 new.name = free_name(&new.name, &others);
-                let id = new.id;
-                *self.document.sound_mut(id)? = new;
+                let (id, is_cue) = (new.id, new.cue.is_some());
+                let known = std::mem::replace(self.document.sound_mut(id)?, new);
+                if is_cue && let Err(error) = self.document.check_cues_with(id) {
+                    let text = format!("{} can't be like this: {error}.", known.name);
+                    *self.document.sound_mut(id)? = known;
+                    return Err(text);
+                }
             }
+            SoundAct::NewCue(sounds) => return self.new_cue(&sounds).map(Some),
+            SoundAct::OpenCue(id) => self.open_cue(id)?,
+            SoundAct::CloseCue(id) => self.close_cue(id)?,
             SoundAct::Duplicate(id) => {
                 let known = self.document.sound(id).ok_or("There is no such sound.")?;
                 let id = self.add_sound((**known).clone());
@@ -149,6 +162,10 @@ impl Editor {
                 if let Some(object) = self.document.players(id).next() {
                     let name = &known.name;
                     return Err(format!("{name} can't be deleted: {object} plays it."));
+                }
+                if let Some(cue) = self.document.cues_with(id).next() {
+                    let name = &known.name;
+                    return Err(format!("{name} can't be deleted: {cue} plays it."));
                 }
                 let uses = |scene: &Document| {
                     let objects = scene.objects.iter();
@@ -163,9 +180,12 @@ impl Editor {
                 }
                 self.document.sounds.retain(|sound| sound.id != id);
                 self.materials.check(&self.document);
+                self.cues.check(&self.document);
             }
             SoundAct::Listen(id) => {
                 let plays = self.hearing.previews(id);
+                // Otherwise Again and Again would take it for one that came to its end.
+                self.cues.played = None;
                 self.hearing.preview((!plays).then_some(id));
             }
             SoundAct::Give(objects, sound) => self.give_sound(&objects, sound)?,
@@ -277,6 +297,7 @@ impl Editor {
             id: 0,
             name: image_name(&path),
             file: path,
+            cue: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,
@@ -290,7 +311,7 @@ impl Editor {
     }
 
     /// Gives it an id and a name of its own.
-    fn add_sound(&mut self, mut sound: SoundAsset) -> u32 {
+    pub fn add_sound(&mut self, mut sound: SoundAsset) -> u32 {
         let ids = self.document.sounds.iter().map(|known| known.id);
         sound.id = ids.max().unwrap_or(0) + 1;
         let taken = self.document.sounds.iter().map(|known| known.name.as_str());

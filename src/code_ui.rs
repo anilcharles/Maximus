@@ -146,6 +146,10 @@ const PIECES: [(&str, &[(&str, &str)]); 8] = [
                 "me.own_sound().pitch(1.5);\n",
             ),
             (
+                "Change a parameter of a Sound Cue",
+                "me.sound(\"Footsteps\").set(\"Ground\", \"Grass\");\n",
+            ),
+            (
                 "Make a group of the Mixer quieter",
                 "group(\"Music\").fade(0.3, 1.0);\n",
             ),

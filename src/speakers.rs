@@ -18,7 +18,7 @@ use kira::{
     PlaybackRate, StartTime, Tween,
     backend::Backend,
     effect::{
-        filter::{FilterBuilder, FilterHandle},
+        filter::{FilterBuilder, FilterHandle, FilterMode},
         reverb::{ReverbBuilder, ReverbHandle},
     },
     sound::{
@@ -74,7 +74,12 @@ pub struct Heard<'a> {
     pub paused: bool,
     /// Where it is. Without this, it is as it is in the file.
     pub place: Option<Placed>,
+    /// The lowest and the highest tone that are left by the sound itself, in hertz.
+    pub cut: [f32; 2],
 }
+
+/// Nothing is cut off.
+pub const WHOLE: [f32; 2] = [0.0, CLEAR];
 
 /// How a sound comes from where it is.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -323,8 +328,9 @@ fn has_changed(now: f32, heard: f32) -> bool {
 struct Way {
     /// Lets go of it when the sound is over.
     track: TrackHandle,
-    /// If it is somewhere.
+    /// If it is somewhere, or has a cut.
     filter: Option<FilterHandle>,
+    low_cut: Option<FilterHandle>,
     /// How loud it is before its group.
     loud: Arc<Number>,
 }
@@ -346,6 +352,7 @@ struct Now {
     repeats: bool,
     paused: bool,
     place: Placed,
+    low: f32,
 }
 
 enum Voice {
@@ -398,6 +405,7 @@ impl Heard<'_> {
             echo: 0.0,
         });
         place.echo *= left;
+        place.clear_to = place.clear_to.min(self.cut[1]);
         // `Panning` makes the nearer side louder than the file, which would distort. This way the
         // other side is quieter instead.
         let most = (1.0 + place.side.abs()).sqrt();
@@ -407,6 +415,7 @@ impl Heard<'_> {
             repeats: self.repeats,
             paused: self.paused,
             place,
+            low: self.cut[0],
         }
     }
 }
@@ -633,9 +642,14 @@ where
             .sub_track_capacity(1)
             .persist_until_sounds_finish(true)
             .with_send(&device.echo, decibels(now.place.echo));
-        let filter = sound
-            .place
-            .map(|_| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to))));
+        let [low, high] = sound.cut;
+        // A cut has both, so that each can be changed while it plays.
+        let filter = (sound.place.is_some() || high < CLEAR || low > 0.0)
+            .then(|| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to))));
+        let low_cut = (low > 0.0).then(|| {
+            let filter = FilterBuilder::new().mode(FilterMode::HighPass);
+            track.add_effect(filter.cutoff(f64::from(low)))
+        });
         let loud = Arc::new(Number::default());
         track.add_effect(Ear {
             loud: loud.clone(),
@@ -654,6 +668,7 @@ where
             let way = Way {
                 track,
                 filter,
+                low_cut,
                 loud,
             };
             Some(Playing {
@@ -785,6 +800,11 @@ impl Playing {
                 _ => {}
             }
         });
+        if let Some(filter) = &mut self.way.low_cut
+            && now.low != before.low
+        {
+            filter.set_cutoff(f64::from(now.low), SMOOTH);
+        }
         if let Some(filter) = &mut self.way.filter
             && now.place.clear_to != before.place.clear_to
         {
@@ -878,6 +898,7 @@ pub mod tests {
                 clear_to: CLEAR,
                 echo: 1.0,
             }),
+            cut: WHOLE,
         }
     }
 
@@ -993,6 +1014,30 @@ pub mod tests {
     }
 
     #[test]
+    fn low_and_high_tones_are_cut_also_without_a_place() {
+        let file = write_tone("cut.wav", 1.0);
+        for cut in [[8000.0, CLEAR], [20.0, 60.0]] {
+            let mut speakers = Speakers::<Recorder>::default();
+            let mut sound = Heard {
+                place: None,
+                cut,
+                ..at(&file, 0.0)
+            };
+            speakers.settle(&[sound], Echo::NONE);
+            let [left, _] = speakers.listen();
+            assert!(left < 0.05, "{left}");
+            // Both are changed while it plays.
+            for (cut, loud) in [([20.0, CLEAR], 0.5), ([20.0, 60.0], 0.0)] {
+                sound.cut = cut;
+                speakers.update(&[sound], Echo::NONE);
+                let [left, _] = speakers.listen();
+                assert!((left - loud).abs() < 0.05, "{left}");
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn a_place_echoes_after_a_sound_is_over() {
         let file = write_tone("echo.wav", 0.15);
         let mut left = [0.0; 2];
@@ -1038,6 +1083,7 @@ pub mod tests {
         let mut sound = Heard {
             repeats: false,
             place: None,
+            cut: WHOLE,
             ..at(&file, 0.0)
         };
         speakers.settle(&[sound], Echo::NONE);
@@ -1063,6 +1109,7 @@ pub mod tests {
         let sound = Heard {
             group: steps,
             place: None,
+            cut: WHOLE,
             ..at(&file, 0.0)
         };
         speakers.mix(&mixer.clone().into(), HashMap::new());
@@ -1190,6 +1237,7 @@ pub mod tests {
                 repeats: false,
                 from: 0.35,
                 place: None,
+                cut: WHOLE,
                 ..at(&file, 0.0)
             };
             speakers.mix(&mixer.clone().into(), HashMap::new());
