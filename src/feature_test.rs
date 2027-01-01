@@ -17,6 +17,7 @@ use crate::{
     picture::Canvas,
     profiler::Profiler,
     renderer::{Frame, Renderer, Savings},
+    scene::{Object, Scene},
     settings::Settings,
 };
 
@@ -29,6 +30,12 @@ const MOST_RUNS: usize = 6;
 /// How fast the camera moves to the side, in meters per second, and for how long in one direction.
 const SPEED: f32 = 60.0;
 const TURN: f32 = 2.0;
+/// How far apart the places are where the height of the ground is known, in meters.
+const STEP: f32 = 4.0;
+/// Higher than any ground, in meters.
+const HIGH: f32 = 20_000.0;
+/// What can be ground reaches further than this from its middle, in meters.
+const LARGE: f32 = 40.0;
 /// After techniques: upscaling without MetalFX.
 const OWN: &str = "~own";
 /// The same, without one of `Savings`.
@@ -77,11 +84,47 @@ fn view(text: &str) -> Result<(String, Camera), String> {
     Ok((name.into(), Camera::new(from, to)))
 }
 
-/// Follows the camera to one side and back again.
-fn moved(start: &Camera, time: f32) -> Camera {
+/// The height of the ground below the camera at the start, and then after every `STEP` to the side.
+/// `None` where there is none.
+fn ground(scene: &Scene, start: &Camera) -> Vec<Option<f32>> {
+    let side = start.forward().cross(Vec3::Y).normalize_or_zero();
+    let sizes: Vec<_> = scene.meshes.iter().map(|mesh| mesh.bounds().1).collect();
+    let size = |object: &Object| sizes[object.mesh] * object.transform_at(0.0).x_axis.length();
+    let large: Vec<_> = (scene.objects.iter())
+        .filter(|object| size(object) > LARGE)
+        .collect();
+    (0..=(SPEED * TURN / STEP) as u32)
+        .map(|step| {
+            let from = (start.position + side * STEP * step as f32).with_y(HIGH);
+            let heights = large.iter().filter_map(|object| {
+                let into = object.transform_at(0.0).inverse();
+                let (from, along) = (
+                    into.transform_point3(from),
+                    into.transform_vector3(Vec3::NEG_Y),
+                );
+                let length = along.length();
+                let way = scene.meshes[object.mesh].hit(from, along / length)?;
+                Some(HIGH - way / length)
+            });
+            heights.reduce(f32::max)
+        })
+        .collect()
+}
+
+/// Follows the camera to one side and back again. It stays as high above the ground as it was, where
+/// that rises.
+fn moved(start: &Camera, time: f32, ground: &[Option<f32>]) -> Camera {
     let side = start.forward().cross(Vec3::Y).normalize_or_zero();
     let part = time.rem_euclid(2.0 * TURN);
-    let way = side * SPEED * part.min(2.0 * TURN - part);
+    let far = SPEED * part.min(2.0 * TURN - part);
+    let first = ground.first().copied().flatten();
+    let rise = |step: usize| match (ground.get(step).copied().flatten(), first) {
+        (Some(here), Some(first)) => (here - first).max(0.0),
+        _ => 0.0,
+    };
+    let step = far / STEP;
+    let (low, high) = (rise(step as usize), rise(step as usize + 1));
+    let way = side * far + Vec3::Y * (low + (high - low) * step.fract());
     Camera::new(start.position + way, start.position + way + start.forward())
 }
 
@@ -167,7 +210,7 @@ impl Test<'_> {
     fn run(
         &mut self,
         start: &Camera,
-        moves: bool,
+        moves: Option<&[Option<f32>]>,
         settings: Settings,
     ) -> Result<(Value, crate::picture::Picture), Box<dyn Error>> {
         let (warm_up, count) = LENGTH;
@@ -180,8 +223,8 @@ impl Test<'_> {
         let mut camera = *start;
         for number in 0..warm_up + count {
             let time = number as f32 / 60.0;
-            if moves {
-                camera = moved(start, time);
+            if let Some(ground) = moves {
+                camera = moved(start, time, ground);
             }
             let frame = Frame {
                 camera,
@@ -251,6 +294,11 @@ fn round(number: f64) -> f64 {
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
+    // Builds to compare say which version they are.
+    println!(
+        "version {}",
+        option_env!("MAXIMUS_COMMIT").unwrap_or("unknown")
+    );
     let settings = (options.settings.iter())
         .map(|text| {
             let plain = text.split('~').next().unwrap_or(text);
@@ -277,6 +325,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let pictures = options.file.with_extension("");
     std::fs::create_dir_all(&pictures)?;
     for (view, camera) in &views {
+        let ground = ground(&test.renderer.scene, camera);
+        println!(
+            "{view}: the camera is at {}, the ground at {ground:?}",
+            camera.position
+        );
         for moves in [false, true] {
             let all: Vec<_> = (std::iter::once((*base, *without)))
                 .chain(others.iter().copied())
@@ -295,7 +348,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                         probes: !name.contains(MORE_PROBES),
                         rays: !name.contains(FAR_RAYS),
                     };
-                    let (mut result, picture) = test.run(camera, moves, *settings)?;
+                    let (mut result, picture) =
+                        test.run(camera, moves.then_some(&ground[..]), *settings)?;
                     let is_good = result["wrong"].as_array().is_some_and(Vec::is_empty);
                     good[place] += usize::from(is_good);
                     if result["wrong"][0] == TOO_SLOW {
@@ -334,12 +388,16 @@ mod tests {
         );
         assert!(view("lake:1,2:3").is_err());
         assert!(
-            moved(&camera, 2.0 * TURN)
+            moved(&camera, 2.0 * TURN, &[])
                 .position
                 .distance(camera.position)
                 < 1e-3
         );
-        let far = moved(&camera, TURN).position.distance(camera.position);
+        let far = moved(&camera, TURN, &[]).position.distance(camera.position);
         assert!((far - SPEED * TURN).abs() < 1e-3);
+        let hill = [Some(1.0), Some(5.0), Some(-3.0)];
+        let height = |far| moved(&camera, far / SPEED, &hill).position.y - camera.position.y;
+        assert!((height(0.5 * STEP) - 2.0).abs() < 1e-3 && (height(STEP) - 4.0).abs() < 1e-3);
+        assert!(height(2.0 * STEP).abs() < 1e-3);
     }
 }
