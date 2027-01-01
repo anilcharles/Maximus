@@ -24,6 +24,8 @@ const GLASS: u8 = 4;
 const MOST_RESTING: usize = 8_000_000;
 
 pub struct World {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     blases: Vec<Prepared>,
     /// From scenes before this one, the latest last. Preparing a large model takes a while.
     resting: Vec<Resting>,
@@ -48,6 +50,8 @@ impl World {
         data: &SceneData,
     ) -> Self {
         Self {
+            device: device.clone(),
+            queue: queue.clone(),
             blases: create_blases(device, queue, scene, data, &[], &[]),
             resting: Vec::new(),
             tlas: create_tlas(device, scene),
@@ -124,6 +128,8 @@ impl World {
         let meshes = mesh_places(scene, data);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
         queue.submit([encoder.finish()]);
+        // See `bend`.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         self.placed = None;
     }
 
@@ -135,7 +141,7 @@ impl World {
         data: &SceneData,
         time: f32,
     ) {
-        let bends = self.bend(encoder, data);
+        let bends = self.bend(data);
         let moves = || {
             !scene.changing_materials.is_empty()
                 || scene.objects.iter().any(|object| object.motion.is_some())
@@ -149,16 +155,28 @@ impl World {
 
     /// Prepares the meshes again that bones have moved since the last time. If that returns true, the
     /// objects have to be placed again too.
-    pub fn bend(&mut self, encoder: &mut wgpu::CommandEncoder, data: &SceneData) -> bool {
-        let mut bends = false;
+    pub fn bend(&mut self, data: &SceneData) -> bool {
+        let mut pairs = self.blases.iter().zip(&data.meshes);
+        if pairs.all(|(known, mesh)| known.pose == mesh.pose) {
+            return false;
+        }
+        // On Metal, nothing else keeps rays and the placing of objects from using a mesh while it is
+        // being prepared: wgpu only tells Metal where the meshes are. Rays then missed the characters,
+        // or the graphics card hung. A lost device is noticed when the next frame is drawn.
+        let wait = || {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        };
+        wait();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
         for (number, (prepared, mesh)) in self.blases.iter_mut().zip(&data.meshes).enumerate() {
             if prepared.pose != mesh.pose {
                 prepared.pose = mesh.pose;
-                build_blas(encoder, data, number, &prepared.blas);
-                bends = true;
+                build_blas(&mut encoder, data, number, &prepared.blas);
             }
         }
-        bends
+        self.queue.submit([encoder.finish()]);
+        wait();
+        true
     }
 
     /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
