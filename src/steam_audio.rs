@@ -838,8 +838,6 @@ impl Simulator {
         // SAFETY: its settings are only the flags.
         let handle =
             made(|made| unsafe { (call.source_create)(self.handle.handle, &REFLECTIONS, made) })?;
-        // SAFETY: both are there.
-        unsafe { (call.source_add)(handle, self.handle.handle) };
         Ok(Source {
             audio: self.audio,
             source: Owned {
@@ -848,6 +846,12 @@ impl Simulator {
             },
             _simulator: self.handle.clone(),
         })
+    }
+
+    /// Its sound is followed from now on.
+    pub fn add(&self, source: &Source) {
+        // SAFETY: both are there.
+        unsafe { (self.audio.call.source_add)(source.source.handle, self.handle.handle) };
     }
 
     /// Its sound is not followed any longer.

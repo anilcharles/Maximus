@@ -1587,7 +1587,9 @@ impl Editor {
         });
         // Both are only seen while the scene plays.
         let moves = stands(object.shape);
-        let is_still = object.body != Body::Moving && object.bounce == 0.0;
+        let is_still = object.body != Body::Moving
+            && object.bounce == 0.0
+            && object.sounds_like.is_automatic();
         // For these, sway means something else, or nothing.
         let is_loose =
             matches!(object.shape, Shape::Decal | Shape::Water) || object.shape.is_particles();

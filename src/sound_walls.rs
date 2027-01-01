@@ -21,8 +21,9 @@ use crate::{
     },
 };
 
-/// How many sounds come back from walls at once.
-pub const MOST: usize = 16;
+/// How many sounds have an echo of their own at once, with those that are over and still ring. Each is work for
+/// the thread of the sound device.
+pub const MOST: usize = 10;
 /// How many frames an effect takes at once. Longer blocks are much less work, and nobody hears that an
 /// echo is a hundredth of a second late.
 pub const FRAMES: usize = 512;
@@ -96,8 +97,6 @@ pub struct Reflections {
     /// What the walls were like when they were handed over.
     known: Option<u64>,
     looks: Option<Instant>,
-    /// How many sounds come back at the moment.
-    count: usize,
 }
 
 impl Drop for Reflections {
@@ -131,7 +130,6 @@ impl Reflections {
             movers: Vec::new(),
             known: None,
             looks: None,
-            count: 0,
         }
     }
 
@@ -139,8 +137,9 @@ impl Reflections {
         self.common.clone()
     }
 
-    pub fn has_room(&self) -> bool {
-        self.count < MOST
+    /// For another scene, where nothing is known of it.
+    pub fn forget(&self) {
+        self.common.is_known.store(false, Ordering::Release);
     }
 
     /// An effect that was made before, if there is still one.
@@ -168,8 +167,7 @@ impl Reflections {
         ear: Stand,
         mut spots: Vec<(Arc<Spot>, Vec3)>,
     ) {
-        spots.truncate(MOST);
-        self.count = spots.len();
+        debug_assert!(spots.len() <= MOST);
         let mut solids = None;
         if self.looks.is_none_or(|time| time.elapsed() > LOOKS) {
             self.looks = Some(Instant::now());
@@ -237,9 +235,14 @@ fn work(audio: &'static SteamAudio, mut simulator: Simulator, head: &Arc<Head>, 
         });
         for (spot, place) in &ask.spots {
             if !known.iter().any(|old| Arc::ptr_eq(old, spot)) {
-                match simulator.source() {
-                    Ok(source) => drop(spot.source.set(source)),
-                    Err(_) => continue,
+                if spot.source.get().is_none() {
+                    match simulator.source() {
+                        Ok(source) => drop(spot.source.set(source)),
+                        Err(_) => continue,
+                    }
+                }
+                if let Some(source) = spot.source.get() {
+                    simulator.add(source);
                 }
                 known.push(spot.clone());
             }

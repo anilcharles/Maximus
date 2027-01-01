@@ -224,3 +224,40 @@ impl Space {
         self.now = Some(now);
     }
 }
+
+/// Lets many sounds come back together, as if all were where the ear is.
+pub struct Together {
+    effect: Reflected,
+    spot: Arc<Spot>,
+    ears: Arc<Ears>,
+    blocks: Blocks,
+}
+
+impl Together {
+    pub fn new(effect: Reflected, spot: Arc<Spot>, ears: Arc<Ears>) -> Self {
+        Self {
+            effect,
+            spot,
+            ears,
+            blocks: Blocks::new(FRAMES, 0),
+        }
+    }
+}
+
+impl EffectBuilder for Together {
+    type Handle = ();
+
+    fn build(self) -> (Box<dyn Effect>, ()) {
+        (Box::new(self), ())
+    }
+}
+
+impl Effect for Together {
+    fn process(&mut self, sound: &mut [Frame], _: f64, _: &Info) {
+        let ears = self.ears.get();
+        let (effect, spot) = (&mut self.effect, &self.spot);
+        self.blocks.run(sound, |block| {
+            effect.apply(block, spot.source(), &ears, false);
+        });
+    }
+}

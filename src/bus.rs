@@ -273,6 +273,10 @@ impl Effect for Bus {
         self.board.rate.set(rate as f32);
     }
 
+    fn on_change_sample_rate(&mut self, rate: u32) {
+        self.board.rate.set(rate as f32);
+    }
+
     fn process(&mut self, sound: &mut [Frame], dt: f64, _: &Info) {
         if sound.is_empty() {
             return;

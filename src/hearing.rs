@@ -211,7 +211,6 @@ impl Around<'_> {
         })
     }
 
-    /// If something is between the camera and a sound.
     fn ear(&self) -> Stand {
         let [right, up] = self.camera.sides();
         Stand {
@@ -232,6 +231,7 @@ impl Around<'_> {
         place + (ear - place).clamp_length_max(0.2)
     }
 
+    /// If something is between the camera and a sound.
     fn is_blocked(&self, sound: &Live) -> bool {
         let Some(physics) = self.physics else {
             return false;
@@ -1006,7 +1006,9 @@ impl Hearing {
                 if let Some(other) = other {
                     let (reaches, mut placed) =
                         live.placed(&other.settings, outside, &around.camera);
-                    placed.place = told.place.map_or(placed.place, |place| place.place);
+                    if placed.reflected > 0.0 {
+                        placed.place = around.start_of(live);
+                    }
                     let is_silent = !playing.fate.is_heard();
                     let volume = if is_silent { 0.0 } else { plain * reaches };
                     (new.volume, new.place) = (volume * part.change.volume, Some(placed));
@@ -1108,7 +1110,6 @@ impl Hearing {
         // If there is no room for all that start now, the loudest get it.
         let mut heard: Vec<_> = heard.collect();
         heard.sort_by(|a, b| b.volume.total_cmp(&a.volume));
-        let problems = self.speakers.update(&heard, echo);
         let plays = around.as_ref().filter(|around| !around.is_shown);
         let solid = plays.filter(|_| document.has_reflections());
         let solid = solid.and_then(|around| {
@@ -1119,6 +1120,7 @@ impl Hearing {
         });
         let ear = around.map_or(Stand::at(Vec3::ZERO), |around| around.ear());
         self.speakers.surround(&heard, ear, solid);
+        let problems = self.speakers.update(&heard, echo);
         for live in &mut self.live {
             if let Some(played) = self.speakers.position(live.number) {
                 live.played = played;
