@@ -859,6 +859,41 @@ for the largest, 4096×4096. The result is kept in a file, so that only
 happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
+### Every technique in a large landscape
+
+A snowy landscape 131 km wide with forests, grass and a lake, on an Apple M1 Max at 2056 x 1290, with
+`--compare` and **High**. Each number is how long a frame takes in ms, without and then with the technique,
+as the middle of three runs, or of two in some of the older rounds at the lake. Compare only within a row:
+the same settings took up to a third longer in some rounds, and it is not known why. For `manylights`,
+"without" is from other rounds, because its own had pauses while the world for rays was made again.
+
+| Technique | Start, still | Lake, still | Lake, moving | Else |
+|---|---|---|---|---|
+| `upscaling` | 75 → 33 | 95 → 59 | 123 → 75 | |
+| `occlusion` | 51 → 37 | 94 → 62 | 102 → 83 | |
+| `lod` | 46 → 37 | 339 → 62 | 723 → 83 | |
+| `impostors` | no difference | 71 → 62 | 208 → 83 | |
+| `demandprobes` | 36 → 33 | 79 → 58 | 88 → 77 | |
+| `gi`, with `demandprobes` | 32 → 33 | 50 → 59 | 71 → 76 | |
+| `shadows` | 30 → 33 | 47 → 59 | 58 → 78 | |
+| `clusters`, `gtao`, `lampshadows` | no difference | no difference | no difference | |
+| `virtualizedgeometry` | 33 → 32 | 59 → 51 | no difference | 1.7 GB more memory |
+| `streaming` | 33 → 31 | 59 → 50 | 78 → 139 | 1.1 GB less memory, but far hills lost detail |
+| `virtualtexturing` | 37 → 39 | 62 → 68 | 83 → 92 | 0.4 GB less memory |
+| `virtualshadows` | 33 → 41 | 59 → 58 | 78 → 124 | |
+| `manylights` | 33 → 33 | 58 → 109 | 76 → 97 | 3.7 GB more memory |
+| `wind` | 43 → 43 | 68 → 68 | 81 → 84 | |
+| MetalFX → our own upscaler | 32 → 32 | 57 → 57 | 78 → 75 | |
+| `scale80` | 36 → 38 | 58 → 62 | 80 → 87 | |
+| **High** → **Cinematic** | 43 → 48 | 66 → 74 | 81 → 96 | |
+
+`volumetrics`, `contactshadows`, `reflections` and `subsurface` cost up to 3 ms. Without `culling`, a single
+frame took 68 s, so `--compare` refuses that in large scenes.
+
+Since then, streaming brings single versions of a mesh, the sun's shadow map is kept while nothing in it
+changes and leaves out small plants that a finer part has, and noise finer than a pixel is left out.
+None of these is measured yet.
+
 ### Rejected or not tested
 
 - **Virtualized geometry:** built, off in every preset. Not clearly faster, and distant trees get thinner: see
