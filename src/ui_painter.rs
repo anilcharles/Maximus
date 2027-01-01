@@ -55,6 +55,7 @@ struct Batch {
     indices: std::ops::Range<u32>,
 }
 
+/// Draws what egui made. All of a frame is in one buffer for the vertices and one for the indices.
 pub struct UiPainter {
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,

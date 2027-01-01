@@ -109,6 +109,7 @@ pub enum Edit {
     ReplacedMeshes,
 }
 
+/// The scene on the graphics card.
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
     /// What bends the characters, if there are some.

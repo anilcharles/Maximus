@@ -57,6 +57,7 @@ impl Part {
     }
 }
 
+/// Makes one path traced picture at a time, with as many samples as it is told.
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     /// The code of the materials that `pipeline` knows.

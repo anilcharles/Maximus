@@ -29,6 +29,7 @@ pub const V8: Demo = Demo {
     sha256: "ea3b8cd19a8f8dfaca780feb5b32a203ca7edbffb6ac77ff0feae2daa056124d",
 };
 
+/// A demo, and where it is downloaded from.
 pub struct Demo {
     pub id: &'static str,
     pub about: &'static str,

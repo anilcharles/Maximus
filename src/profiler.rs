@@ -13,6 +13,7 @@ const QUERIES: u32 = MAX_PASSES * 2; // Each pass has a start and an end.
 /// The results of one frame. Also a multiple of 256, as copying them requires.
 const FRAME_BYTES: u64 = QUERIES as u64 * 8;
 
+/// Times the passes of a few frames, which are then read all at once, while the program waits.
 pub struct Profiler {
     queries: wgpu::QuerySet,
     resolved: wgpu::Buffer,

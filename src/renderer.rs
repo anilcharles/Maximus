@@ -46,7 +46,9 @@ use crate::{
 };
 
 pub const MOTION_FORMAT: Format = Format::Rg16Float;
+/// For the camera, 1 is closest and 0 is where nothing is, which floats are most exact for.
 pub const DEPTH_FORMAT: Format = Format::Depth32Float;
+/// Light before the tone mapper, which has no upper limit.
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some, and then what
 /// only some materials have in `TRAITS_FORMAT`. Must match
@@ -322,6 +324,7 @@ impl Shared {
     }
 }
 
+/// Draws a scene with the techniques of `Settings`, step by step: see `draw_once`.
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -971,6 +974,7 @@ impl Renderer {
         World::is_possible(&self.device)
     }
 
+    /// False if this computer has no MetalFX.
     pub fn can_upscale(&self) -> bool {
         Upscaler::is_possible(&self.device)
     }
@@ -1214,6 +1218,8 @@ impl Renderer {
         ]
     }
 
+    /// What every shader reads about the frame. It counts for all commands of the next submission, so
+    /// a picture of several submissions can change it in between.
     pub fn write_frame(&self, uniform: &FrameUniform) {
         self.queue
             .write_buffer(&self.shared.frame_buffer, 0, bytemuck::bytes_of(uniform));
@@ -1847,6 +1853,7 @@ impl Renderer {
         bind_tonemap(device, &self.shared, &self.targets.exposure, hdr)
     }
 
+    /// The same as `tonemap`, for a picture from `bind_tonemap`.
     pub fn tonemap_from(
         &self,
         picture: &Shown,

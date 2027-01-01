@@ -316,6 +316,7 @@ impl Light {
         light
     }
 
+    /// Whether it is different at some other time.
     pub fn changes(&self) -> bool {
         self.motion.is_some() || self.keys.is_some()
     }
