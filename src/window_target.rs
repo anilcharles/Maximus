@@ -30,6 +30,7 @@ use crate::{
     ui_painter::{Picture, UiPainter},
 };
 
+/// The window, and everything that draws to it.
 pub struct WindowTarget {
     window: Arc<Window>,
     gpu: Gpu,

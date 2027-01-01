@@ -149,6 +149,7 @@ impl SkinVertex {
 }
 
 impl Rig {
+    /// Where every bone is when nothing plays.
     pub fn rest(&self) -> Pose {
         self.bones.iter().map(|bone| bone.rest).collect()
     }
@@ -172,6 +173,7 @@ impl Rig {
             .collect()
     }
 
+    /// A bone by its name. If none has exactly this one, programs may only have spelled it differently.
     pub fn find(&self, name: &str) -> Option<usize> {
         let exact = self.bones.iter().position(|bone| bone.name == name);
         exact.or_else(|| {
@@ -248,9 +250,7 @@ impl<T: Copy> Keys<T> {
         let part = (time - self.times[before]) / step.max(1e-9);
         Some(mix(self.values[before], self.values[next], part))
     }
-}
 
-impl<T: Copy> Keys<T> {
     /// Nothing if the file has nonsense there.
     pub fn new(times: Vec<f32>, values: Vec<T>, steps: bool) -> Option<Self> {
         let fits = !times.is_empty()
@@ -315,6 +315,7 @@ impl Animation {
         })
     }
 
+    /// About how much memory its keys take.
     pub fn bytes(&self) -> u64 {
         let bytes = |track: &BoneTrack| {
             16 * (track.positions.times.len() + track.scales.times.len())

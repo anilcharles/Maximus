@@ -1,5 +1,8 @@
 //! Maximus: a small 3D game engine.
 
+// Otherwise a black window opens with it. While working on the engine, that one is useful.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod air;
 mod animation;
 mod app_icon;
@@ -44,6 +47,7 @@ mod game;
 mod gfx;
 mod glass;
 mod gpu;
+mod graph_canvas;
 mod graph_layout;
 mod graph_ui;
 mod hearing;
@@ -140,6 +144,7 @@ mod synth;
 mod synth_player;
 mod synth_ui;
 mod technique_ui;
+mod templates;
 mod terrain;
 mod texture_cache;
 mod timeline;
@@ -157,6 +162,8 @@ mod walk;
 mod water;
 mod widgets;
 mod window_target;
+#[cfg(windows)]
+mod windows_start;
 
 use std::{collections::HashSet, error::Error, sync::Arc, time::Duration, time::Instant};
 
@@ -625,6 +632,8 @@ impl ApplicationHandler for App {
             .with_title("Maximus")
             .with_inner_size(LogicalSize::new(1440, 860))
             .with_min_inner_size(LogicalSize::new(1040, 560));
+        #[cfg(windows)]
+        let attributes = windows_start::fit(attributes, event_loop.primary_monitor());
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -1051,16 +1060,22 @@ impl Arguments {
 }
 
 fn main() {
+    #[cfg(windows)]
+    windows_start::prepare();
     env_logger::init();
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {
             eprintln!("{error}\n\n{USAGE}");
+            #[cfg(windows)]
+            windows_start::say(&error);
             std::process::exit(2);
         }
     };
     if let Err(error) = arguments.run() {
         eprintln!("{error}");
+        #[cfg(windows)]
+        windows_start::say(&error.to_string());
         std::process::exit(1);
     }
 }

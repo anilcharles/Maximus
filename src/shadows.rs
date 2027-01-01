@@ -153,9 +153,30 @@ impl Caster {
     }
 }
 
-/// Each layer of a texture by itself, to draw to.
-pub fn layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
-    (0..texture.depth_or_array_layers())
+/// A square shadow map with `count` layers: all of them, for shaders to read, and each by itself, to
+/// draw to.
+pub fn layers(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    count: usize,
+) -> (wgpu::TextureView, Vec<wgpu::TextureView>) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: count as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let parts = (0..count as u32)
         .map(|layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -164,7 +185,8 @@ pub fn layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
                 ..Default::default()
             })
         })
-        .collect()
+        .collect();
+    (texture.create_view(&Default::default()), parts)
 }
 
 pub struct Shadows {
@@ -187,34 +209,14 @@ impl Shadows {
         graphs: &Graphs,
         size: u32,
     ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadows"),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: CASCADES as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let (map, parts) = layers(device, "shadows", size, CASCADES);
         let caster = Caster::new(device, graphs);
         Self {
-            map: texture.create_view(&Default::default()),
-            parts: layers(&texture),
+            map,
+            parts,
             bindings: bind(device, &caster, frame_buffer, data, visibility),
             caster,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("shadows"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                compare: Some(wgpu::CompareFunction::LessEqual),
-                ..Default::default()
-            }),
+            sampler: gfx::shadow_sampler(device, "shadows"),
         }
     }
 
@@ -289,12 +291,26 @@ fn create_pipeline(
 ) -> wgpu::RenderPipeline {
     let source = include_str!("shaders/shadow.wgsl");
     let module = gfx::material_shader(device, "shadow", graphs, source, tiles);
+    match cutout {
+        true => mesh_pipeline(device, "shadow", &module, "vs_cutout", Some("fs_cutout")),
+        false => mesh_pipeline(device, "shadow", &module, "vs_main", None),
+    }
+}
+
+/// Draws how far the surfaces of meshes are. Without `fragment`, they have no holes.
+pub fn mesh_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    vertex: &str,
+    fragment: Option<&str>,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shadow"),
+        label: Some(label),
         layout: None,
         vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
+            module,
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
             buffers: &[Some(vertices())],
         },
@@ -312,9 +328,9 @@ fn create_pipeline(
             },
         }),
         multisample: Default::default(),
-        fragment: cutout.then(|| wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_cutout"),
+        fragment: fragment.map(|entry| wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[],
         }),

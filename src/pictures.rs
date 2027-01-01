@@ -252,6 +252,7 @@ impl Pictures {
         self.current.as_ref().map(|(_, still)| still)
     }
 
+    /// Call when another scene is opened: its cameras have nothing to do with these.
     pub fn forget_scene(&mut self) {
         self.jobs.clear();
         self.chosen = None;

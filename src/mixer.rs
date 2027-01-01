@@ -397,7 +397,7 @@ impl Mixer {
         Ok(id)
     }
 
-    /// Puts this in the place of the group with the same id.
+    /// Puts this in the place of the group with the same id. Changes nothing if that can't be.
     pub fn change(&mut self, mut new: Group) -> Result<(), String> {
         let known = self.group(new.id).ok_or("There is no such group.")?;
         if new.id == MASTER {
@@ -417,21 +417,19 @@ impl Mixer {
             new.name = self.free_name(&new.name, Some(new.id));
         }
         new.check()?;
-        let wanted = new.make_way.group;
-        let known = self.group_mut(new.id).expect("it was found");
         let has_moved = known.inside != new.inside;
-        *known = new.clone();
+        let fits = |other: u32| self.group(other).is_some() && self.can_make_way(new.id, other);
+        // One that moves stops making way instead, if it can't from there.
+        if !has_moved && !new.make_way.group.is_none_or(fits) {
+            return Err("It can't make way for this group.".into());
+        }
         if has_moved {
             // The last one in its new group.
             self.groups.retain(|group| group.id != new.id);
-            self.groups.push(new.clone());
-        }
-        if let Some(other) = wanted {
-            let fits = self.group(other).is_some() && self.can_make_way(new.id, other);
-            if !fits && !has_moved {
-                self.group_mut(new.id).expect("it is there").make_way.group = None;
-                return Err("It can't make way for this group.".into());
-            }
+            self.groups.push(new);
+        } else {
+            let known = self.group_mut(new.id).expect("it was found");
+            *known = new;
         }
         self.forget_ways();
         Ok(())
@@ -647,7 +645,10 @@ mod tests {
         let (mut mixer, steps) = with_steps();
         let mut group = mixer.group(steps).unwrap().clone();
         group.make_way.group = Some(group.inside);
+        group.volume = -12.0;
+        let before = mixer.clone();
         assert!(mixer.change(group.clone()).is_err());
+        assert!(mixer == before, "nothing of it is taken over");
         group.make_way.group = Some(mixer.called("Music").unwrap().id);
         mixer.change(group.clone()).unwrap();
         // Moved into that one, it would make way for itself.

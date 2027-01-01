@@ -41,6 +41,7 @@ export class Viewer {
 
   private key = new THREE.DirectionalLight(0xfff1e0, 2.6);
   private floor?: THREE.Mesh;
+  private lit?: Promise<void>;
 
   constructor(private box: HTMLElement, private base: string, private shades: string) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -75,12 +76,19 @@ export class Viewer {
     canvas.addEventListener('keydown', (e) => this.press(e));
     this.controls.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(box);
-
   }
 
-  /** Loads the studio light, once. */
-  private async light() {
-    if (this.scene.environment) return;
+  /** Loads the studio light, once, also if two models are asked for at the same time. If it fails, the
+   * next model tries again. */
+  private light(): Promise<void> {
+    this.lit ??= this.loadLight().catch((error) => {
+      this.lit = undefined;
+      throw error;
+    });
+    return this.lit;
+  }
+
+  private async loadLight() {
     const picture = await new HDRLoader().loadAsync(this.base + 'studio.hdr');
     const maker = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = maker.fromEquirectangular(picture).texture;

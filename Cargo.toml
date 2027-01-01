@@ -63,6 +63,10 @@ objc2-metal-fx = "0.3"
 # Lets the processor follow light: see src/processor.rs.
 wgpu = { version = "31", features = ["vulkan-portability"] }
 
+# The icon of the program.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [lints.rust]
 # The rules of the game are proven with Kani, which sets this.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
@@ -82,3 +86,7 @@ symphonia-bundle-flac = { opt-level = 3 }
 symphonia-codec-pcm = { opt-level = 3 }
 symphonia-format-ogg = { opt-level = 3 }
 symphonia-format-riff = { opt-level = 3 }
+# And the photos on models, which tests open too.
+image = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+zune-core = { opt-level = 3 }

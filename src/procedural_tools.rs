@@ -206,15 +206,16 @@ fn read_layer(editor: &Editor, old: &Generation, mut given: JsonObject) -> Resul
         let things = things.into_iter().map(|given| {
             let mut thing = match (given.object, given.shape, given.keep) {
                 (Some(name), None, None) => {
-                    let models = editor.models_to_place();
-                    let object = match find(editor, &name) {
-                        Ok(index) => &editor.document.objects[index],
+                    let thing = match find(editor, &name) {
+                        Ok(index) => Thing::new(&editor.document.objects[index]),
                         // One that was only imported.
-                        Err(error) => (models.iter())
-                            .find(|piece| piece.name == name)
-                            .ok_or(error)?,
+                        Err(error) => {
+                            let mut models = editor.models_to_place().into_iter();
+                            let piece = models.find(|piece| piece.name == name);
+                            Thing::new(&piece.ok_or(error)?)
+                        }
                     };
-                    Thing::new(object).ok_or_else(|| format!("{name:?} can't be placed"))
+                    thing.ok_or_else(|| format!("{name:?} can't be placed"))
                 }
                 (None, Some(shape), None) => {
                     Thing::new(&Object::new(shape)).ok_or_else(|| "that can't be placed".into())

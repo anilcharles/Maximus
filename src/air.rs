@@ -181,11 +181,7 @@ impl Air {
         );
         let [x, y, z] = CELLS;
         {
-            let name = "light fog";
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(name),
-                timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
-            });
+            let mut pass = gfx::compute_pass(encoder, profiler, "light fog");
             pass.set_pipeline(&pipelines.light);
             pass.set_bind_group(0, &light, &[]);
             pass.dispatch_workgroups(x.div_ceil(4), y.div_ceil(4), z.div_ceil(4));
