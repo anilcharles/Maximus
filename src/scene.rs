@@ -10,6 +10,7 @@ use crate::{
     materials::Graphs,
     mesh::Mesh,
     model::Image,
+    skeleton::{Pose, Rig, SharedPlaying},
     sky::{Look, Weather},
     volumes::{Mood, Volume},
 };
@@ -368,6 +369,47 @@ impl Sky {
     }
 }
 
+/// Something with bones, such as a person, that plays animations.
+#[derive(Clone)]
+pub struct Character {
+    pub rig: Arc<Rig>,
+    /// What it plays. Scripts change this while the scene is shown.
+    pub playing: SharedPlaying,
+    /// The places of its meshes in `Scene::meshes`. No other object has the same ones, because they
+    /// bend with it.
+    pub meshes: Vec<usize>,
+    /// A ball around it, wherever its animations move it, in the space of the object.
+    pub reach: (Vec3, f32),
+}
+
+impl Character {
+    fn pose_at(&self, time: f32) -> Pose {
+        let playing = self
+            .playing
+            .read()
+            .unwrap_or_else(|broken| broken.into_inner());
+        playing.pose(time, &self.rig)
+    }
+
+    /// What moves the vertices that follow each of its joints.
+    pub fn joints_at(&self, time: f32) -> Vec<Mat4> {
+        self.rig.joints(&self.pose_at(time))
+    }
+
+    fn is_same_at(&self, a: f32, b: f32) -> bool {
+        let playing = self
+            .playing
+            .read()
+            .unwrap_or_else(|broken| broken.into_inner());
+        let is_still = !playing.moves() && !playing.changed_after(a.min(b));
+        // Something else can have started since, in the same pose at both times.
+        a == b
+            || is_still
+            || !playing.changed_after(a.min(b))
+                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+    }
+}
+
 #[derive(Clone)]
 pub struct Scene {
     pub name: &'static str,
@@ -383,6 +425,7 @@ pub struct Scene {
     /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
     /// cut out come last. After all of them come those that are see-through, in any order.
     pub objects: Vec<Object>,
+    pub characters: Vec<Character>,
     /// Boxes that put their material on what is inside. They have no meaningful mesh.
     pub decals: Vec<Object>,
     /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
@@ -439,6 +482,7 @@ impl Scene {
                 && self.decals.iter().all(same_object)
                 && self.waters.iter().all(same_object)
                 && self.lights.iter().all(same_light)
+                && self.characters.iter().all(|one| one.is_same_at(a, b))
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
@@ -481,6 +525,7 @@ impl Scene {
             graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
+            characters: Vec::new(),
             decals: Vec::new(),
             waters: Vec::new(),
             emitters: Vec::new(),

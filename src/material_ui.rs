@@ -422,7 +422,8 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 8.0;
             if graph.wire_to(main.id, "displacement").is_none() {
                 let text = "Connect a height, such as R of a height image or Noise, to \
-                            Displacement. White comes out of the surface, and black goes in.";
+                            Displacement. White comes out of the surface, and black goes in. Objects that \
+                            play animations from their file stay smooth.";
                 ui.label(soft(text));
                 return;
             }

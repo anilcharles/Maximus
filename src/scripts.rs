@@ -54,6 +54,15 @@ impl ScriptAsset {
         format!("{}.rs", self.name)
     }
 
+    pub fn is_enemy(&self) -> bool {
+        calls(&self.code, &["enemy"])
+    }
+
+    /// It has the rules of the game, so it needs no object.
+    pub fn is_game(&self) -> bool {
+        calls(&self.code, &["game"])
+    }
+
     /// What its script is called, for people.
     pub fn title(&self) -> String {
         let words = self.name.split('_').map(crate::editor_ui::capitalized);
@@ -142,13 +151,17 @@ pub struct Setting {
 pub struct Described {
     pub about: String,
     pub settings: Vec<Setting>,
+    /// It has the rules of the game, which belong to no object.
+    pub is_game: bool,
 }
 
 impl Described {
     /// Reads what `maximus_describe` wrote.
     pub fn read(text: &str) -> Self {
         let mut parts = text.split('\u{1}');
-        let about = tidy(parts.next().unwrap_or_default());
+        let about = parts.next().unwrap_or_default();
+        let is_game = about.starts_with('\u{3}');
+        let about = tidy(about.trim_start_matches('\u{3}'));
         let settings = parts.filter_map(|part| {
             let mut words = part.split('\u{2}');
             let (name, kind, value) = (words.next()?, words.next()?, words.next()?);
@@ -161,6 +174,7 @@ impl Described {
         Self {
             about,
             settings: settings.collect(),
+            is_game,
         }
     }
 }
@@ -540,6 +554,13 @@ fn tokens(code: &str) -> Vec<(usize, &str)> {
     found
 }
 
+/// If the code uses one of these macros.
+fn calls(code: &str, macros: &[&str]) -> bool {
+    // Most code needs no closer look.
+    macros.iter().any(|name| code.contains(name))
+        && (tokens(code).windows(2)).any(|two| macros.contains(&two[0].1) && two[1].1 == "!")
+}
+
 /// Code that would make the compiler read other files or the settings of the computer. It could come
 /// with a scene from someone else, and is compiled as soon as that is open.
 fn not_allowed(script: &ScriptAsset) -> Option<Problem> {
@@ -677,9 +698,7 @@ fn build_in(
     for script in scripts {
         let name = &script.name;
         // After the person's code, so that its lines keep their numbers.
-        let tokens = tokens(&script.code);
-        let has_script = (tokens.windows(2)).any(|two| two[0].1 == "script" && two[1].1 == "!");
-        let end = match has_script {
+        let end = match calls(&script.code, &["script", "enemy", "game"]) {
             true => "",
             false => "pub use maximus::no_script::__script;",
         };
@@ -809,9 +828,9 @@ pub fn module_name(name: &str) -> String {
 
 /// What the script of a file is called: `my_player` becomes `MyPlayer`.
 fn type_name(module: &str) -> String {
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 17] = [
         "Script", "Vec3", "Object", "Key", "Hit", "Kind", "Setting", "Settings", "Value", "String",
-        "Vec", "Option", "Box",
+        "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer",
     ];
     let words = module.split('_').map(crate::editor_ui::capitalized);
     let name: String = words.collect();
@@ -864,6 +883,117 @@ impl Script for {name} {{
 }}
 "
     )
+}
+
+/// What a new file can start with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    /// A script for any object, which turns it around.
+    #[default]
+    Script,
+    /// An enemy that sees, chases and attacks the player.
+    Enemy,
+    /// The rules of the game, which belong to no object.
+    Game,
+}
+
+impl Start {
+    /// What the menus call it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Script => "New Code File",
+            Self::Enemy => "New Enemy Code",
+            Self::Game => "New Game Rules",
+        }
+    }
+
+    /// The name of its file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Script => "script",
+            Self::Enemy => "enemy",
+            Self::Game => "game",
+        }
+    }
+
+    /// The code for a file with this name.
+    pub fn code(self, module: &str) -> String {
+        let name = type_name(module);
+        match self {
+            Self::Script => new_code(module),
+            Self::Enemy => format!(
+                "// How to play it:
+// 1. Choose the object that is this enemy, above. Game > Add Enemy makes one.
+// 2. The scene needs someone to hunt: Game > Add Player.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already sees the player, comes closer and attacks. Write only what is different.
+enemy! {{
+    /// Hunts the player.
+    pub struct {name} {{}}
+}}
+
+impl Enemy for {name} {{
+    /// How strong this kind is. Each object can be different in the Inspector.
+    fn body() -> Body {{
+        Body::new().health(50.0).speed(3.0).damage(10.0)
+    }}
+
+    /// When it is close enough to the player.
+    fn attack(&mut self, me: Object, target: Object) {{
+        target.hurt(self.body.damage, me);
+
+        {OWN_CODE}
+    }}
+
+    /// When it has no health left, just before it is gone.
+    fn died(&mut self, me: Object) {{
+        log(format!(\"{{}} is gone\", me.name()));
+    }}
+}}
+"
+            ),
+            Self::Game => format!(
+                "// The rules of the game. They belong to no object, and run as soon as you press Play or F5.
+
+use maximus::*;
+
+game! {{
+    /// Counts enemies, and brings new ones.
+    pub struct {name} {{
+        points: i32 = 0,
+        next: Timer = Timer::new(),
+    }}
+}}
+
+impl Game for {name} {{
+    fn start(&mut self) {{
+        show(\"Go!\");
+    }}
+
+    /// Sixty times a second.
+    fn update(&mut self, dt: f32) {{
+        if self.next.every(10.0, dt) {{
+            // Take away the two slashes when there is an object called Enemy:
+            // spawn(\"Enemy\", vec3(random(-8.0, 8.0), 1.0, -8.0));
+        }}
+
+        {OWN_CODE}
+    }}
+
+    /// When an enemy has no health left.
+    fn died(&mut self, _who: Object) {{
+        self.points += 1;
+        show(format!(\"Points: {{}}\", self.points));
+    }}
+}}
+"
+            ),
+        }
+    }
 }
 
 /// The ready-made player.
@@ -937,10 +1067,15 @@ impl Document {
 
     /// Adds a file, and returns its id. Without code, it has a script to start from.
     pub fn add_script(&mut self, name: &str, code: Option<&str>) -> u32 {
+        self.add_script_from(name, code.ok_or(Start::Script))
+    }
+
+    /// Adds a file with this code, or with what a new one starts with.
+    pub fn add_script_from(&mut self, name: &str, code: Result<&str, Start>) -> u32 {
         let id = self.scripts.iter().map(|known| known.id).max();
         let id = id.unwrap_or(0) + 1;
         let name = self.free_script_name(name, None);
-        let code = code.map_or_else(|| new_code(&name), str::to_string);
+        let code = code.map_or_else(|start| start.code(&name), str::to_string);
         self.scripts.push(Arc::new(ScriptAsset {
             id,
             name,
@@ -953,6 +1088,7 @@ impl Document {
     /// The scene can play something that code does.
     pub fn has_running_scripts(&self) -> bool {
         self.objects.iter().any(|object| !object.scripts.is_empty())
+            || self.scripts.iter().any(|script| script.is_game())
     }
 
     /// Finds what a file can have wrong.
@@ -1012,7 +1148,19 @@ pub mod tests {
         for name in ["script", "object", "key", "value", "vec"] {
             document.add_script(name, None);
         }
+        for start in [Start::Enemy, Start::Game] {
+            document.add_script_from(start.name(), Err(start));
+        }
         let built = built(&document.scripts);
+        let [.., enemy, game] = &built.described[..] else {
+            panic!("there are more");
+        };
+        let (enemy, game) = (enemy.as_ref().unwrap(), game.as_ref().unwrap());
+        assert!(!enemy.is_game && game.is_game);
+        // What its code says, and not what every body has.
+        let health = enemy.settings.iter().find(|known| known.name == "health");
+        assert_eq!(health.unwrap().usual, Value::Number(50.0));
+        assert_eq!(game.about, "Counts enemies, and brings new ones.");
         let about = built.described[0].as_ref().unwrap();
         assert_eq!(about.about, "Turns around all the time.");
         let speed = Setting {
@@ -1094,11 +1242,15 @@ pub mod tests {
     }
 
     #[test]
-    fn the_example_game_can_be_built() {
-        let text = include_str!("../docs/coins.json");
-        let mut document = Document::parse(text).unwrap();
-        document.check_scripts().unwrap();
-        assert_eq!(built(&document.scripts).described.len(), 3);
+    fn the_example_games_can_be_built() {
+        for (text, files) in [
+            (include_str!("../docs/coins.json"), 3),
+            (include_str!("../docs/arena.json"), 6),
+        ] {
+            let mut document = Document::parse(text).unwrap();
+            document.check_scripts().unwrap();
+            assert_eq!(built(&document.scripts).described.len(), files);
+        }
     }
 
     #[test]

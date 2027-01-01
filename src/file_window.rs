@@ -29,6 +29,8 @@ const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 pub enum Purpose {
     Open,
     Import,
+    /// Animations for the selected characters.
+    Animations,
     /// An HDRI for the sky.
     Hdri,
     /// And what comes after saving, if it was asked for because of unsaved changes.
@@ -66,7 +68,7 @@ impl Editor {
     /// Shows the system's window to choose a file. `check_file_window` goes on when it closes.
     pub fn ask_for_file(&mut self, purpose: Purpose) {
         let (name, endings) = match purpose {
-            Purpose::Import => MODELS,
+            Purpose::Import | Purpose::Animations => MODELS,
             Purpose::Hdri => SKIES,
             Purpose::Copy(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
@@ -83,7 +85,12 @@ impl Editor {
         }
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
-            Purpose::Open | Purpose::Import | Purpose::Hdri | Purpose::Image(_) | Purpose::Code => {
+            Purpose::Open
+            | Purpose::Import
+            | Purpose::Animations
+            | Purpose::Hdri
+            | Purpose::Image(_)
+            | Purpose::Code => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -147,6 +154,7 @@ impl Editor {
         match purpose {
             Purpose::Open => self.run_now(Command::OpenFile(path)),
             Purpose::Import => self.run_now(Command::ImportFile(path)),
+            Purpose::Animations => self.run_now(Command::AddAnimations(path)),
             Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
             Purpose::Code => self.run_now(Command::Code(CodeAct::ImportFile(path))),

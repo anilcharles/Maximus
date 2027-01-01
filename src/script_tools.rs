@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::Moves,
-    document::Document,
+    code_editor::CodeAct,
+    document::{Document, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS},
     material_editor::Asset,
     physics::{self, Physics, STEP},
-    scripts::{Outcome as Build, Value as Setting, module_name},
+    scripts::{Outcome as Build, Start, Value as Setting, module_name},
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
 
@@ -37,6 +38,9 @@ pub struct ChangeCode {
     file: String,
     /// All of its code. A new file without it gets an example of a script.
     code: Option<String>,
+    /// What the example is, for a new file without code.
+    #[serde(default)]
+    start_from: Start,
     /// Calls it something else, after the other changes.
     new_name: Option<String>,
     /// Deletes it, and takes its script from all objects.
@@ -64,6 +68,13 @@ pub struct ChangeScripts {
 pub struct AddPlayer {
     /// Where its feet are. In front of the camera if left out.
     position: Option<[f32; 3]>,
+    /// Adds an enemy. It uses the first code file with an enemy, or gets a new one.
+    #[serde(default)]
+    enemy: bool,
+    /// The name of an object that becomes the player instead of a new figure, such as an imported
+    /// character. It stays where it is, and uses its animations with idle, walk, run and jump in their
+    /// names.
+    object: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -119,7 +130,12 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         let Build::Ready(built) = &build else {
             return Err(build.error(&editor.document.scripts).unwrap_or_default());
         };
-        game = Some(Game::new(&editor.document, built, editor.camera)?);
+        game = Some(Game::new(
+            &editor.document,
+            &editor.library,
+            built,
+            editor.camera,
+        )?);
     }
     let mut physics = Physics::new(&editor.document, &editor.library);
     if (physics.is_some() || game.is_some()) && time > LONGEST_FALL {
@@ -205,6 +221,9 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
                 })
             });
             value["about"] = about.about.clone().into();
+            if about.is_game {
+                value["runs_without_object"] = true.into();
+            }
             value["settings"] = settings.collect();
         }
         if wanted.contains(&script.id) {
@@ -240,7 +259,10 @@ pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, St
             }
             id
         }
-        None => editor.document.add_script(name, given.code.as_deref()),
+        None => {
+            let code = given.code.as_deref().ok_or(given.start_from);
+            editor.document.add_script_from(name, code)
+        }
     };
     if let Some(name) = given.new_name {
         let name = name.strip_suffix(".rs").unwrap_or(&name);
@@ -319,16 +341,44 @@ pub fn change_scripts(editor: &mut Editor, given: ChangeScripts) -> Result<Outco
 
 pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, String> {
     needs_editing(editor)?;
+    if let Some(name) = given.object {
+        if given.position.is_some() {
+            return Err("Give a position or an object, not both.".into());
+        }
+        if given.enemy {
+            return Err(
+                "For an enemy, give the object a file with enemy! by change_scripts.".into(),
+            );
+        }
+        let place = find(editor, &name)?;
+        let shape = editor.document.objects[place].shape;
+        if !matches!(shape, Shape::Model | Shape::Cube | Shape::Sphere) {
+            return Err(format!("{name:?} can't walk around."));
+        }
+        editor.run_for_tool(Command::Code(crate::code_editor::CodeAct::MakePlayer(
+            place,
+        )));
+        return Ok(Outcome::Done(
+            format!("Made {name} the player"),
+            json!({ "name": name }),
+        ));
+    }
     match given.position {
         Some(position) => {
             if !position.iter().all(|number| number.abs() <= 1e5) {
                 return Err("The position should be from -100000 to 100000.".into());
             }
-            let place = editor.document.add_player(position.into())?;
+            let place = match given.enemy {
+                true => editor.document.add_enemy(position.into())?,
+                false => editor.document.add_player(position.into())?,
+            };
             editor.run_for_tool(Command::Select(Some(place)));
         }
         None => {
-            let act = crate::code_editor::CodeAct::AddPlayer;
+            let act = match given.enemy {
+                true => CodeAct::AddEnemy,
+                false => CodeAct::AddPlayer,
+            };
             editor.run_for_tool(Command::Code(act));
         }
     }
