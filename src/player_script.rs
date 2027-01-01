@@ -134,6 +134,9 @@ impl Player {
         if self.idle.is_empty() && speed < 0.1 {
             me.set_animation_speed(0.0);
         } else if !known.is_empty() {
+            if self.idle.is_empty() {
+                me.set_animation_speed(1.0);
+            }
             me.mix(&known, speed, FADE);
         }
     }

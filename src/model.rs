@@ -522,7 +522,7 @@ impl Model {
         if is_coarser.contains(&true) {
             note(ONE_LEVEL);
         }
-        let mut skeletons = nodes.skeletons(&document, &roots, &is_coarser);
+        let skeletons = nodes.skeletons(&document, &roots, &is_coarser);
         // The parts of a root. With a rig, they are as they were before the bones moved them.
         let mut parts_of = |root: &gltf::Node, start: Mat4, mut rig: Option<&mut Rig>| {
             let mut parts = Vec::new();
@@ -574,17 +574,18 @@ impl Model {
             Ok::<_, String>(parts)
         };
         let mut pieces = Vec::new();
-        for (index, root) in roots.iter().enumerate() {
+        for planned in skeletons.plan(roots.len()) {
+            let (index, root) = (planned.root, &roots[planned.root]);
             let own = Mat4::from_cols_array_2d(&root.transform().matrix());
             let position = own.w_axis.truncate();
             let mut piece = Piece {
                 name: root.name().unwrap_or_default().to_owned(),
                 position,
-                coarser: is_coarser[index] || skeletons.is_with_another(index),
+                coarser: is_coarser[index] || planned.is_part,
                 parts: Vec::new(),
                 rig: None,
             };
-            if let Some((members, bones)) = skeletons.take(index) {
+            if let Some((members, bones)) = planned.group {
                 let mut rig = Rig {
                     bones,
                     joints: Vec::new(),
@@ -1109,6 +1110,23 @@ pub mod tests {
         }
         fs::write(dir.join("wave.gltf"), file.to_string()).unwrap();
         path
+    }
+
+    #[test]
+    fn a_character_of_several_meshes_is_one_and_old_scenes_keep_their_pieces() {
+        let path = write_pillar("parts");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["scenes"][0]["nodes"] = serde_json::json!([0, 3, 4]);
+        let hat = serde_json::json!({ "name": "Hat", "mesh": 0, "skin": 0 });
+        file["nodes"].as_array_mut().unwrap().push(hat);
+        fs::write(&path, file.to_string()).unwrap();
+        let model = Model::read(&path, None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let pieces = model.pieces.iter();
+        let pieces = pieces.map(|piece| (piece.coarser, piece.parts.len(), piece.rig.is_some()));
+        let expected = [(true, 1, false), (true, 1, false), (false, 2, true)];
+        assert_eq!(pieces.collect::<Vec<_>>(), expected);
     }
 
     #[test]

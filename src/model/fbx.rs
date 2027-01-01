@@ -69,9 +69,10 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
     let simpler = coarser(roots.iter().map(|node| &*node.element.name));
     let names = scene.nodes.iter().map(|node| node.element.name.to_string());
     let names = bones::unlike(names);
-    let mut skeletons = skeletons(&scene, &names, &roots, &simpler);
+    let skeletons = skeletons(&scene, &names, &roots, &simpler);
     let bone_names = Bones { names: &names };
-    for (index, root) in roots.iter().enumerate() {
+    for planned in skeletons.plan(roots.len()) {
+        let (index, root) = (planned.root, &roots[planned.root]);
         // No scene has used them yet, so they don't have to be kept at all.
         if simpler[index] {
             note(&mut known.notes, ONE_LEVEL);
@@ -81,12 +82,11 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         let mut piece = Piece {
             name: root.element.name.to_string(),
             position,
-            coarser: skeletons.is_with_another(index),
+            coarser: planned.is_part,
             parts: Vec::new(),
             rig: None,
         };
-        let skeleton = skeletons.take(index);
-        let (members, mut rig) = match skeleton {
+        let (members, mut rig) = match planned.group {
             Some((members, bones)) => {
                 let top = place(&scene.root_node.local_transform).matrix();
                 let rig = Rig {

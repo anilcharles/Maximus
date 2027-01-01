@@ -114,9 +114,14 @@ impl Document {
 
     /// Lets the keys move an object, such as a character from a file.
     pub fn make_player(&mut self, index: usize) -> Result<(), String> {
-        let object = self.objects.get_mut(index).ok_or("No such object.")?;
+        let object = self.objects.get(index).ok_or("No such object.")?;
+        let is_player = self.is_player(object);
+        let object = &mut self.objects[index];
         object.body = Body::Moving;
         object.mass = 70.0;
+        if is_player {
+            return Ok(());
+        }
         let known = self.scripts.iter().find(|script| script.code == PLAYER);
         let known = known.map(|script| script.id);
         let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
@@ -128,7 +133,8 @@ impl Document {
         let mut scripts = object.scripts.iter();
         scripts.any(|own| {
             let script = self.script(own.script);
-            script.is_some_and(|script| script.code == PLAYER)
+            // Somebody may have changed it.
+            script.is_some_and(|script| script.code.contains("impl Script for Player "))
         })
     }
 }
@@ -260,7 +266,15 @@ impl Editor {
                 self.show_viewport();
                 self.run_now(Command::Select(Some(index)));
             }
-            CodeAct::MakePlayer(index) => self.document.make_player(index)?,
+            CodeAct::MakePlayer(index) => {
+                let object = self.document.objects.get_mut(index);
+                let object = object.ok_or("No such object.")?;
+                if object.animator.is_none() {
+                    // A scene from before there were animations.
+                    object.animator = self.library.usual_animator(object);
+                }
+                self.document.make_player(index)?;
+            }
             CodeAct::SetUp => {
                 self.say(Level::Info, "Downloading what Rust needs for code files");
                 self.builds.set_up();
@@ -316,6 +330,7 @@ impl Editor {
                     || !object.hidden
                         && (object.body == Body::Moving
                             || object.sway > 0.0
+                            || (object.animator.as_ref()).is_some_and(|own| !own.clip.is_empty())
                             || matches!(
                                 object.shape,
                                 Shape::Smoke | Shape::Dust | Shape::Sparks | Shape::Water

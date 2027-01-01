@@ -141,6 +141,7 @@ impl Cast {
             playing.play(time, clip, manner);
             playing.skip(animator.start);
         }
+        playing.set_speed(time, animator.speed);
         playing
     }
 }
@@ -201,7 +202,13 @@ impl Characters {
     pub fn new(document: &Document, library: &Library) -> Self {
         let objects = document.objects.iter().enumerate();
         let actors = objects.filter_map(|(index, object)| {
-            let animator = object.animator.as_ref()?;
+            let usual = Animator::default();
+            // Without one, only a script can let it play something.
+            let animator = match &object.animator {
+                Some(animator) => animator,
+                None if object.scripts.is_empty() => return None,
+                None => &usual,
+            };
             Some((index, Actor::new(library.cast(object)?, animator, 0.0)))
         });
         Self {
@@ -231,7 +238,7 @@ impl Characters {
             })
         };
         let manner = Manner {
-            speed: 1.0,
+            speed: actor.read(Playing::speed),
             repeats: true,
             fade: if fade.is_finite() { fade.max(0.0) } else { 0.0 },
         };
@@ -249,6 +256,10 @@ impl Characters {
                         Some(bone.ok_or_else(|| format!("it has no bone {name:?}"))?)
                     }
                     None => None,
+                };
+                let manner = Manner {
+                    speed: 1.0,
+                    ..manner
                 };
                 actor.change(|playing| playing.once(time, clip, &cast.rig, from, manner));
             }

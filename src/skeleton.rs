@@ -396,14 +396,15 @@ impl Clip {
             let rest = &rig.bones[bone].rest;
             let place = &mut pose[bone];
             if let Some(position) = track.positions.at(time, |a, b, part| a.lerp(b, part)) {
-                // Another character can be larger, or its file can count in other units.
                 let (own, other) = (rest.position.length(), track.rest.position.length());
-                let ratio = if own > 1e-6 && other > 1e-6 {
-                    own / other
+                place.position = if other <= 1e-6 {
+                    // Its file doesn't say where it is at rest.
+                    position
                 } else {
-                    1.0
+                    // Another character can be larger, or its file can count in other units.
+                    let ratio = if own > 1e-6 { own / other } else { 1.0 };
+                    rest.position + (position - track.rest.position) * ratio
                 };
-                place.position = rest.position + (position - track.rest.position) * ratio;
             }
             if let Some(rotation) = track.rotations.at(time, Quat::slerp) {
                 place.rotation = rotation;
@@ -568,6 +569,8 @@ const MOST_LAYERS: usize = 6;
 pub struct Playing {
     base: Vec<Layer>,
     on_top: Vec<Layer>,
+    /// What somebody chose. Otherwise they play as they were made.
+    speed: Option<f32>,
 }
 
 /// How an animation plays.
@@ -585,7 +588,6 @@ impl Playing {
         if let Some(layer) = self.base.last_mut()
             && layer.source.is_like(&source)
             && layer.repeats == manner.repeats
-            && !layer.has_ended(time)
         {
             // It goes on, so a script can say every moment what should play.
             let changed = match (&layer.source, &source) {
@@ -673,8 +675,14 @@ impl Playing {
         }
     }
 
-    /// Changes how fast the animation plays, not those on top.
+    /// How fast what was played last goes, and what is played next.
+    pub fn speed(&self) -> f32 {
+        self.speed.unwrap_or(1.0)
+    }
+
+    /// Changes how fast the animations play, now and later, not those on top.
     pub fn set_speed(&mut self, time: f32, speed: f32) {
+        self.speed = Some(speed);
         if let Some(layer) = self.base.last_mut()
             && layer.speed != speed
         {
@@ -720,6 +728,12 @@ impl Playing {
     pub fn has_ended(&self, time: f32) -> bool {
         self.on_top.iter().all(|layer| layer.has_ended(time))
             && self.base.last().is_none_or(|layer| layer.has_ended(time))
+    }
+
+    /// If something else was started or still faded in after a time.
+    pub fn changed_after(&self, time: f32) -> bool {
+        let mut layers = self.base.iter().chain(&self.on_top);
+        layers.any(|layer| layer.since.max(layer.begins + layer.fade) > time)
     }
 
     /// If it looks different at another time.
@@ -1008,6 +1022,35 @@ pub mod tests {
         assert!(hips.abs() < 1e-3 && (spine - 1.0).abs() < 1e-3);
         assert!(angles(3.0)[1].abs() < 1e-3);
         assert_eq!(playing.current(3.0), Some("idle"));
+    }
+
+    #[test]
+    fn what_is_asked_for_in_every_step_goes_on() {
+        let rig = arm();
+        let fall = moves("Hips", Vec3::Y, vec3(0.0, 3.0, 0.0), 0.5);
+        let fall = clip(&animation("fall", 0.5, vec![fall]), &rig);
+        let mut playing = Playing::default();
+        let manner = Manner {
+            repeats: false,
+            fade: 0.2,
+            ..ALL
+        };
+        for step in 0..120 {
+            let time = step as f32 / 60.0;
+            playing.play(time, &fall, manner);
+            let height = playing.pose(time, &rig)[0].position.y;
+            assert!((height - (1.0 + 4.0 * time).min(3.0)).abs() < 1e-3);
+        }
+        assert!(playing.has_ended(2.0) && !playing.changed_after(1.0));
+        // A file that doesn't say where the hips are at rest.
+        let away = BoneTrack {
+            rest: at(Vec3::ZERO),
+            ..moves("Hips", Vec3::Y, Vec3::Y * 2.0, 1.0)
+        };
+        let away = clip(&animation("away", 1.0, vec![away]), &rig);
+        playing.play(3.0, &away, ALL);
+        assert!((playing.pose(3.5, &rig)[0].position.y - 1.5).abs() < 1e-4);
+        assert!(playing.changed_after(2.0));
     }
 
     #[test]

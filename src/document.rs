@@ -1680,10 +1680,7 @@ impl Library {
             });
         let mut objects: Vec<_> = objects.collect();
         for object in &mut objects {
-            object.animator = self.cast(object).map(|cast| Animator {
-                clip: cast.usual(),
-                ..Animator::default()
-            });
+            object.animator = self.usual_animator(object);
         }
         Ok((objects, notes))
     }
@@ -1771,6 +1768,16 @@ impl Library {
         let meshes = self.look(object).meshes.iter();
         let hits = meshes.filter_map(|(mesh, _)| self.meshes[*mesh].hit(from, along));
         hits.min_by(f32::total_cmp)
+    }
+
+    /// What a new character plays. A building with a door that turns stays as it is until somebody chooses
+    /// an animation, because what moves takes longer to draw.
+    pub fn usual_animator(&self, object: &Object) -> Option<Animator> {
+        let cast = self.cast(object).filter(|cast| cast.rig.bends)?;
+        Some(Animator {
+            clip: cast.usual(),
+            ..Animator::default()
+        })
     }
 
     /// The meshes of a character as its animation bends them, before its own transform. Nothing for

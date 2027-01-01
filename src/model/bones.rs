@@ -81,7 +81,16 @@ struct Node {
 }
 
 /// The members of a skeleton among the objects at the top level, and its bones.
-type Group = (Vec<usize>, Vec<Bone>);
+pub type Group = (Vec<usize>, Vec<Bone>);
+
+/// A piece of a model that is to be made.
+pub struct Planned {
+    /// Its place among the objects at the top level.
+    pub root: usize,
+    /// Another piece shows its mesh too.
+    pub is_part: bool,
+    pub group: Option<Group>,
+}
 
 /// Which objects at the top level of a file have something that moves, and which of them belong together,
 /// because the bones of one move the mesh of another.
@@ -209,13 +218,30 @@ impl Skeletons {
         bones
     }
 
-    /// If another one shows this one's mesh too.
-    pub fn is_with_another(&self, root: usize) -> bool {
-        self.others.contains(&root)
-    }
-
-    pub fn take(&mut self, root: usize) -> Option<Group> {
-        self.groups.remove(&root)
+    /// What to make of `count` objects at the top level, in this order. Scenes know the pieces of a file
+    /// by their places. So what was several pieces before there were skeletons still is, without being
+    /// imported, and the whole character comes after them.
+    pub fn plan(mut self, count: usize) -> Vec<Planned> {
+        let (mut plan, mut characters) = (Vec::new(), Vec::new());
+        for root in 0..count {
+            let group = self.groups.remove(&root);
+            let (own, whole) = match group {
+                Some((ref members, _)) if members.len() > 1 => (None, group),
+                _ => (group, None),
+            };
+            plan.push(Planned {
+                root,
+                is_part: whole.is_some() || self.others.contains(&root),
+                group: own,
+            });
+            characters.extend(whole.map(|group| Planned {
+                root,
+                is_part: false,
+                group: Some(group),
+            }));
+        }
+        plan.extend(characters);
+        plan
     }
 }
 

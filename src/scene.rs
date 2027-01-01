@@ -395,7 +395,12 @@ impl Character {
             .playing
             .read()
             .unwrap_or_else(|broken| broken.into_inner());
-        !playing.moves() || playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+        let is_still = !playing.moves() && !playing.changed_after(a.min(b));
+        // Something else can have started since, in the same pose at both times.
+        a == b
+            || is_still
+            || !playing.changed_after(a.min(b))
+                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
     }
 }
 

@@ -337,7 +337,9 @@ pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, Stri
         if !matches!(shape, Shape::Model | Shape::Cube | Shape::Sphere) {
             return Err(format!("{name:?} can't walk around."));
         }
-        editor.document.make_player(place)?;
+        editor.run_for_tool(Command::Code(crate::code_editor::CodeAct::MakePlayer(
+            place,
+        )));
         return Ok(Outcome::Done(
             format!("Made {name} the player"),
             json!({ "name": name }),

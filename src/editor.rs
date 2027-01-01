@@ -1442,7 +1442,7 @@ impl Editor {
             self.time = 0.0;
             if self.example.is_none() {
                 self.physics = Physics::new(&self.document, &self.library);
-                self.changed |= self.physics.is_some();
+                self.changed |= self.physics.is_some() || game.is_some();
                 self.game = game;
             }
         }
@@ -1512,7 +1512,7 @@ impl Editor {
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
-        self.changed |= self.physics.take().is_some();
+        self.changed |= self.physics.take().is_some() || self.game.is_some();
         self.game = None;
         self.grabbed = false;
         self.waits_to_play = None;

@@ -649,9 +649,8 @@ impl Host {
         }
         let mut object = self.document.objects[index].clone();
         object.hidden = false;
-        if let Some(animator) = &object.animator {
-            self.characters.copy(index, new, animator, self.time);
-        }
+        let animator = object.animator.clone().unwrap_or_default();
+        self.characters.copy(index, new, &animator, self.time);
         self.document.objects.push(object);
         self.changed = true;
         Ok(new as u32)
@@ -1280,11 +1279,13 @@ impl Script for Test {{
             log(me.animation());
             log(me.bone("Spine").unwrap().y > 3.9);
             log(me.bone("Tail").is_none());
+            me.set_animation_speed(0.5);
             log(me.play("Fly", 0.0));
             me.play("Fly", 0.0);
             log(me.play_once("lean", 0.1));
             log(me.animation());"#;
         let update = r#"
+            if self.count == 0 { me.play("Idle", 0.2); }
             if self.count == 0 && time() > 1.1 {
                 self.count = 1;
                 log(me.animation());
@@ -1294,7 +1295,8 @@ impl Script for Test {{
             }
             if self.count == 1 && me.animation_ended() {
                 self.count = 2;
-                log(time() > 2.0 && time() < 2.2);
+                // At half the speed.
+                log(time() > 3.0 && time() < 3.2);
                 log(me.mix(&[("Idle", 0.0), ("Lean", 2.0)], 1.5, 0.2));
                 log(me.animation());
             }"#;
@@ -1304,7 +1306,7 @@ impl Script for Test {{
         let id = document.add_script("test", Some(&script(start, update, "")));
         document.attach(&[1], id).unwrap();
         let mut test = Test::with(document, &library);
-        test.play(3.0);
+        test.play(4.0);
         let said = test.said();
         let wrong = "Hero: it has no animation \"Fly\", only: Lean, Idle.";
         assert_eq!(

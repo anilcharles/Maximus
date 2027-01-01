@@ -376,7 +376,8 @@ impl Object {
         self.animate(0, animation, fade, 0.0)
     }
 
-    /// Plays an animation once and stays as it is at its end, such as for lying down.
+    /// Plays an animation once and stays as it is at its end, such as for lying down. If it
+    /// plays already, it goes on, and at its end it stays there.
     pub fn play_and_stay(self, animation: &str, fade: f32) -> bool {
         self.animate(1, animation, fade, 0.0)
     }
