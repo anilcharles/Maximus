@@ -99,6 +99,10 @@ impl Document {
                         Arc::make_mut(image).folder.clone_from(folder);
                     }
                     Asset::Code(id) => self.script_mut(id)?.folder.clone_from(folder),
+                    Asset::Sound(id) => self.sound_mut(id)?.folder.clone_from(folder),
+                    Asset::Attenuation(id) => {
+                        self.attenuation_mut(id)?.folder.clone_from(folder);
+                    }
                     Asset::Reusable(id) => self.reusable_mut(id)?.folder.clone_from(folder),
                     Asset::File(id) => self.file_mut(id)?.folder.clone_from(folder),
                     Asset::Shape(_) => {
@@ -117,6 +121,8 @@ impl Document {
             Asset::Material(id) => self.material(id)?.folder.as_deref(),
             Asset::Image(id) => self.image(id)?.folder.as_deref(),
             Asset::Code(id) => self.script(id)?.folder.as_deref(),
+            Asset::Sound(id) => self.sound(id)?.folder.as_deref(),
+            Asset::Attenuation(id) => self.attenuation(id)?.folder.as_deref(),
             Asset::Reusable(id) => self.reusable(id)?.folder.as_deref(),
             Asset::File(id) => self.file(id)?.folder.as_deref(),
             Asset::Shape(_) => None,
@@ -164,6 +170,16 @@ impl Document {
                 for script in &mut self.scripts {
                     if is_in(&script.folder) {
                         Arc::make_mut(script).folder = to.cloned();
+                    }
+                }
+                for sound in &mut self.sounds {
+                    if is_in(&sound.folder) {
+                        Arc::make_mut(sound).folder = to.cloned();
+                    }
+                }
+                for known in &mut self.attenuations {
+                    if is_in(&known.folder) {
+                        Arc::make_mut(known).folder = to.cloned();
                     }
                 }
             }

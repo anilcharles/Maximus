@@ -1362,6 +1362,8 @@ impl Editor {
             Asset::Shape(_) => {}
             Asset::File(id) => self.file_inspector(ui, id, rename),
             Asset::Code(id) => self.code_inspector(ui, id, rename),
+            Asset::Sound(id) => self.sound_inspector(ui, id, rename),
+            Asset::Attenuation(id) => self.attenuation_inspector(ui, id, rename),
             Asset::Reusable(id) => self.reusable_inspector(ui, id, rename),
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
@@ -1619,7 +1621,10 @@ impl Editor {
     pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
         let Some(point) = point else { return };
-        if self.drop_code(ui, response, point) || self.drop_reusable(ui, response, point) {
+        if self.drop_code(ui, response, point)
+            || self.drop_reusable(ui, response, point)
+            || self.drop_sound(ui, response, point)
+        {
             return;
         }
         let hovered = response.dnd_hover_payload::<Asset>();
@@ -1659,8 +1664,9 @@ impl Editor {
                 let place = FileAct::Place(id, Some(point));
                 self.commands.push(Command::File(place));
             }
-            // See `drop_code` and `drop_reusable`.
-            (Asset::Code(_) | Asset::Reusable(_), _) | (_, None) => {}
+            // See `drop_code`, `drop_reusable` and `drop_sound`.
+            (Asset::Code(_) | Asset::Reusable(_) | Asset::Sound(_) | Asset::Attenuation(_), _)
+            | (_, None) => {}
         }
     }
 

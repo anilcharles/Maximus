@@ -1,10 +1,10 @@
-//! What all scenes of a project have together: code files, reusable objects with the models they are made
+//! What all scenes of a project have together: code files, sounds, attenuations, reusable objects with the models they are made
 //! of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it
-//! is opened, and when the project is saved. In files, only the first scene has the code and the
-//! reusable objects.
+//! is opened, and when the project is saved. In files, only the first scene has the code, the
+//! sounds, the attenuations and the reusable objects.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -90,6 +90,8 @@ impl Document {
             return false;
         }
         self.scripts.clone_from(&from.scripts);
+        self.sounds.clone_from(&from.sounds);
+        self.attenuations.clone_from(&from.attenuations);
         let is_known = |id: u32| from.scripts.iter().any(|script| script.id == id);
         self.rules_off.retain(|id| is_known(*id));
         self.take_images(from, &theirs, &mine);
@@ -100,6 +102,10 @@ impl Document {
         self.forget_sources();
         for object in &mut self.objects {
             object.scripts.retain(|given| is_known(given.script));
+            if let Some(own) = &mut object.sound {
+                own.sound = own.sound.filter(|id| from.sound(*id).is_some());
+                own.shared = own.shared.filter(|id| from.attenuation(*id).is_some());
+            }
         }
         self.take_folders();
         self.link_functions();
@@ -108,8 +114,10 @@ impl Document {
 
     /// If everything that is shared is the same one in both.
     fn has_same(&self, other: &Self, shared: &Shared) -> bool {
-        let same_lists =
-            is_same(&self.scripts, &other.scripts) && is_same(&self.reusables, &other.reusables);
+        let same_lists = is_same(&self.scripts, &other.scripts)
+            && is_same(&self.reusables, &other.reusables)
+            && is_same(&self.sounds, &other.sounds)
+            && is_same(&self.attenuations, &other.attenuations);
         same_lists
             && (shared.materials.iter()).all(|id| self.material(*id) == other.material(*id))
             && (shared.images.iter()).all(|id| self.image(*id) == other.image(*id))
@@ -223,6 +231,9 @@ impl Document {
         let files = self.files.iter().map(|known| &known.folder);
         let named = materials.chain(images).chain(scripts);
         let named = named.chain(reusables).chain(files);
+        let sounds = self.sounds.iter().map(|known| &known.folder);
+        let attenuations = self.attenuations.iter().map(|known| &known.folder);
+        let named = named.chain(sounds).chain(attenuations);
         let mut missing: Vec<String> = Vec::new();
         for name in named.flatten() {
             if !self.asset_folders.contains(name) && !missing.contains(name) {
@@ -337,6 +348,8 @@ impl Document {
         for other in &mut self.others {
             other.scripts.clone_from(&self.scripts);
             other.reusables.clone_from(&self.reusables);
+            other.sounds.clone_from(&self.sounds);
+            other.attenuations.clone_from(&self.attenuations);
         }
     }
 
@@ -346,6 +359,8 @@ impl Document {
             other.scripts.clear();
             other.shorten(&self.reusables);
             other.reusables.clear();
+            other.sounds.clear();
+            other.attenuations.clear();
         }
         let reusables = self.reusables.clone();
         self.shorten(&reusables);
@@ -712,5 +727,57 @@ mod tests {
         assert!(read.others[0].objects == second.objects);
         assert!(read.others[0].reusables == first.reusables);
         assert!(read.objects == first.objects && read.scripts == first.scripts);
+    }
+
+    #[test]
+    fn sounds_belong_to_every_scene() {
+        use crate::sounds::{AttenuationAsset, ObjectSound, SoundAsset};
+        let mut first = Document::default();
+        first.attenuations.push(Arc::new(AttenuationAsset {
+            id: 3,
+            name: "Near".into(),
+            settings: Default::default(),
+            folder: Some("Noises".into()),
+        }));
+        let file: std::path::PathBuf = "horn.ogg".into();
+        first.sounds.push(Arc::new(SoundAsset {
+            id: 7,
+            name: "Horn".into(),
+            file,
+            volume: 1.0,
+            pitch: 1.0,
+            repeats: false,
+            streams: false,
+            plays_in_pause: false,
+            attenuation: Some(3),
+            folder: None,
+        }));
+        // A reusable object plays it, also where it is placed in another scene.
+        first.objects[1].sound = Some(ObjectSound {
+            sound: Some(7),
+            shared: Some(3),
+            ..ObjectSound::default()
+        });
+        let id = first.save_reusable(1).unwrap();
+        let mut second = Document::default();
+        second.name = "Second".into();
+        assert!(second.take_shared(&first));
+        assert!(!second.take_shared(&first));
+        assert!(second.asset_folders.contains(&"Noises".to_string()));
+        second.add(vec![second.one_of(id, Vec3::X).unwrap()]);
+        first.others = vec![second.clone()];
+        let path = std::env::temp_dir().join("a.json");
+        let text = serde_json::to_string(&first.for_file(&path)).unwrap();
+        assert_eq!(text.matches("horn.ogg").count(), 1);
+        let read = Document::parse(&text).unwrap();
+        assert!(read.others[0].objects == second.objects);
+        assert!(read.others[0].sounds == first.sounds);
+
+        // Without the sound, nothing plays it any more.
+        first.sounds.clear();
+        first.check_sounds().unwrap();
+        assert!(second.take_shared(&first));
+        let own = second.objects.last().unwrap().sound.as_ref().unwrap();
+        assert_eq!((own.sound, own.shared), (None, Some(3)));
     }
 }

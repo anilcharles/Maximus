@@ -128,6 +128,11 @@ impl SceneTabs {
         self.place
     }
 
+    /// The scenes that aren't open.
+    pub fn others(&self) -> impl Iterator<Item = &Document> {
+        self.others.iter().map(|other| &other.document)
+    }
+
     pub fn count(&self) -> usize {
         self.others.len() + 1
     }

@@ -36,6 +36,7 @@ use crate::{
     scenes::{self, SCENES},
     scripts::Start,
     settings::{PRESETS, SCALES, Settings},
+    sound_editor::SoundAct,
     still_denoiser,
     technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
@@ -97,6 +98,7 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Generator => icons::GENERATOR,
         Shape::Terrain => icons::TERRAIN,
         Shape::Volume => icons::VOLUME,
+        Shape::Sound => icons::SOUND,
         Shape::Model => icons::CUBE,
     }
 }
@@ -873,6 +875,7 @@ impl Editor {
         if self.can_edit() {
             self.paint_cameras(&ui.painter_at(rect));
             self.paint_sun(&ui.painter_at(rect));
+            self.paint_sounds(&ui.painter_at(rect));
             self.paint_selection(ui);
         }
         self.viewport_menu(ui, &response);
@@ -1339,6 +1342,8 @@ impl Editor {
         self.reuse_section(ui, index);
         self.character_section(ui, index, object);
         self.script_sections(ui, object);
+        self.add_sound_button(ui, object);
+        self.object_sound(ui, object);
         if object.shape == Shape::Terrain {
             self.terrain_section(ui, index, object);
         }
@@ -1348,7 +1353,7 @@ impl Editor {
             if let Some(volume) = &mut object.volume {
                 volume_sections(ui, volume);
             }
-        } else if object.shape.is_far() {
+        } else if object.shape.is_far() || object.shape == Shape::Sound {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
             self.camera_section(ui, index, object);
@@ -1516,7 +1521,7 @@ impl Editor {
         let stands = |shape| {
             let is_other = matches!(
                 shape,
-                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume
+                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume | Shape::Sound
             );
             !is_other && !Shape::is_far(shape)
         };
@@ -1911,7 +1916,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 9] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 10] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -1930,9 +1935,15 @@ impl Editor {
                 search(ui, &mut self.searches[1], room.clamp(70.0, 200.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(editable, |ui| {
-                    Popup::menu(&drop_button(ui, "Import")).show(|ui| {
-                        self.import_items(ui, editable);
-                    });
+                    if self.folder == SOUND_FOLDER {
+                        if ui.button("Import Sound…").clicked() {
+                            self.sound_act(SoundAct::Import(Vec::new()));
+                        }
+                    } else {
+                        Popup::menu(&drop_button(ui, "Import")).show(|ui| {
+                            self.import_items(ui, editable);
+                        });
+                    }
                     if ui.button("New Code File").clicked() {
                         self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
@@ -1957,13 +1968,14 @@ impl Editor {
             ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let document = &self.document;
-                let (materials, images, codes, reusables) = match self.example {
-                    Some(_) => (0, 0, 0, 0),
+                let (materials, images, codes, reusables, sounds) = match self.example {
+                    Some(_) => (0, 0, 0, 0, 0),
                     None => (
                         document.materials.len(),
                         document.images.len(),
                         document.scripts.len(),
                         document.reusables.len(),
+                        document.sounds.len() + document.attenuations.len(),
                     ),
                 };
                 let files = |kind| match self.example {
@@ -1972,9 +1984,10 @@ impl Editor {
                 };
                 let (models, skies) = (files(FileKind::Model), files(FileKind::Hdri));
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
-                let all = shapes + models + materials + images + scenes + skies + codes + reusables;
+                let all = shapes + models + materials + images + scenes;
+                let all = all + skies + codes + reusables + sounds;
                 let sizes = [
-                    all, shapes, models, materials, images, scenes, skies, codes, reusables,
+                    all, shapes, models, materials, images, scenes, skies, codes, reusables, sounds,
                 ];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
@@ -2058,6 +2071,10 @@ impl Editor {
                                 "Post Process Volume: gives a place its own fog, brightness and \
                                  colors. Click to add, or drag into the scene"
                             }
+                            Shape::Sound => {
+                                "A place that a sound comes from, such as a stream or birds. Click to \
+                                 add, or drag into the scene"
+                            }
                             _ => "Click to add, or drag into the scene",
                         });
                     }
@@ -2065,6 +2082,7 @@ impl Editor {
                     self.file_tiles(ui, &found);
                     self.material_tiles(ui, &found);
                     self.code_tiles(ui, &found);
+                    self.sound_tiles(ui, &found);
                     let name = scenes::title(V8.id);
                     if matches!(self.folder, 0 | EXAMPLE_FOLDER) && found(&name) {
                         let response = tile(ui, &name, None, true);
@@ -2125,6 +2143,8 @@ impl Editor {
         let command = Command::Material(Act::NewFunction);
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
+        let command = Command::Sound(SoundAct::NewAttenuation(Vec::new()));
+        self.item(ui, "New Sound Attenuation", "", editable, command);
         menu_line(ui);
         self.import_items(ui, editable);
     }
@@ -2144,6 +2164,8 @@ impl Editor {
         self.item(ui, "Import Image…", &keys, editable, command);
         let command = Command::File(FileAct::Import(FileKind::Hdri));
         self.item(ui, "Import HDRI…", "", editable, command);
+        let command = Command::Sound(SoundAct::Import(Vec::new()));
+        self.item(ui, "Import Sound…", "", editable, command);
     }
 
     fn console(&mut self, ui: &mut Ui) {
@@ -2298,7 +2320,7 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 9] = [
+pub const ASSET_FOLDERS: [&str; 10] = [
     "All",
     "Shapes",
     "Models",
@@ -2308,6 +2330,7 @@ pub const ASSET_FOLDERS: [&str; 9] = [
     "Skies",
     "Code",
     "Reusable",
+    "Sounds",
 ];
 /// Where they are in that list.
 pub const MODEL_FOLDER: usize = 2;
@@ -2317,6 +2340,7 @@ const EXAMPLE_FOLDER: usize = 5;
 pub const SKY_FOLDER: usize = 6;
 pub const CODE_FOLDER: usize = 7;
 pub const REUSABLE_FOLDER: usize = 8;
+pub const SOUND_FOLDER: usize = 9;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()

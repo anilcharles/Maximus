@@ -18,6 +18,7 @@ use crate::{
     characters::{Characters, Order},
     document::{Document, Library, Object, Shape},
     editor::Level,
+    hearing::{At, OWN, Order as SoundOrder},
     physics::{Physics, STEP},
     scripts::{Built, Described},
 };
@@ -32,6 +33,8 @@ const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
 /// Lines in the console for each step, and letters in each.
 const MOST_LINES: usize = 20;
 const MOST_LETTERS: usize = 2000;
+/// How many things scripts can say about sounds in one step.
+const MOST_ORDERS: usize = 1000;
 /// Everything that scripts remember, in letters. Far more than any game needs.
 const MOST_REMEMBERED: usize = 1 << 20;
 /// How close the camera is to a wall at least.
@@ -213,8 +216,13 @@ struct Host {
     /// The objects from here on, and before the copies, are only there to be copied.
     models: std::ops::Range<usize>,
     has_warned: bool,
-    /// What was said about animations, which is only said once.
+    /// What was said about animations and sounds, which is only said once.
     complained: HashSet<String>,
+    /// What scripts said about sounds, until the editor takes it.
+    orders: Vec<SoundOrder>,
+    /// The sounds that play, and how many scripts started.
+    sounding: HashSet<u32>,
+    sounds: u32,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
 }
@@ -269,6 +277,9 @@ impl Module {
             models: 0..0,
             has_warned: false,
             complained: HashSet::new(),
+            orders: Vec::new(),
+            sounding: HashSet::new(),
+            sounds: 0,
             runs: 0,
         };
         let mut store = Store::new(&self.engine, host);
@@ -373,6 +384,11 @@ impl Game {
         host.memories = stage.memories.clone();
         host.stage = stage;
         for (index, object) in document.objects.iter().enumerate() {
+            let own = object.sound.as_ref().filter(|_| !object.hidden);
+            if own.is_some_and(|own| own.starts && own.sound.is_some()) {
+                let sounding = &mut running.store.data_mut().sounding;
+                sounding.insert(OWN + index as u32);
+            }
             for given in &object.scripts {
                 let place = built.place(given.script);
                 let about = place.and_then(|place| built.described[place].as_ref());
@@ -471,6 +487,26 @@ impl Game {
 
     pub fn take_said(&mut self) -> Vec<(Level, String)> {
         std::mem::take(&mut self.host_mut().said)
+    }
+
+    pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
+        std::mem::take(&mut self.host_mut().orders)
+    }
+
+    /// Tells scripts which sounds started, and which are over.
+    pub fn hear(&mut self, news: &[(u32, bool)]) {
+        let sounding = &mut self.host_mut().sounding;
+        for &(sound, plays) in news {
+            match plays {
+                true => sounding.insert(sound),
+                false => sounding.remove(&sound),
+            };
+        }
+    }
+
+    /// The object that the camera stays with.
+    pub fn following(&self) -> Option<usize> {
+        self.host().following.map(|following| following.object)
     }
 
     pub fn time(&self) -> f32 {
@@ -863,12 +899,66 @@ impl Host {
         self.changed |= done == Ok(true);
         if let Err(error) = &done {
             let text = format!("{}: {error}.", self.document.objects[index].name);
-            // A script can ask for it in every step.
-            if self.complained.insert(text.clone()) {
-                self.say(Level::Warning, &text);
-            }
+            self.complain(text);
         }
         done.is_ok()
+    }
+
+    /// Warns about something that a script can ask for in every step.
+    fn complain(&mut self, text: String) {
+        if self.complained.insert(text.clone()) {
+            self.say(Level::Warning, &text);
+        }
+    }
+
+    /// Plays a sound of the assets. Returns the number that the script knows it by.
+    fn play_sound(&mut self, name: &str, at: At) -> u32 {
+        let known = self.document.sounds.iter().find(|sound| sound.name == name);
+        let Some(id) = known.map(|sound| sound.id) else {
+            self.complain(format!("There is no sound called {name} in the assets."));
+            return NOTHING;
+        };
+        self.sounds += 1;
+        // The others belong to objects.
+        let number = self.sounds % OWN;
+        if self.order(SoundOrder::Play(number, id, at)) {
+            self.sounding.insert(number);
+        }
+        number
+    }
+
+    fn order(&mut self, order: SoundOrder) -> bool {
+        let fits = self.orders.len() < MOST_ORDERS;
+        if fits {
+            self.orders.push(order);
+        } else {
+            self.complain("Scripts play too many sounds at once, so some are left out.".into());
+        }
+        fits
+    }
+
+    /// Changes a sound that plays, or the one that an object has.
+    fn change_sound(&mut self, sound: u32, what: u32, value: f32, seconds: f32) {
+        if sound == NOTHING || !value.is_finite() || !seconds.is_finite() {
+            return;
+        }
+        let order = match what {
+            0 => SoundOrder::Start(sound),
+            1 => SoundOrder::Fade(sound, value.clamp(0.0, 4.0), seconds.max(0.0)),
+            2 => SoundOrder::Pitch(sound, value.clamp(0.01, 16.0)),
+            3 => SoundOrder::Repeat(sound, value != 0.0),
+            _ => SoundOrder::Stop(sound, seconds.max(0.0)),
+        };
+        let object = self.object(sound.wrapping_sub(OWN));
+        let object = object.map(|index| &self.document.objects[index]);
+        let can_start = object.is_some_and(|object| {
+            let own = object.sound.as_ref();
+            !object.hidden && own.is_some_and(|own| own.sound.is_some())
+        });
+        if what == 0 && can_start {
+            self.sounding.insert(sound);
+        }
+        self.order(order);
     }
 
     /// Where a bone of an object is in the scene.
@@ -1274,6 +1364,42 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         }
         Ok(())
     })?;
+    linker.func_wrap(
+        M,
+        "sound",
+        |mut caller: Of, name: u32, length: u32, what: u32, object: u32, place: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let (memory, host) = memory(&mut caller)?;
+            let at = match what {
+                0 => At::Everywhere,
+                1 => match host.object(object) {
+                    Some(index) => At::Object(index),
+                    None => return Ok(NOTHING),
+                },
+                _ => {
+                    let given = memory.get(place as usize..place as usize + 12);
+                    let given = given.ok_or_else(bad_place)?.as_chunks::<4>().0;
+                    let at =
+                        Vec3::from_slice(&[0, 1, 2].map(|axis| f32::from_le_bytes(given[axis])));
+                    if !at.is_finite() {
+                        return Ok(NOTHING);
+                    }
+                    At::Place(at)
+                }
+            };
+            Ok::<_, wasmi::Error>(host.play_sound(&name, at))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "change_sound",
+        |mut caller: Of, sound: u32, what: u32, value: f32, seconds: f32| {
+            caller.data_mut().change_sound(sound, what, value, seconds);
+        },
+    )?;
+    linker.func_wrap(M, "is_sounding", |caller: Of, sound: u32| {
+        u32::from(caller.data().sounding.contains(&sound))
+    })?;
     linker.func_wrap(M, "restart", |mut caller: Of| {
         caller.data_mut().restarts = true;
     })?;
@@ -1322,11 +1448,14 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::{
         document::{Body, Library},
         physics,
         scripts::{API, AttachedScript, Value, tests::built},
+        sounds::SoundAsset,
     };
 
     /// A floor, and other objects with a script each.
@@ -2284,6 +2413,84 @@ impl Game for Rules {
         test.play(60.0);
         assert_eq!(test.game().take_error(), None);
         assert!(test.game().restarts(), "{}", test.game().shown());
+    }
+
+    #[test]
+    fn scripts_play_change_and_stop_sounds() {
+        let code = r#"use maximus::*;
+script! {
+    pub struct Horn {
+        music: Sound = sound(""),
+    }
+}
+impl Script for Horn {
+    fn start(&mut self, me: Object) {
+        self.music = sound("Hum").repeat().volume(0.5);
+        me.sound("Hum").pitch(2.0);
+        sound_at("Hum", vec3(1.0, 2.0, 3.0));
+        sound("Hmu").volume(3.0);
+        me.start_sound();
+    }
+    fn update(&mut self, me: Object, _dt: f32) {
+        if time() > 0.5 {
+            self.music.fade_out(2.0);
+            me.stop_sound();
+        }
+        show(format!("{} {}", self.music.is_playing(), me.own_sound().is_playing()));
+    }
+}
+"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let mut horn = Object::new(Shape::Sound);
+        let own = horn.sound.as_mut().unwrap();
+        (own.starts, own.sound) = (false, Some(7));
+        document.objects.push(horn);
+        document.sounds.push(Arc::new(SoundAsset {
+            id: 7,
+            name: "Hum".into(),
+            file: "hum.ogg".into(),
+            volume: 1.0,
+            pitch: 1.0,
+            repeats: false,
+            streams: false,
+            plays_in_pause: false,
+            attenuation: None,
+            folder: None,
+        }));
+        let id = document.add_script("test", Some(code));
+        document.attach(&[1], id).unwrap();
+        let mut test = Test::of(document);
+        test.play(0.1);
+        let own = OWN + 1;
+        let orders = test.game().take_sound_orders();
+        let expected = [
+            SoundOrder::Play(1, 7, At::Everywhere),
+            SoundOrder::Repeat(1, true),
+            SoundOrder::Fade(1, 0.5, 0.0),
+            SoundOrder::Play(2, 7, At::Object(1)),
+            SoundOrder::Pitch(2, 2.0),
+            SoundOrder::Play(3, 7, At::Place(vec3(1.0, 2.0, 3.0))),
+            SoundOrder::Start(own),
+        ];
+        assert_eq!(orders, expected);
+        let said = test.said();
+        assert!(
+            said.iter().any(|text| text.contains("no sound called Hmu")),
+            "{said:?}"
+        );
+        assert_eq!(test.game().shown(), "true true");
+        test.game().hear(&[(1, false)]);
+        test.play(0.2);
+        assert_eq!(test.game().shown(), "false true");
+        test.play(0.6);
+        let orders = test.game().take_sound_orders();
+        assert!(orders.contains(&SoundOrder::Stop(1, 2.0)));
+        assert!(
+            orders
+                .iter()
+                .any(|order| matches!(order, SoundOrder::Stop(sound, _) if *sound == own))
+        );
     }
 
     #[test]

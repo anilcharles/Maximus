@@ -250,11 +250,13 @@ impl Editor {
             let reusables = reusables.filter(|known| known.folder.as_ref() == Some(name));
             let files = self.document.files.iter();
             let files = files.filter(|known| known.folder.as_ref() == Some(name));
-            let number = materials.count()
-                + images.count()
-                + codes.count()
-                + files.count()
-                + reusables.count();
+            let sounds = self.document.sounds.iter();
+            let sounds = sounds.filter(|known| known.folder.as_ref() == Some(name));
+            let others = self.document.attenuations.iter();
+            let others = others.filter(|known| known.folder.as_ref() == Some(name));
+            let number = materials.count() + images.count() + codes.count();
+            let number =
+                number + reusables.count() + files.count() + sounds.count() + others.count();
             let number = number.to_string();
             let row = Row {
                 icon: Some(icons::FOLDER),
@@ -291,6 +293,8 @@ impl Editor {
                     | Asset::Code(_)
                     | Asset::File(_)
                     | Asset::Reusable(_)
+                    | Asset::Sound(_)
+                    | Asset::Attenuation(_)
             )
         );
         if fits

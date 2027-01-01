@@ -17,6 +17,8 @@ use crate::{
     file_assets::FileKind,
     material_editor::{Act, IMAGE_FILES},
     pictures::{clean, full_path},
+    sound_editor::SoundAct,
+    sounds::SOUND_FILES,
 };
 
 /// Names and endings of files.
@@ -47,6 +49,8 @@ pub enum Purpose {
     Image(Option<(u32, u32)>),
     /// A file with code.
     Code,
+    /// A sound, and the objects that should play it.
+    Sound(Vec<usize>),
 }
 
 pub struct FileWindow {
@@ -75,6 +79,7 @@ impl Editor {
             Purpose::Copy(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
             Purpose::Code => CODE_FILES,
+            Purpose::Sound(_) => SOUND_FILES,
             Purpose::Open | Purpose::Save(_) => SCENES,
             Purpose::Folder | Purpose::ProjectFolder => SCENES,
         };
@@ -92,7 +97,8 @@ impl Editor {
             | Purpose::Animations
             | Purpose::Hdri
             | Purpose::Image(_)
-            | Purpose::Code => {
+            | Purpose::Code
+            | Purpose::Sound(_) => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { path(answer.await) });
             }
@@ -160,6 +166,9 @@ impl Editor {
             Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),
             Purpose::Code => self.run_now(Command::Code(CodeAct::ImportFile(path))),
+            Purpose::Sound(objects) => {
+                self.run_now(Command::Sound(SoundAct::ImportFile(path, objects)))
+            }
             Purpose::Folder => {
                 self.pictures.output.folder = short(&path);
                 None

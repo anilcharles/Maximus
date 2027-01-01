@@ -16,6 +16,7 @@ use crate::{
     editor::{Below, Command, Editor, Level, Play},
     editor_ui::{
         CODE_FOLDER, IMAGE_FOLDER, MATERIAL_FOLDER, MODEL_FOLDER, REUSABLE_FOLDER, SKY_FOLDER,
+        SOUND_FOLDER,
     },
     file_assets::FileKind,
     file_window::Purpose,
@@ -130,6 +131,9 @@ pub enum Asset {
     Image(u32),
     /// A file with code.
     Code(u32),
+    Sound(u32),
+    /// How sounds get quieter with the distance.
+    Attenuation(u32),
     /// An object for all scenes.
     Reusable(u32),
     /// A 3D model or an HDRI.
@@ -185,7 +189,7 @@ pub struct MaterialTabs {
     pub drew_model: Option<u64>,
     pub previews: Shown,
     /// The person goes on with something else, so nothing opens and nothing is chosen.
-    quiet: bool,
+    pub quiet: bool,
 }
 
 impl MaterialTabs {
@@ -199,6 +203,8 @@ impl MaterialTabs {
             Asset::Material(id) => has(id),
             Asset::Image(id) => document.image(*id).is_some(),
             Asset::Code(id) => document.script(*id).is_some(),
+            Asset::Sound(id) => document.sound(*id).is_some(),
+            Asset::Attenuation(id) => document.attenuation(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
             Asset::File(id) => document.file(*id).is_some(),
             Asset::Shape(_) => true,
@@ -293,7 +299,7 @@ impl Document {
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
             return Err(
-                "Lamps, water, particles, cameras, generators and volumes have no material.".into(),
+                "Lamps, water, particles, cameras, generators, volumes and sounds have no material.".into(),
             );
         }
         for &index in objects {
@@ -363,7 +369,7 @@ fn known_folder(document: &Document, material: u32) -> Option<String> {
 /// A name that is not taken yet, such as `Brick 2`.
 pub fn free_name(name: &str, taken: &[&str]) -> String {
     let name = name.trim();
-    let name = if name.is_empty() { "Material" } else { name };
+    let name = if name.is_empty() { "Unnamed" } else { name };
     if !taken.contains(&name) {
         return name.into();
     }
@@ -1056,6 +1062,9 @@ impl Editor {
             Asset::Material(_) if self.folder != 0 => self.folder = MATERIAL_FOLDER,
             Asset::Image(_) if self.folder != 0 => self.folder = IMAGE_FOLDER,
             Asset::Code(_) if self.folder != 0 => self.folder = CODE_FOLDER,
+            Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
+                self.folder = SOUND_FOLDER;
+            }
             Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
             Asset::File(id) if self.folder != 0 => {
                 let kind = self.document.file(id).map(|file| file.kind);

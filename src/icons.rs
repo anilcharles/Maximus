@@ -101,6 +101,17 @@ pub const TREE: Icon = Icon(
 pub const GRASS: Icon =
     Icon("M8 13.5C8 9 7.5 6 6 3M5 13.5C5 11 4 8.5 2 7M11 13.5C11 10 11.8 7.5 14 5.5");
 pub const TERRAIN: Icon = Icon("M1.5 12.5L6 4.5L9 9.5L11 6.5L14.5 12.5ZM4.6 7L6 8L7.4 6.9");
+/// A loudspeaker with waves.
+pub const SOUND: Icon = Icon(
+    "M2.2 6L4.8 6L8.2 3L8.2 13L4.8 10L2.2 10ZM10.3 6C11.3 7.1 11.3 8.9 10.3 10\
+     M12.2 4.2C14.3 6.3 14.3 9.7 12.2 11.8",
+);
+/// Rings that get weaker.
+pub const REACH: Icon = Icon(
+    "M7 8C7 7.45 7.45 7 8 7C8.55 7 9 7.45 9 8C9 8.55 8.55 9 8 9C7.45 9 7 8.55 7 8Z\
+     M5.2 5.2C3.7 6.7 3.7 9.3 5.2 10.8M10.8 5.2C12.3 6.7 12.3 9.3 10.8 10.8\
+     M3.4 3.4C0.9 5.9 0.9 10.1 3.4 12.6M12.6 3.4C15.1 5.9 15.1 10.1 12.6 12.6",
+);
 /// A box with a soft one around it.
 pub const VOLUME: Icon = Icon(
     "M5 5.5L8 4L11 5.5L11 10.5L8 12L5 10.5ZM5 5.5L8 7L11 5.5M8 7L8 12M2 4.5L2 2.5L4 2.5M12 2.5\
