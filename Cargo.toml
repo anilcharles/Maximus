@@ -50,6 +50,10 @@ winit = "0.30"
 [target.'cfg(unix)'.dependencies]
 ash = { version = "0.38", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# The version that wgpu uses.
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"

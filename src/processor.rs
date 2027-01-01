@@ -65,6 +65,16 @@ type Adapter = (wgpu::Instance, wgpu::Adapter);
 
 #[cfg(windows)]
 mod warp {
+    use wgpu::hal::api::Dx12;
+    use windows::Win32::Graphics::{
+        Direct3D::D3D_FEATURE_LEVEL_12_0,
+        Direct3D12::{
+            D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
+            D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT, D3D12CreateDevice, ID3D12CommandQueue,
+            ID3D12Device,
+        },
+    };
+
     use super::{Adapter, Error};
     use crate::install;
 
@@ -95,11 +105,42 @@ mod warp {
         })
     }
 
+    /// Windows stops a graphics card that is busy for more than two seconds, and the processor too. It
+    /// can need that long only to get the shader ready, so here it may take its time.
     pub async fn request_device(
         adapter: &wgpu::Adapter,
         wanted: &wgpu::DeviceDescriptor<'_>,
     ) -> Result<(wgpu::Device, wgpu::Queue), Box<dyn Error>> {
-        Ok(adapter.request_device(wanted).await?)
+        // SAFETY: only used to open a device.
+        let Some(known) = (unsafe { adapter.as_hal::<Dx12>() }) else {
+            return Ok(adapter.request_device(wanted).await?);
+        };
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: the adapter is alive, and `device` is where the new device goes.
+        unsafe {
+            D3D12CreateDevice(&**known.raw_adapter(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
+        let device = device.ok_or("Windows gave no device")?;
+        let patient = D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            Flags: D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT,
+            ..Default::default()
+        };
+        // SAFETY: the device was just made.
+        let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&patient)? };
+        // SAFETY: both were made for this adapter, by the Direct3D that wgpu uses too.
+        let opened = unsafe {
+            known.device_from_raw(
+                device,
+                queue,
+                wanted.required_features,
+                &wanted.required_limits,
+                &wanted.memory_hints,
+            )?
+        };
+        drop(known);
+        // SAFETY: the device was opened for this adapter, with these features.
+        Ok(unsafe { adapter.create_device_from_hal::<Dx12>(opened, wanted)? })
     }
 }
 

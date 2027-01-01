@@ -1779,6 +1779,7 @@ dependencies = [
  "ureq",
  "wasmi",
  "wgpu",
+ "windows",
  "winit",
 ]
 
