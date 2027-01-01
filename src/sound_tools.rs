@@ -136,9 +136,8 @@ pub fn find_sound(document: &Document, name: &str) -> Result<u32, String> {
 }
 
 fn find_attenuation(document: &Document, name: &str) -> Result<u32, String> {
-    let known = document.attenuations.iter();
-    let mut known = known;
-    let known = known.find(|known| known.name == name);
+    let mut all = document.attenuations.iter();
+    let known = all.find(|known| known.name == name);
     let known = known.map(|known| known.id);
     known.ok_or_else(|| format!("There is no attenuation called {name:?}."))
 }

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf, absolute},
     sync::Arc,
     thread::JoinHandle,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use egui::Pos2;
@@ -26,6 +26,10 @@ const LONG: f32 = 20.0;
 
 /// How many files are read at the same time for their pictures.
 const AT_ONCE: usize = 2;
+
+/// How often a file that is known is looked at, to notice when it is exported again. The editor asks for
+/// each several times in every frame.
+const LOOKS: Duration = Duration::from_secs(1);
 
 /// What a menu, a button or a key can do with sounds.
 #[derive(Clone, PartialEq, Debug)]
@@ -65,7 +69,13 @@ pub enum SoundAct {
 /// What is known about the files of sounds. They are read on other threads.
 #[derive(Default)]
 pub struct SoundFacts {
-    known: HashMap<PathBuf, (Option<SystemTime>, Known)>,
+    files: HashMap<PathBuf, File>,
+}
+
+struct File {
+    changed: Option<SystemTime>,
+    looked: Instant,
+    known: Known,
 }
 
 enum Known {
@@ -76,31 +86,47 @@ enum Known {
 impl SoundFacts {
     /// Nothing while the file is being read.
     pub fn get(&mut self, path: &Path) -> Option<&Result<Arc<Facts>, String>> {
+        let is_fresh = self.files.get(path).is_some_and(|file| {
+            matches!(file.known, Known::Read(_)) && file.looked.elapsed() < LOOKS
+        });
+        if !is_fresh {
+            self.look(path);
+        }
+        match &self.files.get(path)?.known {
+            Known::Read(facts) => Some(facts),
+            Known::Reading(_) => None,
+        }
+    }
+
+    /// Starts to read a file that is new or has changed, and takes what was read.
+    fn look(&mut self, path: &Path) {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
-        let known = self.known.remove(path).filter(|(time, _)| *time == changed);
-        let reading = self.known.values();
-        let reading = reading.filter(|(_, known)| match known {
+        let known = self.files.remove(path);
+        let known = known.filter(|file| file.changed == changed);
+        let reading = self.files.values();
+        let reading = reading.filter(|file| match &file.known {
             Known::Reading(thread) => !thread.is_finished(),
             Known::Read(_) => false,
         });
-        let known = match known {
+        let known = match known.map(|file| file.known) {
             // Not all at once.
-            None if reading.count() >= AT_ONCE => return None,
+            None if reading.count() >= AT_ONCE => return,
             None => {
                 let path = path.to_path_buf();
                 Known::Reading(std::thread::spawn(move || Facts::read(&path)))
             }
-            Some((_, Known::Reading(thread))) if thread.is_finished() => {
+            Some(Known::Reading(thread)) if thread.is_finished() => {
                 let facts = thread.join().unwrap_or(Err("The file is broken".into()));
                 Known::Read(facts.map(Arc::new))
             }
-            Some((_, known)) => known,
+            Some(known) => known,
         };
-        let entry = self.known.entry(path.into());
-        match &entry.insert_entry((changed, known)).into_mut().1 {
-            Known::Read(facts) => Some(facts),
-            Known::Reading(_) => None,
-        }
+        let file = File {
+            changed,
+            looked: Instant::now(),
+            known,
+        };
+        self.files.insert(path.into(), file);
     }
 }
 
@@ -511,6 +537,18 @@ mod tests {
         };
         assert!((known.length - 0.5).abs() < 1e-3);
         assert!(known.peaks.iter().all(|peak| (peak - 0.5).abs() < 0.02));
+        // It is read again once it has changed, but not looked at in every frame.
+        std::fs::write(&file, "no sound any more").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let changed = std::fs::File::options().write(true).open(&file).unwrap();
+        changed.set_modified(later).unwrap();
+        assert!(facts.get(&file).unwrap().is_ok());
+        let wait = || std::thread::sleep(Duration::from_millis(1));
+        facts.files.get_mut(&file).unwrap().looked -= LOOKS;
+        while facts.get(&file).is_none() {
+            wait();
+        }
+        assert!(facts.get(&file).unwrap().is_err());
         std::fs::remove_file(file).unwrap();
     }
 }

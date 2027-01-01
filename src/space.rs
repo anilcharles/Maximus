@@ -121,6 +121,7 @@ pub struct Space {
     now: Option<Now>,
 }
 
+/// What glides to what `Way` says, so that nothing clicks.
 #[derive(Clone, Copy)]
 struct Now {
     reach: f32,
@@ -221,6 +222,16 @@ impl Space {
                 *frame += *back * now.reflected;
             }
         }
+        for (now, goal) in [
+            (&mut now.reach, goal.reach),
+            (&mut now.side, goal.side),
+            (&mut now.reflected, goal.reflected),
+        ] {
+            // It would never get there, and numbers close to zero take much longer to work with.
+            if (*now - goal).abs() < 1e-6 {
+                *now = goal;
+            }
+        }
         self.now = Some(now);
     }
 }
@@ -271,5 +282,29 @@ impl Effect for Together {
         self.blocks.run(sound, |block| {
             effect.apply(block, spot.source(), &ears, false);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kira::info::MockInfoBuilder;
+
+    use super::*;
+
+    #[test]
+    fn what_is_out_of_reach_gets_silent_without_tiny_numbers() {
+        let way = Arc::<Way>::default();
+        way.reach.set(1.0);
+        let mut space = Space::new(way.clone(), Arc::default(), None, None).unwrap();
+        let info = MockInfoBuilder::new().build();
+        let mut play = || {
+            let mut sound = vec![Frame::from_mono(0.5); 48_000];
+            space.process(&mut sound, 1.0 / 48_000.0, &info);
+            sound
+        };
+        assert!((play()[47_999].left - 0.5).abs() < 1e-3);
+        way.reach.set(0.0);
+        let sound = play();
+        assert!(sound[0].left > 0.4 && sound[47_999] == Frame::ZERO);
     }
 }

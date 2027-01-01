@@ -23,6 +23,7 @@ use crate::{
         AT_ONCE, COMES_BACK, COMPRESSES, Effect, GOES_DOWN, Group, LIMITS, MASTER, Mixer, PART,
         QUIETER, STRENGTH, TONES, VOLUME, WhenFull,
     },
+    sound_ui::limits,
     widgets::*,
 };
 
@@ -132,10 +133,6 @@ fn hertz_text(value: f32) -> String {
         true => format!("{} kHz", short_number(f64::from(value / 1000.0))),
         false => format!("{} Hz", value.round()),
     }
-}
-
-fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
-    low..=high
 }
 
 fn volume_scale() -> Scale {

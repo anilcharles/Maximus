@@ -410,8 +410,9 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         }
     }
 
-    /// The effect that puts a sound where it is.
-    /// The effect that `has_room` allows is its own. All others come back as from the ear.
+    /// Makes the effect that puts a sound where it is. `needs` is that of `Placed::needs`. With `has_room`,
+    /// it comes back from walls in its own way, and otherwise together with others, as from the ear. `left`
+    /// is what its groups leave of it.
     fn space(
         &mut self,
         sound: &Heard,
