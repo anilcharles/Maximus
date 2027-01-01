@@ -26,7 +26,7 @@ use crate::{
     find_ui::Finder,
     folder_ui::Renaming,
     folders::{FolderAct, Kind as FolderKind},
-    game::Game,
+    game::{Game, Memories},
     hearing::Hearing,
     install::Plan,
     material_editor::{Act, Asset, MaterialTabs},
@@ -40,6 +40,7 @@ use crate::{
     pictures::Pictures,
     preferences::Preferences,
     recovery::Recovery,
+    reusable::ReuseAct,
     scene::Scene,
     scene_tabs::{SceneAct, SceneTabs},
     scenes,
@@ -143,6 +144,8 @@ pub enum Command {
     StopRendering,
     Play,
     PlayFullWindow,
+    /// Plays the whole game: from the first scene, whichever is open.
+    PlayFromFirst,
     Pause,
     Step,
     Stop,
@@ -165,6 +168,8 @@ pub enum Command {
     Code(CodeAct),
     /// Something for the sounds and attenuations of the assets.
     Sound(SoundAct),
+    /// Something with reusable objects.
+    Reuse(ReuseAct),
     /// Puts the selected nodes into the clipboard.
     CopyNodes,
 }
@@ -523,6 +528,8 @@ pub struct Editor {
     pub grabbed: bool,
     /// The scene plays as soon as its code is compiled. True for the full window.
     pub waits_to_play: Option<bool>,
+    /// The scene where Play was pressed, while the game is in another one. Stop goes back there.
+    pub played_from: Option<usize>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
     /// The speeds of the camera are open below their button. The view still moves then.
@@ -680,6 +687,7 @@ impl Editor {
             game: None,
             grabbed: false,
             waits_to_play: None,
+            played_from: None,
             flying: false,
             shows_speeds: false,
             flew: false,
@@ -1161,6 +1169,7 @@ impl Editor {
             }
             Command::Play => self.start(false),
             Command::PlayFullWindow => self.start(true),
+            Command::PlayFromFirst => self.play_from_first(),
             Command::Pause => {
                 self.play = match self.play {
                     Play::Stopped => Play::Stopped,
@@ -1323,6 +1332,7 @@ impl Editor {
                 }
             }
             Command::Code(act) => self.run_code_act(act),
+            Command::Reuse(act) => self.run_reuse_act(act),
             Command::Duplicate | Command::Delete | Command::SelectAll
                 if self.codes.shown.is_some() => {}
             Command::CopyNodes => return self.copy_nodes().map(Request::Copy),
@@ -1337,6 +1347,7 @@ impl Editor {
                 Some(Asset::Attenuation(id)) => {
                     self.run_sound_act(SoundAct::DuplicateAttenuation(id));
                 }
+                Some(Asset::Reusable(id)) => self.run_reuse_act(ReuseAct::Duplicate(id)),
                 _ => {}
             },
             Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
@@ -1347,6 +1358,7 @@ impl Editor {
                 Some(Asset::Attenuation(id)) => {
                     self.run_sound_act(SoundAct::DeleteAttenuation(id));
                 }
+                Some(Asset::Reusable(id)) => self.run_reuse_act(ReuseAct::Delete(id)),
                 _ => {}
             },
             Command::Duplicate => {
@@ -1453,11 +1465,26 @@ impl Editor {
     }
 
     pub fn start(&mut self, full_window: bool) {
+        self.start_with(full_window, Memories::new());
+    }
+
+    /// Plays the scene that is open. Scripts remember this from the scenes before it.
+    pub fn start_with(&mut self, full_window: bool, memories: Memories) {
         if self.play == Play::Stopped {
-            let game = match self.prepare_game(full_window) {
+            let game = match self.prepare_game(full_window, memories) {
                 Ok(game) => game,
                 // The code is still being compiled, or something is wrong with it.
-                Err(()) => return,
+                Err(()) => {
+                    if self.waits_to_play.is_none() {
+                        // All scenes have the same code, so what is wrong in it stays in sight.
+                        let (shown, line) = (self.codes.shown, self.codes.line);
+                        self.go_back_to_first();
+                        (self.codes.shown, self.codes.line) = (shown, line);
+                        let open = &mut self.codes.open;
+                        open.extend(shown.filter(|shown| !open.contains(shown)));
+                    }
+                    return;
+                }
             };
             self.end_drag(false);
             self.end_key_drag(false);
@@ -1471,7 +1498,9 @@ impl Editor {
             self.hearing.preview(None);
             self.time = 0.0;
             if self.example.is_none() {
-                self.physics = Physics::new(&self.document, &self.library);
+                // With scripts, there are also the objects that those can bring in.
+                let played = game.as_ref().map_or(&self.document, Game::document);
+                self.physics = Physics::new(played, &self.library);
                 self.changed |= self.physics.is_some() || game.is_some();
                 self.game = game;
             }
@@ -1536,8 +1565,21 @@ impl Editor {
         (self.camera_before_play).map_or(self.camera, |(camera, _)| camera)
     }
 
-    /// Ends playing, and puts everything back as it was.
+    /// Ends playing, and puts everything back as it was, also which scene is open.
     pub fn stop(&mut self) {
+        self.end_play();
+        self.go_back_to_first();
+    }
+
+    /// Opens the scene where Play was pressed, if the game went on to another one.
+    pub fn go_back_to_first(&mut self) {
+        if let Some(first) = self.played_from.take() {
+            self.open_scene(first);
+        }
+    }
+
+    /// Ends playing, in the scene that is open now.
+    pub fn end_play(&mut self) {
         self.walk.halt();
         self.flying = false;
         self.full_window = false;
@@ -1767,7 +1809,8 @@ impl Editor {
         }
         let steps: Vec<_> = undo.iter().chain(&redo).collect();
         let errors = self.library.load_with_steps(&document, &steps);
-        self.stop();
+        self.end_play();
+        self.played_from = None;
         self.show_start = false;
         self.example = None;
         self.saved = document.clone();
@@ -2013,7 +2056,7 @@ impl Editor {
     pub fn save_file(&mut self, path: PathBuf) -> Result<Option<PathBuf>, String> {
         let kept = self.with_view().save(&path)?;
         self.saved = self.document.clone();
-        self.scenes.was_saved();
+        self.scenes.was_saved(&self.document);
         self.recovery.forget();
         self.used(&path);
         self.say(Level::Info, format!("Saved {}", path.display()));
@@ -2155,7 +2198,7 @@ impl Editor {
     }
 
     /// Which way what is seen at a point in the window faces, without decals.
-    fn surface_at(&self, point: Pos2) -> Option<Vec3> {
+    pub fn surface_at(&self, point: Pos2) -> Option<Vec3> {
         let place = |x: f32, y: f32| {
             let along = self.viewport.ray(point + egui::vec2(x, y));
             let (index, far) = self.hit_along(along, is_solid)?;

@@ -250,6 +250,11 @@ impl Characters {
         }
     }
 
+    pub fn remove(&mut self, object: usize) {
+        self.actors.remove(&object);
+        self.still.remove(&object);
+    }
+
     /// Returns whether it moves for the first time, so that it has to be drawn in another way. Says what is
     /// wrong if it can't be done.
     pub fn order(

@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use crate::{
     animation::Moves,
     code_editor::CodeAct,
-    document::{Body, Document, Object, Shape},
+    document::{Body, Document, Library, Object, Shape},
     editor::{Command, Editor},
-    game::{Button, Game, KEYS},
+    game::{Button, Game, KEYS, Memories},
     hearing::{Order, Unheard},
     material_editor::Asset,
     physics::{self, Physics, STEP},
@@ -43,6 +43,9 @@ pub struct ChangeCode {
     /// What the example is, for a new file without code.
     #[serde(default)]
     start_from: Start,
+    /// For rules of the game: if they run in the open scene. Every scene has all code, and rules run in
+    /// all of them unless they are switched off.
+    runs_in_this_scene: Option<bool>,
     /// Calls it something else, after the other changes.
     new_name: Option<String>,
     /// Deletes it, and takes its script from all objects.
@@ -70,9 +73,10 @@ pub struct ChangeScripts {
 pub struct AddPlayer {
     /// Where its feet are. In front of the camera if left out.
     position: Option<[f32; 3]>,
-    /// Adds an enemy. It uses the first code file with an enemy, or gets a new one.
-    #[serde(default)]
-    enemy: bool,
+    /// What to add instead of the player: an object that is ready to play, such as enemy, character,
+    /// pickup, projectile, door, trigger or spawner. It uses the first code file of that kind, or gets a
+    /// new one. A projectile becomes a reusable object, for shoot("Projectile", ...) in scripts.
+    kind: Option<Start>,
     /// The name of an object that becomes the player instead of a new figure, such as an imported
     /// character. It stays where it is, and uses its animations with idle, walk, run and jump in their
     /// names.
@@ -108,14 +112,28 @@ pub struct Held {
 pub struct Ahead {
     pub physics: Option<Physics>,
     pub game: Option<Game>,
-    /// What scripts said about sounds, and when.
+    /// What scripts said about sounds in the scene where it is then, and when.
     pub sounds: Vec<(f32, Order)>,
+    /// The scene where it is then, and what that needs, if it is not the open one.
+    elsewhere: Option<(Document, Library)>,
+    /// How long it has been in that scene.
+    pub time: f32,
+    /// The names of the scenes that it went on to.
+    went_to: Vec<String>,
+    said: Vec<String>,
 }
 
 impl Ahead {
     /// The objects, which scripts may have changed.
     pub fn document<'a>(&'a self, editor: &'a Editor) -> &'a Document {
-        self.game.as_ref().map_or(&editor.document, Game::document)
+        let scene = self.elsewhere.as_ref().map(|(document, _)| document);
+        let played = self.game.as_ref().map(Game::document);
+        played.or(scene).unwrap_or(&editor.document)
+    }
+
+    pub fn library<'a>(&'a self, editor: &'a Editor) -> &'a Library {
+        let own = self.elsewhere.as_ref().map(|(_, library)| library);
+        own.unwrap_or(&editor.library)
     }
 }
 
@@ -128,63 +146,112 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         Ok::<_, String>((buttons[0], held.from..until))
     });
     let keys: Vec<(Button, _)> = keys.collect::<Result<_, _>>()?;
-    let mut game = None;
+    let mut build = None;
     if editor.document.has_running_scripts() {
-        let build = editor.builds.wait(&editor.document.scripts);
-        let Build::Ready(built) = &build else {
-            return Err(build.error(&editor.document.scripts).unwrap_or_default());
+        let found = editor.builds.wait(&editor.document.scripts);
+        if let Some(error) = found.error(&editor.document.scripts) {
+            return Err(error);
+        }
+        build = Some(found);
+    }
+    let start = |document: &Document, library: &Library, camera, stage| {
+        let game = match &build {
+            Some(Build::Ready(built)) if document.has_running_scripts() => {
+                Some(Game::new(document, library, built, camera, stage)?)
+            }
+            _ => None,
         };
-        game = Some(Game::new(
-            &editor.document,
-            &editor.library,
-            built,
-            editor.camera,
-        )?);
-    }
-    let mut physics = Physics::new(&editor.document, &editor.library);
-    let falls = |object: &Object| object.body == Body::Moving && !object.hidden;
-    if game.is_none() && !editor.document.objects.iter().any(falls) {
-        // It is only there for sounds, which a picture doesn't show.
-        physics = None;
-    }
-    if (physics.is_some() || game.is_some()) && time > LONGEST_FALL {
+        let played = game.as_ref().map_or(document, Game::document);
+        let falls = |object: &Object| object.body == Body::Moving && !object.hidden;
+        let physics = if game.is_some() || played.objects.iter().any(falls) {
+            Physics::new(played, library)
+        } else {
+            // It is only there for sounds, which a picture doesn't show.
+            None
+        };
+        Ok::<_, String>((physics, game))
+    };
+    let stage = editor.stage(Memories::new());
+    let (physics, game) = start(&editor.document, &editor.library, editor.camera, stage)?;
+    let mut ahead = Ahead {
+        physics,
+        game,
+        sounds: Vec::new(),
+        elsewhere: None,
+        time,
+        went_to: Vec::new(),
+        said: Vec::new(),
+    };
+    if (ahead.physics.is_some() || ahead.game.is_some()) && time > LONGEST_FALL {
         return Err(format!(
             "With scripts or objects that fall, the time should be up to {LONGEST_FALL} seconds."
         ));
     }
-    let mut sounds = Vec::new();
-    let mut unheard = Unheard::new(&editor.document);
-    if game.is_none() {
-        physics::advance(&mut physics, &mut game, time);
-    } else {
-        for step in 0..(time / STEP).ceil() as u32 {
-            let now = step as f32 * STEP;
-            if let Some(game) = &mut game {
-                for (button, when) in &keys {
-                    let is_down = when.contains(&now);
-                    if is_down != game.input.held.contains(button) {
-                        game.input.set(*button, is_down);
-                    }
+    if ahead.game.is_none() {
+        physics::advance(&mut ahead.physics, &mut ahead.game, time);
+        return Ok(ahead);
+    }
+    let mut unheard = Unheard::new(ahead.document(editor));
+    // Each scene has a time of its own.
+    let (mut began, mut now) = (0.0, 0.0);
+    while now < time {
+        if let Some(game) = &mut ahead.game {
+            for (button, when) in &keys {
+                let is_down = when.contains(&now);
+                if is_down != game.input.held.contains(button) {
+                    game.input.set(*button, is_down);
                 }
-            }
-            physics::advance(&mut physics, &mut game, now + STEP * 0.5);
-            if let Some(game) = &mut game {
-                for order in game.take_sound_orders() {
-                    unheard.follow(game.document(), order, now);
-                    sounds.push((now, order));
-                }
-                game.hear(&unheard.over(now));
-            }
-            if game.as_ref().is_some_and(Game::has_ended) {
-                break;
             }
         }
+        let own = now - began + STEP * 0.5;
+        physics::advance(&mut ahead.physics, &mut ahead.game, own);
+        if let Some(game) = &mut ahead.game {
+            let here = now - began;
+            for order in game.take_sound_orders() {
+                unheard.follow(game.document(), order, here);
+                ahead.sounds.push((here, order));
+            }
+            game.hear(&unheard.over(here));
+        }
+        now += STEP;
+        ahead.time = time - began;
+        let Some(game) = ahead.game.as_mut().filter(|game| game.has_ended()) else {
+            continue;
+        };
+        let Some((place, memories)) = game.goes_to() else {
+            break;
+        };
+        // What was said before would be lost.
+        ahead
+            .said
+            .extend(game.take_said().into_iter().map(|(_, text)| text));
+        let mut stage = editor.stage(memories);
+        stage.place = place;
+        ahead.went_to.extend(stage.scenes.get(place).cloned());
+        let other = editor.scenes.copy(place, &editor.document);
+        let (physics, game) = match other {
+            Some((document, camera)) => {
+                let mut library = Library::new();
+                library.load_with_steps(&document, &[]);
+                let camera =
+                    camera.unwrap_or_else(|| (library.scene(&document, Moves::Game).path)(0.0));
+                let started = start(&document, &library, camera, stage)?;
+                ahead.elsewhere = Some((document, library));
+                started
+            }
+            None => {
+                ahead.elsewhere = None;
+                start(&editor.document, &editor.library, editor.camera, stage)?
+            }
+        };
+        (ahead.physics, ahead.game) = (physics, game);
+        // Every sound ends with its scene.
+        ahead.sounds.clear();
+        unheard = Unheard::new(ahead.document(editor));
+        began = now;
+        ahead.time = time - began;
     }
-    Ok(Ahead {
-        physics,
-        game,
-        sounds,
-    })
+    Ok(ahead)
 }
 
 fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
@@ -227,13 +294,18 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
     let state = state(editor);
     let document = &editor.document;
     let files = document.scripts.iter().map(|script| {
-        let users = document.objects.iter();
-        let users = users.filter(|object| {
+        let uses = |object: &&Object| {
             let mut scripts = object.scripts.iter();
             scripts.any(|given| given.script == script.id)
-        });
+        };
+        let users = document.objects.iter().filter(uses);
         let users: Vec<_> = users.map(|object| &object.name).take(100).collect();
         let mut value = json!({ "file": script.file(), "on_objects": users });
+        let reusables = document.reusables.iter().map(|known| &known.object);
+        let reusables: Vec<_> = reusables.filter(uses).map(|object| &object.name).collect();
+        if !reusables.is_empty() {
+            value["on_reusable_objects"] = json!(reusables);
+        }
         if let Some(about) = editor.builds.described.get(&script.id) {
             let settings = about.settings.iter().map(|setting| {
                 json!({
@@ -245,6 +317,7 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
             value["about"] = about.about.clone().into();
             if about.is_game {
                 value["runs_without_object"] = true.into();
+                value["runs_in_this_scene"] = document.runs_rules(script.id).into();
             }
             value["settings"] = settings.collect();
         }
@@ -286,6 +359,12 @@ pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, St
             editor.document.add_script_from(name, code)
         }
     };
+    if let Some(runs) = given.runs_in_this_scene {
+        if !editor.document.script_mut(id)?.is_game() {
+            return Err("Only rules of the game can be switched off for a scene.".into());
+        }
+        editor.document.set_rules(id, runs);
+    }
     if let Some(name) = given.new_name {
         let name = name.strip_suffix(".rs").unwrap_or(&name);
         let name = editor.document.free_script_name(name, Some(id));
@@ -367,10 +446,10 @@ pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, Stri
         if given.position.is_some() {
             return Err("Give a position or an object, not both.".into());
         }
-        if given.enemy {
-            return Err(
-                "For an enemy, give the object a file with enemy! by change_scripts.".into(),
-            );
+        if given.kind.is_some() {
+            let text = "To make something else of an object, give it a file with that kind, such as \
+                        enemy!, by change_scripts.";
+            return Err(text.into());
         }
         let place = find(editor, &name)?;
         let shape = editor.document.objects[place].shape;
@@ -385,24 +464,31 @@ pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, Stri
             json!({ "name": name }),
         ));
     }
+    if let Some(kind) = given.kind.filter(|kind| !Start::KINDS.contains(kind)) {
+        return Err(format!("{} is no kind of object.", kind.name()));
+    }
     match given.position {
         Some(position) => {
             if !position.iter().all(|number| number.abs() <= 1e5) {
                 return Err("The position should be from -100000 to 100000.".into());
             }
-            let place = match given.enemy {
-                true => editor.document.add_enemy(position.into())?,
-                false => editor.document.add_player(position.into())?,
+            let place = match given.kind {
+                Some(kind) => editor.document.add_kind(kind, position.into())?,
+                None => Some(editor.document.add_player(position.into())?),
             };
-            editor.run_for_tool(Command::Select(Some(place)));
+            if place.is_some() {
+                editor.run_for_tool(Command::Select(place));
+            }
         }
         None => {
-            let act = match given.enemy {
-                true => CodeAct::AddEnemy,
-                false => CodeAct::AddPlayer,
-            };
+            let act = given.kind.map_or(CodeAct::AddPlayer, CodeAct::Add);
             editor.run_for_tool(Command::Code(act));
         }
+    }
+    if given.kind == Some(Start::Projectile) {
+        let new = editor.document.reusables.last().ok_or("It wasn't added.")?;
+        let answer = json!({ "reusable_object": new.name });
+        return Ok(Outcome::Done(format!("Added {}", new.name), answer));
     }
     let player = editor.document.objects.last().ok_or("It wasn't added.")?;
     let answer = json!({ "name": player.name, "position": shown(&player.position) });
@@ -414,18 +500,25 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     if !(0.0..=LONGEST_FALL).contains(&given.seconds) {
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
-    let places = given.objects.iter().map(|name| find(editor, name));
-    let places: Vec<_> = places.collect::<Result<_, _>>()?;
     let mut ahead = play_ahead(editor, given.seconds, &given.keys)?;
     let mut answer = json!({});
     let mut things = Vec::new();
-    for place in places {
-        let object = &ahead.document(editor).objects[place];
+    for name in &given.objects {
+        // The game may be in another scene by now.
+        let objects = &ahead.document(editor).objects;
+        let place = objects.iter().position(|object| object.name == *name);
+        let place = place.ok_or_else(|| match ahead.went_to.last() {
+            Some(scene) => {
+                format!("No object is called {name:?} in {scene}, where the game is then.")
+            }
+            None => format!("No object is called {name:?}."),
+        })?;
+        let object = &objects[place];
         let physics = ahead.physics.as_ref();
         let now = physics.and_then(|physics| physics.place_now(place));
         let posed = ahead
             .document(editor)
-            .posed(object, Moves::Game, given.seconds);
+            .posed(object, Moves::Game, ahead.time);
         let position = now.map_or(posed.position, |(position, _)| position);
         things.push(json!({
             "name": object.name,
@@ -444,7 +537,11 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
             answer["stopped_with"] = error.into();
         }
         let said = game.take_said().into_iter().map(|(_, text)| text);
-        answer["console"] = said.take(200).collect();
+        ahead.said.extend(said);
+    }
+    answer["console"] = ahead.said.iter().take(200).cloned().collect();
+    if !ahead.went_to.is_empty() {
+        answer["went_on_to"] = ahead.went_to.clone().into();
     }
     Ok(Outcome::Tell(answer))
 }

@@ -453,7 +453,7 @@ impl Document {
     /// The names of the objects that play a sound.
     pub fn players(&self, sound: u32) -> impl Iterator<Item = &str> {
         let plays = move |own: &ObjectSound| own.sound == Some(sound);
-        let objects = self.objects.iter();
+        let objects = self.all_objects();
         let objects = objects.filter(move |object| object.sound.as_ref().is_some_and(plays));
         objects.map(|object| object.name.as_str())
     }
@@ -461,7 +461,7 @@ impl Document {
     /// The names of the objects and sounds that use an attenuation.
     pub fn attenuated(&self, id: u32) -> impl Iterator<Item = &str> {
         let uses = move |own: &ObjectSound| own.shared == Some(id);
-        let objects = self.objects.iter();
+        let objects = self.all_objects();
         let objects = objects.filter(move |object| object.sound.as_ref().is_some_and(uses));
         let sounds = self.sounds.iter();
         let sounds = sounds.filter(move |sound| sound.attenuation == Some(id));
@@ -493,7 +493,11 @@ impl Document {
                 Arc::make_mut(sound).attenuation = None;
             }
         }
-        for own in (self.objects.iter_mut()).filter_map(|object| object.sound.as_mut()) {
+        let reusables = self.reusables.iter_mut();
+        let reusables = reusables.filter(|known| known.object.sound.is_some());
+        let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
+        let objects = self.objects.iter_mut().chain(reusables);
+        for own in objects.filter_map(|object| object.sound.as_mut()) {
             own.sound = own.sound.filter(|id| sounds.contains(id));
             own.shared = own.shared.filter(has_attenuation);
         }

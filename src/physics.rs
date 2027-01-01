@@ -9,7 +9,9 @@ use std::{
 
 use glam::{Mat4, Quat, Vec3, vec3};
 use rapier3d::{
-    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
+    control::{
+        CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+    },
     parry::shape::{ConvexPolyhedron, TriMesh},
     prelude::{
         ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, Group,
@@ -457,7 +459,21 @@ impl Physics {
         let world = &mut self.world;
         let queries = world.query_pipeline_with_filter(filter());
         let start = from * own;
-        let moved = walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
+        let mut moved =
+            walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
+        // On a level floor whose normal is rounded to a bit less than 1, Rapier takes the way ahead for
+        // sliding down and stops it, for good because nothing changes. Without the way down it goes
+        // on, and it snaps to the floor anyway.
+        let level = way.with_y(0.0);
+        let is_held = moved.translation.with_y(0.0).length() < level.length() * 0.01;
+        if way.y < 0.0 && is_held && level.length() > 1e-5 {
+            let is_floor = |hit: &CharacterCollision| hit.hit.normal1.y > 0.999;
+            if hits.iter().any(is_floor) {
+                hits.clear();
+                moved =
+                    walker.move_shape(STEP, &queries, &*shape, &start, level, |hit| hits.push(hit));
+            }
+        }
         let mut queries = world.broad_phase.as_query_pipeline_mut(
             world.narrow_phase.query_dispatcher(),
             &mut world.bodies,
@@ -536,12 +552,20 @@ impl Physics {
         }
     }
 
-    /// Adds another one of an object behind the last one of the document.
-    pub fn copy(&mut self, index: usize) -> Option<()> {
-        let from = self.handle(index)?;
-        let new = self.bodies.len();
+    /// Adds another one of an object at a place of the document's list: behind the last one, or where
+    /// one was that is gone.
+    pub fn copy(&mut self, index: usize, to: usize) {
+        if to >= self.bodies.len() {
+            self.bodies.push(None);
+            self.scales.push(Vec3::ONE);
+            // What generators place comes after the objects of the document.
+            self.falling.insert(to, None);
+        }
+        self.scales[to] = self.scales[index];
+        let (Some(from), Some(place)) = (self.handle(index), self.place_now(index)) else {
+            return;
+        };
         let body = &self.world.bodies[from];
-        let place = self.place_now(index)?;
         let colliders = body.colliders().iter();
         let colliders = colliders.map(|&collider| self.world.colliders[collider].clone());
         let colliders: Vec<_> = colliders.collect();
@@ -552,24 +576,19 @@ impl Physics {
             .ccd_enabled(body.is_ccd_enabled());
         let handle = self.world.bodies.insert(copy);
         for mut collider in colliders {
-            collider.user_data = new as u128 + 1;
+            collider.user_data = to as u128 + 1;
             self.world.insert_collider(collider, Some(handle));
         }
-        let scale = self.scales[index];
-        self.bodies.push(Some(handle));
-        self.scales.push(scale);
-        let falling = self.falling[index].is_some().then_some(Falling {
+        self.bodies[to] = Some(handle);
+        self.falling[to] = self.falling[index].is_some().then_some(Falling {
             handle,
-            scale,
+            scale: self.scales[index],
             before: place,
         });
         let pushing = self.pushing.iter().find(|pushing| pushing.handle == from);
         if let Some(pushing) = pushing.cloned() {
             self.pushing.push(Pushing { handle, ..pushing });
         }
-        // What generators place comes after the objects of the document.
-        self.falling.insert(new, falling);
-        Some(())
     }
 
     /// The first object that a ray hits, where, which way its surface looks, and how far that is.

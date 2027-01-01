@@ -24,12 +24,12 @@ It is at an early stage: games run inside Maximus and can't be exported as progr
 
 <table>
 <tr>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="site/src/assets/editor-forest.jpg" alt="The Maximus editor with a misty forest in the viewport"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Website</a></b><br>See what Maximus can do</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="site/src/assets/editor-mountains.jpg" alt="The Maximus editor with a snowy mountain in the viewport"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Website</a></b><br>See what Maximus can do</td>
 <td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/#code"><img src="site/src/assets/editor-code.jpg" alt="The script of a coin, open in the editor"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/#code">Make a game</a></b><br>Write it in Rust, step by step</td>
 </tr>
 <tr>
 <td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/"><img src="assets/screenshot.png" alt="The Maximus editor with a courtyard"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/">Docs</a></b><br>Get started with the editor</td>
-<td width="50%"><a href="https://anilcharles.github.io/Maximus/"><img src="assets/material-editor.png" alt="The Material Editor: a ball with bricks and moss, and its nodes"></a><br><b><a href="https://anilcharles.github.io/Maximus/">Materials</a></b><br>Build them from nodes</td>
+<td width="50%"><a href="https://anilcharles.github.io/Maximus/docs/#materials"><img src="assets/material-editor.png" alt="The Material Editor: a ball with bricks and moss, and its nodes"></a><br><b><a href="https://anilcharles.github.io/Maximus/docs/#materials">Materials</a></b><br>Build them from nodes</td>
 </tr>
 </table>
 

@@ -2964,6 +2964,7 @@ mod tests {
             name,
             source,
             folder: None,
+            shared: false,
         };
         document.materials.push(Arc::new(material));
         document.objects[1].material = Some(1);
@@ -4855,6 +4856,7 @@ mod tests {
             name: String::new(),
             source: Source::Nodes { graph, draft: None },
             folder: None,
+            shared: false,
         }));
         let mut decal = |place: Vec3, normal: Vec3, size: f32, material: Option<u32>| {
             let mut decal = Object::new(Shape::Decal);
@@ -5073,6 +5075,7 @@ mod tests {
                     draft: None,
                 },
                 folder: None,
+                shared: false,
             }));
         document.objects[last].material = Some(1);
         let scene = Library::new().scene(&document, Moves::Game);

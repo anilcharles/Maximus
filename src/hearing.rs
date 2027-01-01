@@ -529,7 +529,8 @@ impl Unheard {
     pub fn new(document: &Document) -> Self {
         let mut new = Self::default();
         for (index, object) in document.objects.iter().enumerate() {
-            if object.sound.as_ref().is_some_and(|own| own.starts) {
+            let starts = object.sound.as_ref().is_some_and(|own| own.starts);
+            if starts && !object.hidden {
                 new.follow(document, Order::Start(OWN + index as u32), 0.0);
             }
         }

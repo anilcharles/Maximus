@@ -65,6 +65,7 @@ Do these by hand:
    and go from one to the other: each is as you left it, also its camera and what can be undone. Open a material in one.
    With large models and images in one of them, going back to it takes well under a second. Export a model again
    while another scene is open: it is new when you go back.
+   Code and reusable objects are in all of them, and still there after one is deleted.
    Duplicate and delete one with a right click. Save, open the project again and check that all are there.
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
@@ -150,7 +151,7 @@ Do these by hand:
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
      1600 pixels wide
    - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
-   - the website: [site/pictures.mjs](../../site/pictures.mjs)
+   - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
 22. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
@@ -159,9 +160,15 @@ Do these by hand:
    an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
-   Choose Game > Add Player and Game > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
+   Choose Game > Add Player and Game > Add Ready-Made Object > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
+   Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a
+   spawner brings enemies. Save the enemy as a reusable object with a right click, drag it from Assets into the scene twice, change the
+   color of one and press Update Everywhere: both have it. Change the size of one and put it back where it says Only here. Make a variant, drag it into a second scene, and undo it all.
+   Open `docs/outposts.json`, move a scene with a right click on its tab. Choose Game >
+   Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
+   `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the

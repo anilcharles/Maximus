@@ -13,7 +13,7 @@ use egui::Pos2;
 use glam::Vec3;
 
 use crate::{
-    document::{Object, Shape},
+    document::{Document, Object, Shape},
     editor::{Command, Editor, Level},
     file_window::Purpose,
     material_editor::{Asset, free_name, image_name},
@@ -150,6 +150,17 @@ impl Editor {
                     let name = &known.name;
                     return Err(format!("{name} can't be deleted: {object} plays it."));
                 }
+                let uses = |scene: &Document| {
+                    let objects = scene.objects.iter();
+                    let mut sounds = objects.filter_map(|object| object.sound.as_ref());
+                    sounds.any(|own| own.sound == Some(id))
+                };
+                if let Some(scene) = self.scenes.others().find(|scene| uses(scene)) {
+                    let (name, scene) = (&known.name, &scene.name);
+                    return Err(format!(
+                        "{name} can't be deleted: the scene {scene} plays it."
+                    ));
+                }
                 self.document.sounds.retain(|sound| sound.id != id);
                 self.materials.check(&self.document);
             }
@@ -227,6 +238,17 @@ impl Editor {
                 if let Some(user) = self.document.attenuated(id).next() {
                     let name = &known.name;
                     return Err(format!("{name} can't be deleted: {user} uses it."));
+                }
+                let uses = |scene: &Document| {
+                    let objects = scene.objects.iter();
+                    let mut sounds = objects.filter_map(|object| object.sound.as_ref());
+                    sounds.any(|own| own.shared == Some(id))
+                };
+                if let Some(scene) = self.scenes.others().find(|scene| uses(scene)) {
+                    let (name, scene) = (&known.name, &scene.name);
+                    return Err(format!(
+                        "{name} can't be deleted: the scene {scene} uses it."
+                    ));
                 }
                 self.document.attenuations.retain(|known| known.id != id);
                 self.materials.check(&self.document);

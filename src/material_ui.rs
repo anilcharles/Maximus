@@ -1361,6 +1361,7 @@ impl Editor {
             Asset::Code(id) => self.code_inspector(ui, id, rename),
             Asset::Sound(id) => self.sound_inspector(ui, id, rename),
             Asset::Attenuation(id) => self.attenuation_inspector(ui, id, rename),
+            Asset::Reusable(id) => self.reusable_inspector(ui, id, rename),
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
                     return;
@@ -1394,6 +1395,30 @@ impl Editor {
                             }
                         });
                     }
+                });
+                section(ui, "Scenes", |ui| {
+                    let needed = self.document.shared().materials.contains(&id);
+                    // Something shared needs it, so there is no choice.
+                    let is_fixed = needed && !material.shared;
+                    property(ui, "In all", false, |ui| {
+                        let mut shared = needed;
+                        ui.add_enabled_ui(!is_fixed, |ui| {
+                            check(ui, &mut shared, "");
+                        });
+                        if shared != needed {
+                            self.act(Act::Share(id, shared));
+                        }
+                    });
+                    ui.label(soft(match (needed, is_fixed) {
+                        (_, true) => {
+                            "Every scene of the project has it, because a reusable object or \
+                                      another material for all scenes needs it."
+                        }
+                        (true, _) => {
+                            "Every scene of the project has it, and a change is made in all."
+                        }
+                        _ => "Only this scene has it. Tick this to use it in every scene.",
+                    }));
                 });
                 section(ui, "Used By", |ui| {
                     let users = self.document.users(id);
@@ -1587,7 +1612,10 @@ impl Editor {
     pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
         let Some(point) = point else { return };
-        if self.drop_code(ui, response, point) || self.drop_sound(ui, response, point) {
+        if self.drop_code(ui, response, point)
+            || self.drop_reusable(ui, response, point)
+            || self.drop_sound(ui, response, point)
+        {
             return;
         }
         let hovered = response.dnd_hover_payload::<Asset>();
@@ -1628,8 +1656,9 @@ impl Editor {
                     self.commands.push(Command::SetHdri(file));
                 }
             }
-            // See `drop_code` and `drop_sound`.
-            (Asset::Code(_) | Asset::Sound(_) | Asset::Attenuation(_), _) | (_, None) => {}
+            // See `drop_code`, `drop_reusable` and `drop_sound`.
+            (Asset::Code(_) | Asset::Reusable(_) | Asset::Sound(_) | Asset::Attenuation(_), _)
+            | (_, None) => {}
         }
     }
 

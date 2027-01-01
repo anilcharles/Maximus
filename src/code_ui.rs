@@ -48,7 +48,7 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 7] = [
+const PIECES: [(&str, &[(&str, &str)]); 8] = [
     (
         "Keys and mouse",
         &[
@@ -111,11 +111,15 @@ const PIECES: [(&str, &[(&str, &str)]); 7] = [
                 "for other in me.nearby(5.0) {\n    \n}\n",
             ),
             (
-                "Bring a copy of an object",
+                "Bring a reusable object",
                 "spawn(\"Enemy\", vec3(0.0, 1.0, -8.0));\n",
             ),
             (
-                "Shoot where the camera looks",
+                "Shoot a projectile",
+                "shoot(\"Projectile\", me, me.position(), camera::forward());\n",
+            ),
+            (
+                "Hit what the camera looks at",
                 "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
             ),
         ],
@@ -141,6 +145,19 @@ const PIECES: [(&str, &[(&str, &str)]); 7] = [
                 "Make its sound higher, as of an engine",
                 "me.own_sound().pitch(1.5);\n",
             ),
+        ],
+    ),
+    (
+        "Levels",
+        &[
+            ("Go on to the next scene", "next_scene();\n"),
+            ("Go to a scene", "load_scene(\"Cellar\");\n"),
+            ("Count, also for later scenes", "count(\"coins\", 1);\n"),
+            (
+                "How much is counted",
+                "if recall::<i32>(\"coins\") >= 10 {\n    \n}\n",
+            ),
+            ("Remember something", "remember(\"level\", 2);\n"),
         ],
     ),
     (
@@ -838,11 +855,19 @@ impl Editor {
                     if !self.document.scripts.is_empty() {
                         menu_line(ui);
                     }
-                    for start in [Start::Script, Start::Enemy] {
-                        if menu_item(ui, start.label(), "", false, true) {
+                    let mut new = |ui: &mut Ui, name: &str, start: Start| {
+                        let before = ui.cursor();
+                        if menu_item(ui, name, "", false, true) {
                             self.code_act(CodeAct::New(self.selected.clone(), start));
                         }
-                    }
+                        crate::reusable_ui::explain(ui, before, start.about());
+                    };
+                    new(ui, Start::Script.label(), Start::Script);
+                    sub_menu(ui, "New Code for a Kind", |ui| {
+                        for kind in Start::KINDS {
+                            new(ui, &format!("New {} Code", kind.label()), kind);
+                        }
+                    });
                 });
             });
     }
@@ -880,11 +905,19 @@ impl Editor {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
                 ));
+                property(ui, "This scene", false, |ui| {
+                    let mut runs = self.document.runs_rules(id);
+                    let hint = "These rules run in this scene. Each scene can have its own";
+                    check(ui, &mut runs, "").on_hover_text(hint);
+                    if runs != self.document.runs_rules(id) {
+                        self.document.set_rules(id, runs);
+                    }
+                });
             });
             return;
         }
         section(ui, "Used By", |ui| {
-            let objects = self.document.objects.iter();
+            let objects = self.document.all_objects();
             let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
             let users = objects.filter(uses).count();
             ui.label(soft(count(users, "object")));

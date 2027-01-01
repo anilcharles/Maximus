@@ -14,7 +14,7 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
-    editor_ui::{CODE_FOLDER, SOUND_FOLDER},
+    editor_ui::{CODE_FOLDER, REUSABLE_FOLDER, SOUND_FOLDER},
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
     material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
@@ -40,6 +40,8 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
+    /// Lets every scene of the project use it, or only this one.
+    Share(u32, bool),
     /// Gives objects a material, or their own simple color. Shapes without a material,
     /// such as lamps, stay as they are.
     Assign(Vec<usize>, Option<u32>),
@@ -127,6 +129,8 @@ pub enum Asset {
     Sound(u32),
     /// How sounds get quieter with the distance.
     Attenuation(u32),
+    /// An object for all scenes.
+    Reusable(u32),
     /// The HDRI of the sky.
     Hdri,
 }
@@ -192,6 +196,7 @@ impl MaterialTabs {
             Asset::Code(id) => document.script(*id).is_some(),
             Asset::Sound(id) => document.sound(*id).is_some(),
             Asset::Attenuation(id) => document.attenuation(*id).is_some(),
+            Asset::Reusable(id) => document.reusable(*id).is_some(),
             Asset::Shape(_) | Asset::Hdri => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());
@@ -221,9 +226,9 @@ impl Document {
         self.images.iter().find(|image| image.id == id)
     }
 
-    /// How many objects have a material.
+    /// How many objects have a material. Reusable ones count too.
     pub fn users(&self, id: u32) -> usize {
-        let objects = self.objects.iter();
+        let objects = self.all_objects();
         objects.filter(|object| object.uses(id)).count()
     }
 
@@ -267,6 +272,7 @@ impl Document {
             name,
             source,
             folder: None,
+            shared: false,
         };
         self.materials.push(Arc::new(material));
         id
@@ -617,6 +623,7 @@ impl Editor {
                 self.document.materials.retain(|known| known.id != id);
                 self.materials.check(&self.document);
             }
+            Act::Share(id, shared) => self.document.material_mut(id)?.shared = shared,
             Act::Assign(objects, material) => self.document.assign(&objects, material)?,
             Act::SetParent(id, parent) => {
                 let mut next = self.document.clone();
@@ -1048,6 +1055,7 @@ impl Editor {
             Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
                 self.folder = SOUND_FOLDER;
             }
+            Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
             _ => {}
         }
     }
