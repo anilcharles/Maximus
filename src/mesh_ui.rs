@@ -408,16 +408,10 @@ impl Editor {
             }
             None => return,
         };
-        // Above what path tracing says.
-        let up = if self.path_samples.is_some() {
-            34.0
-        } else {
-            8.0
-        };
         let corner = self.viewport.rect.left_bottom();
         label_at(
             ui,
-            pos2(corner.x + 8.0, corner.y - up),
+            pos2(corner.x + 8.0, corner.y - 8.0),
             Align2::LEFT_BOTTOM,
             &hint,
         );
