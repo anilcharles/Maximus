@@ -1975,6 +1975,7 @@ impl Object {
 
     /// Takes it out of the game, with its scripts.
     pub fn remove(self) {
+        FLYING.with_borrow_mut(|all| all.remove(&self.0));
         unsafe { host::remove(self.0) }
         let own = OWN.with_borrow_mut(|own| own.remove(&self.0));
         for script in own.iter().flatten() {

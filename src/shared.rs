@@ -470,18 +470,47 @@ fn join_scripts(
     numbers
 }
 
-/// The code with `crate::old` as `crate::new`.
+/// The code with `crate::old` as `crate::new`, also in `use crate::{old::Door, other::Key}`.
 fn with_module(code: &str, old: &str, new: &str) -> String {
     let tokens = tokens(code);
+    let word = |place: usize| tokens.get(place).map_or("", |token| token.1);
+    // Where the name of the module is said.
+    let mut places = Vec::new();
+    for start in 0..tokens.len() {
+        let is_path = matches!(word(start), "crate" | "super")
+            && word(start + 1) == ":"
+            && word(start + 2) == ":";
+        if !is_path {
+            continue;
+        }
+        if word(start + 3) != "{" {
+            places.push(start + 3);
+            continue;
+        }
+        let mut depth = 1;
+        let mut place = start + 4;
+        while depth > 0 && place < tokens.len() {
+            if depth == 1 && matches!(word(place - 1), "{" | ",") {
+                places.push(place);
+            }
+            match word(place) {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            place += 1;
+        }
+    }
     let mut changed = String::new();
     let mut from = 0;
-    for four in tokens.windows(4) {
-        let words = [0, 1, 2, 3].map(|place| four[place].1);
-        if words == ["crate", ":", ":", old] {
-            let at = four[3].0;
-            changed += &code[from..at];
-            changed += new;
-            from = at + old.len();
+    for place in places.into_iter().filter(|place| word(*place) == old) {
+        let at = tokens[place].0;
+        changed += &code[from..at];
+        changed += new;
+        from = at + old.len();
+        // The rest of the code goes on calling it what it did.
+        if matches!(word(place + 1), ";" | "," | "}") {
+            changed += &format!(" as {old}");
         }
     }
     changed + &code[from..]
@@ -513,6 +542,24 @@ mod tests {
         }]);
         let id = document.save_reusable(document.objects.len() - 1).unwrap();
         (document, id)
+    }
+
+    #[test]
+    fn a_module_gets_another_name_wherever_it_is_used() {
+        for (code, wanted) in [
+            ("use crate::door::Door;", "use crate::door_2::Door;"),
+            (
+                "use crate::{door::open, same::{door, one}, door};",
+                "use crate::{door_2::open, same::{door, one}, door_2 as door};",
+            ),
+            (
+                "use super::door; fn a() { door::open() }",
+                "use super::door_2 as door; fn a() { door::open() }",
+            ),
+            ("use crate::doors::door;", "use crate::doors::door;"),
+        ] {
+            assert_eq!(with_module(code, "door", "door_2"), wanted);
+        }
     }
 
     #[test]
@@ -616,7 +663,7 @@ mod tests {
         assert_eq!(given.collect::<Vec<_>>(), ["door_2", "same"]);
         let code = &second.scripts[4].code;
         assert!(
-            code.starts_with("use crate::door_2; // crate::same\nuse crate::same::one; fn door")
+            code.starts_with("use crate::door_2 as door; // crate::same\nuse crate::same::one; fn door")
         );
         // Each scene goes on having its own rules.
         let runs = |document: &Document| -> Vec<String> {

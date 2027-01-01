@@ -61,7 +61,7 @@ import_model, and keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
+in with import_image. Folders sort objects, materials, images, code files and reusable objects: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
 Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
@@ -1632,7 +1632,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images and code files.
+    /// Materials, images, code files and reusable objects.
     Assets,
 }
 

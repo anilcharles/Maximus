@@ -1453,7 +1453,7 @@ impl Editor {
                 // The code is still being compiled, or something is wrong with it.
                 Err(()) => {
                     if self.waits_to_play.is_none() {
-                        self.played_from = None;
+                        self.go_back_to_first();
                     }
                     return;
                 }

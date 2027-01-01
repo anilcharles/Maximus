@@ -79,6 +79,12 @@ impl Editor {
             }
             ReuseAct::Reset(objects, only) => {
                 self.editing = None;
+                // Others can be selected too.
+                let follows = |index: &usize| {
+                    let object = self.document.objects.get(*index);
+                    object.is_some_and(|object| object.reusable.is_some())
+                };
+                let objects: Vec<_> = objects.into_iter().filter(follows).collect();
                 for index in objects {
                     self.document.reset_object(index, only)?;
                 }

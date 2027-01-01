@@ -181,6 +181,8 @@ struct Host {
     /// Places in the list whose copy is gone, for the next ones. Without that, a game in which
     /// something is shot all the time would get slower and slower.
     free: Vec<usize>,
+    /// Those that are free after this step.
+    gone: Vec<usize>,
     /// How often each place was used again. It is part of the number that scripts know an object by, so
     /// that they don't take a new one for the one that is gone.
     uses: HashMap<usize, u32>,
@@ -244,6 +246,7 @@ impl Module {
             characters: Characters::default(),
             removed: HashSet::new(),
             free: Vec::new(),
+            gone: Vec::new(),
             uses: HashMap::new(),
             crowd: Crowd::default(),
             nearby: Vec::new(),
@@ -694,12 +697,9 @@ impl Host {
     }
 
     /// Copies that were taken out of the game make room for new ones, but not before the step is over.
+    /// Until then, they stay among the removed.
     fn free_places(&mut self) {
-        // The objects of the scene keep their places.
-        let copies = self.models.end;
-        let mut gone: Vec<_> = self.removed.extract_if(|index| *index >= copies).collect();
-        gone.sort_unstable_by(|a, b| b.cmp(a));
-        for index in gone {
+        for index in std::mem::take(&mut self.gone) {
             self.crowd.members.remove(&index);
             self.characters.remove(index);
             if self.following.is_some_and(|known| known.object == index) {
@@ -913,6 +913,7 @@ impl Host {
             self.document.objects.push(object);
         } else {
             self.document.objects[new] = object;
+            self.removed.remove(&new);
             let uses = self.uses.entry(new).or_default();
             // It starts again long after everybody forgot the first one.
             *uses = (*uses + 1) % (u32::MAX >> PLACE.count_ones());
@@ -1084,6 +1085,10 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         if let Some(index) = host.changeable(object) {
             host.hide(index, true);
             host.removed.insert(index);
+            // The objects of the scene keep their places.
+            if index >= host.models.end {
+                host.gone.push(index);
+            }
             if let Some(physics) = &mut host.physics {
                 physics.remove(index);
             }
@@ -2332,6 +2337,14 @@ impl Game for Rules {
         test.play(20.0);
         assert_eq!(test.game().take_error(), None);
         assert_eq!(test.said(), ["false", "false", "2"]);
+        // Nor does it come back later.
+        let update = "self.count += 1;
+            if self.count == 1 { let old = me.copy(); old.remove(); remember(\"old\", format!(\"{old:?}\")); }
+            if self.count == 20 { for one in Object::find_all(\"One\") { log(format!(\"{one:?}\") == recall::<String>(\"old\")); } }";
+        let one = object("One", Body::None, vec3(0.0, 5.0, 0.0));
+        let mut test = Test::new(vec![one], &script("", update, ""));
+        test.play(1.0);
+        assert_eq!(test.said(), ["false"]);
         assert!(test.game().document().objects.len() < 6);
     }
 

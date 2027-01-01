@@ -13,6 +13,8 @@ use crate::{
     widgets::*,
 };
 
+const DRAWING: &str = "Pictures are being rendered. Wait for them, or cancel them first.";
+
 /// Something to do with the scenes. The numbers are their places in the row of tabs.
 #[derive(Clone, PartialEq, Debug)]
 pub enum SceneAct {
@@ -241,7 +243,7 @@ impl Editor {
             SceneAct::Rename(..) | SceneAct::AskDelete(_) | SceneAct::Move(..) => false,
         };
         if leaves && self.pictures.is_drawing() {
-            self.fail("Pictures are being rendered. Wait for them, or cancel them first.".into());
+            self.fail(DRAWING.into());
             return;
         }
         if matches!(
@@ -315,6 +317,10 @@ impl Editor {
 
     /// Plays the whole game, from the scene that is first in the row. Stop comes back to this one.
     pub fn play_from_first(&mut self) {
+        if self.scenes.place != 0 && self.pictures.is_drawing() {
+            self.fail(DRAWING.into());
+            return;
+        }
         self.stop();
         let from = self.scenes.place;
         if from != 0 {
@@ -362,6 +368,12 @@ impl Editor {
         let Some(index) = self.scenes.other(place) else {
             return false;
         };
+        if self.pictures.is_drawing() {
+            // Only a game gets here then, and it can't wait.
+            let text =
+                "The game went to another scene, so the pictures in the queue were cancelled.";
+            self.say(Level::Warning, text);
+        }
         // The camera goes back to where it was before, and what is half done becomes a step.
         self.end_play();
         self.played_from = None;
@@ -545,7 +557,7 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 heading(ui, &question);
-                ui.label(soft("Everything in it goes too. This can't be undone."));
+                ui.label(soft("Its objects and its own materials go too. Code and reusable objects stay in the other scenes. This can't be undone."));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let delete = wide_button(ui, icons::CLOSE, "Delete", true, 90.0).clicked();

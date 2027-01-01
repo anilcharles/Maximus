@@ -781,7 +781,8 @@ pub struct Document {
     /// Objects that every scene of the project can have, as often as needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reusables: Vec<Arc<Reusable>>,
-    /// The folders that sort the hierarchy, and those of the materials, images and code files.
+    /// The folders that sort the hierarchy, and those of the materials, images, code files
+    /// and reusable objects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

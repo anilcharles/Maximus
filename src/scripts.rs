@@ -1,6 +1,6 @@
-//! The code files of a scene, and how they become something that runs.
+//! The code files of a project, and how they become something that runs.
 //!
-//! The Rust compiler of the person's own computer turns all files of a scene into one WebAssembly
+//! The Rust compiler of the person's own computer turns all files of a project into one WebAssembly
 //! module, together with script_api.rs, which is what scripts can use of the engine. game.rs runs
 //! it. A module can only call what the engine gives it, and `not_allowed` keeps the compiler from
 //! reading other files, so a scene from someone else can't touch the computer.
@@ -670,7 +670,7 @@ fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
     Ok(file)
 }
 
-/// Compiles all files of a scene.
+/// Compiles all files of a project.
 pub fn build(scripts: &[Arc<ScriptAsset>]) -> Outcome {
     let Some(rustc) = program("rustc") else {
         return Outcome::NoRust;
@@ -1101,7 +1101,7 @@ impl Pickup for {name} {{
 "
             ),
             Self::Projectile => format!(
-                "// Something that is shot. Save an object with this script as a reusable object, and another script
+                "// Something that is shot. Game > Add Ready-Made Object > Add Projectile makes one, and another script
 // can shoot it:
 // shoot(\"Projectile\", me, me.position(), me.forward());
 

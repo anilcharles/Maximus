@@ -1,4 +1,4 @@
-//! The materials and images of a scene, which its objects share.
+//! The materials and images of a scene, which its objects share. Some belong to all scenes of the project: see shared.rs.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
