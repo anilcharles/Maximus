@@ -74,7 +74,8 @@ playing, so take a picture to see where things fell.
 Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code.
+figure that can be walked around, with its code, or an enemy that hunts it. Rules of the game, such as \
+points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
 
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
@@ -509,7 +510,7 @@ const TOOLS: &[Tool] = &[
         ChangeCode,
         change_code,
         "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
-         problems with their lines. Give the script to objects with change_scripts."
+         problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
         "change_scripts",

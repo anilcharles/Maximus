@@ -213,7 +213,10 @@ pub trait Enemy: HasBody {
 
     /// When something called `hurt` for it. It looks where that came from, and dies without health.
     fn hurt(&mut self, me: Object, damage: f32, by: Object) {
-        self.own_body().notice(by.position());
+        // A bullet may be gone by now, and then it has no place.
+        if by.exists() {
+            self.own_body().notice(by.position());
+        }
         if self.own_body().lose(damage) {
             self.died(me);
             me.die();
@@ -251,6 +254,9 @@ pub struct Body {
     last: Vec3,
     fall: f32,
     on_floor: bool,
+    /// Seconds until it looks if the floor is still there.
+    stands: f32,
+    is_dead: bool,
     sees: bool,
     /// Seconds until it forgets what it saw, looks again and can attack again.
     knows: f32,
@@ -279,6 +285,8 @@ impl Body {
             last: Vec3::ZERO,
             fall: 0.0,
             on_floor: false,
+            stands: 0.0,
+            is_dead: false,
             sees: false,
             knows: 0.0,
             look: 0.0,
@@ -327,9 +335,9 @@ impl Body {
 
     /// Takes health. True in the one moment when none is left.
     pub fn lose(&mut self, damage: f32) -> bool {
-        let had = self.health > 0.0;
         self.health -= damage;
-        had && self.health <= 0.0
+        let was_dead = std::mem::replace(&mut self.is_dead, self.health <= 0.0);
+        self.is_dead && !was_dead
     }
 
     /// Goes to a place for a few seconds, as if it had seen its target there.
@@ -407,14 +415,16 @@ impl Body {
         unsafe { host::apart(me.0, ROOM, out.as_mut_ptr()) };
         let velocity = velocity.with_y(0.0) + vec3(out[0], 0.0, out[2]) * self.speed.max(1.0);
         if self.flies {
-            if velocity != Vec3::ZERO {
-                me.walk(velocity);
-            }
+            // Also when it stays where it is, because physics would let it fall.
+            me.walk(velocity);
             return;
         }
-        if self.on_floor && velocity == Vec3::ZERO {
+        // One that stands only looks now and then if the floor is still there.
+        self.stands -= dt;
+        if self.on_floor && velocity == Vec3::ZERO && self.stands > 0.0 {
             return;
         }
+        self.stands = random(0.2, 0.3);
         self.fall = match self.on_floor {
             true => -2.0,
             false => self.fall - 20.0 * dt,
@@ -431,12 +441,27 @@ impl Default for Body {
 
 /// If nothing but other enemies is between them.
 fn is_free(me: Object, at: Vec3, to: Vec3, target: Object) -> bool {
-    let far = to.length();
-    let hit = ray(at, to, far, Some(me));
-    hit.is_none_or(|hit| {
-        hit.object == target || ENEMIES.with_borrow(|all| all.contains(&hit.object.0))
-    })
+    let goal = at + to;
+    let (mut from, mut without) = (at, me);
+    // From one enemy to the next in line. With this many in front, it follows them.
+    for _ in 0..MOST_IN_LINE {
+        let way = goal - from;
+        let Some(hit) = ray(from, way, way.length(), Some(without)) else {
+            return true;
+        };
+        if hit.object == target {
+            return true;
+        }
+        if !ENEMIES.with_borrow(|all| all.contains(&hit.object.0)) {
+            return false;
+        }
+        (from, without) = (hit.object.position(), hit.object);
+    }
+    true
 }
+
+/// How many enemies one looks past.
+const MOST_IN_LINE: usize = 8;
 
 macro_rules! body_settings {
     ($($name:ident $about:literal)*) => {

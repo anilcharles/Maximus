@@ -40,6 +40,12 @@ const TYPE: Color32 = Color32::from_rgb(110, 196, 190);
 const CALL: Color32 = Color32::from_rgb(222, 214, 160);
 const PLAIN: Color32 = Color32::from_rgb(214, 217, 221);
 
+/// If a piece of code needs the object that its script is on.
+fn is_about_me(code: &str) -> bool {
+    let mut words = code.split(|sign: char| !sign.is_alphanumeric() && sign != '_');
+    words.any(|word| matches!(word, "me" | "other"))
+}
+
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
 const PIECES: [(&str, &[(&str, &str)]); 6] = [
@@ -109,7 +115,7 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
                 "spawn(\"Enemy\", vec3(0.0, 1.0, -8.0));\n",
             ),
             (
-                "Shoot at what the camera looks at",
+                "Shoot where the camera looks",
                 "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
             ),
         ],
@@ -526,10 +532,19 @@ impl Editor {
     fn code_pieces(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         tabs(ui, &["What code can do"], 0);
+        // The rules of the game are on no object.
+        let shown = self.codes.shown.and_then(|id| self.document.script(id));
+        let is_game = shown.is_some_and(|script| script.is_game());
         ScrollArea::vertical().show(ui, |ui| {
             for (group, pieces) in PIECES {
+                let fits = pieces
+                    .iter()
+                    .filter(|(_, code)| !is_game || !is_about_me(code));
+                if fits.clone().next().is_none() {
+                    continue;
+                }
                 section(ui, group, |ui| {
-                    for (about, code) in pieces {
+                    for (about, code) in fits {
                         let size = vec2(ui.available_width(), 24.0);
                         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                         let lit = response.hovered();
@@ -833,6 +848,18 @@ impl Editor {
             }
             ui.horizontal(|ui| self.build_state(ui));
         });
+        if self
+            .document
+            .script(id)
+            .is_some_and(|script| script.is_game())
+        {
+            section(ui, "Used By", |ui| {
+                ui.label(soft(
+                    "The whole game. It runs by itself, without an object.",
+                ));
+            });
+            return;
+        }
         section(ui, "Used By", |ui| {
             let objects = self.document.objects.iter();
             let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
@@ -885,7 +912,10 @@ impl Editor {
                 let delete = Command::Code(CodeAct::Delete(id));
                 self.item(ui, "Delete", "Delete", editable, delete);
             });
-            let hint = "Double click to edit, or drag it onto an object";
+            let hint = match script.is_game() {
+                true => "Double click to edit. It runs by itself",
+                false => "Double click to edit, or drag it onto an object",
+            };
             response.on_hover_text(format!("{}\n{hint}", script.file()));
         }
     }

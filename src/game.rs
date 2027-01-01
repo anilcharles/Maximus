@@ -4,7 +4,7 @@
 //! here: both must match. The scripts run in the steps of physics.rs, so they are the same on every
 //! computer. They change a copy of the document, which is gone when the game stops.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use glam::{Quat, Vec3, vec3};
 use wasmi::{
@@ -109,7 +109,8 @@ struct Crowd {
     /// The objects, and if they stay apart from each other.
     members: BTreeMap<usize, bool>,
     /// What is in each square, as it was when someone asked first in this step.
-    squares: HashMap<(i32, i32), Vec<Member>>,
+    /// Sorted, so that sums are the same on every computer.
+    squares: BTreeMap<(i32, i32), Vec<Member>>,
     is_fresh: bool,
 }
 
@@ -995,7 +996,11 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         },
     )?;
     linker.func_wrap(M, "nearby", |mut caller: Of, object: u32, far: f32| {
-        caller.data_mut().find_nearby(object, far)
+        let found = caller.data_mut().find_nearby(object, far);
+        // So that a loop without an end stops as soon as any other.
+        let left = caller.get_fuel()?;
+        caller.set_fuel(left.saturating_sub(100 * u64::from(found)))?;
+        Ok::<_, wasmi::Error>(found)
     })?;
     linker.func_wrap(M, "take_nearby", |mut caller: Of, out: u32, count: u32| {
         let (memory, host) = memory(&mut caller)?;
@@ -1019,7 +1024,7 @@ mod tests {
     use crate::{
         document::{Body, Library},
         physics,
-        scripts::{API, Value, tests::built},
+        scripts::{API, AttachedScript, Value, tests::built},
     };
 
     /// A floor, and other objects with a script each.
@@ -1266,7 +1271,10 @@ impl Script for Test {{
         let mut document = Document::default();
         document.objects.truncate(1);
         document.objects.extend(objects);
+        // The player of an older scene gets today's code instead of a second file.
+        document.add_script("player", Some(include_str!("player_script_old.rs")));
         let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        assert_eq!(document.scripts.len(), 1);
         (Test::of(document), player)
     }
 
@@ -1453,6 +1461,44 @@ impl Game for Rules {
         test.play(2.0);
         assert!((test.at(2).z + 8.0).abs() < 0.1, "{}", test.at(2));
 
+        // Nor can it look past another one that stands in front of the wall.
+        let mut another = document.clone();
+        another.objects.push(another.objects[2].clone());
+        another.objects[4].position.z = -6.0;
+        let mut test = Test::of(another);
+        test.play(2.0);
+        assert!((test.at(2).z + 8.0).abs() < 0.1, "{}", test.at(2));
+
+        // One that flies stays up, also when it sees nobody.
+        let mut flying = document.clone();
+        flying.objects[2].position.y = 4.0;
+        flying.objects[3].scale.y = 20.0;
+        let values = &mut flying.objects[2].scripts[0].values;
+        values.insert("flies".into(), Value::Yes(true));
+        let mut test = Test::of(flying);
+        test.play(2.0);
+        assert!((test.at(2).y - 4.0).abs() < 0.01, "{}", test.at(2));
+
+        // One that stands falls when the floor is gone.
+        let mut falling = document.clone();
+        falling.objects.push(Object {
+            scale: vec3(3.0, 0.5, 3.0),
+            ..object("Lift", Body::Fixed, vec3(0.0, 2.75, -8.0))
+        });
+        falling.objects[2].position.y = 3.9;
+        falling.objects[3].scale.y = 20.0;
+        let lifts = "use maximus::*;
+game! { pub struct Lifts { next: Timer = Timer::new(), } }
+impl Game for Lifts {
+    fn update(&mut self, dt: f32) {
+        if self.next.every(1.0, dt) { if let Some(lift) = Object::find(\"Lift\") { lift.remove(); } }
+    }
+}";
+        falling.script_mut(3).unwrap().code = lifts.into();
+        let mut test = Test::of(falling);
+        assert!(test.play(0.9).at(2).y > 3.8, "{}", test.at(2));
+        assert!(test.play(3.0).at(2).y < 1.0, "{}", test.at(2));
+
         // One that is hidden waits, and its copies don't.
         document.objects.pop();
         document.objects[2].hidden = true;
@@ -1479,7 +1525,11 @@ impl Game for Rules {
         let mut test = Test::of(document.clone());
         assert_eq!(test.play(2.2).game().shown(), "4");
         // On an object they would count twice.
-        document.attach(&[0], id).unwrap();
+        assert!(document.attach(&[0], id).is_err());
+        document.objects[0].scripts.push(AttachedScript {
+            script: id,
+            values: Default::default(),
+        });
         let mut test = Test::of(document);
         assert_eq!(test.play(2.2).game().shown(), "4");
         assert!(test.said()[0].contains("run by themselves"));

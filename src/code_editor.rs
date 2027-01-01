@@ -74,8 +74,13 @@ impl CodeTabs {
 impl Document {
     /// Gives objects a script, with everything as the code says. Those that have it keep theirs.
     pub fn attach(&mut self, objects: &[usize], script: u32) -> Result<(), String> {
-        if self.script(script).is_none() {
-            return Err(format!("There is no code file {script}."));
+        let file = self.script(script);
+        let file = file.ok_or_else(|| format!("There is no code file {script}."))?;
+        if file.is_game() {
+            return Err(format!(
+                "{} has the rules of the game. They run by themselves and go on no object.",
+                file.file()
+            ));
         }
         for &index in objects {
             let object = self.objects.get_mut(index).ok_or("No such object.")?;
@@ -100,6 +105,7 @@ impl Document {
     /// The ready-made player and its code, which is added only once. Its feet are at `floor`.
     /// Returns its place in the list.
     pub fn add_player(&mut self, floor: Vec3) -> Result<usize, String> {
+        self.renew_player();
         let known = self.scripts.iter().find(|script| script.code == PLAYER);
         let known = known.map(|script| script.id);
         let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
@@ -108,11 +114,22 @@ impl Document {
 
     /// An enemy that hunts the player. It gets the first code file with an enemy, or a new one.
     pub fn add_enemy(&mut self, floor: Vec3) -> Result<usize, String> {
+        self.renew_player();
         let known = self.scripts.iter().find(|script| script.is_enemy());
         let known = known.map(|script| script.id);
         let start = Start::Enemy;
         let script = known.unwrap_or_else(|| self.add_script_from(start.name(), Err(start)));
         self.add_figure("Enemy", [0.5, 0.1, 0.07], floor, script)
+    }
+
+    /// The ready-made player of older scenes can't be hurt. If nobody changed it, it gets today's
+    /// code.
+    fn renew_player(&mut self) {
+        for script in &mut self.scripts {
+            if script.code == OLD_PLAYER {
+                std::sync::Arc::make_mut(script).code = PLAYER.into();
+            }
+        }
     }
 
     fn add_figure(
@@ -136,6 +153,9 @@ impl Document {
         Ok(index)
     }
 }
+
+/// The ready-made player before it had health.
+const OLD_PLAYER: &str = include_str!("player_script_old.rs");
 
 const HALF_FIGURE: f32 = 0.9;
 

@@ -81,6 +81,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
+| `src/player_script_old.rs` | The player before it had health, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
 | `src/code_editor.rs` | What the editor does with code files, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
@@ -155,6 +156,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
+| `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
