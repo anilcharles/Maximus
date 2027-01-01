@@ -10,6 +10,8 @@ const widths = [640, 960, 1280, 1600, 2400];
 // What a click on a picture opens: all of its pixels.
 const full = async (src) => (await getImage({ src, quality: 90 })).src;
 const sizes = '(max-width: 860px) 100vw, 800px';
+// The widths of a picture from pictures.mjs, for srcset.
+const srcset = (scene) => [960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ');
 const gallery = [
   ['outdoor', 'A forest clearing with tall grass and shadows of the trees across it'],
   ['night', 'A dark street between houses, lit by warm and colored lamps'],
@@ -45,8 +47,13 @@ const gallery = [
   <section class="band">
     <div class="wrap">
       <h2 id="gallery">Made in Maximus</h2>
+      <div class="large">
+        <a href={url('img/scenes/mountains-high-3840.webp')}><img src={url('img/scenes/mountains-high-1920.webp')} srcset={srcset('mountains')} sizes="(max-width: 1250px) 100vw, 1200px" width="3840" height="2160" alt="The snowy summit of Glacier Peak from above, one side in blue shadow and one in low sun, with hazy mountains to the horizon" loading="lazy" /></a>
+        <h3>A landscape 131 km wide</h3>
+        <p>Glacier Peak and the mountains around it, shaped from real height data, with more than a million plants. Path traced by Maximus.</p>
+      </div>
       <div class="gallery">
-        {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
+        {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={srcset(scene)} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
       </div>
     </div>
   </section>

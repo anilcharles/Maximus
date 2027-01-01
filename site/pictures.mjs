@@ -15,5 +15,12 @@ for (const scene of ['outdoor', 'night', 'stress']) {
     await sharp(path.join(bench, `${scene}-270-high.png`)).resize(width).webp({ quality: 80 }).toFile(path.join(out, 'scenes', `${scene}-high-${width}.webp`));
   }
 }
+// The mountains use scans that can't be in the repository, so their picture is made in the editor:
+// 3840x2160, Path Traced, 200 samples. Then: node pictures.mjs ../target/bench summit.png
+if (process.argv[3]) {
+  for (const width of [960, 1920, 3840]) {
+    await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `mountains-high-${width}.webp`));
+  }
+}
 await sharp(path.join(root, 'docs/images/forest.jpg')).resize(1200, 630).jpeg({ quality: 85 }).toFile(path.join(out, 'social.jpg'));
 fs.copyFileSync(path.join(root, 'assets/logo.svg'), path.join(out, 'logo.svg'));
