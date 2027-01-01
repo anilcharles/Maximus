@@ -5,6 +5,7 @@ use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2
 use crate::{
     editor::{Command, Editor, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
+    profiler::Work,
     settings::{PRESETS, Settings, TECHNIQUES},
     widgets::*,
 };
@@ -113,6 +114,77 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
     })
 }
 
+/// The passes that only some techniques need. Two share the last ones.
+const PASSES: [(&str, &[&str]); 14] = [
+    ("shadows", &["shadow 1", "shadow 2", "shadow 3", "shadow 4"]),
+    (
+        "virtualshadows",
+        &["cull pages", "shadow pages", "virtual shadows"],
+    ),
+    (LAMPS, &["lamp shadows"]),
+    (EVERY_LAMP, &["lamp rays", "lamp denoiser"]),
+    ("gtao", &["gtao", "gtao blur"]),
+    (
+        "gi",
+        &[
+            "probe rays",
+            "probe light",
+            "probe distance",
+            "probe states",
+        ],
+    ),
+    ("demandprobes", &["probe demand", "choose probes"]),
+    (
+        "reflections",
+        &["closest depth", "reflections", "keep picture"],
+    ),
+    ("subsurface", &["subsurface"]),
+    ("volumetrics", &["light fog", "add up fog", "clouds", "fog"]),
+    ("autoexposure", &["brightness", "exposure"]),
+    ("film", &["glow"]),
+    ("depthoffield", &["focus", "depth of field", "smooth focus"]),
+    ("motionblur", &["motion blur"]),
+];
+/// What depth of field and motion blur both need.
+const BLUR: [&str; 2] = ["blur of tiles", "blur around tiles"];
+
+/// How long the graphics card works on techniques in this scene, as it was measured while it was drawn.
+#[derive(Default)]
+pub struct Costs(Vec<(&'static str, f32)>);
+
+impl Costs {
+    pub fn add(&mut self, work: &Work) {
+        let time_of = |passes: &[&str]| -> Option<f32> {
+            let times = work.passes.iter().filter(|(name, _)| passes.contains(name));
+            times.map(|(_, time)| *time).reduce(|a, b| a + b)
+        };
+        let mut new: Vec<_> = (PASSES.iter())
+            .filter_map(|(name, passes)| Some((*name, time_of(passes)?)))
+            .collect();
+        if let (Some(both), Some((_, time))) = (time_of(&BLUR), new.last_mut()) {
+            // With both on, it is a part of the last one.
+            *time += both;
+        }
+        for (name, time) in &mut new {
+            // Single frames jump up and down.
+            if let Some(known) = self.of(name) {
+                *time = known + (*time - known) * 0.1;
+            }
+        }
+        self.0 = new;
+    }
+
+    /// In seconds. Nothing if it wasn't drawn.
+    pub fn of(&self, name: &str) -> Option<f32> {
+        let known = self.0.iter().find(|(known, _)| *known == name);
+        known.map(|(_, time)| *time)
+    }
+}
+
+fn milliseconds(seconds: f32) -> String {
+    format!("{:.1} ms", seconds * 1000.0)
+}
+
 fn needed_by(name: &str) -> Option<&'static str> {
     let known = NEEDS.iter().find(|(child, _)| *child == name);
     known.map(|(_, needed)| *needed)
@@ -137,7 +209,7 @@ fn presets_with(name: &str) -> String {
 }
 
 /// Everything there is to say about a technique, for when the mouse is over it.
-fn explain(ui: &mut Ui, name: &str) {
+fn explain(ui: &mut Ui, name: &str, tag: Option<(String, Color32, String)>) {
     ui.set_max_width(300.0);
     let Technique {
         title, about, more, ..
@@ -145,7 +217,7 @@ fn explain(ui: &mut Ui, name: &str) {
     ui.label(egui::RichText::new(title).font(bold(NORMAL)).color(BRIGHT));
     ui.label(about);
     ui.label(soft(more));
-    if let Some((_, _, why)) = cost(name) {
+    if let Some((_, _, why)) = tag {
         ui.label(soft(why));
     }
     ui.label(soft(presets_with(name)));
@@ -177,6 +249,30 @@ impl Editor {
             since: self.seconds(),
             seen: false,
         });
+    }
+
+    /// True while the Render tab shows how long techniques take.
+    pub fn shows_costs(&self) -> bool {
+        self.tab == Tab::Render && !self.is_path_tracing()
+    }
+
+    /// Why a technique does nothing in this scene.
+    pub fn why_idle(&self, name: &str) -> Option<&'static str> {
+        let idle = self.idle.iter().find(|(idle, _)| *idle == name);
+        idle.map(|(_, why)| *why).filter(|_| self.is_used(name))
+    }
+
+    /// What to say beside a technique, and about it.
+    fn tag(&self, name: &str) -> Option<(String, Color32, String)> {
+        if let Some(why) = self.why_idle(name) {
+            return Some(("Nothing here".into(), DIM, why.into()));
+        }
+        if let Some(time) = self.costs.of(name).filter(|_| self.has(name)) {
+            let why = "How long the graphics card works on it in this scene, measured now. It works \
+                       on several things at once, so a frame can get less faster than that without it.";
+            return Some((milliseconds(time), TEXT, why.into()));
+        }
+        cost(name).map(|(tag, color, why)| (tag.into(), color, why.into()))
     }
 
     fn set_technique(&mut self, name: &str, on: bool) {
@@ -349,7 +445,7 @@ impl Editor {
             None if !can || name == "upscaling" && !self.can_upscale => {
                 Some(("Not on this computer".into(), DIM))
             }
-            None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
+            None => self.tag(name).map(|(tag, color, _)| (tag, color)),
         };
         if let Some((tag, color)) = tag {
             let place = place.with_min_x(place.left() + title_width + 8.0);
@@ -365,7 +461,7 @@ impl Editor {
             }
         }
         explain_row(&about.union(response), |ui| {
-            explain(ui, name);
+            explain(ui, name, self.tag(name));
             if !is_used {
                 ui.label(NOT_TRACED);
             }
@@ -410,10 +506,10 @@ impl Editor {
             None => {}
         }
         let name = if shown == 2 { EVERY_LAMP } else { LAMPS };
-        if let Some((tag, color, _)) = cost(name).filter(|_| is_used) {
+        if let Some((tag, color, _)) = self.tag(name).filter(|_| is_used) {
             let place = Rect::from_min_max(pos2(end + 6.0, rect.top()), place.max);
             if place.width() > 20.0 {
-                text_in(ui, place, Align::Max, tag, font(SMALL), color);
+                text_in(ui, place, Align::Max, &tag, font(SMALL), color);
             }
         }
         let base = self.base();
@@ -427,9 +523,9 @@ impl Editor {
             }
         }
         explain_row(&about, |ui| {
-            explain(ui, LAMPS);
+            explain(ui, LAMPS, self.tag(LAMPS));
             ui.add_space(6.0);
-            explain(ui, EVERY_LAMP);
+            explain(ui, EVERY_LAMP, self.tag(EVERY_LAMP));
             if !is_used {
                 ui.label(NOT_TRACED);
             }
@@ -480,6 +576,40 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn every_timed_technique_shows_what_it_takes() {
+        let mut editor = Editor::new(None, None);
+        for (name, _) in PASSES {
+            assert!(Settings::bit(name).is_some(), "{name}");
+        }
+        let work = |time: f32| Work {
+            whole: 0.01,
+            passes: vec![
+                ("gtao", time),
+                ("gtao blur", 0.001),
+                ("blur of tiles", 0.001),
+                ("depth of field", 0.002),
+                ("gbuffer", 0.004),
+            ],
+        };
+        editor.costs.add(&work(0.002));
+        assert_eq!(editor.tag("gtao").unwrap().0, "3.0 ms");
+        editor.costs.add(&work(0.012));
+        assert_eq!(editor.tag("gtao").unwrap().0, "4.0 ms");
+        assert!((editor.costs.of("depthoffield").unwrap() - 0.003).abs() < 1e-6);
+        // It was measured before it was switched off.
+        editor.set_technique("gtao", false);
+        assert_eq!(editor.tag("gtao").unwrap().0, "Costs time");
+        editor.idle = vec![("gtao", "Why not.")];
+        assert_eq!(editor.tag("gtao").unwrap().0, "Nothing here");
+        assert_eq!(editor.why_idle("gtao"), Some("Why not."));
+        editor.costs.add(&Work {
+            whole: 0.01,
+            passes: Vec::new(),
+        });
+        assert_eq!(editor.costs.of("gtao"), None);
     }
 
     #[test]

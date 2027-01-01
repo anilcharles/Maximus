@@ -155,6 +155,14 @@ impl Profiler {
     }
 }
 
+/// How long the graphics card worked on a frame, in seconds.
+#[derive(Debug, PartialEq)]
+pub struct Work {
+    pub whole: f32,
+    /// On each pass. Passes can overlap, so they can add up to more.
+    pub passes: Vec<(&'static str, f32)>,
+}
+
 /// Times whole frames while the editor goes on, one after another, without waiting for them.
 pub struct FrameTimer {
     profiler: Profiler,
@@ -194,9 +202,8 @@ impl FrameTimer {
         self.running = Some(receiver);
     }
 
-    /// How long the graphics card worked on the last frame that was timed, in seconds, once that
-    /// is known.
-    pub fn read(&mut self, gpu: &Gpu) -> Option<f32> {
+    /// How long the graphics card worked on the last frame that was timed, once that is known.
+    pub fn read(&mut self, gpu: &Gpu) -> Option<Work> {
         let receiver = self.running.as_ref()?;
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         let arrived = match receiver.try_recv() {
@@ -204,15 +211,23 @@ impl FrameTimer {
             result => result == Ok(true),
         };
         self.running = None;
-        let passes = self.profiler.frames.drain(..).next()?.len();
+        let names = self.profiler.frames.drain(..).next()?;
         if !arrived {
             return None;
         }
         let readback = &self.profiler.readback;
         let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&readback.get_mapped_range(..).ok()?);
         readback.unmap();
-        let ticks = whole_time(&ticks[..passes * 2])?;
-        Some((ticks as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e9) as f32)
+        let ticks = &ticks[..names.len() * 2];
+        let period = f64::from(gpu.queue.get_timestamp_period());
+        let seconds = |ticks: u64| (ticks as f64 * period / 1e9) as f32;
+        let passes = names.into_iter().zip(ticks.as_chunks::<2>().0);
+        Some(Work {
+            whole: seconds(whole_time(ticks)?),
+            passes: passes
+                .filter_map(|(name, pass)| Some((name, seconds(whole_time(pass)?))))
+                .collect(),
+        })
     }
 }
 
