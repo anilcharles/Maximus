@@ -18,7 +18,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -26,8 +26,9 @@ Do these by hand:
 
 1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
-   wheel (the view glides, without steps), tap W for the Move tool (also while editing a mesh),
-   turn the wheel while flying (the speed changes, and stays after a restart), press F5 and Shift F5, resize the window,
+   wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
+   turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
+   button above the viewport, also while W is held, press F5 and Shift F5, resize the window,
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
@@ -76,7 +77,7 @@ Do these by hand:
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
    of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
    Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the
-   shadow should have the bumps too, also in an imported model. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
+   shadow should have the bumps too, also in an imported model without animations. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
    inspector and drag the instance onto another object. Rename the parameter in the material and apply: the instance keeps its value. Undo it all. Set Masked and an opacity mask: the
    shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
@@ -151,3 +152,10 @@ Do these by hand:
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
+23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
+   its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
+   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Drop a file with only an
+   animation for the same bones on the window while the character is selected: it is in the list. Save and open the scene again.
+   Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
+   the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
+   Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

@@ -175,6 +175,7 @@ impl Reference {
         }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.world.bend(&mut encoder, renderer.data());
         self.world
             .place(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
@@ -587,7 +588,8 @@ impl Live {
                     !scene.changing_materials.is_empty()
                         || scene.objects.iter().any(|object| object.motion.is_some())
                 };
-                if self.placed.is_none_or(|time| time != frame.time && moves()) {
+                let bends = (self.reference.world).bend(&mut encoder, renderer.data());
+                if bends || self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference
                         .world

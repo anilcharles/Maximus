@@ -16,6 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
+    character_tools::{ChangeCharacters, change_characters, shown_character},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -64,12 +65,15 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in four ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Scripts: see below. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
+
+Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
+it plays, or add more from other files, with change_characters. Scripts can play, blend and mix them.
 
 Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -238,7 +242,8 @@ const TOOLS: &[Tool] = &[
         ImportModel,
         import_model,
         "Adds a 3D model from a glTF or FBX file, with its textures. A file with several things in it, such \
-         as a set of plants, becomes several objects. The scene only remembers where the file is, so \
+         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see change_characters, which also \
+         takes files that only have animations. The scene only remembers where the file is, so \
          it has to stay there."
     ),
     tool!(
@@ -280,6 +285,16 @@ const TOOLS: &[Tool] = &[
         "Changes an object with the shape volume: a box with its own fog, exposure and look while the \
          camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
          it is. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_characters",
+        "Change what characters play",
+        Changes,
+        ChangeCharacters,
+        change_characters,
+        "Changes which animation models with a skeleton play, adds animations from other files, and \
+         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+         stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
         "get_mesh",
@@ -528,8 +543,8 @@ const TOOLS: &[Tool] = &[
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
-         camera that follows it. Its code is a file of the scene, player.rs, that can be changed. \
-         With enemy, adds a figure that sees, chases and attacks the player instead."
+         camera that follows it, or makes an imported character that player. Its code is a file of the \
+         scene, player.rs, that can be changed. With enemy, adds a figure that sees, chases and attacks the player instead."
     ),
     tool!(
         "try_game",
@@ -1875,6 +1890,9 @@ struct ViewSettings {
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
     camera_speed: Option<f32>,
+    /// How much the mouse wheel, two fingers on a trackpad and pinching move the person's view, from
+    /// 0.1 to 10. 1 is usual, and 2 twice as much.
+    scroll_speed: Option<f32>,
     /// Whether every picture waits for the screen, which limits the frame rate. On by default.
     vsync: Option<bool>,
 }
@@ -2107,6 +2125,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
             "camera_speed": shown(&editor.walk.speed),
+            "scroll_speed": shown(&editor.walk.scrolling),
         },
     });
     if let Err(note) = editable {
@@ -2267,6 +2286,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             value.remove("sky");
+            value.remove("animator");
+            if let Some(character) = shown_character(editor, object) {
+                value.insert("character".into(), character);
+            }
             for name in ["terrain", "volume"] {
                 value.remove(name);
             }
@@ -2416,7 +2439,8 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
                     let physics = ahead.physics.as_ref();
                     let library = &editor.library;
                     let played = ahead.document(editor);
-                    let mut scene = library.scene_in_play(played, Moves::Game, physics);
+                    let characters = ahead.game.as_ref().map(Game::characters);
+                    let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
                     if let Some(physics) = physics {
                         physics.place(&mut scene, time);
                         let game = ahead.game.as_ref().filter(|game| game.moves_camera());
@@ -2646,9 +2670,15 @@ fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, Stri
     let place = given.position.map(point).transpose()?;
     let (objects, notes) = editor.read_model(&path, place)?;
     let names = add(editor, objects);
+    let objects = editor.document.objects.iter().rev().take(names.len());
+    let characters = objects.filter_map(|object| {
+        let character = shown_character(editor, object)?;
+        Some((object.name.clone(), character["animations"].clone()))
+    });
+    let characters: JsonObject = characters.collect();
     Ok(Outcome::Done(
         format!("Added {}", named(&names)),
-        json!({ "added": names, "not_shown": notes }),
+        json!({ "added": names, "not_shown": notes, "characters": characters }),
     ))
 }
 
@@ -3167,6 +3197,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     if (given.camera_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
         return Err("`camera_speed` has to be more than 0.".into());
     }
+    if (given.scroll_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
+        return Err("`scroll_speed` has to be more than 0.".into());
+    }
     editor.settings = settings.unwrap_or(editor.settings);
     editor.path_settings = paths;
     if let Some(mode) = mode {
@@ -3182,6 +3215,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     if let Some(speed) = given.camera_speed {
         editor.walk.set_speed(speed);
+    }
+    if let Some(speed) = given.scroll_speed {
+        editor.walk.set_scrolling(speed);
     }
     editor.vsync = given.vsync.unwrap_or(editor.vsync);
     Ok(Outcome::Done(
@@ -3503,6 +3539,8 @@ pub mod tests {
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
         Command::Import | Command::ImportFile(_) => "import_model",
+        Command::ChooseAnimations | Command::AddAnimations(_) => "change_characters",
+        Command::PreviewCharacters => "change_characters",
         Command::ChooseHdri | Command::SetHdri(_) | Command::MatchSun => "change_world",
         Command::Mesh(MeshCommand::Toggle) => "",
         Command::Mesh(MeshCommand::Choose(_) | MeshCommand::SelectAll) => "edit_mesh",
@@ -3524,6 +3562,7 @@ pub mod tests {
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
         Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
+        Command::Code(CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
@@ -3656,6 +3695,8 @@ pub mod tests {
             volume: _,
             // For the tools in script_tools.rs.
             scripts: _,
+            // For change_characters.
+            animator: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

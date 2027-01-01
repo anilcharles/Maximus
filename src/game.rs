@@ -15,7 +15,8 @@ use winit::keyboard::KeyCode;
 
 use crate::{
     camera::Camera,
-    document::{Document, Object, Shape},
+    characters::{Characters, Order},
+    document::{Document, Library, Object, Shape},
     editor::Level,
     physics::{Physics, STEP},
     scripts::{Built, Described},
@@ -156,6 +157,7 @@ struct Host {
     /// Only here during a step. Otherwise the editor has it.
     physics: Option<Physics>,
     document: Document,
+    characters: Characters,
     /// The objects that were taken out of the game.
     removed: HashSet<usize>,
     crowd: Crowd,
@@ -178,6 +180,8 @@ struct Host {
     seed: u64,
     restarts: bool,
     has_warned: bool,
+    /// What was said about animations, which is only said once.
+    complained: HashSet<String>,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
 }
@@ -206,6 +210,7 @@ impl Module {
             memory: None,
             physics: None,
             document,
+            characters: Characters::default(),
             removed: HashSet::new(),
             crowd: Crowd::default(),
             nearby: Vec::new(),
@@ -223,6 +228,7 @@ impl Module {
             seed: 0x9E37_79B9_7F4A_7C15,
             restarts: false,
             has_warned: false,
+            complained: HashSet::new(),
             runs: 0,
         };
         let mut store = Store::new(&self.engine, host);
@@ -311,8 +317,14 @@ pub struct Game {
 
 impl Game {
     /// Nothing starts yet, so that an error can still be shown before anything is seen.
-    pub fn new(document: &Document, built: &Built, camera: Camera) -> Result<Self, String> {
+    pub fn new(
+        document: &Document,
+        library: &Library,
+        built: &Built,
+        camera: Camera,
+    ) -> Result<Self, String> {
         let mut running = built.module.start(document.clone(), camera)?;
+        running.store.data_mut().characters = Characters::new(document, library);
         for (index, object) in document.objects.iter().enumerate() {
             for given in &object.scripts {
                 let place = built.place(given.script);
@@ -367,6 +379,11 @@ impl Game {
     /// The scene as the scripts changed it.
     pub fn document(&self) -> &Document {
         &self.host().document
+    }
+
+    /// What the objects with a skeleton play.
+    pub fn characters(&self) -> &Characters {
+        &self.host().characters
     }
 
     /// Something went wrong, or a script wants to start again. Then no more steps follow.
@@ -692,6 +709,58 @@ impl Host {
         }
     }
 
+    /// Lets an object play something else. `text` has names, and numbers that belong to them.
+    fn animate(&mut self, object: u32, what: u32, text: &str, fade: f32, value: f32) -> bool {
+        let Some(index) = self.changeable(object) else {
+            return false;
+        };
+        let mut parts = text.split('\u{1}').map(str::to_owned);
+        let clip = parts.next().unwrap_or_default();
+        let order = match what {
+            0 | 1 => Order::Play {
+                clip,
+                repeats: what == 0,
+            },
+            2 => Order::Once {
+                clip,
+                from: parts.next(),
+            },
+            3 => {
+                let numbers: Vec<_> = text.split('\u{1}').collect();
+                let pairs = numbers.as_chunks::<2>().0.iter();
+                let pairs =
+                    pairs.filter_map(|[name, at]| Some((name.to_string(), at.parse().ok()?)));
+                Order::Mix {
+                    clips: pairs.collect(),
+                    value,
+                }
+            }
+            _ => Order::Speed(value),
+        };
+        let done = self.characters.order(index, self.time, fade, &order);
+        self.changed |= done == Ok(true);
+        if let Err(error) = &done {
+            let text = format!("{}: {error}.", self.document.objects[index].name);
+            // A script can ask for it in every step.
+            if self.complained.insert(text.clone()) {
+                self.say(Level::Warning, &text);
+            }
+        }
+        done.is_ok()
+    }
+
+    /// Where a bone of an object is in the scene.
+    fn bone(&self, object: u32, name: &str) -> Option<Vec3> {
+        let index = self.object(object)?;
+        let bone = self.characters.bone(index, name, self.time)?;
+        let object = &self.document.objects[index];
+        let physics = self.physics.as_ref();
+        let place = physics.and_then(|physics| physics.place_now(index));
+        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        let scale = physics.map_or(object.scale, |physics| physics.scale(index));
+        Some(position + turn * (bone.w_axis.truncate() * scale))
+    }
+
     fn hide(&mut self, index: usize, hidden: bool) {
         let object = &mut self.document.objects[index];
         if std::mem::replace(&mut object.hidden, hidden) != hidden {
@@ -714,6 +783,8 @@ impl Host {
         }
         let mut object = self.document.objects[index].clone();
         object.hidden = false;
+        let animator = object.animator.clone().unwrap_or_default();
+        self.characters.copy(index, new, &animator, self.time);
         self.document.objects.push(object);
         self.changed = true;
         Ok(new as u32)
@@ -790,7 +861,11 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "is", |caller: Of, object: u32, what: u32| {
         let host = caller.data();
         let found = host.object(object);
-        u32::from(found.is_some_and(|index| what == 0 || host.document.objects[index].hidden))
+        u32::from(found.is_some_and(|index| match what {
+            0 => true,
+            1 => host.document.objects[index].hidden,
+            _ => host.characters.has_ended(index, host.time),
+        }))
     })?;
     linker.func_wrap(
         M,
@@ -819,6 +894,51 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let (on_floor, is_new) = walked.unwrap_or_default();
             host.changed |= is_new;
             u32::from(on_floor)
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "animate",
+        |mut caller: Of, object: u32, what: u32, text: u32, length: u32, fade: f32, value: f32| {
+            let text = read_text(&mut caller, text, length)?;
+            let host = caller.data_mut();
+            Ok(u32::from(host.animate(object, what, &text, fade, value)))
+        },
+    )?;
+    // The names of all animations, or of the one that plays. Returns how long that is, even if there
+    // is no room for it.
+    linker.func_wrap(
+        M,
+        "animations",
+        |mut caller: Of, object: u32, what: u32, out: u32, most: u32| {
+            let (memory, host) = memory(&mut caller)?;
+            let index = host.object(object);
+            let text = match (index, what) {
+                (Some(index), 0) => {
+                    let actor = host.characters.get(index);
+                    actor.map(|actor| actor.cast.names().join("\u{1}"))
+                }
+                (Some(index), _) => host.characters.current(index, host.time),
+                (None, _) => None,
+            };
+            let text = text.unwrap_or_default();
+            if text.len() <= most as usize {
+                let room = memory.get_mut(out as usize..out as usize + text.len());
+                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+            }
+            Ok(text.len() as u32)
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "bone",
+        |mut caller: Of, object: u32, name: u32, length: u32, out: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let Some(place) = caller.data().bone(object, &name) else {
+                return Ok(0);
+            };
+            write(&mut caller, out, &place.to_array())?;
+            Ok(1)
         },
     )?;
     linker.func_wrap(M, "hide", |mut caller: Of, object: u32, hidden: u32| {
@@ -1045,11 +1165,15 @@ mod tests {
         }
 
         fn of(document: Document) -> Self {
+            Self::with(document, &Library::new())
+        }
+
+        fn with(document: Document, library: &Library) -> Self {
             let built = built(&document.scripts);
             let camera = Camera::new(vec3(0.0, 2.0, 8.0), Vec3::ZERO);
             Self {
-                game: Some(Game::new(&document, &built, camera).unwrap()),
-                physics: Physics::new(&document, &Library::new()),
+                game: Some(Game::new(&document, library, &built, camera).unwrap()),
+                physics: Physics::new(&document, library),
                 document,
             }
         }
@@ -1302,6 +1426,151 @@ impl Script for Test {{
         }
         assert!((highest - floor - 1.3).abs() < 0.15, "{highest}");
         assert!((test.at(player).y - floor).abs() < 0.05);
+        assert_eq!(test.said(), Vec::<String>::new());
+    }
+
+    fn pillar(name: &str) -> (Library, Object) {
+        let file = crate::model::tests::write_pillar(name);
+        let mut library = Library::new();
+        let object = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        (library, object)
+    }
+
+    #[test]
+    fn scripts_choose_what_a_character_plays() {
+        let (library, mut object) = pillar("played");
+        object.name = "Hero".into();
+        object.position = Vec3::Y * 3.0;
+        let start = r#"
+            if Object::find_all("Hero").len() > 1 {
+                // A copy has the script too.
+                self.count = 9;
+                return;
+            }
+            log(me.animations().join(" "));
+            log(me.animation());
+            log(me.bone("Spine").unwrap().y > 3.9);
+            log(me.bone("Tail").is_none());
+            me.set_animation_speed(0.5);
+            log(me.play("Fly", 0.0));
+            me.play("Fly", 0.0);
+            log(me.play_once("lean", 0.1));
+            log(me.animation());"#;
+        let update = r#"
+            if self.count == 0 { me.play("Idle", 0.2); }
+            if self.count == 0 && time() > 1.1 {
+                self.count = 1;
+                log(me.animation());
+                me.play_and_stay("Lean", 0.0);
+                let copy = me.copy();
+                log(copy.animation());
+            }
+            if self.count == 1 && me.animation_ended() {
+                self.count = 2;
+                // At half the speed.
+                log(time() > 3.0 && time() < 3.2);
+                log(me.mix(&[("Idle", 0.0), ("Lean", 2.0)], 1.5, 0.2));
+                log(me.animation());
+            }"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.push(object);
+        let id = document.add_script("test", Some(&script(start, update, "")));
+        document.attach(&[1], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(4.0);
+        let said = test.said();
+        let wrong = "Hero: it has no animation \"Fly\", only: Lean, Idle.";
+        assert_eq!(
+            said,
+            [
+                "Lean Idle",
+                "Idle",
+                "true",
+                "true",
+                wrong,
+                "false",
+                "true",
+                "Lean",
+                "Idle",
+                "Idle",
+                "true",
+                "true",
+                "Lean"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_script_moves_another_object_that_stood_still() {
+        let (library, mut door) = pillar("door");
+        (door.name, door.animator) = ("Door".into(), None);
+        let button = object("Button", Body::None, Vec3::Y);
+        let update = "if time() > 0.5 && self.count == 0 {
+                self.count = 1;
+                log(Object::find(\"Door\").unwrap().play(\"Lean\", 0.0));
+            }";
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend([door, button]);
+        let id = document.add_script("test", Some(&script("", update, "")));
+        document.attach(&[2], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(0.3);
+        let characters = test.game().characters();
+        assert!(characters.get(1).is_some() && characters.moved(1).is_none());
+        test.game().take_changed();
+        test.play(1.0);
+        assert!(test.game().characters().moved(1).is_some());
+        // It has to be drawn in another way from now on.
+        assert!(test.game().take_changed());
+        assert_eq!(test.said(), ["true"]);
+    }
+
+    #[test]
+    fn a_character_that_cannot_stand_still_jumps() {
+        let (library, mut object) = pillar("jumps");
+        object.position = Vec3::Y * 0.1;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        document.objects[player] = object;
+        document.make_player(player).unwrap();
+        let text = &mut std::sync::Arc::make_mut(&mut document.scripts[0]).code;
+        *text = text.replace(
+            "self.animate(me, dt);",
+            "self.idle.clear(); self.air = \"Lean\".into(); self.animate(me, dt);",
+        );
+        assert!(text.contains("self.idle.clear()"));
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        test.press(KeyCode::Space, true);
+        test.play(1.7);
+        let time = test.game().time();
+        let characters = test.game().characters();
+        assert_eq!(characters.current(player, time).as_deref(), Some("Lean"));
+        let bone = |time| characters.bone(player, "Spine", time).unwrap();
+        assert!(!bone(time).abs_diff_eq(bone(time - 0.3), 1e-2));
+    }
+
+    #[test]
+    fn the_player_script_moves_a_character() {
+        let (library, mut object) = pillar("walks");
+        object.position = Vec3::Y * 0.1;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        document.objects[player] = object;
+        document.make_player(player).unwrap();
+        assert!(document.is_player(&document.objects[player]) && document.scripts.len() == 1);
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        let time = test.game().time();
+        let current = test.game().characters().current(player, time);
+        assert_eq!(current.as_deref(), Some("Idle"));
+        test.press(KeyCode::KeyW, true);
+        assert!(test.play(2.0).at(player).z < -1.0);
         assert_eq!(test.said(), Vec::<String>::new());
     }
 

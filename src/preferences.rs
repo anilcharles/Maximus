@@ -31,6 +31,8 @@ pub struct Preferences {
     pub no_vsync: bool,
     /// How fast W A S D move the view, in meters per second.
     pub camera_speed: Option<f32>,
+    /// How much scrolling in the viewport does, compared with what is usual.
+    pub scroll_speed: Option<f32>,
     /// Only the tabs of the bottom panel are shown.
     pub folded_below: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.

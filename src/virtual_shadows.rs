@@ -194,6 +194,8 @@ pub struct VirtualShadows {
     is_complete: bool,
     /// How the wind blew when pages were drawn last.
     wind: Vec2,
+    /// For each mesh, what `MeshRange::pose` was when its shadow was last drawn.
+    poses: Vec<u64>,
     windows: [IVec2; LEVELS],
 }
 
@@ -422,6 +424,7 @@ impl VirtualShadows {
             time: 0.0,
             is_complete: false,
             wind: Vec2::ZERO,
+            poses: Vec::new(),
             windows: [IVec2::ZERO; LEVELS],
         }
     }
@@ -560,6 +563,17 @@ impl VirtualShadows {
             true => (scene.sky)(now).weather.wind(),
             false => Vec2::ZERO,
         };
+        // Characters can bend while nothing else moves.
+        let mut bent = vec![false; data.meshes.len()];
+        self.poses.resize(data.meshes.len(), 0);
+        for (mesh, known) in self.poses.iter_mut().enumerate() {
+            let pose = data.meshes[mesh].pose;
+            bent[mesh] = std::mem::replace(known, pose) != pose;
+        }
+        for object in scene.objects.iter().filter(|object| bent[object.mesh]) {
+            let places = [object.transform_at(now); 2];
+            self.outdate_around(&data.meshes[object.mesh], places, 0.0, LEVELS);
+        }
         let old_wind = std::mem::replace(&mut self.wind, wind);
         let wind_changed = old_wind != wind;
         if before == now && !wind_changed {

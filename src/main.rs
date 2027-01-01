@@ -7,6 +7,9 @@ mod bench;
 mod camera;
 mod camera_ui;
 mod cameras;
+mod character_tools;
+mod character_ui;
+mod characters;
 mod code_editor;
 mod code_ui;
 mod decals;
@@ -85,6 +88,8 @@ mod script_tools;
 mod scripts;
 mod settings;
 mod shadows;
+mod skeleton;
+mod skinning;
 mod sky;
 mod sky_ui;
 mod solid;
@@ -450,17 +455,19 @@ impl App {
         let was_typing = context.text_edit_focused();
         let was_flying = editor.flying;
         let output = context.run_ui(events, |ui| {
-            // The same goes for a menu.
             let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
             let busy = leaves
                 || ui.ctx().text_edit_focused()
-                || egui::Popup::is_any_open(ui.ctx())
                 || editor.shown_graph().is_some() && editor.materials.menu.is_some();
+            // While the camera's speeds are open, they can be tried.
+            let can_walk = !busy && (editor.shows_speeds || !egui::Popup::is_any_open(ui.ctx()));
+            // Esc closes a menu, and does nothing else then either.
+            let busy = busy || egui::Popup::is_any_open(ui.ctx());
             if !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
             if !editor.flying {
-                ui.input(|input| editor.walk_keys((!busy).then_some(input)));
+                ui.input(|input| editor.walk_keys(can_walk.then_some(input)));
             }
             request = editor.show(ui);
         });

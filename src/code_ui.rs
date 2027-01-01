@@ -1204,6 +1204,17 @@ mod tests {
     }
 
     #[test]
+    fn rules_of_the_game_need_no_object() {
+        let (mut editor, _, _) = editor();
+        editor.run_now(Command::Code(CodeAct::New(Vec::new(), Start::Game)));
+        assert_eq!(editor.alert, None);
+        let id = editor.document.scripts.last().unwrap().id;
+        assert!(editor.document.script(id).unwrap().is_game());
+        editor.run_now(Command::Code(CodeAct::Attach(vec![0], id)));
+        assert!(editor.alert.take().unwrap().contains("no object"));
+    }
+
+    #[test]
     fn a_new_file_leads_to_the_game() {
         let (mut editor, context, _) = editor();
         editor.run_now(Command::Code(CodeAct::New(Vec::new(), Start::Script)));
