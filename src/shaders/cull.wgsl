@@ -63,6 +63,25 @@ fn add(view: u32, id: u32, mesh: MeshInfo, lod: u32) {
     visible[list + slot] = id;
 }
 
+// True if the whole shadow of something small is well inside a finer part of the sun's shadow map.
+// Whatever looks for shadows takes the finest part that has the place, so a coarser one doesn't need it.
+fn is_in_finer(view: u32, center: vec3f, radius: f32) -> bool {
+    // With virtual shadow maps, each part can be several frames older than the others.
+    if view < 2u || view >= FIRST_LAMP_VIEW || uses(USE_VIRTUALSHADOWS) {
+        return false;
+    }
+    // Both of these are drawn whenever the camera moves, and a coarser one can be a frame older.
+    let finer = views[min(view - 1u, 2u)].view_projection;
+    let place = (finer * vec4f(center, 1.0)).xyz;
+    let across = radius * length(vec3f(finer[0].x, finer[1].x, finer[2].x));
+    let along = length(vec3f(finer[0].z, finer[1].z, finer[2].z));
+    // How far the shadow goes on flat ground, twice, because the ground can fall away.
+    let reach = radius * (2.0 + 4.0 / max(frame.sun_direction.y, 0.05));
+    // `sun_visibility` starts to look at the coarser part at 0.87.
+    return max(abs(place.x), abs(place.y)) + across < 0.8
+        && place.z - radius * along > 0.0 && place.z + reach * along < 1.0;
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= arrayLength(&objects) {
@@ -96,6 +115,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         // Smaller than what may be wrong. Only shadows have this for every distance.
         if uses(USE_LOD) && radius < 0.5 * views[view].detail.y {
+            continue;
+        }
+        if uses(USE_CULLING) && is_in_finer(view, center, radius) {
             continue;
         }
         var lod = 0u;
