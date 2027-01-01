@@ -267,25 +267,6 @@ fn passes_glass(hit: Hit) -> vec3f {
 // takes them for air.
 const MOST_PANES = 16u;
 
-fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
-    var kept = vec3f(1.0);
-    if !HAS_GLASS {
-        return kept;
-    }
-    var start = origin;
-    var left = distance;
-    for (var i = 0u; i < MOST_PANES; i++) {
-        var hit: Hit;
-        if !trace(start, direction, GLASS, &hit) || hit.distance >= left {
-            break;
-        }
-        kept *= passes_glass(hit);
-        start = leave(hit, direction);
-        left -= hit.distance;
-    }
-    return kept;
-}
-
 // If light can leave a surface in a direction. Only thin things let it through.
 fn can_leave(hit: Hit, direction: vec3f) -> bool {
     return hit.surface.translucent > 0.0 || dot(hit.flat_normal, direction) > 0.0;
@@ -339,7 +320,7 @@ fn matte_share(hit: Hit, light: vec3f) -> vec3f {
 }
 
 // Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and from where to where
-// nothing solid is in its way. What is see-through may still take something from it: see `glass_between`.
+// nothing solid is in its way. What is see-through may still take something from it: see `glass_between` in path_trace.wgsl.
 var<private> found_direction: vec3f;
 var<private> found_origin: vec3f;
 var<private> found_distance: f32;

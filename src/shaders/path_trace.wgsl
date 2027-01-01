@@ -143,11 +143,41 @@ fn special_bounce(hit: Hit) -> Bounce {
     return out;
 }
 
-// Where light that comes out of skin or wax at `hit` went in. It is looked for straight above and below
-// the places around, as in "BSSRDF Importance Sampling" (King et al., 2013). `weight` is how much of it
-// gets through.
-fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
-    *weight = vec3f(1.0);
+// What light keeps on a way where nothing solid is. With `is_search`, it looks for the first thing that is
+// there instead, and gives 0 if there is none. Both are here because each `trace` makes a shader much larger.
+fn glass_between(origin: vec3f, direction: vec3f, distance: f32, is_search: bool,
+    hit: ptr<function, Hit>) -> vec3f {
+    var kept = vec3f(1.0);
+    if !HAS_GLASS && !(HAS_SCATTER && is_search) {
+        return kept;
+    }
+    var start = origin;
+    var left = distance;
+    for (var i = 0u; i < MOST_PANES; i++) {
+        let found = trace(start, direction, select(GLASS, NOT_GLOWING, is_search), hit);
+        if is_search {
+            return vec3f(f32(found));
+        }
+        if !found || (*hit).distance >= left {
+            break;
+        }
+        kept *= passes_glass(*hit);
+        start = leave(*hit, direction);
+        left -= (*hit).distance;
+    }
+    return kept;
+}
+
+// How to look for where light that comes out of skin or wax went in: straight above and below the
+// places around, as in "BSSRDF Importance Sampling" (King et al., 2013).
+struct Search {
+    shape: vec3f,
+    far: f32,
+    half: f32,
+    start: vec3f,
+}
+
+fn search_around(hit: Hit) -> Search {
     let shape = scatter_shape(hit.surface.scatter, inner_color(hit.surface));
     let furthest = max(shape.r, max(shape.g, shape.b));
     // One of the colors says how far to look, and all of them how likely that was.
@@ -158,18 +188,24 @@ fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
     let angle = random() * 2.0 * PI;
     let start = hit.surface.position
         + (axes[0] * cos(angle) + axes[1] * sin(angle)) * far + hit.flat_normal * half;
-    var found: Hit;
-    if !trace(start, -hit.flat_normal, NOT_GLOWING, &found) || found.distance > 2.0 * half
-        || found.inside || found.surface.scatter <= 0.0 {
-        return hit;
+    return Search(shape, far, half, start);
+}
+
+// Goes on at `found`, where the light went in, if that is the same thing. Gives how much of the light gets
+// through.
+fn go_in(search: Search, hit: ptr<function, Hit>, found: Hit) -> vec3f {
+    if found.distance > 2.0 * search.half || found.inside || found.surface.scatter <= 0.0 {
+        return vec3f(1.0);
     }
-    let apart = distance(found.surface.position, hit.surface.position);
+    let apart = distance(found.surface.position, (*hit).surface.position);
     // A steep surface is found less often.
-    let turned = max(dot(found.flat_normal, hit.flat_normal), 0.2);
-    *weight = min(profile(shape, apart) / (dot(profile(shape, far), vec3f(1.0 / 3.0)) * turned), vec3f(4.0));
-    found.surface.view = found.surface.normal;
-    found.distance = hit.distance;
-    return found;
+    let turned = max(dot(found.flat_normal, (*hit).flat_normal), 0.2);
+    let away = (*hit).distance;
+    *hit = found;
+    (*hit).surface.view = found.surface.normal;
+    (*hit).distance = away;
+    return min(profile(search.shape, apart)
+        / (dot(profile(search.shape, search.far), vec3f(1.0 / 3.0)) * turned), vec3f(4.0));
 }
 
 // How likely `bounce` is to pick a direction.
@@ -539,44 +575,65 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             matte += found * share;
             break;
         }
+        var goes_in = false;
         if HAS_SCATTER && hit.surface.scatter > 0.0 {
             // Light is mirrored here, but the rest of it went in somewhere around.
             if !hit.only_matte && random() < 0.25 {
                 hit.only_glossy = true;
                 carried *= 4.0;
             } else {
-                let factor = select(1.0 / 0.75, 1.0, hit.only_matte);
-                var weight: vec3f;
-                hit = went_in(hit, &weight);
-                hit.only_matte = true;
-                carried *= weight * factor;
+                carried *= select(1.0 / 0.75, 1.0, hit.only_matte);
+                goes_in = true;
             }
         }
-        // What the material itself says of how much light from all around gets here.
-        let open = 1.0 - hit.surface.occluded;
-        if i < KEPT {
-            steps[i].position = hit.surface.position;
-            steps[i].normal = hit.surface.normal;
-            steps[i].color = hit.surface.color;
-            steps[i].is_rough = hit.surface.roughness > 0.3 && hit.surface.translucent == 0.0;
-            steps[i].carried = carried;
-            steps[i].light = light;
-        }
-        count++;
-        // In a loop, because all of what one of them needs is in the shader only once then.
-        for (var source = 0u; source < 3u; source++) {
+        var open = 1.0;
+        // In a loop, because all of what one of them needs is in the shader only once then. Windows' software
+        // graphics card gives up when it gets too large. First comes where light went in, then what finds light.
+        for (var source = 0u; source < 4u; source++) {
             var found = vec3f(0.0);
-            if source == 0u && uses(USE_SUN) {
-                found = sunlight(hit);
-            } else if source == 1u && uses(USE_LIGHTS) {
+            var search: Search;
+            if source == 0u {
+                if !goes_in {
+                    continue;
+                }
+                search = search_around(hit);
+                found_origin = search.start;
+                found_direction = -hit.flat_normal;
+                found_distance = 2.0 * search.half;
+            } else if source == 1u {
+                // What the material itself says of how much light from all around gets here.
+                open = 1.0 - hit.surface.occluded;
+                if i < KEPT {
+                    steps[i].position = hit.surface.position;
+                    steps[i].normal = hit.surface.normal;
+                    steps[i].color = hit.surface.color;
+                    steps[i].is_rough = hit.surface.roughness > 0.3 && hit.surface.translucent == 0.0;
+                    steps[i].carried = carried;
+                    steps[i].light = light;
+                }
+                count++;
+                if uses(USE_SUN) {
+                    found = sunlight(hit);
+                }
+            } else if source == 2u && uses(USE_LIGHTS) {
                 found = lamplight(hit);
-            } else if source == 2u && sky_is_picked() {
+            } else if source == 3u && sky_is_picked() {
                 found = skylight(hit) * open;
             }
-            if all(found == vec3f(0.0)) {
+            if source > 0u && all(found == vec3f(0.0)) {
                 continue;
             }
-            found *= glass_between(found_origin, found_direction, found_distance);
+            var between: Hit;
+            let kept = glass_between(
+                found_origin, found_direction, found_distance, source == 0u, &between);
+            if source == 0u {
+                if kept.r > 0.0 {
+                    carried *= go_in(search, &hit, between);
+                }
+                hit.only_matte = true;
+                continue;
+            }
+            found *= kept;
             found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
