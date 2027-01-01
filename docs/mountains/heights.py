@@ -69,3 +69,5 @@ LX,LY=WX+37*128,WY+42*128; print("lake offset",LX-WX,-(LY-WY),LX,LY)
 near=fill(4096,1,LX,LY); near,_=dig(near,3879-(LX-WX),-5229+(LY-WY)); save(near,"near.png")
 # The slopes south of the peak, where the laser saw each ledge.
 peak=fill(2048,1,WX-6272,WY-7168); save(peak,"peak.png")
+# The same around the summit.
+summit=fill(2048,1,WX-3644,WY-5832); save(summit,"summit.png")

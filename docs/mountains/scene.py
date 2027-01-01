@@ -251,7 +251,7 @@ def main():
     options.add_argument("--scans", type=Path)
     options = options.parse_args()
     out = options.out
-    if not all((out / "heights" / f"{name}.png").exists() for name in ["near", "peak"]):
+    if not all((out / "heights" / f"{name}.png").exists() for name in ["near", "peak", "summit"]):
         sys.exit("Run docs/mountains/heights.py first, and put its folder heights beside the scene.")
     forest.OUT = valley.OUT = out
     valley.GROUNDS = GROUNDS
@@ -315,6 +315,7 @@ def main():
             {"file": "heights/mid.png", "size": 24576},
             {"file": "heights/near.png", "size": 4096, "x": 4736, "z": -5376},
             {"file": "heights/peak.png", "size": 2048, "x": -6272, "z": 7168},
+            {"file": "heights/summit.png", "size": 2048, "x": -3644, "z": 5832},
         ]}},
         {"name": "Lake", "shape": "water", "position": LAKE_MIDDLE, "scale": LAKE_SIZE,
          # So that no corner of it sticks out above the valley that the lake flows into.
