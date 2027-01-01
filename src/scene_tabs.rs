@@ -369,9 +369,8 @@ impl Editor {
             return false;
         };
         if self.pictures.is_drawing() {
-            // Only a game gets here then, and it can't wait.
-            let text =
-                "The game went to another scene, so the pictures in the queue were cancelled.";
+            // Only a game that goes on or stops gets here then, and it can't wait.
+            let text = "Another scene is open now, so the pictures in the queue were cancelled.";
             self.say(Level::Warning, text);
         }
         // The camera goes back to where it was before, and what is half done becomes a step.
@@ -825,6 +824,15 @@ impl Game for Rules {
         editor.run_now(Command::Stop);
         assert_eq!(editor.document.name, "Second");
         assert!(!editor.can_undo() || editor.undo.iter().all(|step| step.name != "Third"));
+        // What is wrong in the code is shown, also back in the scene where it was started.
+        let id = editor.document.scripts[0].id;
+        editor.document.script_mut(id).unwrap().code += "\nlet";
+        editor.builds.wait(&editor.document.scripts);
+        editor.run_now(Command::PlayFromFirst);
+        assert_eq!(editor.play, Play::Stopped);
+        assert_eq!(editor.document.name, "Second");
+        assert_eq!(editor.codes.shown, Some(id));
+        assert!(editor.codes.line.is_some() && editor.codes.open.contains(&id));
     }
 
     #[test]

@@ -511,6 +511,15 @@ fn with_module(code: &str, old: &str, new: &str) -> String {
         // The rest of the code goes on calling it what it did.
         if matches!(word(place + 1), ";" | "," | "}") {
             changed += &format!(" as {old}");
+        } else if (1..=4)
+            .map(|next| word(place + next))
+            .eq([":", ":", "{", "self"])
+            && word(place + 5) != "as"
+        {
+            let end = tokens[place + 4].0 + "self".len();
+            changed += &code[from..end];
+            changed += &format!(" as {old}");
+            from = end;
         }
     }
     changed + &code[from..]
@@ -555,6 +564,10 @@ mod tests {
             (
                 "use super::door; fn a() { door::open() }",
                 "use super::door_2 as door; fn a() { door::open() }",
+            ),
+            (
+                "use crate::door::{self, open}; use crate::{door::{self}};",
+                "use crate::door_2::{self as door, open}; use crate::{door_2::{self as door}};",
             ),
             ("use crate::doors::door;", "use crate::doors::door;"),
         ] {

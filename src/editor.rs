@@ -1453,7 +1453,12 @@ impl Editor {
                 // The code is still being compiled, or something is wrong with it.
                 Err(()) => {
                     if self.waits_to_play.is_none() {
+                        // All scenes have the same code, so what is wrong in it stays in sight.
+                        let (shown, line) = (self.codes.shown, self.codes.line);
                         self.go_back_to_first();
+                        (self.codes.shown, self.codes.line) = (shown, line);
+                        let open = &mut self.codes.open;
+                        open.extend(shown.filter(|shown| !open.contains(shown)));
                     }
                     return;
                 }
