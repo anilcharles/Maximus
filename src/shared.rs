@@ -662,9 +662,9 @@ mod tests {
         let given = given.map(|given| second.script(given.script).unwrap().name.as_str());
         assert_eq!(given.collect::<Vec<_>>(), ["door_2", "same"]);
         let code = &second.scripts[4].code;
-        assert!(
-            code.starts_with("use crate::door_2 as door; // crate::same\nuse crate::same::one; fn door")
-        );
+        assert!(code.starts_with(
+            "use crate::door_2 as door; // crate::same\nuse crate::same::one; fn door"
+        ));
         // Each scene goes on having its own rules.
         let runs = |document: &Document| -> Vec<String> {
             let rules = document.scripts.iter().filter(|script| script.is_game());
