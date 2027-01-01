@@ -463,13 +463,7 @@ mod tests {
     ) {
         for _ in 0..12_000 {
             processor.draw(gpu, scene, canvas, frame, paths());
-            let problem = processor.take_problem();
-            #[cfg(windows)]
-            if problem.is_some() {
-                println!("AT {:?}", processor.samples());
-                crate::processor::why();
-            }
-            assert_eq!(problem, None);
+            assert_eq!(processor.take_problem(), None);
             if processor.samples().0 == SAMPLES {
                 return;
             }

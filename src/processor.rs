@@ -10,7 +10,7 @@ use std::error::Error;
 #[cfg(unix)]
 pub use lavapipe::{adapter, request_device};
 #[cfg(windows)]
-pub use warp::{adapter, request_device, why};
+pub use warp::{adapter, request_device};
 
 /// True if the processor can follow light here.
 pub fn is_there() -> bool {
@@ -94,40 +94,6 @@ mod warp {
         Ok((instance, found.ok_or("Windows has no WARP here")?))
     }
 
-    struct Seen(ID3D12Device);
-    unsafe impl Send for Seen {}
-    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
-
-    pub fn why() {
-        use windows::{Win32::Graphics::Direct3D12::*, core::Interface};
-        let seen = SEEN.lock().unwrap();
-        let Some(Seen(device)) = &*seen else { return };
-        unsafe {
-            println!("REMOVED {:?}", device.GetDeviceRemovedReason());
-            if let Ok(dred) = device.cast::<ID3D12DeviceRemovedExtendedData>() {
-                match dred.GetPageFaultAllocationOutput() {
-                    Ok(fault) => println!("FAULT at {:#x}", fault.PageFaultVA),
-                    Err(error) => println!("FAULT {error:?}"),
-                }
-                match dred.GetAutoBreadcrumbsOutput() {
-                    Ok(crumbs) => {
-                        let mut node = crumbs.pHeadAutoBreadcrumbNode;
-                        while let Some(known) = node.as_ref() {
-                            let done = known.pLastBreadcrumbValue.as_ref().copied();
-                            println!("CRUMB {done:?} of {}", known.BreadcrumbCount);
-                            for index in 0..known.BreadcrumbCount {
-                                print!(" {}", (*known.pCommandHistory.add(index as usize)).0);
-                            }
-                            println!();
-                            node = known.pNext;
-                        }
-                    }
-                    Err(error) => println!("CRUMBS {error:?}"),
-                }
-            }
-        }
-    }
-
     /// Older versions of Windows can't.
     pub fn can_trace() -> bool {
         static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -145,16 +111,6 @@ mod warp {
         adapter: &wgpu::Adapter,
         wanted: &wgpu::DeviceDescriptor<'_>,
     ) -> Result<(wgpu::Device, wgpu::Queue), Box<dyn Error>> {
-        unsafe {
-            use windows::Win32::Graphics::Direct3D12::*;
-            let mut dred: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
-            let asked = D3D12GetDebugInterface(&mut dred);
-            println!("dred {asked:?}");
-            if let Some(dred) = dred {
-                dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-            }
-        }
         // SAFETY: only used to open a device.
         let Some(known) = (unsafe { adapter.as_hal::<Dx12>() }) else {
             return Ok(adapter.request_device(wanted).await?);
@@ -165,7 +121,6 @@ mod warp {
             D3D12CreateDevice(&**known.raw_adapter(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         }
         let device = device.ok_or("Windows gave no device")?;
-        *SEEN.lock().unwrap() = Some(Seen(device.clone()));
         let patient = D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             Flags: D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT,
