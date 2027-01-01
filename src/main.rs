@@ -71,6 +71,7 @@ mod mixer_tools;
 mod mixer_ui;
 mod model;
 mod model_picture;
+mod moments;
 mod new_project;
 mod occlusion;
 mod particles;
@@ -431,6 +432,7 @@ impl App {
             || self.editor.pictures.is_drawing()
             || self.editor.walk.is_moving()
             || self.editor.hearing.is_previewing()
+            || self.editor.hearing.rings()
             || self.editor.flying && !self.keys.is_empty();
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));

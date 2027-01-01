@@ -12,8 +12,9 @@ use glam::{Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cues::{Cue, CueKind},
-    document::Document,
+    animation::Property,
+    cues::{Cue, CueKind, DOPPLER},
+    document::{Document, Object},
     mixer::{PRIORITY, USUAL_PRIORITY},
 };
 
@@ -229,6 +230,13 @@ pub struct Attenuation {
     pub walls: f32,
     /// How much of it the echo of a place gives back, from 0 to 1.
     pub echo: f32,
+    /// How much higher it gets while it comes closer, and lower while it goes away. 1 is as in the air.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub doppler: f32,
+}
+
+fn is_nothing(number: &f32) -> bool {
+    *number == 0.0
 }
 
 /// A line straight down.
@@ -253,6 +261,7 @@ impl Default for Attenuation {
             air: 0.3,
             walls: 0.7,
             echo: 1.0,
+            doppler: 0.0,
         }
     }
 }
@@ -281,7 +290,8 @@ impl Attenuation {
             && sorted
             && within(self.air, PART)
             && within(self.walls, PART)
-            && within(self.echo, PART);
+            && within(self.echo, PART)
+            && within(self.doppler, DOPPLER);
         match is_right {
             true => Ok(()),
             false => Err("has a sound with a number that is too large or too small".into()),
@@ -348,6 +358,70 @@ pub fn dulled(part: f32) -> f32 {
     CLEAR * (DULL / CLEAR).powf(part.clamp(0.0, 1.0))
 }
 
+/// How a sound plays around the camera, such as birds in a forest. The object says with its attenuation
+/// where the camera has to be.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ambience {
+    /// How long it waits until it plays again: at least and at most, in seconds.
+    pub wait: [f32; 2],
+    /// How far from the camera it is: at least and at most, in meters over the ground.
+    pub distance: [f32; 2],
+    /// How far above the camera it can be.
+    pub above: f32,
+}
+
+impl Default for Ambience {
+    fn default() -> Self {
+        Self {
+            wait: [2.0, 8.0],
+            distance: [5.0, 15.0],
+            above: 3.0,
+        }
+    }
+}
+
+/// What the numbers of an `Ambience` can be.
+pub const WAIT: [f32; 2] = [0.05, 600.0];
+pub const AROUND: [f32; 2] = [0.0, 1000.0];
+
+impl Ambience {
+    fn is_right(&self) -> bool {
+        let within = |value: &f32, [low, high]: [f32; 2]| (low..=high).contains(value);
+        self.wait.iter().all(|wait| within(wait, WAIT))
+            && self.distance.iter().all(|far| within(far, AROUND))
+            && within(&self.above, AROUND)
+    }
+}
+
+impl Object {
+    /// The sounds that it uses: its own, those with a key and that of its steps.
+    pub fn sounds(&self) -> impl Iterator<Item = u32> {
+        let own = self.sound.iter().filter_map(|own| own.sound);
+        let steps = self.animator.iter().filter_map(|animator| animator.steps);
+        let tracks = self.tracks.iter();
+        let tracks = tracks.filter(|track| track.property == Property::Sound);
+        let keys = tracks.flat_map(|track| &track.keys);
+        own.chain(steps).chain(keys.map(|key| key.value.x as u32))
+    }
+
+    /// Takes the sounds away that aren't there any more.
+    pub fn keep_sounds(&mut self, is_known: impl Fn(u32) -> bool) {
+        if let Some(own) = &mut self.sound {
+            own.sound = own.sound.filter(|id| is_known(*id));
+        }
+        if let Some(animator) = &mut self.animator {
+            animator.steps = animator.steps.filter(|id| is_known(*id));
+        }
+        for track in &mut self.tracks {
+            if track.property == Property::Sound {
+                track.keys.retain(|key| is_known(key.value.x as u32));
+            }
+        }
+        self.tracks.retain(|track| !track.keys.is_empty());
+    }
+}
+
 /// What an object plays.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -360,6 +434,9 @@ pub struct ObjectSound {
     pub starts: bool,
     /// It is equally loud everywhere, such as music.
     pub everywhere: bool,
+    /// It plays again and again around the camera, instead of where the object is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub around: Option<Ambience>,
     /// A group of the Mixer, instead of that of the sound.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
@@ -377,6 +454,7 @@ impl Default for ObjectSound {
             pitch: 1.0,
             starts: true,
             everywhere: false,
+            around: None,
             group: None,
             shared: None,
             attenuation: Attenuation::default(),
@@ -389,6 +467,9 @@ impl ObjectSound {
         let within = |value: f32, [low, high]: [f32; 2]| (low..=high).contains(&value);
         if !within(self.volume, VOLUME) || !within(self.pitch, PITCH) {
             return Err("has a sound with an impossible volume or pitch".into());
+        }
+        if !self.around.as_ref().is_none_or(Ambience::is_right) {
+            return Err("has a sound around the camera with an impossible number".into());
         }
         self.attenuation.check()
     }
@@ -406,7 +487,7 @@ impl ObjectSound {
         take!(attenuation.form, attenuation.falloff, attenuation.curve);
         take!(attenuation.size, attenuation.angles, attenuation.points);
         take!(attenuation.directional, attenuation.air, attenuation.walls);
-        take!(attenuation.echo);
+        take!(attenuation.echo, attenuation.doppler, around);
     }
 }
 
@@ -500,9 +581,8 @@ impl Document {
 
     /// The names of the objects that play a sound.
     pub fn players(&self, sound: u32) -> impl Iterator<Item = &str> {
-        let plays = move |own: &ObjectSound| own.sound == Some(sound);
         let objects = self.all_objects();
-        let objects = objects.filter(move |object| object.sound.as_ref().is_some_and(plays));
+        let objects = objects.filter(move |object| object.sounds().any(|known| known == sound));
         objects.map(|object| object.name.as_str())
     }
 
@@ -577,12 +657,14 @@ impl Document {
                 .map_err(|error| format!("the sound cue {:?} is broken: {error}", sound.name))?;
         }
         let reusables = self.reusables.iter_mut();
-        let reusables = reusables.filter(|known| known.object.sound.is_some());
+        let reusables = reusables.filter(|known| known.object.sounds().next().is_some());
         let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
         let objects = self.objects.iter_mut().chain(reusables);
-        for own in objects.filter_map(|object| object.sound.as_mut()) {
-            own.sound = own.sound.filter(|id| sounds.contains(id));
-            own.shared = own.shared.filter(has_attenuation);
+        for object in objects {
+            object.keep_sounds(|id| sounds.contains(&id));
+            if let Some(own) = &mut object.sound {
+                own.shared = own.shared.filter(has_attenuation);
+            }
         }
         Ok(())
     }

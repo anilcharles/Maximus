@@ -37,6 +37,9 @@ pub struct Animator {
     /// Other files with animations for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
+    /// The sound that plays when one of its feet lands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
 }
 
 impl Default for Animator {
@@ -48,6 +51,7 @@ impl Default for Animator {
             start: 0.0,
             in_place: true,
             files: Vec::new(),
+            steps: None,
         }
     }
 }
@@ -77,7 +81,7 @@ impl Animator {
                 }
             )*};
         }
-        take!(clip, speed, repeats, start, in_place, files);
+        take!(clip, speed, repeats, start, in_place, files, steps);
     }
 }
 
@@ -167,6 +171,12 @@ impl Actor {
             cast,
             playing: Arc::new(RwLock::new(playing)),
         }
+    }
+
+    /// Where all its bones are, before the object's own transform.
+    pub fn places(&self, time: f32) -> Vec<Mat4> {
+        let rig = &self.cast.rig;
+        rig.places(&self.read(|playing| playing.pose(time, rig)))
     }
 
     fn change(&self, change: impl FnOnce(&mut Playing)) {

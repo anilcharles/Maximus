@@ -46,8 +46,10 @@ use crate::{
     },
     settings::Settings,
     sky::Lighting,
+    sound_tools::find_sound,
     sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
     sounds::SOUND_FILES,
+    sounds::VOLUME,
     subsurface::FURTHEST,
     timeline::{Action, set_key, take_key},
 };
@@ -77,7 +79,7 @@ whatever its shape says. Setting its shape again throws the mesh away.
 
 Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Characters and scripts: see below. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
@@ -109,7 +111,8 @@ is different while the camera is inside. Set it with change_volume.
 
 Sounds are in the assets, most of them as files. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
-is only a place that a sound comes from, such as a stream. A Sound Cue is a sound that plays others by rules: one \
+is only a place that a sound comes from, such as a stream. With around, a sound plays again and again around the \
+camera, such as birds. change_characters gives a character footsteps, and set_keys lets sounds play at times of a clip. A Sound Cue is a sound that plays others by rules: one \
 of several by chance, a little different each time, or what fits the ground. Scripts play sounds by their name, and try_game tells \
 which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
 a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.
@@ -1518,7 +1521,7 @@ fn world_schema(_: &mut SchemaGenerator) -> Schema {
 }
 
 /// The properties that can have keys, by their names in `OBJECT`.
-const ANIMATED: [(&str, Property); 8] = [
+const ANIMATED: [(&str, Property); 9] = [
     ("position", Property::Location),
     ("rotation", Property::Rotation),
     ("scale", Property::Scale),
@@ -1527,6 +1530,7 @@ const ANIMATED: [(&str, Property); 8] = [
     ("glow", Property::Glow),
     ("power", Property::Power),
     ("reach", Property::Reach),
+    ("sound", Property::Sound),
 ];
 
 fn animated_schema(_: &mut SchemaGenerator) -> Schema {
@@ -1535,6 +1539,10 @@ fn animated_schema(_: &mut SchemaGenerator) -> Schema {
 
 /// The property with this name, and what it can be.
 fn animated(name: &str) -> Result<(Property, &'static Kind), String> {
+    if name == "sound" {
+        // Its keys have names instead of values.
+        return Ok((Property::Sound, &Kind::Text));
+    }
     let known = ANIMATED.iter().find(|(known, _)| *known == name);
     let field = OBJECT.iter().find(|field| field.name == name);
     known
@@ -1819,8 +1827,11 @@ struct NewKey {
     time: f32,
     /// What the property is then: a number, or a list of three. An object turns the way that its
     /// angles say, so 0 to 360 is a full turn.
+    /// For sound, it is the name of a sound of the assets that plays at this time.
     #[schemars(schema_with = "value_schema")]
     value: Value,
+    /// How loud a sound is, from 0 to 4. 1 if left out.
+    volume: Option<f32>,
     /// How it goes on to the next key: smooth slows down at each end, linear is always as fast, and
     /// hold stays and then jumps. Smooth if left out.
     #[schemars(schema_with = "easing_schema")]
@@ -1830,7 +1841,7 @@ struct NewKey {
 
 fn value_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
-        "type": ["number", "array"],
+        "type": ["number", "array", "string"],
         "items": { "type": "number" },
         "minItems": 3,
         "maxItems": 3,
@@ -2476,6 +2487,12 @@ fn keys_of(editor: &Editor, object: &Object) -> Value {
             .find(|(_, known)| *known == track.property)?;
         let (_, kind) = animated(name).ok()?;
         let keys = track.keys.iter().map(|key| {
+            if track.property == Property::Sound {
+                let sound = editor.document.sound(key.value.x as u32);
+                let name = sound.map_or("", |sound| &sound.name);
+                let volume = shown(&key.value.y);
+                return json!({ "time": shown(&key.time), "value": name, "volume": volume });
+            }
             let value = match kind {
                 Kind::Number(..) => shown(&key.value.x),
                 _ => shown(&key.value),
@@ -3136,8 +3153,19 @@ fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), Strin
         let place = find(editor, &key.object)?;
         let wrong = |error: String| format!("{}, {}: {error}", key.object, key.property);
         let (property, kind) = animated(&key.property).map_err(wrong)?;
+        if key.volume.is_some() && property != Property::Sound {
+            return Err(wrong("only a sound has a volume".into()));
+        }
+        let volume = key.volume.unwrap_or(1.0);
+        if !(VOLUME[0]..=VOLUME[1]).contains(&volume) {
+            return Err(wrong("the volume should be from 0 to 4".into()));
+        }
+        let sound = match (property, &key.value) {
+            (Property::Sound, Value::String(name)) => Some(find_sound(&editor.document, name)?),
+            _ => None,
+        };
         let object = &mut editor.document.objects[place];
-        if !property.fits(object.shape) {
+        if property != Property::Sound && !property.fits(object.shape) {
             let shape = object.shape.name().to_lowercase();
             return Err(wrong(format!("this does nothing for a {shape}")));
         }
@@ -3150,6 +3178,7 @@ fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), Strin
             )));
         }
         let value = match kind {
+            Kind::Text => Vec3::new(sound.unwrap_or(0) as f32, volume, 0.0),
             Kind::Number(..) => Vec3::splat(key.value.as_f64().unwrap_or_default() as f32),
             _ => serde_json::from_value(key.value.clone())
                 .map_err(|error| wrong(error.to_string()))?,
@@ -3815,6 +3844,8 @@ pub mod tests {
         Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
         Command::Animate(Action::AddKeys | Action::DuplicateKeys | Action::Ease(_)) => "set_keys",
         Command::Animate(Action::ToggleKey(_)) => "set_keys",
+        Command::Animate(Action::AddSound(_) | Action::SetSound(_)) => "set_keys",
+        Command::Animate(Action::SoundVolume(_)) => "set_keys",
         Command::Animate(Action::DeleteKeys) => "delete_keys",
         // Going from key to key, and recording what a person drags.
         Command::Animate(Action::NextKey | Action::PreviousKey) => "",

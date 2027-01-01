@@ -1,4 +1,4 @@
-//! Works out what is heard while a scene plays: which sounds, and how they reach the camera through
+//! Works out what is heard while a scene plays, or while the viewport shows how things move: which sounds, and how they reach the camera through
 //! the air, walls and the echo of a place. speakers.rs plays the result.
 
 use std::{
@@ -20,8 +20,9 @@ use crate::{
     editor::{Editor, Level, Play},
     game::Game,
     mixer::{MASTER, Mixer, Off, VOLUME, WhenFull},
+    moments::Moments,
     physics::Physics,
-    sounds::{Attenuation, CLEAR, Echo, dulled},
+    sounds::{Attenuation, CLEAR, Curve, Echo, Form, dulled},
     speakers::{self, Heard, Placed, Speakers, WHOLE},
     volumes::Volume,
 };
@@ -32,6 +33,8 @@ const AROUND_A_CORNER: f32 = 0.2;
 const LOOKS: f32 = 0.1;
 /// How much quieter a sound is that is fully muffled. It gets duller too.
 const MUFFLED: f32 = 0.6;
+/// The numbers of sounds that start at a moment go from here to `OWN`: see moments.rs.
+pub const MOMENTS: u32 = 1 << 30;
 /// The sound that an object has in the inspector, for scripts. Its index is added to this.
 pub const OWN: u32 = 1 << 31;
 
@@ -154,6 +157,11 @@ struct Live {
     /// How far it was, and how fast it gets closer, in meters and seconds.
     distance: Option<f32>,
     speed: f32,
+    /// Of an object that plays it around the camera: its number for scripts, its group of the Mixer and how the
+    /// sound reaches the camera.
+    given: Option<(u32, Option<u32>, Box<Attenuation>)>,
+    /// How long a sound around the camera still waits, in seconds.
+    waits: Option<f32>,
 }
 
 /// Everything that has to do with where sounds are.
@@ -166,24 +174,38 @@ pub struct Around<'a> {
     pub time: f32,
     /// In seconds, also while the scene is paused.
     pub clock: f32,
+    /// How objects move.
+    pub moves: Moves,
+    /// The scene is edited, and only what the viewport shows has sounds.
+    pub is_shown: bool,
     /// What the camera follows. It is between the camera and everything, and blocks nothing.
     pub following: Option<usize>,
 }
 
 impl Around<'_> {
     /// Where an object is now.
-    fn place(&self, index: usize) -> Option<(Vec3, Quat)> {
+    pub fn place(&self, index: usize) -> Option<(Vec3, Quat)> {
         let object = self.document.objects.get(index)?;
         let physics = self.physics;
         if let Some(place) = physics.and_then(|physics| physics.shown_at(index, self.time)) {
             let now = physics.and_then(|physics| physics.place_now(index));
             return Some((place, now.map_or(object.turn(), |(_, turn)| turn)));
         }
-        let posed = self.document.posed(object, Moves::Game, self.time);
+        let posed = self.document.posed(object, self.moves, self.time);
         let (_, turn, place) = posed
             .transform_at(self.time)
             .to_scale_rotation_translation();
         Some((place, turn))
+    }
+
+    /// How large an object is now.
+    pub fn scale(&self, index: usize) -> Vec3 {
+        let scale = self.physics.map(|physics| physics.scale(index));
+        scale.unwrap_or_else(|| {
+            let object = self.document.objects.get(index);
+            let posed = object.map(|object| self.document.posed(object, self.moves, self.time));
+            posed.map_or(Vec3::ONE, |object| object.scale)
+        })
     }
 
     /// If something is between the camera and a sound.
@@ -328,6 +350,14 @@ fn make_room(mixer: &Mixer, mut wishes: Vec<Wish>) -> HashMap<usize, u32> {
     full
 }
 
+/// If a cue has a Loop or something like that without an end.
+fn never_ends(document: &Document, sound: u32) -> bool {
+    let is_cue = document
+        .sound(sound)
+        .is_some_and(|asset| asset.cue.is_some());
+    is_cue && cue_player::length(document, sound, &mut |_| 0.0).is_none()
+}
+
 /// Seconds since the first time that somebody asked.
 fn clock() -> f32 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -366,10 +396,17 @@ pub struct Hearing {
     left_out: Vec<(f32, Playing)>,
     /// What scripts said to the parameters of cues, by the number of the sound.
     values: HashMap<u32, Values>,
+    /// Which sounds with a key and steps started.
+    moments: Moments,
     /// What cues chose last.
     memory: Memory,
     /// The sounds of each cue that are heard.
     parts: HashMap<u64, Vec<u64>>,
+    /// The sounds are those of a scene that is edited.
+    is_shown: bool,
+    /// The viewport showed how things move a frame ago, and when it stopped doing so.
+    showed: bool,
+    stopped: Option<f32>,
     /// The sound that the assets play.
     preview: Option<Preview>,
     /// The parameters and the distance that it plays with, for cues.
@@ -391,6 +428,7 @@ impl Hearing {
         self.left_out.clear();
         self.values.clear();
         self.memory.clear();
+        self.moments = Moments::default();
         self.parts.clear();
         self.time = 0.0;
         self.speakers.try_again();
@@ -467,6 +505,11 @@ impl Hearing {
         self.try_values.clear();
     }
 
+    /// If sounds are still heard that the viewport started.
+    pub fn rings(&self) -> bool {
+        self.is_shown && !self.live.is_empty()
+    }
+
     pub fn is_previewing(&self) -> bool {
         self.preview.is_some()
     }
@@ -509,6 +552,9 @@ impl Hearing {
             return;
         }
         if let Order::Play(script, sound, at) = order {
+            if (MOMENTS..OWN).contains(&script) {
+                self.end_endless(document, sound);
+            }
             let number = self.new_number();
             self.live
                 .push(Live::new(number, script, sound, at, Said::NOTHING));
@@ -589,14 +635,114 @@ impl Hearing {
         }
     }
 
+    /// Ends a sound that never ends by itself when a step, a key or something around the camera starts it again.
+    /// Else there would be more and more of it.
+    fn end_endless(&mut self, document: &Document, sound: u32) {
+        if never_ends(document, sound) {
+            let live = self.live.iter_mut();
+            for live in live.filter(|live| live.sound == sound && live.is_of_moment()) {
+                live.end();
+            }
+        }
+    }
+
+    /// Ends what the viewport started, some time after it stopped.
+    fn fade_away(&mut self, document: &Document) {
+        /// Long enough for a door that falls shut, in seconds.
+        const RINGS: f32 = 3.0;
+        let stopped = *self.stopped.get_or_insert_with(clock);
+        self.live.retain(|live| !never_ends(document, live.sound));
+        if clock() - stopped > RINGS {
+            self.live.iter_mut().for_each(Live::end);
+        }
+    }
+
+    /// Starts the sounds that play around the camera when it is their time.
+    fn play_around(&mut self, around: &Around, passed: f32) {
+        let document = around.document;
+        let ear = around.camera.position;
+        let mut new = Vec::new();
+        for live in self.live.iter_mut().filter(|live| live.script >= OWN) {
+            let At::Object(index) = live.at else { continue };
+            let own = document.objects.get(index);
+            let Some(own) = own.and_then(|object| object.sound.as_ref()) else {
+                continue;
+            };
+            let Some(ambience) = own.around else { continue };
+            let mut between = |[low, high]: [f32; 2]| {
+                self.last += 1;
+                low + (high - low) * cue_player::chance(self.last)
+            };
+            let waits = live.waits.get_or_insert_with(|| {
+                // Not all at the same moment when the scene starts.
+                between([0.0, ambience.wait[1]])
+            });
+            *waits -= passed;
+            if *waits > 0.0 {
+                continue;
+            }
+            *waits = between(ambience.wait);
+            let reaches = document.attenuation_of(own).map_or(1.0, |attenuation| {
+                let place = around.place(index).unwrap_or(live.place);
+                attenuation.at(place, ear).volume
+            });
+            if reaches <= 0.0 {
+                continue;
+            }
+            let (sin, cos) = between([0.0, std::f32::consts::TAU]).sin_cos();
+            let far = between(ambience.distance);
+            let place = ear + Vec3::new(cos * far, between([0.0, ambience.above]), sin * far);
+            // It gets quieter on the way to the farthest place, and isn't silent there.
+            let from = document.attenuation_of(own).unwrap_or(&own.attenuation);
+            let farthest = ambience.distance[0].max(ambience.distance[1]);
+            let reach = Attenuation {
+                form: Form::Sphere,
+                size: [1.0; 3],
+                falloff: (2.0 * (farthest + ambience.above)).max(1.0),
+                curve: Curve::Linear,
+                ..from.clone()
+            };
+            let given = (live.script, own.group, Box::new(reach));
+            let mut said = live.said;
+            said.fade(live.said.volume * own.volume * reaches, 0.0);
+            said.pitch *= own.pitch;
+            said.repeats = Some(false);
+            new.push((live.sound, At::Place(place), said, given));
+        }
+        // An endless one ends with the sound of its object.
+        let plays: Vec<_> = self.live.iter().map(|live| live.script).collect();
+        for live in &mut self.live {
+            let given = live.given.as_ref();
+            if given.is_some_and(|given| !plays.contains(&given.0))
+                && never_ends(document, live.sound)
+            {
+                live.end();
+            }
+        }
+        for (sound, at, said, given) in new {
+            self.end_endless(document, sound);
+            let number = self.new_number();
+            // Scripts know nothing of it.
+            let mut live = Live::new(number, 0, sound, at, said);
+            live.given = Some(given);
+            self.live.push(live);
+        }
+    }
+
     /// What is heard now, and the echo of the place.
     fn listen(&mut self, around: &Around, orders: Vec<Order>, paused: bool) -> (Vec<Told>, Echo) {
         let document = around.document;
         for order in orders {
             self.follow_order(document, order);
         }
-        self.follow_objects(document);
-        let passed = (around.time - self.time).max(0.0);
+        if !around.is_shown {
+            self.follow_objects(document);
+        }
+        // The viewport can go back to the start of a clip.
+        let passed = match around.is_shown {
+            true => (around.clock - self.clock).clamp(0.0, 0.25),
+            false => (around.time - self.time).max(0.0),
+        };
         self.time = around.time;
         // What goes on in a pause has no other time.
         let in_pause = match paused {
@@ -638,7 +784,13 @@ impl Hearing {
             }
             stays && is_there
         });
+        self.play_around(around, passed);
         let usual = Attenuation::default();
+        // The time of a clip starts again and again.
+        let now = match around.is_shown {
+            true => around.clock,
+            false => around.time,
+        };
         let mixer = around.mixer;
         let mut wishes = Vec::new();
         let mut told: Vec<(Told, Playing)> = Vec::new();
@@ -658,8 +810,13 @@ impl Hearing {
             };
             let own = object.and_then(|object| object.sound.as_ref());
             let own = own.filter(|_| live.script >= OWN);
+            if own.is_some_and(|own| own.around.is_some()) {
+                continue;
+            }
+            let given = live.given.as_ref().map(|given| given.2.clone());
             let attenuation = match (own, live.at) {
                 (Some(own), _) => document.attenuation_of(own),
+                _ if given.is_some() => given.as_deref(),
                 (None, At::Everywhere) => None,
                 (None, _) => {
                     let shared = asset.attenuation.and_then(|id| document.attenuation(id));
@@ -673,6 +830,7 @@ impl Hearing {
                 live.place = place;
             }
             let mut is_far = false;
+            let mut doppler_of = 1.0;
             let mut volume = asset.volume * live.said.volume * own.map_or(1.0, |own| own.volume);
             plain.push(volume);
             // At its loudest part, for when its group is full.
@@ -694,13 +852,19 @@ impl Hearing {
                 is_far = farthest <= 0.0;
                 most *= loudest;
                 live.follow_speed(live.place.0.distance(ear), passed);
+                doppler_of = doppler(live.speed, attenuation.doppler);
                 placed
             });
             // A cue without an end goes on later, too.
-            let repeats = live.said.repeats.unwrap_or(asset.repeats)
-                || asset.cue.is_some()
-                    && cue_player::length(document, live.sound, &mut |_| 0.0).is_none();
-            let group = mixer.known(document.group_of(live.sound, own.and_then(|own| own.group)));
+            let repeats =
+                live.said.repeats.unwrap_or(asset.repeats) || never_ends(document, live.sound);
+            let group = mixer.known(document.group_of(
+                live.sound,
+                match own {
+                    Some(own) => own.group,
+                    None => live.given.as_ref().and_then(|given| given.1),
+                },
+            ));
             let fate = match mixer.is_off(group) {
                 Some(Off::Muted(group)) => Fate::Muted(group),
                 Some(Off::NotInSolo) => Fate::NotInSolo,
@@ -732,7 +896,10 @@ impl Hearing {
                 from: live.played,
                 repeats,
                 volume,
-                pitch: asset.pitch * live.said.pitch * own.map_or(1.0, |own| own.pitch),
+                pitch: asset.pitch
+                    * live.said.pitch
+                    * own.map_or(1.0, |own| own.pitch)
+                    * doppler_of,
                 paused: paused && !asset.plays_in_pause,
                 place: placed,
                 cut: WHOLE,
@@ -762,7 +929,7 @@ impl Hearing {
                 // It would be in the middle when there is room again.
                 live.is_over = true;
                 self.news.push((live.script, false));
-                self.left_out.push((around.time + SHOWN, playing));
+                self.left_out.push((now + SHOWN, playing));
                 continue;
             }
             live.has_room = Some(playing.fate.is_heard());
@@ -787,7 +954,7 @@ impl Hearing {
                 document,
                 passed: if told.paused { 0.0 } else { passed_for(asset) },
                 distance: playing.distance.unwrap_or(0.0),
-                values: self.values.get(&live.script).unwrap_or(&nothing),
+                values: self.values.get(&live.told_as()).unwrap_or(&nothing),
                 is_over: &|number| speakers.is_over(number),
                 position: &|number| speakers.position(number),
                 memory: &mut self.memory,
@@ -821,7 +988,7 @@ impl Hearing {
             let numbers = parts.iter().map(|part| part.number).collect();
             self.parts.insert(live.number, numbers);
         }
-        self.left_out.retain(|(until, _)| *until > around.time);
+        self.left_out.retain(|(until, _)| *until > now);
         let left_out = self.left_out.iter().map(|(_, playing)| *playing);
         self.playing.extend(left_out);
         let live: HashSet<u32> = self.live.iter().map(|live| live.script).collect();
@@ -840,7 +1007,12 @@ impl Hearing {
     ) -> Vec<String> {
         let (mut told, echo) = match around {
             Some(around) => self.listen(&around, orders, paused),
-            None => (Vec::new(), Echo::NONE),
+            None => {
+                self.playing.clear();
+                self.left_out.clear();
+                self.parts.clear();
+                (Vec::new(), Echo::NONE)
+            }
         };
         let more = self.groups.iter().map(|(id, said)| (*id, said.volume));
         self.speakers.mix(mixer, more.collect());
@@ -945,7 +1117,27 @@ impl Live {
             cue: Playback::default(),
             distance: None,
             speed: 0.0,
+            given: None,
+            waits: None,
         }
+    }
+
+    /// The number that scripts say something about its parameters with.
+    fn told_as(&self) -> u32 {
+        self.given.as_ref().map_or(self.script, |given| given.0)
+    }
+
+    /// Lets it fade away, unless it does already.
+    fn end(&mut self) {
+        if !self.said.ends {
+            self.said.fade(0.0, 0.5);
+            self.said.ends = true;
+        }
+    }
+
+    /// If it started at a moment, so that nothing ends it but itself.
+    fn is_of_moment(&self) -> bool {
+        self.script == 0 || (MOMENTS..OWN).contains(&self.script)
     }
 
     /// How much of it reaches the camera, and how.
@@ -1095,17 +1287,50 @@ impl Editor {
         let plays = self.play != Play::Stopped && self.example.is_none();
         let orders = self.game.as_mut().map(Game::take_sound_orders);
         let document = self.game.as_ref().map_or(&self.document, Game::document);
-        let around = plays.then(|| Around {
+        let shows = !plays
+            && self.play == Play::Stopped
+            && self.example.is_none()
+            && (self.timeline.playing && self.previewed_clip().is_some()
+                || self.is_previewing_characters());
+        // The frame that comes to the end of a clip has its last sounds.
+        let showed = std::mem::replace(&mut self.hearing.showed, shows);
+        let clip = self.previewed_clip().and_then(|id| self.document.clip(id));
+        let is_over = clip.is_some_and(|clip| self.timeline.time >= clip.length);
+        let shows = shows || showed && !plays && is_over;
+        // What was started there can still come to its end.
+        let rings = !plays && self.hearing.rings();
+        match rings && !shows {
+            true => self.hearing.fade_away(&self.document),
+            false => self.hearing.stopped = None,
+        }
+        self.hearing.is_shown = !plays;
+        let (time, moves) = match plays {
+            true => (self.time, Moves::Game),
+            false => (self.shown_time(), self.moves()),
+        };
+        let mut moments = std::mem::take(&mut self.hearing.moments);
+        let around = (plays || shows || rings).then(|| Around {
             document,
             mixer: &self.document.mixer,
             physics: self.physics.as_ref(),
             camera: self.camera,
-            time: self.time,
+            time,
+            moves,
+            is_shown: !plays,
             clock: clock(),
             following: self.game.as_ref().and_then(Game::following),
         });
         let paused = self.play == Play::Paused;
-        let orders = orders.unwrap_or_default();
+        let mut orders = orders.unwrap_or_default();
+        if let Some(around) = around.as_ref().filter(|_| plays || shows) {
+            orders.extend(match &self.game {
+                Some(game) => moments.orders(around, game.characters()),
+                None => moments.shown_orders(around, &self.library),
+            });
+        } else {
+            moments.rest();
+        }
+        self.hearing.moments = moments;
         let problems = (self.hearing).go_on(around, orders, paused, document, &self.document.mixer);
         let news = std::mem::take(&mut self.hearing.news);
         if let Some(game) = &mut self.game {
@@ -1192,6 +1417,8 @@ mod tests {
                     camera: self.camera,
                     time: self.time,
                     clock: self.clock,
+                    moves: Moves::Game,
+                    is_shown: false,
                     following: None,
                 };
                 let orders = std::mem::take(&mut self.orders);
@@ -1664,5 +1891,163 @@ mod tests {
         test.camera.position.z = -9.0;
         let before = pitch;
         assert!((test.one(0.02).pitch - before).abs() < 0.02);
+    }
+
+    #[test]
+    fn an_attenuation_can_have_doppler_without_a_cue() {
+        let mut test = Test::new(vec![sound(AHEAD)]);
+        let own = test.document.objects[0].sound.as_mut().unwrap();
+        own.attenuation.doppler = 1.0;
+        let mut pitch = test.one(0.1).pitch;
+        assert_eq!(pitch, 1.0);
+        for _ in 0..15 {
+            test.camera.position.z -= 0.4;
+            pitch = test.one(0.02).pitch;
+        }
+        assert!(pitch > 1.04 && pitch < 1.07, "{pitch}");
+    }
+
+    #[test]
+    fn birds_sing_around_the_camera() {
+        let mut test = Test::new(vec![sound(Vec3::ZERO)]);
+        let own = test.document.objects[0].sound.as_mut().unwrap();
+        own.attenuation.size = [20.0; 3];
+        own.around = Some(crate::sounds::Ambience {
+            wait: [0.5, 1.0],
+            distance: [3.0, 6.0],
+            above: 2.0,
+        });
+        test.camera.position = Vec3::new(5.0, 1.0, 5.0);
+        // Nobody says when a file ends here, so all of them stay.
+        let (told, _) = test.after(10.0);
+        assert!((9..=21).contains(&told.len()), "{}", told.len());
+        for live in test.hearing.live.iter().filter(|live| live.script == 0) {
+            let way = live.place.0 - test.camera.position;
+            let far = way.with_y(0.0).length();
+            assert!((2.99..=6.01).contains(&far) && (0.0..=2.0).contains(&way.y));
+        }
+        assert!(told.iter().any(|told| told.place.unwrap().side > 0.2));
+        assert!(told.iter().any(|told| told.place.unwrap().side < -0.2));
+        // None start where it isn't heard.
+        let count = test.hearing.live.len();
+        test.camera.position.x = 500.0;
+        test.after(5.0);
+        assert_eq!(test.hearing.live.len(), count);
+    }
+
+    #[test]
+    fn far_birds_are_heard_and_know_what_scripts_say() {
+        let mut cue = Cue::of_sounds(&[7]);
+        let size = CueKind::Parameter {
+            name: "Size".into(),
+            choices: Vec::new(),
+            value: 0.0,
+        };
+        let size = cue.add(size, [0.0; 2]);
+        let blend = cue.add(CueKind::Blend, [0.0; 2]).unwrap();
+        cue.connect_by(blend, size).unwrap();
+        let hum = cue.nodes[1].id;
+        cue.connect(blend, 1, Some(hum)).unwrap();
+        cue.connect(OUTPUT, 0, Some(blend)).unwrap();
+        let mut test = with_cue(cue);
+        let own = test.document.objects[0].sound.as_mut().unwrap();
+        own.attenuation.size = [20.0; 3];
+        own.around = Some(crate::sounds::Ambience {
+            wait: [0.5, 1.0],
+            distance: [60.0, 90.0],
+            above: 0.0,
+        });
+        test.orders = vec![Order::Set(OWN, word("Size"), Value::Number(20.0))];
+        let (told, _) = test.after(5.0);
+        assert!(!told.is_empty() && told.iter().all(|told| told.volume > 0.4));
+        assert!(test.hearing.live.iter().all(|live| live.told_as() == OWN));
+    }
+
+    #[test]
+    fn endless_sounds_of_moments_do_not_pile_up() {
+        let mut test = with_cue(hum_through(CueKind::Loop { times: 0 }));
+        test.document.objects.clear();
+        for number in 0..4 {
+            let at = At::Place(AHEAD);
+            test.orders = vec![
+                Order::Play(MOMENTS + number, 8, at),
+                Order::Play(MOMENTS + 100 + number, 7, at),
+            ];
+            test.after(0.1);
+        }
+        let count = |test: &Test, sound| {
+            let live = test.hearing.live.iter();
+            live.filter(|live| live.sound == sound && !live.said.ends)
+                .count()
+        };
+        assert_eq!((count(&test, 8), count(&test, 7)), (1, 4));
+        // The viewport stops, and only what ends by itself may go on.
+        test.hearing.fade_away(&test.document);
+        assert_eq!((count(&test, 8), count(&test, 7)), (0, 4));
+    }
+
+    #[test]
+    fn an_endless_sound_around_the_camera_ends_with_its_object() {
+        let mut test = with_cue(hum_through(CueKind::Loop { times: 0 }));
+        let own = test.document.objects[0].sound.as_mut().unwrap();
+        own.around = Some(crate::sounds::Ambience {
+            wait: [0.5, 0.5],
+            distance: [2.0, 5.0],
+            above: 0.0,
+        });
+        test.after(3.0);
+        let count = |test: &Test| {
+            let live = test.hearing.live.iter();
+            live.filter(|live| live.given.is_some() && !live.said.ends)
+                .count()
+        };
+        assert_eq!(count(&test), 1);
+        test.orders = vec![Order::Stop(OWN, 0.0)];
+        test.after(1.0);
+        test.after(1.0);
+        assert_eq!(count(&test), 0);
+    }
+
+    #[test]
+    fn a_preview_plays_the_last_key_and_not_those_that_are_jumped_over() {
+        use crate::{
+            animation::{Easing, Key, Property, Track},
+            editor::{Below, Command},
+            timeline::Action,
+        };
+        let mut editor = Editor::new(None, None);
+        editor.document.sounds = Test::new(Vec::new()).document.sounds;
+        let clip = editor.document.add_clip();
+        (
+            editor.document.clips[0].length,
+            editor.document.clips[0].repeats,
+        ) = (1.0, false);
+        let keys = [0.5, 1.0].map(|time| Key {
+            time,
+            value: Vec3::new(7.0, 1.0, 0.0),
+            easing: Easing::Hold,
+        });
+        editor.document.objects[1].tracks.push(Track {
+            clip,
+            property: Property::Sound,
+            keys: keys.to_vec(),
+        });
+        editor.open_below(Below::Animation);
+        editor.go_to_time(0.95);
+        editor.run_now(Command::Animate(Action::Preview));
+        for _ in 0..3 {
+            editor.advance(0.03);
+            editor.hear();
+        }
+        assert!(!editor.timeline.playing);
+        assert_eq!(editor.hearing.moments.last, 1);
+        // Characters move, so sounds are heard, and somebody uses the ruler.
+        editor.document.clips[0].repeats = true;
+        editor.preview_characters(true);
+        for time in [0.8, 0.7, 0.2, 0.9] {
+            editor.go_to_time(time);
+            editor.hear();
+        }
+        assert_eq!(editor.hearing.moments.last, 1);
     }
 }

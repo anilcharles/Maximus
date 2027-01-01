@@ -11,6 +11,7 @@ use crate::{
     document::Object,
     editor::Editor,
     file_assets::FileKind,
+    sound_tools::find_sound,
     tools::{Outcome, asset_file, find_all, needs_editing, shown},
 };
 
@@ -38,6 +39,9 @@ pub struct ChangeCharacters {
     /// Leaves out the way that the animation itself goes over the ground. Usual, because a script or
     /// a clip moves the object.
     in_place: Option<bool>,
+    /// The name of the sound that plays each time one of its feet lands. Empty for none. If it is a Sound
+    /// Cue, its parameter Ground gets the name of the material under the foot.
+    footsteps: Option<String>,
     /// Lets all characters move in the viewport while nothing plays, or no longer.
     preview: Option<bool>,
 }
@@ -86,6 +90,10 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
         animator.repeats = given.repeats.unwrap_or(animator.repeats);
         animator.start = given.start.unwrap_or(animator.start);
         animator.in_place = given.in_place.unwrap_or(animator.in_place);
+        if let Some(name) = &given.footsteps {
+            let sound = (!name.is_empty()).then(|| find_sound(&editor.document, name));
+            animator.steps = sound.transpose()?;
+        }
         object.animator = Some(animator);
         let Some(cast) = editor.library.cast(&object) else {
             continue;
@@ -133,6 +141,7 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
         "start": shown(&animator.start),
         "in_place": animator.in_place,
         "files": file_names(&animator.files),
+        "footsteps": animator.steps.and_then(|id| editor.document.sound(id)).map(|known| &known.name),
     }))
 }
 
@@ -174,6 +183,17 @@ mod tests {
         assert_eq!(character["plays"], "wave");
         assert_eq!(character["animations"].as_array().unwrap().len(), 3);
         assert!(editor.is_previewing_characters());
+        let sound = r#"{"id": 7, "name": "Steps", "file": "steps.ogg"}"#;
+        let sound = serde_json::from_str(sound).unwrap();
+        editor.document.sounds.push(std::sync::Arc::new(sound));
+        let walk = json!({ "objects": [name], "footsteps": "Steps" });
+        let answer = call(&mut editor, "change_characters", walk).unwrap();
+        assert_eq!(answer[0]["character"]["footsteps"], "Steps");
+        let gone = json!({ "objects": [name], "footsteps": "Clogs" });
+        assert!(call(&mut editor, "change_characters", gone).is_err());
+        let off = json!({ "objects": [name], "footsteps": "" });
+        call(&mut editor, "change_characters", off).unwrap();
+        editor.document.sounds.clear();
         editor.advance(0.5);
         assert_eq!(editor.shown_time(), 0.5);
         // What is wrong changes nothing.

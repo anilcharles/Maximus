@@ -203,3 +203,8 @@ Do these by hand:
    while Again and Again is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
    some with C, and undo it all. Give the cue to an object, and change the parameter in a script with `set`. Try to delete a
    sound that the cue plays: it says why not.
+   In the Animation tab, select an object and add a sound at two times with the loudspeaker button. Drag one, choose another sound
+   for it and preview the clip: each is heard when the line passes it, also in the game. Give a character with a walk Footsteps
+   and press Preview: it is heard when a foot lands, and not while it jumps in the game. Use a cue with a Ground parameter, and walk
+   from one material to another. Check Around Camera for an Ambient Sound and play: it comes from other sides each time, and ends
+   outside of its range. Set Doppler to 1 and let the object drive past.

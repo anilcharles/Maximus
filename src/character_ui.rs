@@ -186,6 +186,22 @@ impl Editor {
                      script or a clip moves the object",
                 );
             }
+            if cast.rig.bends && !cast.clips.is_empty() {
+                let reset = property(ui, "Footsteps", animator.steps.is_some(), |ui| {
+                    let row = ui.scope(|ui| {
+                        if let Some(id) = self.choose_sound(ui, animator.steps, &[]) {
+                            animator.steps = Some(id);
+                        }
+                    });
+                    row.response.on_hover_text(
+                        "Plays each time a foot lands. In a Sound Cue, the parameter Ground gets the \
+                         name of the material under the foot",
+                    );
+                });
+                if reset {
+                    animator.steps = None;
+                }
+            }
             let mut gone = None;
             for (place, file) in animator.files.iter().enumerate() {
                 property(ui, if place == 0 { "Files" } else { "" }, false, |ui| {
