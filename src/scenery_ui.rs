@@ -69,7 +69,7 @@ impl Editor {
                     "How wide the level ground along the river is, in meters",
                 ),
                 (
-                    "River bed",
+                    "River Bed",
                     &mut new.river,
                     usual.river,
                     terrain::RIVER,
@@ -208,7 +208,7 @@ pub fn look_rows(ui: &mut Ui, look: &mut Look, usual: &Look) {
     if reset {
         *look = *usual;
     }
-    flag(ui, "Film tones", &mut look.film_tone, usual.film_tone);
+    flag(ui, "Film Tones", &mut look.film_tone, usual.film_tone);
     for (name, value, usual, limits) in [
         ("Bloom", &mut look.bloom, usual.bloom, 0.0..=1.0),
         ("Contrast", &mut look.contrast, usual.contrast, 0.5..=2.0),

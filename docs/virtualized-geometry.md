@@ -5,7 +5,7 @@ Draws each part of a mesh only as detailed as can be seen, after
 (Karis et al., 2021).
 
 It is off in every preset. Switch it on in the **Render** tab under **Large Scenes**, or start with
-`--with high+virtualizedgeometry`. **Show clusters** gives each cluster a color of its own.
+`--with high+virtualizedgeometry`. **Show Clusters** gives each cluster a color of its own.
 
 ## How it works
 
@@ -19,7 +19,7 @@ It is off in every preset. Switch it on in the **Render** tab under **Large Scen
 3. **Choosing.** Everything is on the graphics card from the start. Compute passes pick, for every
    picture, the clusters that are in view and just exact enough: wrong by at most half a pixel. A
    cluster and its replacement are judged by the same numbers, so there are no cracks. With
-   **Simpler meshes far away** off, everything is drawn at full detail.
+   **Simpler Meshes Far Away** off, everything is drawn at full detail.
 4. **Drawing.** The corners of the chosen triangles are written into an index buffer, so that a
    corner that several triangles share is only moved once. Three indirect draws put them into the
    G-buffer, so they are lit, shaded and upscaled like everything else.
@@ -28,7 +28,7 @@ With `impostors` on too, small, distant objects are drawn as flat pictures inste
 
 There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
 million with holes, which takes up to 576 MiB, less on a graphics card with small buffers. If a view
-needs more, everything gets coarser until it fits, also with **Simpler meshes far away** off, and
+needs more, everything gets coarser until it fits, also with **Simpler Meshes Far Away** off, and
 finer again when there is room. If even 8 times as coarse doesn't fit, whole meshes are drawn. This
 takes a few frames, so a saved picture of such a view can have holes. The log says when it happens.
 

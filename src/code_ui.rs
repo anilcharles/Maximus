@@ -829,7 +829,7 @@ impl Editor {
             let about = self.builds.described.get(&script.id).cloned();
             let name = script.title();
             section_named(ui, &format!("script {}", script.name), &name, |ui| {
-                wide_property(ui, "Code", NAMES, false, |ui| {
+                wide_property(ui, "File", NAMES, false, |ui| {
                     if ui
                         .button(script.file())
                         .on_hover_text("Edit the code")
@@ -864,6 +864,10 @@ impl Editor {
         if let Some(place) = gone {
             object.scripts.remove(place);
         }
+    }
+
+    /// Below all sections, where it doesn't push the properties down.
+    pub fn add_script_button(&mut self, ui: &mut Ui, object: &Object) {
         if is_searching(ui) {
             return;
         }
@@ -898,9 +902,9 @@ impl Editor {
                         crate::reusable_ui::explain(ui, before, start.about());
                     };
                     new(ui, Start::Script.label(), Start::Script);
-                    sub_menu(ui, "New Code for a Kind", |ui| {
+                    sub_menu(ui, "New Script for a Kind", |ui| {
                         for kind in Start::KINDS {
-                            new(ui, &format!("New {} Code", kind.label()), kind);
+                            new(ui, &format!("New {} Script", kind.label()), kind);
                         }
                     });
                 });
@@ -913,7 +917,7 @@ impl Editor {
             return;
         };
         let field = Id::unique(("asset code name", id));
-        let name = asset_name(ui, icons::CODE, &script.name, "Rust code", field, rename);
+        let name = asset_name(ui, icons::CODE, &script.name, "Script", field, rename);
         if let Some(name) = name {
             self.code_act(CodeAct::Rename(id, name));
         }
@@ -940,7 +944,7 @@ impl Editor {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
                 ));
-                property(ui, "This scene", false, |ui| {
+                property(ui, "This Scene", false, |ui| {
                     let mut runs = self.document.runs_rules(id);
                     let hint = "These rules run in this scene. Each scene can have its own";
                     check(ui, &mut runs, "").on_hover_text(hint);
@@ -1385,7 +1389,7 @@ mod tests {
             .1;
         click(&mut editor, &context, add, PointerButton::Primary);
         let texts = draw(&mut editor, &context, Vec::new());
-        assert!(texts.iter().any(|(text, _)| text == "New Code File"));
+        assert!(texts.iter().any(|(text, _)| text == "New Script"));
         let mut files = texts.iter().filter(|(text, _)| text == "Script");
         let file = files.next().unwrap().1;
         click(&mut editor, &context, file, PointerButton::Primary);

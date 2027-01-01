@@ -51,7 +51,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it. Each of the three
   has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders
-  with a handle. Sections where nothing is set start folded. Render has the techniques in groups,
+  with a handle. Sections where nothing is set start folded. Add Script and
+  Add Sound are below the last section. Render has the techniques in groups,
   with what they cost.
 - **Assets, Console, Animation and Mixer** along the bottom. Assets can be dragged into the scene. Files are
   imported into Assets first and placed from there. Where a panel lets a person choose a new file, it

@@ -284,7 +284,7 @@ impl Editor {
             }
             if let Some(clip) = playing {
                 number(ui, "Speed", &mut animator.speed, usual.speed, SPEEDS, false);
-                flag(ui, "Repeats", &mut animator.repeats, usual.repeats);
+                flag(ui, "Loop", &mut animator.repeats, usual.repeats);
                 let longest = clip.animation.length.max(animator.start);
                 let longest = longest.clamp(0.1, *STARTS.end());
                 let row = ui.scope(|ui| {
@@ -297,7 +297,7 @@ impl Editor {
             }
             if cast.rig.bends && !cast.clips.is_empty() {
                 let row = ui.scope(|ui| {
-                    flag(ui, "In place", &mut animator.in_place, usual.in_place);
+                    flag(ui, "In Place", &mut animator.in_place, usual.in_place);
                 });
                 row.response.on_hover_text(
                     "Leaves out the way that the animation itself goes over the ground, because a \
