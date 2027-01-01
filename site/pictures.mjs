@@ -23,10 +23,11 @@ if (process.argv[2] === '--parts') {
 // the ground of docs/mountains on the branch feature/mountain-ground, drawn with
 //   maximus --reference --open website-view.json --size 3840x2160 --samples 200
 // That scene isn't in the repository yet. This only makes its files: node pictures.mjs --mountains summit.png
-// The valley is docs/valley.py, drawn the same way: node pictures.mjs --valley valley.png
+// The valley is docs/valley.py, drawn the same way with `--samples 16` and then
+// cleaned with Open Image Denoise: node pictures.mjs --valley valley.png
 if (['--mountains', '--valley'].includes(process.argv[2])) {
   const scene = process.argv[2].slice(2);
-  for (const width of [960, 1920, 3840]) {
+  for (const width of [960, 1920, 2880, 3840]) {
     await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `${scene}-high-${width}.webp`));
   }
   process.exit();

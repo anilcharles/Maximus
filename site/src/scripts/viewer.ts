@@ -143,7 +143,7 @@ export class Viewer {
     if (first !== shade.length) throw new Error('The shade belongs to another version of the model');
   }
 
-  /** A dark floor that fades into the page. From below it can't be seen, so it hides nothing. */
+  /** A dark floor that fades into the background. From below it can't be seen, so it hides nothing. */
   private stand(shade: THREE.Texture) {
     if (!this.floor) {
       const material = new THREE.MeshStandardMaterial({ color: 0x3c3e42, roughness: 0.62, transparent: true, depthWrite: false });

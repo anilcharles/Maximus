@@ -76,7 +76,7 @@ impl Game for Waves {
       {CONTENTS.map(([id, name]) => <a href={'#' + id}>{name}</a>)}
     </nav></section>
 
-  <section class="wrap block split"><div><h2 id="build">Build and start it</h2></div>
+  <section class="wrap block split" id="build"><div><h2>Build and start it</h2></div>
     <div class="prose">
       <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows. On Linux, opening and saving scenes, and choosing a folder for pictures, also needs <code>zenity</code> or <code>xdg-desktop-portal</code>, which most desktops come with.</p>
       <pre tabindex="0"><code>git clone {REPO}.git
@@ -110,7 +110,7 @@ cargo run --release</code></pre>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="code">Make a game</h2></div>
+  <section class="wrap block split" id="code"><div><h2>Make a game</h2></div>
     <div class="prose">
       <p>Code decides what happens while a scene plays. It is written in Rust, in files that lie in <code>Assets</code> next to the materials. They need <a href="https://rustup.rs">Rust</a> on your computer, also if you downloaded Maximus. If the part for WebAssembly is missing, <code>Game</code> &gt; <code>Set Up Rust for Code</code> downloads it.</p>
       <h3>Start with a player</h3>
@@ -154,7 +154,7 @@ cargo run --release</code></pre>
       <p>Code belongs to its scene, like materials do. <code>Duplicate Scene</code> takes it along, and <code>Game</code> &gt; <code>Import Code File</code> brings in one from another place. The code can't be changed while the game plays. Scripts can't go to another scene, play sounds or build menus yet, and a game can only be played in Maximus. They can't change what <code>Procedural Generation</code> placed either, unless you turn it into objects first.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="controls">Controls</h2></div>
+  <section class="wrap block split" id="controls"><div><h2>Controls</h2></div>
     <div class="prose">
       {CONTROLS.map(({ title, keys }) => <>
         <h3>{title}</h3>
@@ -162,7 +162,7 @@ cargo run --release</code></pre>
       </>)}
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="scenes">Scenes and presets</h2></div>
+  <section class="wrap block split" id="scenes"><div><h2>Scenes and presets</h2></div>
     <div class="prose">
       <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from the start screen or <code>Assets</code>, or by name. To change one, choose <code>File</code> &gt; <code>Edit a Copy</code>. A project you saved opens with <code>--open</code>. With <code>--reference</code> or <code>--bench</code>, that is the scene that was open when you saved it.</p>
       <p>The example <code>v8</code> is an engine in a photo studio. It is too large to come with Maximus: click it on the start screen or in <code>Assets</code> to download it once, and again to open a copy that you can change.</p>
@@ -183,7 +183,7 @@ cargo run --release -- --with high-gtao</code></pre>
         <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td>{i < 10 ? <kbd>{(i + 1) % 10}</kbd> : null}</td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="methods">Path tracing methods</h2></div>
+  <section class="wrap block split" id="methods"><div><h2>Path tracing methods</h2></div>
     <div class="prose">
       <p><code>Path Traced</code> is the way the viewport draws. <code>Method</code> in the <code>Render</code> tab chooses how it finds the light. All three aim for the same light, and differ in speed, noise and how exact they are. If you are not sure, stay with <code>Brute Force</code>.</p>
       <p>A path starts at the camera and bounces from surface to surface, as light does the other way round. Each one finds a bit of the light, by chance. That is why a new picture is noisy, and gets clear as more samples come in.</p>
@@ -205,7 +205,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>The numbers come from a small picture on a computer without a graphics card, so yours will differ. <a href={`${REPO}/blob/main/docs/rendering-experiments.md#methods-for-path-tracing`}>All measurements, and the methods we left out</a>.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="device">Graphics card or processor</h2></div>
+  <section class="wrap block split" id="device"><div><h2>Graphics card or processor</h2></div>
     <div class="prose">
       <p><code>Device</code> in the <code>Render</code> tab chooses what follows the light in <code>Path Traced</code>, as in Cycles. The list has the names of what your computer has, such as <code>Apple M1 Max (GPU Compute)</code> and <code>Apple M1 Max (CPU)</code>. It also counts for the Render Queue. The other modes always use the graphics card.</p>
       <p><b>GPU Compute</b> is the graphics card. It is much faster on most computers. It has to have ray queries and timers.</p>
@@ -213,7 +213,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>What the processor needs depends on the system. On a Mac, it needs macOS 15 or later, and on Windows a newer version of the system: Windows Server 2025 works, and older ones may not. Releases come with everything else. If you build Maximus yourself, run <code>./get-cpu-renderer.sh</code> once. On Linux, install lavapipe, which is often in the package <code>mesa-vulkan-drivers</code>.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="measure">Measure your computer</h2></div>
+  <section class="wrap block split" id="measure"><div><h2>Measure your computer</h2></div>
     <div class="prose">
       <pre tabindex="0"><code>cargo run --release -- --gpu-info
 cargo run --release -- --bench --quick</code></pre>

@@ -11,7 +11,8 @@ import { url } from '../engine';
 // What a click on a picture opens: all of its pixels.
 const full = async (src) => (await getImage({ src, quality: 90 })).src;
 // The widths of a picture from pictures.mjs, for srcset.
-const srcset = (scene) => [960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ');
+const srcset = (scene, widths = [960, 1920, 3840]) => widths.map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ');
+const LARGE = [960, 1920, 2880, 3840];
 const half = { widths: [480, 760, 1100, 1700], sizes: '(max-width: 860px) 100vw, 680px', quality: 90 };
 const gallery = [
   ['outdoor', 'A forest clearing with tall grass and shadows of the trees across it'],
@@ -26,11 +27,11 @@ const gallery = [
     <a class="button" href={url('docs/') + '#build'}>Get Maximus</a>
   </section>
   <div class="peak">
-    <img src={url('img/scenes/mountains-high-1920.webp')} srcset={srcset('mountains')} sizes="(max-width: 860px) 930px, (max-width: 1600px) 1600px, 100vw" width="3840" height="2160" fetchpriority="high" alt="The snowy summit of Glacier Peak in low sun, with hazy mountains to the horizon, path traced by Maximus" />
+    <img src={url('img/scenes/mountains-high-1920.webp')} srcset={srcset('mountains', LARGE)} sizes="(max-width: 860px) 930px, (max-width: 1600px) 1600px, 100vw" width="3840" height="2160" fetchpriority="high" alt="The snowy summit of Glacier Peak in low sun, with hazy mountains to the horizon, path traced by Maximus" />
   </div>
 
   <section class="wrap editor" id="editor">
-    <a href={await full(editor)}><Image src={editor} widths={[640, 960, 1440, 2480, 3840]} sizes="(max-width: 1300px) 100vw, 1240px" quality={90} loading="eager" alt="The Maximus editor with the snowy mountains open: the lake and the woods in the list on the left, the summit in the middle and the settings of the terrain on the right" /></a>
+    <a href={await full(editor)}><Image src={editor} widths={[640, 960, 1440, 2480, 3840]} sizes="(max-width: 1300px) 100vw, 1240px" quality={90} loading="eager" alt="The Maximus editor with the snowy mountains open: the lake and the woods in the list on the left, the summit in the middle and the settings of the lake on the right" /></a>
     <p>Drag things into the scene, light it, write its rules and play it, all in one window. It is at an early stage: games can't be exported as programs of their own yet, and there is no sound.</p>
   </section>
 
@@ -46,7 +47,7 @@ const gallery = [
 
   <section id="gallery">
     <div class="view">
-      <a href={url('img/scenes/valley-high-3840.webp')}><img src={url('img/scenes/valley-high-1920.webp')} srcset={srcset('valley')} sizes="(max-width: 860px) 860px, (max-width: 1280px) 1280px, 100vw" width="3840" height="2160" alt="A dry valley with firs and grass in front of mountains, path traced by Maximus" loading="lazy" /></a>
+      <a href={url('img/scenes/valley-high-3840.webp')}><img src={url('img/scenes/valley-high-1920.webp')} srcset={srcset('valley', LARGE)} sizes="(max-width: 860px) 860px, (max-width: 1280px) 1280px, 100vw" width="3840" height="2160" alt="A dry valley with firs and grass in front of mountains, path traced by Maximus" loading="lazy" /></a>
       <h2>Light as in film.</h2>
     </div>
     <div class="wrap gallery">

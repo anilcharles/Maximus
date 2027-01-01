@@ -19,7 +19,8 @@ Go through this for every change to the website before calling it done.
 4. **Pictures.** Pictures of the editor and the demos should be 4K, 3840 pixels wide. The home page has:
    - the summit at the top and the valley, path traced: `pictures.mjs` says how
    - the editor, `src/assets/editor-mountains.jpg`: the whole landscape is open, so its lake and woods are
-     in the Hierarchy, Path Traced is on, and the view is that of the picture at the top
+     in the Hierarchy, Path Traced is on, and the view is that of the picture at the top. Its height maps need the branch feature/mountain-ground,
+     so select the lake, not the terrain, until that is in main
    - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`)
      and `assets/material-editor.png` by `node pictures.mjs --parts`
    - `src/assets/v8.webp`, the engine as the Assets page shows it, without the background
