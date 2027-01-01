@@ -1087,11 +1087,13 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out.
+  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
 - Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
   ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
   another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.
-  Those that have scripts, hold something or have swinging parts get their own copy first. What a generator places always shares.
-  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
+  Those that have scripts, hold something, have swinging parts or play once get their own copy first. What a generator places
+  always shares if it has an animation, and is then drawn as whole meshes too, so thousands of them can be slow.
+  Without room for even one copy of each look, some stand still, and the log says how many.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

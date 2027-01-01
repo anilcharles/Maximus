@@ -1924,14 +1924,15 @@ impl Library {
     }
 
     /// What moves the objects that play animations, by their places among all objects, and which copy of
-    /// its meshes each shares with others, if any. Those that there is no room for are missing.
+    /// its meshes each shares with others, if any. Those that there is no room for are missing. Also what
+    /// all copies take of the room.
     fn actors(
         &self,
         document: &Document,
         objects: &[(usize, (usize, &Object))],
         characters: Option<&Characters>,
         room: u64,
-    ) -> HashMap<usize, (Actor, Option<(crowds::Kind, usize)>)> {
+    ) -> (HashMap<usize, (Actor, Option<Shared>)>, u64) {
         let mut found = Vec::new();
         let mut wishes = Vec::new();
         // Who something hangs on.
@@ -1970,8 +1971,13 @@ impl Library {
                 let at = clips.iter().position(|known| Arc::ptr_eq(known, clip))?;
                 Some((animator, at, clip.length().max(1e-3)))
             });
+            // It looks the same as if it stood still.
+            if is_made && played.is_none() {
+                continue;
+            }
             let kind = played.map(|(animator, clip, _)| crowds::Kind {
                 meshes: parts.iter().map(|(mesh, _)| *mesh).collect(),
+                cast: Arc::as_ptr(&actor.cast) as usize,
                 clip,
                 speed: animator.speed.to_bits(),
                 repeats: animator.repeats,
@@ -1986,7 +1992,8 @@ impl Library {
                 }
             });
             let swings = animator.is_some_and(|animator| !animator.loose.is_empty());
-            let is_alone = swings || !object.scripts.is_empty() || holders.contains(&place);
+            let ends = animator.is_some_and(|animator| !animator.repeats);
+            let is_alone = swings || ends || !object.scripts.is_empty() || holders.contains(&place);
             wishes.push(crowds::Wish {
                 kind,
                 phase,
@@ -1999,7 +2006,26 @@ impl Library {
             });
             found.push((place, object, actor));
         }
-        let copies = crowds::share(&wishes, room);
+        let mut copies = crowds::share(&wishes, room);
+        // Surfaces that a material moves need room too, and come later.
+        let displaces = || {
+            document
+                .objects
+                .iter()
+                .filter_map(|object| object.material)
+                .any(|id| {
+                    let found = document
+                        .material(id)
+                        .and_then(|one| one.resolve(&document.materials));
+                    found.is_some_and(|(_, graph, values)| {
+                        graph.with_values(&values).displacing().is_some()
+                    })
+                })
+        };
+        if copies.iter().any(|copy| *copy != crowds::Copy::Own) && displaces() {
+            copies = crowds::share(&wishes, room / 4 * 3);
+        }
+        let taken = crowds::taken(&wishes, &copies);
         let still = copies
             .iter()
             .filter(|copy| **copy == crowds::Copy::None)
@@ -2021,7 +2047,7 @@ impl Library {
             }
             crowds::Copy::None => None,
         });
-        moved.collect()
+        (moved.collect(), taken)
     }
 
     fn look(&self, object: &Object) -> &Look {
@@ -2339,9 +2365,10 @@ impl Library {
                 *place >= document.objects.len() || !is_hidden_with(*place, object)
             })
             .collect::<Vec<_>>();
-        let mut actors = self.actors(document, &objects, characters, room);
+        let (mut actors, taken) = self.actors(document, &objects, characters, room);
+        room = room.saturating_sub(taken);
         // The meshes of each copy that many characters share, once it is there.
-        let mut crowd: HashMap<(crowds::Kind, usize), Vec<usize>> = HashMap::new();
+        let mut crowd: HashMap<Shared, Vec<usize>> = HashMap::new();
         for (place, (number, object)) in objects {
             let is_own = place < document.objects.len();
             let falls = physics.and_then(|physics| physics.placed(place));
@@ -2419,8 +2446,6 @@ impl Library {
                     let own = parts.iter().map(|(_, own)| *own);
                     posed.extend(known.iter().copied().zip(own));
                 } else {
-                    let bytes = self.bytes_of_pose(parts);
-                    room = room.saturating_sub(bytes);
                     posed.extend(parts.iter().map(|&(mesh, own)| {
                         scene.meshes.push(self.meshes[mesh].clone());
                         (scene.meshes.len() - 1, own)
@@ -2616,6 +2641,9 @@ fn bytes_of<'a>(meshes: impl IntoIterator<Item = &'a Arc<Mesh>>) -> u64 {
     let [points, triangles] = bytes.fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
     points.max(triangles)
 }
+
+/// A copy that many characters use: what they have in common, and its number.
+type Shared = (crowds::Kind, usize);
 
 /// The place of an object's own mesh in the scene. Copies of an object share theirs, so they are
 /// drawn together. Nothing for a mesh that lost all its faces.
@@ -2953,6 +2981,7 @@ mod tests {
                 start: length * index as f32 / 200.0,
                 ..Animator::default()
             });
+            one.position.x = index as f32 * 3.0;
             document.objects.push(one);
         }
         // With room, each has its own.
@@ -2976,6 +3005,26 @@ mod tests {
         let pose = |index: usize| scene.characters[index].joints_at(0.1);
         let last = scene.characters.len() - 1;
         assert_ne!(pose(last), pose(last - 1));
+
+        // The same animation of the same model is another one when it isn't In Place.
+        for object in document.objects.iter_mut().step_by(2) {
+            object.animator.as_mut().unwrap().in_place = false;
+        }
+        let scene = library.scene(&document, Moves::Game);
+        for (mesh, _) in &library.look(&pillar).meshes {
+            assert!(scene.objects.iter().all(|one| one.mesh != *mesh));
+        }
+        for one in &scene.characters {
+            let users = (scene.objects.iter()).filter(|object| one.meshes.contains(&object.mesh));
+            let places: HashSet<bool> = users
+                .map(|object| {
+                    let same = |known: &&Object| known.transform() == object.transform;
+                    let known = document.objects.iter().find(same).unwrap();
+                    known.animator.as_ref().unwrap().in_place
+                })
+                .collect();
+            assert_eq!(places.len(), 1);
+        }
     }
 
     #[test]

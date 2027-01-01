@@ -2,7 +2,7 @@
 //! with its bones, so only some fit into a scene. The others share copies: characters that look alike and
 //! play the same animation are drawn with one of a few copies, each at another place in the animation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How many copies of a look are there at most for one animation.
 const MOST_PHASES: usize = 16;
@@ -15,6 +15,8 @@ const SHARED_ROOM: u64 = 2;
 pub struct Kind {
     /// The places of its meshes in the library.
     pub meshes: Vec<usize>,
+    /// Tells its cast from others: with other files or not In Place, the same model has other animations.
+    pub cast: usize,
     /// The place of the animation in the cast.
     pub clip: usize,
     /// The bits of the number.
@@ -37,7 +39,8 @@ pub struct Wish {
 /// Who gets a copy of their own first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Needs {
-    /// Scripts move it, something hangs on it, or parts of it swing, which only works with its own copy.
+    /// Scripts move it, something hangs on it, parts of it swing or it plays only once, which only works
+    /// well with its own copy.
     Own,
     Any,
     /// One of the many that a generator places.
@@ -54,15 +57,12 @@ pub enum Copy {
     None,
 }
 
-/// Decides for each character what moves it, within `room`. If all fit, each that can have its own copy has
-/// one.
-pub fn share(wishes: &[Wish], room: u64) -> Vec<Copy> {
-    let own = || wishes.iter().filter(|wish| wish.needs != Needs::Shared);
-    let all_fit =
-        own().map(|wish| wish.bytes).sum::<u64>() <= room && own().count() == wishes.len();
-    if all_fit {
-        return vec![Copy::Own; wishes.len()];
-    }
+/// How many phases each kind has, and what all of them take. Every kind gets as many as fit into `most`, and
+/// the most common ones come first if not even one each fits.
+fn phases<'a>(
+    wishes: impl Iterator<Item = &'a Wish>,
+    most: u64,
+) -> (HashMap<&'a Kind, usize>, u64, bool) {
     // How many want each kind, in the order of the first of them.
     let mut kinds: Vec<(&Kind, usize, u64)> = Vec::new();
     let mut known = HashMap::new();
@@ -74,9 +74,7 @@ pub fn share(wishes: &[Wish], room: u64) -> Vec<Copy> {
         }
         kinds[at].1 += 1;
     }
-    // Every kind gets as many phases as fit, and the most common ones first if not even one each fits.
     kinds.sort_by_key(|(_, count, _)| std::cmp::Reverse(*count));
-    let most = room / SHARED_ROOM;
     let needed = |phases: usize| -> u64 {
         let bytes = kinds
             .iter()
@@ -87,16 +85,32 @@ pub fn share(wishes: &[Wish], room: u64) -> Vec<Copy> {
         .rev()
         .find(|phases| needed(*phases) <= most);
     let phases = phases.unwrap_or(1);
-    let mut left = most;
-    let mut shared: HashMap<&Kind, usize> = HashMap::new();
+    let mut taken = 0;
+    let mut shared = HashMap::new();
     for (kind, count, bytes) in &kinds {
         let phases = phases.min(*count);
-        if let Some(rest) = left.checked_sub(phases as u64 * bytes) {
-            left = rest;
-            shared.insert(kind, phases);
+        let more = taken + phases as u64 * bytes;
+        if more <= most {
+            taken = more;
+            shared.insert(*kind, phases);
         }
     }
-    let mut room = room - (most - left);
+    let all_fit = shared.len() == kinds.len();
+    (shared, taken, all_fit)
+}
+
+/// Decides for each character what moves it, within `room`. If all fit, each that can have its own copy has
+/// one.
+pub fn share(wishes: &[Wish], room: u64) -> Vec<Copy> {
+    let own = wishes.iter().filter(|wish| wish.needs != Needs::Shared);
+    let own: u64 = own.map(|wish| wish.bytes).sum();
+    let always = wishes.iter().filter(|wish| wish.needs == Needs::Shared);
+    let enough = room.checked_sub(own).map(|left| phases(always, left));
+    let (shared, taken, _) = match enough {
+        Some(found) if found.2 => found,
+        _ => phases(wishes.iter(), room / SHARED_ROOM),
+    };
+    let mut room = room - taken;
     let mut copies = vec![Copy::None; wishes.len()];
     let mut order: Vec<usize> = (0..wishes.len()).collect();
     order.sort_by_key(|&index| wishes[index].needs);
@@ -108,17 +122,36 @@ pub fn share(wishes: &[Wish], room: u64) -> Vec<Copy> {
         } else if let Some(kind) = &wish.kind
             && let Some(&phases) = shared.get(kind)
         {
-            let nearest = (wish.phase.clamp(0.0, 1.0) * phases as f32).round() as usize;
-            // The end of one that repeats is its start.
-            let nearest = match kind.repeats {
-                true => nearest % phases,
-                false => nearest.min(phases - 1),
+            let wanted = wish.phase.clamp(0.0, 1.0);
+            let (nearest, phase) = match (phases, kind.repeats) {
+                // The first of them decides.
+                (1, _) => (0, wanted),
+                // The end of one that repeats is its start.
+                (_, true) => {
+                    let nearest = (wanted * phases as f32).round() as usize % phases;
+                    (nearest, nearest as f32 / phases as f32)
+                }
+                (_, false) => {
+                    let last = (phases - 1) as f32;
+                    let nearest = (wanted * last).round();
+                    (nearest as usize, nearest / last)
+                }
             };
-            let phase = nearest as f32 / phases as f32;
             copies[index] = Copy::Shared(kind.clone(), nearest, phase);
         }
     }
     copies
+}
+
+/// What all copies take together.
+pub fn taken(wishes: &[Wish], copies: &[Copy]) -> u64 {
+    let mut shared = HashSet::new();
+    let taken = wishes.iter().zip(copies).filter(|(_, copy)| match copy {
+        Copy::Own => true,
+        Copy::Shared(kind, nearest, _) => shared.insert((kind, *nearest)),
+        Copy::None => false,
+    });
+    taken.map(|(wish, _)| wish.bytes).sum()
 }
 
 #[cfg(test)]
@@ -128,6 +161,7 @@ mod tests {
     fn wish(clip: usize, phase: f32, needs: Needs) -> Wish {
         let kind = Kind {
             meshes: vec![0],
+            cast: 0,
             clip,
             speed: 1.0_f32.to_bits(),
             repeats: true,
@@ -142,23 +176,6 @@ mod tests {
 
     fn count(copies: &[Copy], wanted: fn(&Copy) -> bool) -> usize {
         copies.iter().filter(|copy| wanted(copy)).count()
-    }
-
-    /// What all copies take together.
-    fn taken(wishes: &[Wish], copies: &[Copy]) -> u64 {
-        let mut shared = Vec::new();
-        let mut bytes = 0;
-        for (wish, copy) in wishes.iter().zip(copies) {
-            match copy {
-                Copy::Own => bytes += wish.bytes,
-                Copy::Shared(kind, phase, _) if !shared.contains(&(kind, phase)) => {
-                    shared.push((kind, phase));
-                    bytes += wish.bytes;
-                }
-                _ => {}
-            }
-        }
-        bytes
     }
 
     #[test]
@@ -217,13 +234,26 @@ mod tests {
     }
 
     #[test]
-    fn one_that_plays_once_never_starts_over() {
+    fn what_a_generator_places_takes_nothing_from_those_that_fit() {
+        let mut wishes: Vec<_> = (0..90)
+            .map(|index| wish(index % 10, 0.0, Needs::Own))
+            .collect();
+        wishes.push(wish(20, 0.0, Needs::Shared));
+        let copies = share(&wishes, 1000);
+        assert_eq!(copies[..90], vec![Copy::Own; 90]);
+        assert!(matches!(copies[90], Copy::Shared(..)));
+    }
+
+    #[test]
+    fn one_that_plays_once_stays_at_its_end() {
         let mut one = wish(0, 1.0, Needs::Shared);
         one.kind.as_mut().unwrap().repeats = false;
-        let copies = share(&vec![one; 4], 1000);
-        let Copy::Shared(_, phase, _) = copies[0] else {
-            panic!("it shares");
-        };
-        assert_eq!(phase, 3);
+        for count in [1, 4, 40] {
+            let copies = share(&vec![one.clone(); count], 1000);
+            let Copy::Shared(_, _, phase) = copies[0] else {
+                panic!("it shares");
+            };
+            assert_eq!(phase, 1.0);
+        }
     }
 }
