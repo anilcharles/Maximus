@@ -45,6 +45,8 @@ const MOST_LOADED: usize = 128;
 const IN_USE: u32 = 30;
 /// Numbers at the start of the table. Must match read.wgsl.
 const HEADER: u32 = 4;
+/// The number of this maker of graphics cards.
+const NVIDIA: u32 = 0x10de;
 /// Lists that can be on their way at once. A graphics card is up to this many frames behind.
 const READBACKS: usize = 3;
 /// What the pixels of the G-buffer ask for.
@@ -326,6 +328,8 @@ impl VirtualTextures {
         let is_software = device.adapter_info().device_type == wgpu::DeviceType::Cpu;
         let anisotropy = if is_software { 1 } else { ANISOTROPY };
         numbers[2] = f32::from(anisotropy).to_bits();
+        // Seen on an RTX 5070 Ti. With the other way, the test differed there and not on a Mac.
+        numbers[3] = u32::from(device.adapter_info().vendor == NVIDIA);
         for (index, (first, levels)) in table.images.iter().enumerate() {
             let start = HEADER as usize + index * 2;
             numbers[start..start + 2].copy_from_slice(&[*first, *levels]);

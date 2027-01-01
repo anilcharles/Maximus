@@ -14,12 +14,12 @@
 
 // How many frames count at most, where nothing moves and where something does.
 const LONGEST = 24.0;
-const MOVING = 8.0;
+const MOVING = 5.0;
 // How quickly a pixel counts less the further away it is.
 const NARROW = 4.0;
 const NARROW_MOVING = 2.0;
 // How far earlier colors may be from those nearby, in standard deviations.
-const REACH = 2.0;
+const REACH = 3.0;
 const REACH_MOVING = 1.0;
 // How many times as close as the farthest neighbour something may be to belong to the same surface.
 const SAME = 1.05;
