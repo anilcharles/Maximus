@@ -17,13 +17,13 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
-The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
-it, for example on Windows and Linux, edges are not smoothed yet.
+The first version was a forward renderer with 4× MSAA. Upscaling now does the
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else.
 
 What the experiments need:
 
@@ -103,7 +103,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset until it is measured on the M1 Max.
 6. **GTAO.** Done.
-7. **Temporal upscaling** with MetalFX. Done.
+7. **Temporal upscaling** with MetalFX, and with a shader of our own where there is none. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes. Built, and only on in Cinematic until they
@@ -225,8 +225,7 @@ Cinematic also has virtual shadow maps, fog that light shines through, clouds, c
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. Without
-MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
+The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
@@ -311,7 +310,7 @@ Smooth surfaces mirror what else is in the picture. A ray is followed across the
 and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, and
 [AMD's SSSR](https://gpuopen.com/fidelityfx-sssr/)). What it hits is looked up in the previous frame, which
 is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
-the sky, as before. Nothing is random, so it needs no denoiser, and works without MetalFX too.
+the sky, as before. Nothing is random, so it needs no denoiser, and works without upscaling too.
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
@@ -901,7 +900,6 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
-- Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
