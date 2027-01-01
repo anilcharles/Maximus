@@ -937,7 +937,7 @@ impl Editor {
         let events = ui.input(|input| input.events.clone());
         for event in events {
             match event {
-                Event::Zoom(factor) => self.zoom(factor),
+                Event::Zoom(factor) => self.zoom_softly(factor.max(0.01).ln()),
                 Event::MouseWheel {
                     unit,
                     delta,
@@ -947,10 +947,10 @@ impl Editor {
                     // A trackpad. Only a mouse wheel moves in whole lines.
                     MouseWheelUnit::Point if modifiers.shift => self.pan(delta),
                     MouseWheelUnit::Point if modifiers.command || modifiers.ctrl => {
-                        self.walk.zoom(delta.y * 0.01);
+                        self.zoom_softly(delta.y * 0.01);
                     }
                     MouseWheelUnit::Point => self.walk.turn(delta),
-                    _ => self.walk.zoom(delta.y * 0.12),
+                    _ => self.zoom_softly(delta.y * 0.12),
                 },
                 _ => {}
             }

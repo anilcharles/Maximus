@@ -81,6 +81,10 @@ impl Walk {
         (self.zoom, self.turn) = (0.0, Vec2::ZERO);
     }
 
+    pub fn is_zooming(&self) -> bool {
+        self.zoom != 0.0
+    }
+
     pub fn zoom(&mut self, amount: f32) {
         self.zoom += amount;
     }
@@ -384,32 +388,39 @@ mod tests {
         assert!((test.editor.distance - before / 0.5f32.exp()).abs() < 1e-3 * before);
     }
 
+    /// How far each of some turns of the wheel moves the view.
+    fn turns(test: &mut Test, count: usize) -> Vec<f32> {
+        let turns = (0..count).map(|_| {
+            let before = test.editor.camera.position;
+            test.editor.zoom_softly(0.12);
+            while test.editor.walk.is_zooming() {
+                test.wait(1);
+            }
+            before.distance(test.editor.camera.position)
+        });
+        turns.collect()
+    }
+
     #[test]
     fn the_wheel_always_finds_a_way_forward() {
         let mut test = Test::new();
-        for distance in [5.0, 500.0] {
-            test.editor.look_from(Vec3::ZERO, Vec3::NEG_Z * distance);
-            let mut steps = Vec::new();
-            for _ in 0..60 {
-                let before = test.editor.camera.position;
-                test.editor.zoom(0.12f32.exp());
-                steps.push(before.distance(test.editor.camera.position));
-            }
-            // It gets slower close to what was looked at, but never stops.
-            assert!(steps[59] < steps[0] * 0.2, "{steps:?}");
-            assert!(steps[59] > distance * 0.01, "{steps:?}");
-            assert!(-test.editor.camera.position.z > distance * 1.3);
-        }
-        // Another point to turn around starts over.
-        test.editor.look_at(Vec3::ZERO, 0.1);
-        let before = test.editor.camera.position;
-        test.editor.zoom(0.12f32.exp());
-        assert!(before.distance(test.editor.camera.position) < 0.05);
-        // Further away and back again ends at the same place.
-        let before = test.editor.camera.position;
-        test.editor.zoom(0.01);
-        test.editor.zoom(100.0);
-        assert!(before.distance(test.editor.camera.position) < 1e-3);
+        let place = Vec3::Y * 1.0;
+        // At the sky, however close the point to turn around got.
+        test.editor
+            .look_from(place, place + Vec3::new(0.0, 1.0, -1.0) * 300.0);
+        let steps = turns(&mut test, 60);
+        assert!(steps.iter().all(|step| *step > 0.5), "{steps:?}");
+        // Also if that was already very close.
+        test.editor.look_from(place, place + Vec3::Y * 0.2);
+        let steps = turns(&mut test, 9);
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
+        // At the ground, from far up: quickly at first, and slowly at the end.
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.9));
+        let steps = turns(&mut test, 60);
+        assert!(steps[0] > 30.0, "{steps:?}");
+        assert!(steps[52] < 0.3, "{steps:?}");
+        assert!(steps.iter().all(|step| *step > 0.02), "{steps:?}");
     }
 
     #[test]

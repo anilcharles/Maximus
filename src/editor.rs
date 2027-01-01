@@ -442,9 +442,9 @@ impl Viewport {
     }
 }
 
-/// How close the view comes to the point that it turns around before that point moves along, as a part
-/// of how far away it was at first.
-const NEAREST: f32 = 0.1;
+/// How close the view comes to the point that it turns around before that point moves along, for small
+/// and for large things, in meters.
+const NEAREST: [f32; 2] = [0.2, 1.0];
 
 pub struct Editor {
     pub document: Document,
@@ -484,9 +484,8 @@ pub struct Editor {
     pub view: View,
     /// From the camera to the point it turns around.
     pub distance: f32,
-    /// How far away the point to turn around was when the view started to come closer, and where
-    /// that left `distance`.
-    came_from: [f32; 2],
+    /// Coming closer moves the point to turn around along once it is this close.
+    nearest: f32,
     /// How the view moves with the keys and the mouse wheel.
     pub walk: Walk,
     pub pilot: Pilot,
@@ -643,7 +642,7 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
-            came_from: [camera.position.length(); 2],
+            nearest: NEAREST[0],
             walk: Walk::new(preferences.camera_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
@@ -2023,18 +2022,40 @@ impl Editor {
     /// Goes closer, or further away for factors below 1. Close to the point that the view turns
     /// around, that point moves along, so that there is always a way forward.
     pub fn zoom(&mut self, factor: f32) {
-        let [start, left] = self.came_from;
-        // Something else chose another point.
-        let start = if self.distance == left {
-            start
-        } else {
-            self.distance
-        };
-        let nearest = (start * NEAREST).min(self.distance).max(0.2);
+        let nearest = self.nearest.min(self.distance).max(NEAREST[0]);
         let wanted = (self.distance / factor).min(200_000.0);
         self.camera.position += self.camera.forward() * (self.distance - wanted);
         self.distance = wanted.max(nearest);
-        self.came_from = [start, self.distance];
+    }
+
+    /// Goes closer or further away over the next frames, by the logarithm of the factor.
+    pub fn zoom_softly(&mut self, amount: f32) {
+        if amount > 0.0 && !self.walk.is_zooming() {
+            self.find_way();
+        }
+        self.walk.zoom(amount);
+    }
+
+    /// Before the view comes closer: looks for what is in the middle of it, so that the steps are
+    /// large far away from that and small close to it.
+    fn find_way(&mut self) {
+        // Going through all plants of a large wood would take too long.
+        let hit = self.hit_along(self.camera.forward(), |object| {
+            is_solid(object) && object.shape != Shape::Generator
+        });
+        let far = hit.map(|(_, far)| far).filter(|far| far.is_finite());
+        if let Some(far) = far
+            && !(self.distance * 0.5..self.distance * 1.5).contains(&far)
+        {
+            self.distance = far.clamp(NEAREST[0], 200_000.0);
+        }
+        if far.is_none() {
+            // Towards the sky, all steps are as large as the first.
+            self.distance = self.distance.max(self.walk.speed);
+            self.nearest = self.distance;
+        } else {
+            self.nearest = (self.distance * 0.1).clamp(NEAREST[0], NEAREST[1]);
+        }
     }
 
     /// The object at a point in the window that is closest to the camera.
