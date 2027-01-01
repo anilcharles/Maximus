@@ -142,7 +142,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         )?);
     }
     let mut physics = Physics::new(&editor.document, &editor.library);
-    let falls = |object: &Object| object.body == Body::Moving;
+    let falls = |object: &Object| object.body == Body::Moving && !object.hidden;
     if game.is_none() && !editor.document.objects.iter().any(falls) {
         // It is only there for sounds, which a picture doesn't show.
         physics = None;

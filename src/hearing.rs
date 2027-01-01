@@ -86,18 +86,19 @@ impl Said {
     };
 
     fn fade(&mut self, goal: f32, seconds: f32) {
-        self.goal = goal;
-        let speed = (goal - self.volume).abs() / seconds.max(1e-3);
+        if seconds <= 0.0 {
+            (self.volume, self.goal, self.speed) = (goal, goal, 0.0);
+            return;
+        }
+        let speed = (goal - self.volume).abs() / seconds;
         // A script can say the same in every step, and from a lower volume each time.
-        let is_same = goal == self.goal && self.volume != goal;
-        self.speed = if is_same {
+        let goes_there = goal == self.goal && self.volume != goal;
+        self.speed = if goes_there {
             speed.max(self.speed)
         } else {
             speed
         };
-        if seconds <= 0.0 {
-            self.volume = goal;
-        }
+        self.goal = goal;
     }
 
     fn go_on(&mut self, passed: f32) {
@@ -169,7 +170,9 @@ impl Around<'_> {
         let hit = physics.ray(from, way, far, self.following);
         // A camera in the head of the player is inside of them, and hears fine.
         let hit = match hit {
-            Some((Some(around), _, 0.0)) => physics.ray(from, way, far, Some(around)),
+            Some((Some(around), _, 0.0)) if self.following.is_none() => {
+                physics.ray(from, way, far, Some(around))
+            }
             hit => hit,
         };
         let own = match sound.at {
@@ -459,7 +462,7 @@ impl Hearing {
                 place: told.place,
             })
         });
-        // If there are too many, the loudest are heard.
+        // If there is no room for all that start now, the loudest get it.
         let mut heard: Vec<_> = heard.collect();
         heard.sort_by(|a, b| b.volume.total_cmp(&a.volume));
         let problems = self.speakers.update(&heard, echo);
@@ -513,8 +516,11 @@ impl Live {
 /// Knows when sounds would be over, for a game that is played without anyone hearing it.
 #[derive(Default)]
 pub struct Unheard {
-    /// When each ends, if nothing changes, and how long it is.
+    /// When each ends, by its number. Those that repeat don't.
     ends: HashMap<u32, f32>,
+    /// How long each takes.
+    playing: HashMap<u32, f32>,
+    /// How long the files are.
     lengths: HashMap<u32, f32>,
 }
 
@@ -532,30 +538,45 @@ impl Unheard {
 
     pub fn follow(&mut self, document: &Document, order: Order, now: f32) {
         let number = order.number();
-        let object = document.objects.get(number.wrapping_sub(OWN) as usize);
-        let sound = match order {
-            Order::Play(_, sound, _) => Some(sound),
-            Order::Start(_) => object
-                .and_then(|object| object.sound.as_ref())
-                .and_then(|own| own.sound),
+        match order {
+            Order::Play(_, sound, _) => self.start(document, number, sound, 1.0, now),
+            Order::Start(_) => {
+                let object = document.objects.get(number.wrapping_sub(OWN) as usize);
+                let own = object.and_then(|object| object.sound.as_ref());
+                if let Some((own, sound)) = own.and_then(|own| Some((own, own.sound?))) {
+                    self.start(document, number, sound, own.pitch, now);
+                }
+            }
             Order::Stop(_, seconds) => {
-                self.ends.insert(number, now + seconds);
-                None
+                // Said again, or near its end, it is not over any later.
+                let end = self.ends.entry(number).or_insert(f32::INFINITY);
+                *end = end.min(now + seconds);
             }
             Order::Repeat(_, true) => {
                 self.ends.remove(&number);
-                None
             }
-            _ => None,
+            Order::Repeat(_, false) => {
+                if let Some(length) = self.playing.get(&number) {
+                    self.ends.entry(number).or_insert(now + length);
+                }
+            }
+            Order::Fade(..) | Order::Pitch(..) => {}
+        }
+    }
+
+    fn start(&mut self, document: &Document, number: u32, sound: u32, pitch: f32, now: f32) {
+        self.ends.remove(&number);
+        let Some(asset) = document.sound(sound) else {
+            return;
         };
-        if let Some(asset) = sound.and_then(|id| document.sound(id))
-            && !asset.repeats
-        {
-            let length = *self.lengths.entry(asset.id).or_insert_with(|| {
-                let file = speakers::open(&asset.file);
-                file.map_or(0.0, |file| file.duration().as_secs_f32())
-            });
-            self.ends.insert(number, now + length / asset.pitch);
+        let length = *self.lengths.entry(sound).or_insert_with(|| {
+            let file = speakers::open(&asset.file);
+            file.map_or(0.0, |file| file.duration().as_secs_f32())
+        });
+        let length = length / (asset.pitch * pitch);
+        self.playing.insert(number, length);
+        if !asset.repeats {
+            self.ends.insert(number, now + length);
         }
     }
 
@@ -824,6 +845,21 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_fade_stays_slow_after_the_volume_was_set() {
+        for before in [0.0, 0.1] {
+            let mut test = Test::new(Vec::new());
+            test.orders = vec![
+                Order::Play(1, 7, At::Everywhere),
+                Order::Fade(1, 0.5, before),
+            ];
+            assert!((test.one(0.5).volume - 0.5).abs() < 1e-3);
+            test.orders = vec![Order::Stop(1, 2.0)];
+            let half = test.one(1.0).volume;
+            assert!((half - 0.25).abs() < 0.02, "{half}");
+        }
+    }
+
+    #[test]
     fn a_camera_inside_of_something_hears_what_is_outside() {
         let mut head = wall(0.0);
         head.scale = Vec3::ONE;
@@ -856,7 +892,11 @@ mod tests {
         }
         assert!(unheard.over(1.4).is_empty());
         assert_eq!(unheard.over(1.6), [(1, false)]);
-        unheard.follow(&test.document, Order::Stop(2, 1.0), 2.0);
+        // Said in every step.
+        for step in 0..5 {
+            let now = 2.0 + step as f32 * 0.1;
+            unheard.follow(&test.document, Order::Stop(2, 1.0), now);
+        }
         assert_eq!(unheard.over(3.0), [(2, false)]);
         std::fs::remove_file(file).unwrap();
     }

@@ -89,7 +89,7 @@ pub enum Shape {
     Terrain,
     /// A box in which the picture has another mood. See `Object::volume`.
     Volume,
-    /// Only the place that a sound comes from. See `Object::sound`, which every shape can have.
+    /// Only the place that a sound comes from. See `Object::sound`, which most other shapes can have too.
     Sound,
     /// From a file: see `Object::model`.
     Model,

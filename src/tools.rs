@@ -94,7 +94,7 @@ with change_terrain, put water just below 0 to fill the river, and a generator o
 shape volume is a Post Process Volume: a box in which the fog, the exposure, the look or the echo of sounds \
 is different while the camera is inside. Set it with change_volume.
 
-Sounds are files in the assets. change_sounds imports them, lets any object play one while the scene \
+Sounds are files in the assets. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
 is only a place that a sound comes from, such as a stream. Scripts play sounds by their name, and try_game tells \
 which ones. Nobody can hear them through these tools, so ask the person how they sound.
@@ -321,7 +321,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, generators and imported models."
+         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, sounds, generators and imported models."
     ),
     tool!(
         "add_mesh",

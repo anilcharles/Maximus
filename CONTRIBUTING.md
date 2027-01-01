@@ -5,7 +5,7 @@
 You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 The tests of scripts, and scenes with scripts, also need `rustup target add wasm32-unknown-unknown`.
-On Linux, building also needs `libasound2-dev` and `pkg-config` for sound (`alsa-lib-devel` on Fedora), and opening and saving
+On Linux, building also needs `libasound2-dev` and `pkg-config` for sound (`alsa-lib-devel` on Fedora), starting it needs `libasound2`, and opening and saving
 scenes, and choosing a folder for pictures, needs `zenity` or `xdg-desktop-portal`.
 
 ```sh

@@ -71,7 +71,10 @@ impl SoundFacts {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.known.remove(path).filter(|(time, _)| *time == changed);
         let reading = self.known.values();
-        let reading = reading.filter(|(_, known)| matches!(known, Known::Reading(_)));
+        let reading = reading.filter(|(_, known)| match known {
+            Known::Reading(thread) => !thread.is_finished(),
+            Known::Read(_) => false,
+        });
         let known = match known {
             // Not all at once.
             None if reading.count() >= AT_ONCE => return None,
