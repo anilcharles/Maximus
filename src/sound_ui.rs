@@ -13,6 +13,8 @@ use crate::{
     icons,
     material_editor::Asset,
     material_ui::asset_name,
+    mixer::{PRIORITY, USUAL_PRIORITY},
+    mixer_ui::{GroupRow, Users},
     sound_editor::SoundAct,
     sounds::{
         self, ANGLE, Attenuation, Curve, Echo, FALLOFF, Form, MOST_POINTS, PART, PITCH, SIZE,
@@ -368,6 +370,13 @@ impl Editor {
                     }
                 }
             });
+            let of_sound = self.document.group_of(own.sound.unwrap_or(0), None);
+            let groups = GroupRow {
+                own: own.group,
+                other: Some(("As the sound", of_sound)),
+                users: Users::Objects(objects.clone()),
+            };
+            own.group = self.group_row(ui, NAMES, groups);
             let hint = "How much louder it is than in the assets";
             bar_row(
                 ui,
@@ -516,10 +525,28 @@ impl Editor {
                 }
                 None => {}
             }
+            let groups = GroupRow {
+                own: sound.group,
+                other: None,
+                users: Users::Sound(id),
+            };
+            sound.group = self.group_row(ui, NAMES, groups);
             let hint = "1 is as loud as the file";
             bar_row(ui, "Volume", &mut sound.volume, 1.0, VOLUME, "", hint);
             let hint = "2 is twice as fast, and an octave higher";
             bar_row(ui, "Pitch", &mut sound.pitch, 1.0, PITCH, "", hint);
+            let hint = "Which sounds are left out when a group of the Mixer is full. Those with 10 stay \
+                        the longest";
+            let usual = USUAL_PRIORITY;
+            bar_row(
+                ui,
+                "Priority",
+                &mut sound.priority,
+                usual,
+                PRIORITY,
+                "",
+                hint,
+            );
             let hint = "It starts again when it is over, without a gap";
             check_row(ui, "Repeats", &mut sound.repeats, false, hint);
             let hint = "It is read from the disk while it plays. Good for music and other long \

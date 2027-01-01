@@ -11,7 +11,10 @@ use std::{
 use glam::{Quat, Vec3, vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::{
+    document::Document,
+    mixer::{PRIORITY, USUAL_PRIORITY},
+};
 
 /// The limits of the numbers. The inspector and the AI tools have the same.
 pub const VOLUME: [f32; 2] = [0.0, 4.0];
@@ -50,6 +53,12 @@ pub struct SoundAsset {
     /// It goes on while the game is paused, such as music.
     #[serde(default)]
     pub plays_in_pause: bool,
+    /// The group of the Mixer that it belongs to. Without one, it is in Master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    /// How important it is when not all sounds can play.
+    #[serde(default = "usual_priority")]
+    pub priority: f32,
     /// How it gets quieter when a script plays it somewhere. Without one, as usual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attenuation: Option<u32>,
@@ -59,6 +68,10 @@ pub struct SoundAsset {
 
 fn one() -> f32 {
     1.0
+}
+
+fn usual_priority() -> f32 {
+    USUAL_PRIORITY
 }
 
 /// How sounds get quieter with the distance, for all that use it.
@@ -316,6 +329,9 @@ pub struct ObjectSound {
     pub starts: bool,
     /// It is equally loud everywhere, such as music.
     pub everywhere: bool,
+    /// A group of the Mixer, instead of that of the sound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
     /// One of `Document::attenuations`, instead of its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared: Option<u32>,
@@ -330,6 +346,7 @@ impl Default for ObjectSound {
             pitch: 1.0,
             starts: true,
             everywhere: false,
+            group: None,
             shared: None,
             attenuation: Attenuation::default(),
         }
@@ -354,7 +371,7 @@ impl ObjectSound {
                 }
             )*};
         }
-        take!(sound, volume, pitch, starts, everywhere, shared);
+        take!(sound, volume, pitch, starts, everywhere, group, shared);
         take!(attenuation.form, attenuation.falloff, attenuation.curve);
         take!(attenuation.size, attenuation.angles, attenuation.points);
         take!(attenuation.directional, attenuation.air, attenuation.walls);
@@ -488,6 +505,9 @@ impl Document {
             }
             if !within(sound.volume, VOLUME) || !within(sound.pitch, PITCH) {
                 return Err(format!("the sound {name:?} has a wrong volume or pitch"));
+            }
+            if !within(sound.priority, PRIORITY) {
+                return Err(format!("the sound {name:?} has a wrong priority"));
             }
             if !sound.attenuation.iter().all(has_attenuation) {
                 Arc::make_mut(sound).attenuation = None;

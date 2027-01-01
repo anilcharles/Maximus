@@ -763,10 +763,15 @@ mod tests {
     const WALKS_ON: &str = "use maximus::*;
 game! { pub struct Rules { steps: i32 = 0, } }
 impl Game for Rules {
-    fn start(&mut self) { show(format!(\"{} {}\", scene_name(), count(\"scenes\", 1))); }
+    fn start(&mut self) {
+        show(format!(\"{} {}\", scene_name(), count(\"scenes\", 1)));
+    }
     fn update(&mut self, _dt: f32) {
         self.steps += 1;
-        if self.steps == 3 && scene_name() != \"Third\" { next_scene(); }
+        if self.steps == 3 && scene_name() != \"Third\" {
+            group(\"Music\").volume(0.5);
+            next_scene();
+        }
     }
 }";
 
@@ -806,7 +811,12 @@ impl Game for Rules {
         let seen = play(&mut editor, Command::PlayFromFirst);
         assert_eq!(seen, ["First 1", "Second 2", "Third 3"]);
         assert_eq!(editor.document.name, "Third");
+        // How loud a script made the music goes along, until the game ends.
+        let groups = editor.hearing.take_groups(Vec::new());
+        assert_eq!(groups[&1].volume(), 0.5);
+        editor.hearing.keep_groups(groups);
         editor.run_now(Command::Stop);
+        assert!(editor.hearing.take_groups(Vec::new()).is_empty());
         assert!(
             (
                 editor.document.clone(),

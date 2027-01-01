@@ -105,8 +105,8 @@ impl Document {
                         self.attenuation_mut(id)?.folder.clone_from(folder);
                     }
                     Asset::Reusable(id) => self.reusable_mut(id)?.folder.clone_from(folder),
-                    Asset::Shape(_) | Asset::Hdri => {
-                        let text = "Shapes and skies don't go into folders.";
+                    Asset::Shape(_) | Asset::Group(_) | Asset::Hdri => {
+                        let text = "Shapes, skies and groups of the Mixer don't go into folders.";
                         return Err(text.into());
                     }
                 }
@@ -124,7 +124,7 @@ impl Document {
             Asset::Sound(id) => self.sound(id)?.folder.as_deref(),
             Asset::Attenuation(id) => self.attenuation(id)?.folder.as_deref(),
             Asset::Reusable(id) => self.reusable(id)?.folder.as_deref(),
-            Asset::Shape(_) | Asset::Hdri => None,
+            Asset::Shape(_) | Asset::Group(_) | Asset::Hdri => None,
         }
     }
 

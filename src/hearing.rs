@@ -1,16 +1,21 @@
 //! Works out what is heard while a scene plays: which sounds, and how they reach the camera through
 //! the air, walls and the echo of a place. speakers.rs plays the result.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use glam::{Quat, Vec3};
 
 use crate::{
     animation::Moves,
+    bus::Meter,
     camera::Camera,
     document::Document,
     editor::{Editor, Level, Play},
     game::Game,
+    mixer::{MASTER, Mixer, Off, VOLUME, WhenFull},
     physics::Physics,
     sounds::{Attenuation, CLEAR, Echo, dulled},
     speakers::{self, Heard, Placed, Speakers},
@@ -47,6 +52,8 @@ pub enum Order {
     Repeat(u32, bool),
     /// After getting quieter for this many seconds.
     Stop(u32, f32),
+    /// Changes a group of the Mixer to this part of its volume, in this many seconds.
+    Group(u32, f32, f32),
 }
 
 impl Order {
@@ -58,13 +65,15 @@ impl Order {
             | Self::Pitch(number, _)
             | Self::Repeat(number, _)
             | Self::Stop(number, _) => number,
+            // No sound has this number.
+            Self::Group(..) => 0,
         }
     }
 }
 
 /// What scripts said about a sound.
 #[derive(Clone, Copy, Debug)]
-struct Said {
+pub struct Said {
     volume: f32,
     /// Where the volume goes, and how much it changes in a second.
     goal: f32,
@@ -76,6 +85,11 @@ struct Said {
 }
 
 impl Said {
+    #[cfg(test)]
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
     const NOTHING: Self = Self {
         volume: 1.0,
         goal: 1.0,
@@ -122,6 +136,10 @@ struct Live {
     blocked: f32,
     /// When it looks for walls again.
     looks: f32,
+    /// How much of it was heard already, in seconds of its file.
+    played: f32,
+    /// Its groups have room for it. Until they look, it is new.
+    has_room: Option<bool>,
     /// It came to its end. Only the sound of an object is kept then, so that it doesn't start again.
     is_over: bool,
 }
@@ -129,6 +147,7 @@ struct Live {
 /// Everything that has to do with where sounds are.
 pub struct Around<'a> {
     pub document: &'a Document,
+    pub mixer: &'a Mixer,
     pub physics: Option<&'a Physics>,
     pub camera: Camera,
     /// In seconds since the scene started to play.
@@ -188,11 +207,93 @@ impl Around<'_> {
 struct Told {
     number: u64,
     sound: u32,
+    group: u32,
+    from: f32,
     repeats: bool,
     volume: f32,
     pitch: f32,
     paused: bool,
     place: Option<Placed>,
+}
+
+/// What becomes of a sound.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fate {
+    Heard,
+    /// Quieter, because something is in the way.
+    Behind,
+    TooFar,
+    Muted(u32),
+    NotInSolo,
+    /// This group has too many.
+    NoRoom(u32),
+}
+
+impl Fate {
+    pub fn is_heard(self) -> bool {
+        matches!(self, Self::Heard | Self::Behind)
+    }
+}
+
+/// A sound that plays, for the list in the Mixer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Playing {
+    pub number: u64,
+    pub sound: u32,
+    pub at: At,
+    pub group: u32,
+    /// Nothing if it is equally loud everywhere.
+    pub distance: Option<f32>,
+    pub fate: Fate,
+}
+
+/// A sound that could be heard, for choosing those that are.
+struct Wish {
+    live: usize,
+    group: u32,
+    priority: f32,
+    volume: f32,
+    distance: f32,
+    number: u64,
+    /// It is heard already, so one that is only a little louder doesn't take its place.
+    was_heard: bool,
+}
+
+/// How long the Mixer shows a sound for which there was no room, in seconds.
+const SHOWN: f32 = 1.0;
+
+/// Chooses which sounds are heard. Returns the group that has no room for each of the others.
+fn make_room(mixer: &Mixer, mut wishes: Vec<Wish>) -> HashMap<usize, u32> {
+    let mut full = HashMap::new();
+    // From the inside, because those that a group leaves out take no room in the one around it.
+    for (group, _) in mixer.order().into_iter().rev() {
+        let (mut own, others): (Vec<_>, Vec<_>) =
+            (wishes.into_iter()).partition(|wish| mixer.is_in(wish.group, group.id));
+        wishes = others;
+        let most = group.at_once as usize;
+        if own.len() > most {
+            let order = |a: &Wish, b: &Wish| {
+                let stays = |wish: &Wish| if wish.was_heard { 1.25 } else { 1.0 };
+                let new = a.number.cmp(&b.number);
+                let order = match group.when_full {
+                    WhenFull::QuietestStops => {
+                        (b.volume * stays(b)).total_cmp(&(a.volume * stays(a)))
+                    }
+                    WhenFull::FarthestStops => {
+                        (a.distance / stays(a)).total_cmp(&(b.distance / stays(b)))
+                    }
+                    WhenFull::OldestStops => new.reverse(),
+                    WhenFull::NewDontStart => b.was_heard.cmp(&a.was_heard),
+                };
+                let priority = b.priority.total_cmp(&a.priority);
+                priority.then(order).then(new)
+            };
+            own.sort_by(order);
+            full.extend(own.drain(most..).map(|wish| (wish.live, group.id)));
+        }
+        wishes.extend(own);
+    }
+    full
 }
 
 /// The sounds of a scene that plays, and the one that the assets play.
@@ -205,6 +306,12 @@ pub struct Hearing {
     own: HashMap<u32, (Option<bool>, Said)>,
     last: u64,
     time: f32,
+    /// What scripts said about the volume of groups.
+    groups: HashMap<u32, Said>,
+    /// All sounds of the scene, for the Mixer.
+    playing: Vec<Playing>,
+    /// Those that had no room, and until when the list has them.
+    left_out: Vec<(f32, Playing)>,
     /// The sound that the assets play, and its number.
     preview: Option<(u32, u64)>,
     /// What started or stopped since a script was told.
@@ -217,8 +324,55 @@ impl Hearing {
         self.live.clear();
         self.own.clear();
         self.news.clear();
+        self.groups.clear();
+        self.playing.clear();
+        self.left_out.clear();
         self.time = 0.0;
         self.speakers.try_again();
+    }
+
+    /// What scripts said about groups, for when the game goes on in another scene.
+    /// `orders` are those that it didn't hear yet.
+    pub fn take_groups(&mut self, orders: Vec<Order>) -> HashMap<u32, Said> {
+        for order in orders {
+            self.follow_group(order);
+        }
+        std::mem::take(&mut self.groups)
+    }
+
+    /// False if it is for something else.
+    fn follow_group(&mut self, order: Order) -> bool {
+        let Order::Group(group, volume, seconds) = order else {
+            return false;
+        };
+        let said = self.groups.entry(group).or_insert(Said::NOTHING);
+        said.fade(volume, seconds);
+        true
+    }
+
+    pub fn keep_groups(&mut self, groups: HashMap<u32, Said>) {
+        self.groups = groups;
+    }
+
+    /// All sounds of the scene that plays, also those that aren't heard.
+    pub fn playing(&self) -> &[Playing] {
+        &self.playing
+    }
+
+    pub fn meter(&self, group: u32) -> Meter {
+        self.speakers.meter(group)
+    }
+
+    /// How loud a sound is, in decibels.
+    pub fn loud(&self, playing: &Playing) -> f32 {
+        let loud = self.speakers.loud(playing.number, playing.group);
+        loud.filter(|_| playing.fate.is_heard()).unwrap_or(-90.0)
+    }
+
+    /// If the meters still move.
+    pub fn is_loud(&self) -> bool {
+        let meter = self.meter(MASTER);
+        meter.left.max(meter.right) > VOLUME[0]
     }
 
     fn new_number(&mut self) -> u64 {
@@ -249,6 +403,9 @@ impl Hearing {
     fn follow_order(&mut self, document: &Document, order: Order) {
         let script = order.number();
         let is_own = script >= OWN;
+        if self.follow_group(order) {
+            return;
+        }
         if let Order::Play(script, sound, at) = order {
             let number = self.new_number();
             self.live
@@ -263,7 +420,7 @@ impl Hearing {
                 said.fade(0.0, seconds);
                 said.ends = true;
             }
-            Order::Play(..) | Order::Start(_) => {}
+            Order::Play(..) | Order::Start(_) | Order::Group(..) => {}
         };
         if is_own {
             let (plays, said) = self.own.entry(script).or_insert((None, Said::NOTHING));
@@ -343,6 +500,9 @@ impl Hearing {
         for (_, said) in self.own.values_mut() {
             said.go_on(passed);
         }
+        for said in self.groups.values_mut() {
+            said.go_on(passed);
+        }
         let volumes = document.volumes();
         let ear = around.camera.position;
         let mut echo = Echo::NONE;
@@ -363,8 +523,17 @@ impl Hearing {
             stays && is_there
         });
         let usual = Attenuation::default();
-        let told = self.live.iter_mut().filter_map(|live| {
-            let asset = document.sound(live.sound)?;
+        let mixer = around.mixer;
+        let mut wishes = Vec::new();
+        let mut told: Vec<(Told, Playing)> = Vec::new();
+        let mut places = Vec::new();
+        for (index, live) in self.live.iter_mut().enumerate() {
+            if live.is_over {
+                continue;
+            }
+            let Some(asset) = document.sound(live.sound) else {
+                continue;
+            };
             let object = match live.at {
                 At::Object(index) => document.objects.get(index),
                 _ => None,
@@ -403,21 +572,82 @@ impl Hearing {
                 }
             });
             let repeats = live.said.repeats.unwrap_or(asset.repeats);
-            // It starts again when the camera comes near. Until then, others have its place.
-            if is_far && repeats {
-                return None;
+            let group = mixer.known(document.group_of(live.sound, own.and_then(|own| own.group)));
+            let fate = match mixer.is_off(group) {
+                Some(Off::Muted(group)) => Fate::Muted(group),
+                Some(Off::NotInSolo) => Fate::NotInSolo,
+                None if is_far => Fate::TooFar,
+                None if live.is_blocked && attenuation.is_some_and(|own| own.walls > 0.0) => {
+                    Fate::Behind
+                }
+                None => Fate::Heard,
+            };
+            let distance = live.place.0.distance(ear);
+            if fate.is_heard() {
+                wishes.push(Wish {
+                    live: index,
+                    group,
+                    priority: asset.priority,
+                    volume,
+                    distance: if placed.is_some() { distance } else { 0.0 },
+                    number: live.number,
+                    was_heard: live.has_room == Some(true),
+                });
+            } else {
+                // It goes on without being heard, so that it is at the right place afterwards.
+                volume = 0.0;
             }
-            Some(Told {
+            let told_now = Told {
                 number: live.number,
                 sound: live.sound,
+                group,
+                from: live.played,
                 repeats,
                 volume,
                 pitch: asset.pitch * live.said.pitch * own.map_or(1.0, |own| own.pitch),
                 paused: paused && !asset.plays_in_pause,
                 place: placed,
-            })
-        });
-        (told.collect(), echo)
+            };
+            let playing = Playing {
+                number: live.number,
+                sound: live.sound,
+                at: live.at,
+                group,
+                distance: placed.map(|_| distance),
+                fate,
+            };
+            told.push((told_now, playing));
+            places.push(index);
+        }
+        let full = make_room(mixer, wishes);
+        self.playing.clear();
+        let mut heard = Vec::new();
+        for ((told, mut playing), index) in told.into_iter().zip(places) {
+            let live = &mut self.live[index];
+            let full = full.get(&index);
+            if let Some(&group) = full {
+                playing.fate = Fate::NoRoom(group);
+            }
+            if full.is_some() && !told.repeats {
+                // It would be in the middle when there is room again.
+                live.is_over = true;
+                self.news.push((live.script, false));
+                self.left_out.push((around.time + SHOWN, playing));
+                continue;
+            }
+            live.has_room = Some(playing.fate.is_heard());
+            self.playing.push(playing);
+            // Others have its place until then, and it goes on from where it would be.
+            if told.repeats && (full.is_some() || playing.fate == Fate::TooFar) {
+                live.played += passed * told.pitch;
+            } else {
+                heard.push(told);
+            }
+        }
+        self.left_out.retain(|(until, _)| *until > around.time);
+        let left_out = self.left_out.iter().map(|(_, playing)| *playing);
+        self.playing.extend(left_out);
+        (heard, echo)
     }
 
     /// Goes on to the next frame. Returns what went wrong.
@@ -427,11 +657,14 @@ impl Hearing {
         orders: Vec<Order>,
         paused: bool,
         document: &Document,
+        mixer: &Arc<Mixer>,
     ) -> Vec<String> {
         let (mut told, echo) = match around {
             Some(around) => self.listen(&around, orders, paused),
             None => (Vec::new(), Echo::NONE),
         };
+        let more = self.groups.iter().map(|(id, said)| (*id, said.volume));
+        self.speakers.mix(mixer, more.collect());
         if let Some((id, number)) = self.preview {
             match document
                 .sound(id)
@@ -440,6 +673,9 @@ impl Hearing {
                 Some(asset) => told.push(Told {
                     number,
                     sound: id,
+                    // As it is in its file, so also in no group.
+                    group: MASTER,
+                    from: 0.0,
                     repeats: asset.repeats,
                     volume: asset.volume,
                     pitch: asset.pitch,
@@ -455,6 +691,8 @@ impl Hearing {
                 number: told.number,
                 file: &asset.file,
                 streams: asset.streams,
+                group: told.group,
+                from: told.from,
                 repeats: told.repeats,
                 volume: told.volume,
                 pitch: told.pitch.clamp(0.01, 16.0),
@@ -467,6 +705,9 @@ impl Hearing {
         heard.sort_by(|a, b| b.volume.total_cmp(&a.volume));
         let problems = self.speakers.update(&heard, echo);
         for live in &mut self.live {
+            if let Some(played) = self.speakers.position(live.number) {
+                live.played = played;
+            }
             if !live.is_over && self.speakers.is_over(live.number) {
                 live.is_over = true;
                 self.news.push((live.script, false));
@@ -493,6 +734,8 @@ impl Live {
             is_blocked: false,
             blocked: 0.0,
             looks: f32::NEG_INFINITY,
+            played: 0.0,
+            has_room: None,
             is_over: false,
         }
     }
@@ -561,7 +804,7 @@ impl Unheard {
                     self.ends.entry(number).or_insert(now + length);
                 }
             }
-            Order::Fade(..) | Order::Pitch(..) => {}
+            Order::Fade(..) | Order::Pitch(..) | Order::Group(..) => {}
         }
     }
 
@@ -608,6 +851,7 @@ impl Editor {
         let document = self.game.as_ref().map_or(&self.document, Game::document);
         let around = plays.then(|| Around {
             document,
+            mixer: &self.document.mixer,
             physics: self.physics.as_ref(),
             camera: self.camera,
             time: self.time,
@@ -615,7 +859,7 @@ impl Editor {
         });
         let paused = self.play == Play::Paused;
         let orders = orders.unwrap_or_default();
-        let problems = self.hearing.go_on(around, orders, paused, document);
+        let problems = (self.hearing).go_on(around, orders, paused, document, &self.document.mixer);
         let news = std::mem::take(&mut self.hearing.news);
         if let Some(game) = &mut self.game {
             game.hear(&news);
@@ -662,6 +906,8 @@ mod tests {
                 repeats: false,
                 streams: false,
                 plays_in_pause: false,
+                group: None,
+                priority: crate::mixer::USUAL_PRIORITY,
                 attenuation: None,
                 folder: None,
             }));
@@ -684,6 +930,7 @@ mod tests {
                 self.time += seconds / steps;
                 let around = Around {
                     document: &self.document,
+                    mixer: &self.document.mixer,
                     physics: self.physics.as_ref(),
                     camera: self.camera,
                     time: self.time,
@@ -909,5 +1156,125 @@ mod tests {
         assert!(test.one(0.1).paused);
         Arc::make_mut(&mut test.document.sounds[0]).plays_in_pause = true;
         assert!(!test.one(0.1).paused);
+    }
+
+    /// Sounds in the same group, each further away, where the group has room for two.
+    fn crowd() -> Test {
+        let objects = [-2.0, -4.0, -6.0].map(|z| sound(Vec3::new(0.0, 1.0, z)));
+        let mut test = Test::new(objects.to_vec());
+        for own in &mut test.document.objects {
+            own.sound.as_mut().unwrap().group = Some(4);
+        }
+        Arc::make_mut(&mut test.document.sounds[0]).repeats = true;
+        test.group().at_once = 2;
+        test
+    }
+
+    impl Test {
+        fn group(&mut self) -> &mut crate::mixer::Group {
+            let mixer = Arc::make_mut(&mut self.document.mixer);
+            if mixer.groups.len() == 1 {
+                *mixer = Mixer::starter();
+            }
+            mixer.group_mut(4).unwrap()
+        }
+
+        /// The places of the objects that are heard.
+        fn heard(&mut self, seconds: f32) -> Vec<usize> {
+            self.after(seconds);
+            let playing = self.hearing.playing().iter();
+            let heard = playing.filter(|known| known.fate.is_heard());
+            let objects = heard.map(|known| match known.at {
+                At::Object(index) => index,
+                _ => usize::MAX,
+            });
+            let mut objects: Vec<_> = objects.collect();
+            objects.sort_unstable();
+            objects
+        }
+    }
+
+    #[test]
+    fn a_full_group_leaves_out_the_right_ones() {
+        let mut test = crowd();
+        assert_eq!(test.heard(0.1), [0, 1]);
+        let fates: Vec<_> = (test.hearing.playing().iter())
+            .map(|known| known.fate)
+            .collect();
+        assert!(fates.contains(&Fate::NoRoom(4)), "{fates:?}");
+        // From the other side, the others are louder.
+        test.camera = Camera::new(Vec3::new(0.0, 1.0, -9.0), AHEAD);
+        assert_eq!(test.heard(0.1), [1, 2]);
+        test.group().when_full = WhenFull::OldestStops;
+        assert_eq!(test.heard(0.1), [1, 2]);
+        test.group().when_full = WhenFull::NewDontStart;
+        test.camera = Camera::new(Vec3::Y, AHEAD);
+        assert_eq!(test.heard(0.1), [1, 2], "those that play stay");
+        // All are in the one around it too, which has its own limit.
+        test.group().at_once = 9;
+        assert_eq!(test.heard(0.1), [0, 1, 2]);
+        Arc::make_mut(&mut test.document.mixer).groups[0].at_once = 1;
+        assert_eq!(test.heard(0.1).len(), 1);
+    }
+
+    #[test]
+    fn what_is_more_important_stays() {
+        let mut test = crowd();
+        let mut call = (*test.document.sounds[0]).clone();
+        (call.id, call.priority) = (8, 9.0);
+        test.document.sounds.push(Arc::new(call));
+        test.document.objects[2].sound.as_mut().unwrap().sound = Some(8);
+        assert_eq!(test.heard(0.1), [0, 2]);
+    }
+
+    #[test]
+    fn what_is_left_out_goes_on_or_is_over() {
+        let mut test = crowd();
+        test.heard(1.0);
+        test.group().at_once = 3;
+        let (told, _) = test.after(0.1);
+        let last = told.iter().find(|told| told.number == 3).unwrap();
+        assert!((last.from - 1.0).abs() < 0.1, "{last:?}");
+        // One that doesn't repeat can't come back in its middle.
+        let mut test = crowd();
+        Arc::make_mut(&mut test.document.sounds[0]).repeats = false;
+        assert_eq!(test.heard(0.1), [0, 1]);
+        assert_eq!(test.hearing.playing().len(), 3, "the list still has it");
+        test.group().at_once = 3;
+        assert_eq!(test.heard(1.5), [0, 1]);
+        assert_eq!(test.hearing.playing().len(), 2);
+    }
+
+    #[test]
+    fn muted_sounds_go_on_without_taking_a_place() {
+        let mut test = crowd();
+        test.group().at_once = 3;
+        test.document.objects[0].sound.as_mut().unwrap().group = Some(1);
+        test.group().muted = true;
+        assert_eq!(test.heard(0.1), [0]);
+        let (told, _) = test.after(0.1);
+        assert_eq!(told.len(), 3);
+        assert_eq!(told.iter().filter(|told| told.volume == 0.0).count(), 2);
+        test.group().muted = false;
+        test.group().solo = true;
+        assert_eq!(test.heard(0.1), [1, 2]);
+        let first = test.hearing.playing()[0];
+        assert_eq!(first.fate, Fate::NotInSolo);
+    }
+
+    #[test]
+    fn scripts_fade_groups() {
+        let mut test = crowd();
+        test.orders = vec![Order::Group(4, 0.0, 1.0)];
+        test.after(0.5);
+        let now = test.hearing.groups[&4].volume;
+        assert!((now - 0.5).abs() < 0.05, "{now}");
+        let kept = test.hearing.take_groups(Vec::new());
+        test.hearing.clear();
+        test.hearing.keep_groups(kept);
+        test.after(1.0);
+        assert_eq!(test.hearing.groups[&4].volume, 0.0);
+        test.hearing.clear();
+        assert!(test.hearing.groups.is_empty());
     }
 }

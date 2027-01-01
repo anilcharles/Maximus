@@ -131,6 +131,8 @@ pub enum Asset {
     Attenuation(u32),
     /// An object for all scenes.
     Reusable(u32),
+    /// A group of the Mixer, which isn't in a folder.
+    Group(u32),
     /// The HDRI of the sky.
     Hdri,
 }
@@ -197,6 +199,7 @@ impl MaterialTabs {
             Asset::Sound(id) => document.sound(*id).is_some(),
             Asset::Attenuation(id) => document.attenuation(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
+            Asset::Group(id) => document.mixer.group(*id).is_some(),
             Asset::Shape(_) | Asset::Hdri => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());

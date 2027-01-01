@@ -2279,6 +2279,34 @@ impl Sound {
     }
 }
 
+/// A group of sounds in the Mixer.
+///
+/// ```
+/// group("Music").fade(0.2, 1.0);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SoundGroup<'a>(&'a str);
+
+/// A group of sounds in the Mixer, by its name. Changing its volume changes all sounds in it, such as for
+/// a menu in which the player chooses how loud the music is.
+pub fn group(name: &str) -> SoundGroup<'_> {
+    SoundGroup(name)
+}
+
+impl SoundGroup<'_> {
+    /// 1 is as loud as in the Mixer, and 0 is silent. It stays so in the next scene, until the game ends.
+    pub fn volume(self, volume: f32) -> Self {
+        self.fade(volume, 0.0)
+    }
+
+    /// Changes its volume slowly, in this many seconds.
+    pub fn fade(self, volume: f32, seconds: f32) -> Self {
+        let length = self.0.len() as u32;
+        unsafe { host::change_group(self.0.as_ptr(), length, volume, seconds) };
+        self
+    }
+}
+
 /// `OWN` in hearing.rs.
 const OWN_SOUND: u32 = 1 << 31;
 
@@ -2347,6 +2375,7 @@ mod host {
         ) -> u32;
         pub fn change_sound(sound: u32, what: u32, value: f32, seconds: f32);
         pub fn is_sounding(sound: u32) -> u32;
+        pub fn change_group(name: *const u8, length: u32, volume: f32, seconds: f32);
         pub fn go_on(name: *const u8, length: u32, what: u32);
         pub fn remember(name: *const u8, length: u32, value: *const u8, value_length: u32);
         pub fn text(what: u32, name: *const u8, length: u32, out: *mut u8, most: u32) -> u32;

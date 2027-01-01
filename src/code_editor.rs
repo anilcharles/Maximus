@@ -496,10 +496,13 @@ impl Editor {
         let held = held.map(|game| std::mem::take(&mut game.input.held));
         let (full_window, grabbed) = (self.full_window, self.grabbed);
         let was_paused = self.play == Play::Paused;
+        let orders = self.game.as_mut().map(Game::take_sound_orders);
+        let groups = self.hearing.take_groups(orders.unwrap_or_default());
         self.end_play();
         self.open_scene(place);
         self.played_from = Some(first).filter(|first| *first != self.scenes.place());
         self.start_with(full_window, memories);
+        self.hearing.keep_groups(groups);
         if self.play == Play::Stopped {
             // The code stops it, which was said already.
             self.go_back_to_first();

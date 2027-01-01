@@ -85,12 +85,16 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/hearing.rs` | What is heard while a scene plays: distance, walls, echo, and what scripts say |
 | `src/sound_files.rs` | Reading sounds piece by piece |
 | `src/speakers.rs` | Giving sounds to the sound device, with Kira |
+| `src/mixer.rs` | The Mixer as it is saved: groups of sounds with a volume, a limit and effects |
+| `src/bus.rs` | What a group does to its sounds, on the thread of the sound device |
+| `src/mixer_ui.rs` | The Mixer below the viewport, the list of what is heard, and a group in the inspector |
+| `src/mixer_tools.rs` | What AI tools can do with the Mixer |
 | `src/sound_editor.rs` | What the editor does with sounds: importing them and giving them to objects |
 | `src/sound_ui.rs` | How they look in the assets, the inspector and the scene |
 | `src/sound_tools.rs` | What AI tools can do with them |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
-| `src/shared.rs` | What all scenes of a project have together: code, sounds, reusable objects and their materials |
+| `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, reusable objects and their materials |
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |

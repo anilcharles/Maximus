@@ -34,6 +34,7 @@ use crate::{
     mcp::AiTools,
     memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
+    mixer_ui::{MixerAct, MixerView},
     new_project::NewProject,
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
@@ -168,6 +169,7 @@ pub enum Command {
     Code(CodeAct),
     /// Something for the sounds and attenuations of the assets.
     Sound(SoundAct),
+    Mixer(MixerAct),
     /// Something with reusable objects.
     Reuse(ReuseAct),
     /// Puts the selected nodes into the clipboard.
@@ -204,6 +206,7 @@ pub enum Below {
     Assets,
     Console,
     Animation,
+    Mixer,
 }
 
 /// The pages of the settings window.
@@ -567,6 +570,7 @@ pub struct Editor {
     /// What is heard while the scene plays.
     pub hearing: Hearing,
     pub sound_facts: SoundFacts,
+    pub mixer: MixerView,
     /// Where the nodes of a material are in the window.
     pub graph_rect: Rect,
     pub settings_page: Option<Page>,
@@ -712,6 +716,7 @@ impl Editor {
             builds: Builds::default(),
             hearing: Hearing::default(),
             sound_facts: SoundFacts::default(),
+            mixer: MixerView::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
@@ -1221,6 +1226,8 @@ impl Editor {
                             this one.";
                 self.say(Level::Warning, text);
             }
+            // A mix is made while the scene plays.
+            Command::Mixer(act) => self.run_mixer_act(act),
             _ if self.play != Play::Stopped => {
                 self.say(Level::Warning, "Stop playing to edit the scene.");
             }
@@ -1359,6 +1366,7 @@ impl Editor {
                     self.run_sound_act(SoundAct::DeleteAttenuation(id));
                 }
                 Some(Asset::Reusable(id)) => self.run_reuse_act(ReuseAct::Delete(id)),
+                Some(Asset::Group(id)) => self.run_mixer_act(MixerAct::Delete(id)),
                 _ => {}
             },
             Command::Duplicate => {

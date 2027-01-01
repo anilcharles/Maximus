@@ -961,6 +961,22 @@ impl Host {
         self.order(order);
     }
 
+    /// Changes how loud a group of the Mixer is.
+    fn change_group(&mut self, name: &str, volume: f32, seconds: f32) {
+        if !volume.is_finite() || !seconds.is_finite() {
+            return;
+        }
+        let Some(id) = self.document.mixer.called(name).map(|group| group.id) else {
+            self.complain(format!("There is no group called {name} in the Mixer."));
+            return;
+        };
+        self.order(SoundOrder::Group(
+            id,
+            volume.clamp(0.0, 4.0),
+            seconds.max(0.0),
+        ));
+    }
+
     /// Where a bone of an object is in the scene.
     fn bone(&self, object: u32, name: &str) -> Option<Vec3> {
         let index = self.object(object)?;
@@ -1395,6 +1411,15 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         "change_sound",
         |mut caller: Of, sound: u32, what: u32, value: f32, seconds: f32| {
             caller.data_mut().change_sound(sound, what, value, seconds);
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "change_group",
+        |mut caller: Of, name: u32, length: u32, volume: f32, seconds: f32| {
+            let name = read_text(&mut caller, name, length)?;
+            caller.data_mut().change_group(&name, volume, seconds);
+            Ok::<_, wasmi::Error>(())
         },
     )?;
     linker.func_wrap(M, "is_sounding", |caller: Of, sound: u32| {
@@ -2430,6 +2455,8 @@ impl Script for Horn {
         sound_at("Hum", vec3(1.0, 2.0, 3.0));
         sound("Hmu").volume(3.0);
         me.start_sound();
+        group("Music").volume(0.5);
+        group("Musik").volume(0.5);
     }
     fn update(&mut self, me: Object, _dt: f32) {
         if time() > 0.5 {
@@ -2455,6 +2482,8 @@ impl Script for Horn {
             repeats: false,
             streams: false,
             plays_in_pause: false,
+            group: None,
+            priority: crate::mixer::USUAL_PRIORITY,
             attenuation: None,
             folder: None,
         }));
@@ -2472,12 +2501,17 @@ impl Script for Horn {
             SoundOrder::Pitch(2, 2.0),
             SoundOrder::Play(3, 7, At::Place(vec3(1.0, 2.0, 3.0))),
             SoundOrder::Start(own),
+            SoundOrder::Group(1, 0.5, 0.0),
         ];
         assert_eq!(orders, expected);
         let said = test.said();
         assert!(
             said.iter().any(|text| text.contains("no sound called Hmu")),
             "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|text| text.contains("no group called Musik"))
         );
         assert_eq!(test.game().shown(), "true true");
         test.game().hear(&[(1, false)]);

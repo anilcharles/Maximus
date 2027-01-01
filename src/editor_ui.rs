@@ -69,10 +69,11 @@ const TOOLS: [(Icon, &str, Tool); 4] = [
     (icons::SCALE, "Scale  R", Tool::Scale),
 ];
 
-const BELOW: [(&str, Below); 3] = [
+const BELOW: [(&str, Below); 4] = [
     ("Assets", Below::Assets),
     ("Console", Below::Console),
     ("Animation", Below::Animation),
+    ("Mixer", Below::Mixer),
 ];
 
 pub fn shape_icon(shape: Shape) -> Icon {
@@ -1210,6 +1211,8 @@ impl Editor {
 
     fn inspector(&mut self, ui: &mut Ui, editable: bool, search: &mut String) {
         if let (Some(asset), true) = (self.materials.asset, self.selected.is_empty()) {
+            // A mix is made while the scene plays.
+            let editable = editable || matches!(asset, Asset::Group(_));
             return scrolled(ui, "asset", |ui| {
                 ui.add_enabled_ui(editable, |ui| self.asset_inspector(ui, asset));
             });
@@ -1915,6 +1918,7 @@ impl Editor {
             Below::Assets => self.assets(ui),
             Below::Console => self.console(ui),
             Below::Animation => self.animation_tab(ui),
+            Below::Mixer => self.mixer_tab(ui),
         }
     }
 
