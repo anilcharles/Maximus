@@ -1563,7 +1563,7 @@ impl NodeLook<'_> {
                 },
                 Row::Input(input) => text(&self.cue.input_name(node, input), TEXT),
                 Row::Number(number) => text(numbers[number].name, TEXT),
-                Row::NoRepeat => text("No repeat", TEXT),
+                Row::NoRepeat => text("No Repeat", TEXT),
                 Row::Choice => text("Value", TEXT),
                 Row::Uses => {
                     let CueKind::Attenuation { attenuation } = node.kind else {

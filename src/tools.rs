@@ -580,7 +580,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "get_code",
-        "Read code files",
+        "Read scripts",
         Reads,
         GetCode,
         get_code,
@@ -590,7 +590,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_code",
-        "Write a code file",
+        "Write a script",
         Changes,
         ChangeCode,
         change_code,

@@ -15,7 +15,7 @@ if (what === '--parts') {
   const part = (from, to, left, top, width, height) => sharp(from).extract({ left, top, width, height })
     .jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toFile(path.join(assets, to));
   await part(path.join(assets, 'editor-code.jpg'), 'code.jpg', 24, 262, 1740, 1130);
-  await part(path.join(root, 'assets/material-editor.png'), 'nodes.jpg', 790, 400, 2490, 1290);
+  await part(path.join(root, 'assets/material-editor.png'), 'nodes.jpg', 790, 330, 2490, 1215);
   await part(path.join(assets, 'editor-wood.jpg'), 'wood-rules.jpg', 3012, 1180, 820, 1030);
 }
 // The picture is Glacier Peak from height maps, with the ground of docs/mountains on the branch

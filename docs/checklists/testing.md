@@ -53,8 +53,8 @@ Do these by hand:
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
-   In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off View > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Choose New project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+   In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
+5. Choose New Project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
    created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
    question once: the name should still be there. After a restart, the last folder is offered again.
    Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same
@@ -161,7 +161,7 @@ Do these by hand:
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
-   In a new scene, make a code file with New Code File in Assets and open it: it says that it is on no object, and so does Play. Choose
+   In a new scene, make a script with New Script in Assets and open it: it says that it is on no object, and so does Play. Choose
    an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
@@ -177,7 +177,7 @@ Do these by hand:
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
-   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Import a file with only an
+   line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
    animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.

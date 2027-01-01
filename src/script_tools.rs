@@ -260,7 +260,7 @@ fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
     let known = scripts.find(|script| script.name == wanted);
     known
         .map(|script| script.id)
-        .ok_or_else(|| format!("No code file is called {name:?}."))
+        .ok_or_else(|| format!("No script is called {name:?}."))
 }
 
 /// If the code can run, and what is wrong with it otherwise.

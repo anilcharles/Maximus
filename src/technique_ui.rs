@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Every technique once. A row for both kinds of lamp shadows is called `LAMPS`.
-const GROUPS: [(&str, &[&str]); 6] = [
+pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Light",
         &[
@@ -53,8 +53,8 @@ const GROUPS: [(&str, &[&str]); 6] = [
         ],
     ),
 ];
-const LAMPS: &str = "lampshadows";
-const EVERY_LAMP: &str = "manylights";
+pub const LAMPS: &str = "lampshadows";
+pub const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
 const NEEDS: [(&str, &str); 3] = [
     ("demandprobes", "gi"),
@@ -208,7 +208,7 @@ impl Editor {
             }
             let usual = self.base().scale;
             let is_changed = self.settings.scale != usual;
-            let reset = property_if(ui, used, "Drawn at", is_changed, |ui| self.scale(ui));
+            let reset = property_if(ui, used, "Resolution", is_changed, |ui| self.scale(ui));
             if reset {
                 self.settings.scale = usual;
             }
@@ -256,7 +256,7 @@ impl Editor {
             .show(ui, |ui| {
                 if self.is_path_tracing() {
                     let text = "A path-traced picture only follows Sun, Lamps, Sky, \
-                                Automatic exposure and Film look.";
+                                Automatic Exposure and Film Look.";
                     ui.label(soft(text));
                     ui.add_space(6.0);
                 }
@@ -388,7 +388,7 @@ impl Editor {
         };
         let label = rect.with_max_x(rect.left() + 94.0);
         let color = if is_used { TEXT } else { DIM };
-        marked_text(ui, label, "Lamp shadows", words, font(NORMAL), color);
+        marked_text(ui, label, "Lamp Shadows", words, font(NORMAL), color);
         let place = rect
             .with_min_x(label.right())
             .with_max_x(rect.right() - 20.0);

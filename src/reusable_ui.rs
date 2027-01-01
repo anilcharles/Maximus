@@ -391,7 +391,7 @@ impl Editor {
     /// New code files for kinds of objects.
     pub fn new_kind_items(&mut self, ui: &mut Ui, editable: bool) {
         for kind in Start::KINDS {
-            let name = format!("New {} Code", kind.label());
+            let name = format!("New {} Script", kind.label());
             let command = Command::Code(CodeAct::New(Vec::new(), kind));
             let before = ui.cursor();
             self.item(ui, &name, "", editable, command);
