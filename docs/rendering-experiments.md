@@ -191,7 +191,7 @@ mountains.
 **Quick runs only:** shorter, and with one picture for each scene. Full runs of the drawing sizes are
 under "Presets" below.
 
-| Drawn at | FLIP stress / outdoor | GPU ms stress / outdoor |
+| Resolution | FLIP stress / outdoor | GPU ms stress / outdoor |
 |---|---|---|
 | 100%, no upscaling, no antialiasing | 0.212 / 0.358 | 5.41 / 11.05 |
 | 67%, MetalFX (default) | 0.216 / 0.353 | 5.32 / 9.22 |
@@ -227,7 +227,7 @@ December. They were made before simpler versions of imported plants and material
 added, which the test scenes don't use. "Before" has no shadows, culling, LOD, clusters, ambient
 occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach or exceed.
 
-| Preset | Drawn at | GTAO | Bounced light | Lamp shadows |
+| Preset | Resolution | GTAO | Bounced light | Lamp shadows |
 |---|---|---|---|---|
 | Before | 100%, no antialiasing | no | no | no |
 | Low | 50% | no | no | no |
@@ -271,7 +271,35 @@ frames of Ultra are just over it.
 
 ### On an RTX 5070 Ti
 
-@@TABLE@@
+Drawn with Vulkan on Linux on 1 January 2027, at 2560×1440, in milliseconds of graphics card time. **Quick runs only.** The M1 Max columns
+are the full runs above, and 47 ms for the forest is from [virtual-texturing.md](virtual-texturing.md).
+
+| Scene | Low | Medium | High | High on the M1 Max | Cinematic |
+|---|---|---|---|---|---|
+| indoor | 0.35 | 0.43 | 0.94 | 7.45 | 2.41 |
+| outdoor | 1.59 | 1.67 | 2.16 | 13.26 | 6.79 |
+| night | 0.50 | 0.58 | 1.20 | 8.88 | 3.08 |
+| stress | 0.79 | 0.85 | 1.17 | 7.03 | 2.73 |
+| forest of `docs/forest.py` | not measured | not measured | 11.49 | about 47 | 14.04 |
+
+Every technique works there. This is what the ones for large scenes do to High:
+
+| High, and | stress | forest, 237 million triangles |
+|---|---|---|
+| nothing else | 1.17 | 11.49 |
+| without simpler versions (`lod`) | 8.07 | 50.89 |
+| without culling | 2.03 | 15.52 |
+| virtualized geometry | 1.46 | 10.91 |
+| virtual shadow maps | 1.74 | **6.01** |
+| occlusion culling | 1.11 | 11.56 |
+| impostors | 1.11 | 11.24 |
+| streaming | 1.17 | 11.48 |
+| virtual texturing | 1.20 | 11.70 |
+
+So virtual shadow maps, which cost time in small scenes, nearly halve it in a dense forest: the usual ones take 5.8 ms
+there, drawn again in every frame, and these are kept while neither the sun nor the trees move. Cinematic gains
+nothing from that, because it drew the usual ones as well. Virtualized geometry
+gains 5% in the forest. Occlusion culling, impostors and streaming change it by 2% at most, and virtual texturing costs 2%.
 
 ### Bounced light and lamp shadows
 
@@ -333,7 +361,7 @@ the sky, as before. Nothing is random, so it needs no denoiser, and works withou
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
-What has **Glow** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
+What has **Emissive** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
 
 A floor like a mirror with a few objects on it, at 320×180 while the camera moves, compared with 64
@@ -508,13 +536,13 @@ speed on the M1 Max is not measured yet.**
 ### Subsurface scattering
 
 Light gets into skin, wax and marble, and comes out next to where it went in, red light the furthest. That softens
-shadows and small bumps on them. **Subsurface** of an object in the Inspector says how far it gets, up to 20 mm. For a
-material it is **Scatter Radius**, once its **Shading Model** is Subsurface. Skin has about 4 mm. With `subsurface`, the matte light of such surfaces is spread over 32
+shadows and small bumps on them. **Scatter Radius** of an object in the Inspector says how far it gets, up to 20 mm. A
+material has it too, once its **Shading Model** is Subsurface. Skin has about 4 mm. With `subsurface`, the matte light of such surfaces is spread over 32
 places in the picture, as in "Approximate Reflectance Profiles for Efficient Subsurface Scattering" (Christensen and
 Burley, 2015). What is mirrored stays sharp. From far away it can't be seen, and then it is skipped.
 
-Leaves are different: light shines through them. **Light Through** of a material whose Shading Model is Two Sided
-Foliage, or **Through** of an object, says how much, and needs no technique. What glows has neither. New trees
+Leaves are different: light shines through them. **Translucency** of a material whose Shading Model is Two Sided
+Foliage, or of an object, says how much, and needs no technique. What glows has neither. New trees
 and grass have 0.4. Those in scenes from before stay as they were.
 
 Path tracing always shows it, and needs no technique: a path goes in at one point and comes out at another, found with a
@@ -567,7 +595,7 @@ or with `--with high+autoexposure`.
 
 Water is a level surface with waves. Add it from the Add menu and scale it to the size of the pond or the sea.
 What stands in it is seen through it, bent by the waves and in the color of the water the deeper it is, and it mirrors
-the sky and what is in the picture. **Clear to** in the Inspector is about how many meters one can see into it,
+the sky and what is in the picture. **Visibility Depth** in the Inspector is about how many meters one can see into it,
 and **Waves** how high its waves are. The wind of the World tab makes them, so they are gone without wind.
 
 It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares. Short waves that
@@ -585,7 +613,7 @@ and `reflections`.
 ### Smoke, dust and sparks
 
 Add them from the Add menu. Smoke and sparks come out of the object's box, and dust fills it. **Amount** is how much
-there is, where 1 is usual, **Reach** how high smoke and sparks get, and **In wind** how much the wind of the World tab takes it
+there is, where 1 is usual, **Range** how high smoke and sparks get, and **In Wind** how much the wind of the World tab takes it
 along. What an object that moves gives off stays behind it as a trail.
 
 Where a particle is follows from the time alone, so the same moment always looks the same, also when an animation is
@@ -919,7 +947,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
-- Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
+- Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and

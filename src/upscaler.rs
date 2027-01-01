@@ -58,16 +58,21 @@ pub struct Own {
 }
 
 impl Own {
+    /// Takes a while, so it is only made once.
+    pub fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+        let module = gfx::shader(device, "upscale", include_str!("shaders/upscale.wgsl"));
+        gfx::compute_pipeline(device, "upscale", &module, "upscale")
+    }
+
     /// `output` has to be readable by shaders, writable by them and copyable.
     pub fn new(
         device: &wgpu::Device,
+        pipeline: &wgpu::ComputePipeline,
         frame_buffer: &wgpu::Buffer,
         sampler: &wgpu::Sampler,
         [color, depth, motion]: [&TextureView; 3],
         output: &TextureView,
     ) -> Self {
-        let module = gfx::shader(device, "upscale", include_str!("shaders/upscale.wgsl"));
-        let pipeline = gfx::compute_pipeline(device, "upscale", &module, "upscale");
         let large = output.texture();
         let size = (large.width(), large.height());
         let usage = wgpu::TextureUsages::COPY_DST;
@@ -89,7 +94,7 @@ impl Own {
             ],
         );
         Self {
-            pipeline,
+            pipeline: pipeline.clone(),
             bindings,
             start,
             history,

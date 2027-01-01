@@ -101,7 +101,7 @@ fn upscale(@builtin(global_invocation_id) id: vec3u) {
         // The sky only moves when the camera turns.
         let direction = world_position(uv, 1e-4) - frame.camera_position.xyz;
         let before = frame.previous_view_projection * vec4f(direction, 0.0);
-        let here = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let here = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - frame.jitter.xy;
         motion = select(vec2f(0.0), (here - before.xy / before.w) * vec2f(0.5, -0.5), before.w > 0.0);
     } else if nearest < farthest * SAME {
         // On one surface, a neighbour moves a little differently. Taking that for this place would add

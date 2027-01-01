@@ -269,6 +269,8 @@ struct Shared {
     cluster_bindings: wgpu::BindGroup,
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
+    /// Only made where MetalFX is missing.
+    upscale_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     lighting_pipeline: wgpu::ComputePipeline,
     film: film::Pipelines,
     exposure: exposure::Pipelines,
@@ -418,6 +420,7 @@ impl Renderer {
             cluster_pipeline,
             cluster_bindings,
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
+            upscale_pipeline: Default::default(),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
@@ -1936,7 +1939,9 @@ impl Targets {
             let large = large(Usage::STORAGE_BINDING | Usage::COPY_SRC);
             let inputs = [&hdr, &depth, &gbuffer[2]];
             let (frame, sampler) = (&shared.frame_buffer, &shared.linear_sampler);
-            let own = upscaler::Own::new(device, frame, sampler, inputs, &large);
+            let pipeline =
+                (shared.upscale_pipeline).get_or_init(|| upscaler::Own::pipeline(device));
+            let own = upscaler::Own::new(device, pipeline, frame, sampler, inputs, &large);
             (Upscales::Own(own), large)
         });
         let half = size.map(|side| side.div_ceil(2)).into();
@@ -3805,6 +3810,59 @@ mod tests {
             if let Some(dir) = &dir {
                 fine.save(&dir.join(format!("{name}-fine.png"))).unwrap();
             }
+        }
+    }
+
+    /// The sky has no depth or motion of its own. Fine specks show if it is read at the wrong place.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_keeps_a_detailed_sky_sharp() {
+        use crate::{environment::Environment, scene::SkyMap};
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let mut random = 12345u32;
+        let specks = image::Rgb32FImage::from_fn(2048, 1024, |_, _| {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgb(
+                [if (random >> 16).is_multiple_of(3) {
+                    0.8
+                } else {
+                    0.05
+                }; 3],
+            )
+        });
+        let specks = Arc::new(Environment::new(specks));
+        let draw = |size: UVec2, settings: &str, frames: u32| {
+            let mut scene = crate::scenes::by_name("demo").unwrap();
+            let sky = scene.sky.clone();
+            scene.environment = Some(specks.clone());
+            scene.sky = Arc::new(move |time| Sky {
+                map: Some(SkyMap {
+                    turn: 0.7,
+                    strength: 1.0,
+                    background: true,
+                }),
+                ..sky(time)
+            });
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 3.0, 0.0), Vec3::new(3.0, 5.0, 1.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            for _ in 0..frames {
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let size = UVec2::new(480, 270);
+        let fine = draw(size * 4, "none+sky", 1).smaller(4);
+        for scale in [50, 67, 100] {
+            let off = draw(size, &format!("none+sky+scale{scale}"), 1).difference(&fine);
+            let on = draw(size, &format!("none+sky+upscaling+scale{scale}"), 64).difference(&fine);
+            println!("{scale}%: {off} without, {on} with");
+            assert!(on < off * 0.75, "{scale}%: {off} without, {on} with");
         }
     }
 

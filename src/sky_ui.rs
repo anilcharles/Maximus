@@ -167,7 +167,7 @@ impl Editor {
                 SkySource::Color => {
                     color(ui, "Above", &mut sky.zenith, usual.zenith);
                     color(ui, "Horizon", &mut sky.horizon, usual.horizon);
-                    number(ui, "Sun haze", &mut sky.haze, usual.haze, 0.0..=1.0, true);
+                    number(ui, "Sun Haze", &mut sky.haze, usual.haze, 0.0..=1.0, true);
                 }
                 SkySource::Physical => {
                     ui.label(soft(

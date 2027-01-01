@@ -692,7 +692,7 @@ impl Editor {
                 hint,
             );
             let hint = "It starts again when it is over, without a gap";
-            check_row(ui, "Repeats", NAMES, &mut sound.repeats, false, hint);
+            check_row(ui, "Loop", NAMES, &mut sound.repeats, false, hint);
             let hint = "It is read from the disk while it plays. Good for music and other long \
                         sounds, which would take much memory";
             let usual = sound.streams;

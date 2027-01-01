@@ -2,19 +2,16 @@
 import { Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
 import editor from '../assets/editor-mountains.jpg';
-import code from '../assets/code.jpg';
-import nodes from '../assets/nodes.jpg';
 import engine from '../assets/v8.webp';
-import wood from '../assets/editor-wood.jpg';
 import film from '../assets/forest.jpg';
+import Cards from '../components/Cards.astro';
+import { FEATURES } from '../features';
 import { url } from '../engine';
 const srcset = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountains-high-${w}.webp`)} ${w}w`).join(', ');
-const half = { widths: [480, 760, 1100, 1700], sizes: '(max-width: 860px) 100vw, 680px', quality: 90 };
 ---
-<Site title="Maximus: a modern Rust game engine, built with AI" description="A modern Rust game engine, built with AI. Build a scene, light it, animate it, write its rules in Rust and play it.">
+<Site title="Maximus: an open-source game engine, written in Rust and built with AI" description="An open-source game engine, written in Rust and built with AI. Build a scene, light it, animate it, write its rules in Rust and play it.">
   <section class="hero wrap">
-    <h1>Build a world.<br />Press Play.</h1>
-    <p>A modern Rust game engine, built with AI.</p>
+    <h1>An open-source game engine, written in Rust and built with AI.</h1>
     <a class="button" href={url('docs/') + '#build'}>Get Maximus</a>
   </section>
   <div class="peak">
@@ -27,21 +24,10 @@ const half = { widths: [480, 760, 1100, 1700], sizes: '(max-width: 860px) 100vw,
     <p><a href={url('features/editor/')}>See the editor</a></p>
   </section>
 
-  <section class="wrap wide">
-    <h2>Grow a forest from rules.</h2>
-    <p>Place a box and say what grows in it. Maximus places every fir, fern and rock.</p>
-    <p><a href={url('features/procedural-generation/')}>How procedural generation works</a></p>
-    <a href={url('features/procedural-generation/')}><Image src={wood} widths={[640, 960, 1440, 2480, 3840]} sizes="(max-width: 1300px) 100vw, 1240px" quality={90} alt="The editor with a wood of firs, ferns, rocks and grass inside an orange box, and the rules that made it on the right" /></a>
-  </section>
-
-  <section class="wrap feature">
-    <div><h2>Rules in Rust.</h2><p>Give an object a script, and it reacts to keys, to the mouse and to whatever touches it. Enemies, villagers, doors and things to collect are ready to use, and each level is a scene.</p><p><a href={url('features/game-code/')}>See how code works</a></p></div>
-    <a href={url('features/game-code/')}><Image src={code} {...half} alt="The script of a coin that counts how many are left when the player touches it" /></a>
-  </section>
-
-  <section class="wrap feature flip">
-    <div><h2>Materials from nodes.</h2><p>Connect images, noise and math, and watch the surface change.</p><p><a href={url('features/materials/')}>See what materials can do</a></p></div>
-    <a href={url('features/materials/')}><Image src={nodes} {...half} alt="The nodes of a brick material with moss on it" /></a>
+  <section class="wrap all">
+    <h2>See what it can do.</h2>
+    <Cards small features={FEATURES.filter(({ id }) => id !== 'editor' && id !== 'light')} />
+    <p><a class="button" href={url('features/')}>See all features</a></p>
   </section>
 
   <section class="view">

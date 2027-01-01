@@ -566,6 +566,7 @@ pub fn sub_menu(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     if is_listing(ui) {
         return;
     }
+    ui.set_width(245.0);
     let sense = if ui.is_enabled() {
         Sense::click()
     } else {
@@ -1378,7 +1379,12 @@ pub fn flag(ui: &mut Ui, name: &str, on: &mut bool, usual: bool) {
 }
 
 pub fn color(ui: &mut Ui, name: &str, value: &mut [f32; 3], usual: [f32; 3]) {
-    let reset = property(ui, name, *value != usual, |ui| {
+    wide_color(ui, name, 70.0, value, usual);
+}
+
+/// The same, with this much room for the name.
+pub fn wide_color(ui: &mut Ui, name: &str, width: f32, value: &mut [f32; 3], usual: [f32; 3]) {
+    let reset = wide_property(ui, name, width, *value != usual, |ui| {
         ui.spacing_mut().interact_size = vec2(ui.available_width(), 20.0);
         // Opening the picker already rounds a color a little, which must not count as a change.
         let mut shown = *value;
