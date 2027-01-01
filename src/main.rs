@@ -74,6 +74,7 @@ mod mesh;
 mod mesh_edit;
 mod mesh_tools;
 mod mesh_ui;
+mod metal_denoiser;
 mod mixer;
 mod mixer_tools;
 mod mixer_ui;

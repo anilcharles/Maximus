@@ -106,6 +106,11 @@ impl FrameUniform {
         [self.view_projection, self.inverse_view_projection]
     }
 
+    /// From the world to the camera, and from there to the screen.
+    pub fn camera(&self) -> [Mat4; 2] {
+        [self.view, self.view_projection * self.view.inverse()]
+    }
+
     /// Only what drawing surfaces takes, for a square picture.
     pub fn plain(view_projection: Mat4, from: Vec3, size: f32) -> Self {
         Self {
@@ -2223,7 +2228,7 @@ impl Targets {
 
 /// For a texture that something else than `wgpu` writes to, like MetalFX. `wgpu` can't see
 /// those writes, so it would take the texture for empty, and clear it before it is first read.
-fn clear_through_wgpu(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::TextureView) {
+pub fn clear_through_wgpu(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::TextureView) {
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("clear"),

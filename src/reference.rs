@@ -640,6 +640,7 @@ impl Live {
             pass.set_bind_group(0, &self.reference.bindings, &[]);
             pass.dispatch_workgroups(paths_in.x.div_ceil(8), paths_in.y.div_ceil(8), 1);
         }
+        let mut commands = Vec::new();
         if let Some(denoiser) = &mut self.denoiser
             && exact_share(self.samples, paths.samples) < 1.0
         {
@@ -662,7 +663,7 @@ impl Live {
                 samples: self.samples,
                 padding: [0; 3],
             };
-            denoiser.draw(&gpu.queue, &mut encoder, renderer, work, &mut None);
+            commands = denoiser.draw(gpu, &mut encoder, renderer, &uniform, work, &mut None);
         }
         // The denoised picture stays until there is a better one.
         if self
@@ -675,7 +676,8 @@ impl Live {
         if timed {
             self.timer.finish(&mut encoder);
         }
-        gpu.queue.submit([encoder.finish()]);
+        commands.push(encoder.finish());
+        gpu.queue.submit(commands);
         if timed {
             self.timer.start_reading();
             let last = strip(size, self.part.first_row + rows - 1);
@@ -772,7 +774,7 @@ impl Live {
         known.for_denoiser = denoiser::create_samples(&gpu.device, size);
         known.bind(&gpu.device, renderer);
         self.denoiser =
-            wanted.then(|| Denoiser::new(&gpu.device, renderer, &known.for_denoiser, &known.total));
+            wanted.then(|| Denoiser::new(gpu, renderer, &known.for_denoiser, &known.total));
     }
 
     /// True if the picture can go on when the denoiser is turned on or off. To start in the middle,
@@ -985,7 +987,7 @@ mod tests {
         live.create_denoiser(&gpu, &renderer, true);
         for number in 0..frames {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            renderer.prepare(&frame(&renderer, number));
+            let uniform = renderer.prepare(&frame(&renderer, number));
             renderer.draw_surfaces(&mut encoder);
             profiler.start_frame();
             let work = Work {
@@ -1001,15 +1003,17 @@ mod tests {
                 padding: [0; 3],
             };
             let denoiser = live.denoiser.as_mut().unwrap();
-            denoiser.draw(
-                &gpu.queue,
+            let mut commands = denoiser.draw(
+                &gpu,
                 &mut encoder,
                 &renderer,
+                &uniform,
                 work,
                 &mut Some(&mut profiler),
             );
             profiler.end_frame(&mut encoder);
-            gpu.queue.submit([encoder.finish()]);
+            commands.push(encoder.finish());
+            gpu.queue.submit(commands);
             (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
         }
         let times = profiler.read(&gpu).unwrap();
