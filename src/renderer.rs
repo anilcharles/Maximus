@@ -250,6 +250,9 @@ pub struct Shown {
     meter: Meter,
 }
 
+/// A world for rays that is more detailed than needed goes after this many frames.
+const TOO_FINE: u32 = 30;
+
 /// What stays the same when the size of the picture changes.
 struct Shared {
     /// Set when the graphics card gave up on a frame. See `Upscaler::has_failed`.
@@ -284,6 +287,8 @@ struct Shared {
     many_lights: Option<many_lights::Pipelines>,
     /// What rays can hit, for the probes and `many_lights`.
     world: Option<World>,
+    /// For how many frames in a row it was more detailed than they need.
+    too_fine: u32,
     /// Made when it is first switched on.
     virtualized: Option<VirtualizedGeometry>,
     /// The same.
@@ -445,6 +450,7 @@ impl Renderer {
             reflections: None,
             many_lights: None,
             world: None,
+            too_fine: 0,
             virtualized: None,
             impostors: None,
             virtual_shadows: None,
@@ -756,7 +762,13 @@ impl Renderer {
             false => Detail::Rough,
         };
         let known_world = self.shared.world.as_ref().map(World::detail);
-        if (bounces || many_lights) && known_world.is_none_or(|known| known < detail) {
+        // A detailed world makes bounced light slower and takes gigabytes in a large scene. But two
+        // pictures can take turns, and only one of them may need it.
+        let is_too_fine = known_world.is_some_and(|known| known > detail);
+        self.shared.too_fine = if is_too_fine { self.shared.too_fine + 1 } else { 0 };
+        let is_wrong = known_world.is_none_or(|known| known < detail);
+        if (bounces || many_lights) && (is_wrong || self.shared.too_fine > TOO_FINE) {
+            self.shared.too_fine = 0;
             let (device, queue) = (&self.device, &self.queue);
             let world = World::new(device, queue, &self.scene, &self.shared.data, detail);
             let shared = &mut self.shared;
