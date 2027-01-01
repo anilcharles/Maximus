@@ -210,7 +210,7 @@ impl Generation {
                 (within(layer.patch, PATCH), "a wrong patch"),
                 (within(layer.lean, [0.0, 1.0]), "a wrong lean"),
                 (within(layer.sink, SINK), "a wrong sink"),
-                (layer.things.len() <= MOST_THINGS, "too many things"),
+                (layer.things.len() <= MOST_THINGS, "too many objects"),
             ];
             if let Some((_, what)) = numbers.iter().find(|(is_right, _)| !is_right) {
                 return wrong(what);
