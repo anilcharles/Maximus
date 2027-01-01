@@ -2039,22 +2039,34 @@ impl Editor {
     /// Before the view comes closer: looks for what is in the middle of it, so that the steps are
     /// large far away from that and small close to it.
     fn find_way(&mut self) {
+        let [near, far] = NEAREST;
+        self.nearest = (self.distance * 0.1).clamp(near, far);
+        let center = self.looks_at();
+        let mut selected =
+            (self.selected.iter()).filter_map(|&index| self.document.objects.get(index));
+        // What was focused on can have a hole in the middle.
+        let is_focused = selected.any(|object| {
+            let middle = self.shown_transform(object).w_axis.truncate();
+            object.shape != Shape::Terrain && middle.distance(center) < self.size_of(object)
+        });
+        if is_focused || self.example.is_some() {
+            return;
+        }
         // Going through all plants of a large wood would take too long.
         let hit = self.hit_along(self.camera.forward(), |object| {
             is_solid(object) && object.shape != Shape::Generator
         });
-        let far = hit.map(|(_, far)| far).filter(|far| far.is_finite());
-        if let Some(far) = far
-            && !(self.distance * 0.5..self.distance * 1.5).contains(&far)
-        {
-            self.distance = far.clamp(NEAREST[0], 200_000.0);
-        }
-        if far.is_none() {
-            // Towards the sky, all steps are as large as the first.
-            self.distance = self.distance.max(self.walk.speed);
-            self.nearest = self.distance;
-        } else {
-            self.nearest = (self.distance * 0.1).clamp(NEAREST[0], NEAREST[1]);
+        match hit.filter(|(_, far)| far.is_finite()) {
+            Some((_, far)) if !(self.distance * 0.5..self.distance * 1.5).contains(&far) => {
+                self.distance = far.clamp(near, 200_000.0);
+                self.nearest = (self.distance * 0.1).clamp(near, NEAREST[1]);
+            }
+            Some(_) => {}
+            None => {
+                // Towards the sky, it goes on at least as fast as with the keys.
+                self.distance = self.distance.max(self.walk.speed);
+                self.nearest = (self.distance * 0.1).max(self.walk.speed);
+            }
         }
     }
 

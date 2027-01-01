@@ -205,7 +205,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{document::Object, editor::Command, mesh_edit::MeshCommand};
+    use crate::{
+        document::{Object, Shape},
+        editor::Command,
+        mesh_edit::MeshCommand,
+    };
     use egui::{Event, Modifiers, RawInput};
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -404,12 +408,12 @@ mod tests {
     #[test]
     fn the_wheel_always_finds_a_way_forward() {
         let mut test = Test::new();
-        let place = Vec3::Y * 1.0;
+        let place = Vec3::new(3.0, 1.0, 3.0);
         // At the sky, however close the point to turn around got.
         test.editor
             .look_from(place, place + Vec3::new(0.0, 1.0, -1.0) * 300.0);
         let steps = turns(&mut test, 60);
-        assert!(steps.iter().all(|step| *step > 0.5), "{steps:?}");
+        assert!(steps.iter().all(|step| *step > 0.3), "{steps:?}");
         // Also if that was already very close.
         test.editor.look_from(place, place + Vec3::Y * 0.2);
         let steps = turns(&mut test, 9);
@@ -421,6 +425,15 @@ mod tests {
         assert!(steps[0] > 30.0, "{steps:?}");
         assert!(steps[52] < 0.3, "{steps:?}");
         assert!(steps.iter().all(|step| *step > 0.02), "{steps:?}");
+        // What is focused on counts, also where the ground is seen through its hole.
+        let mut ring = Object::new(Shape::Torus);
+        ring.position = Vec3::new(3.0, 40.0, 3.0);
+        test.editor.document.objects.push(ring);
+        test.editor.selected = vec![test.editor.document.objects.len() - 1];
+        test.editor
+            .look_from(Vec3::new(3.0, 43.0, 3.0), Vec3::new(3.0, 40.0, 2.999));
+        let steps = turns(&mut test, 3);
+        assert!(steps[0] < 0.4, "{steps:?}");
     }
 
     #[test]
