@@ -271,6 +271,8 @@ pub struct BoneTrack {
     pub bone: String,
     /// Where the bone is in the file of the animation when nothing plays.
     pub rest: Place,
+    /// How what the bone hangs on is turned then, with y up.
+    pub hangs: Quat,
     pub positions: Keys<Vec3>,
     pub rotations: Keys<Quat>,
     pub scales: Keys<Vec3>,
@@ -330,6 +332,8 @@ pub struct Clip {
     pub animation: Arc<Animation>,
     /// The bone that each track moves.
     bones: Vec<Option<usize>>,
+    /// What turns the rotations of each track into those of the bone, from the left and the right.
+    turns: Vec<[Quat; 2]>,
     /// The bone that carries the character away, and how far over the ground from start to end.
     travel: Option<(usize, Vec3)>,
 }
@@ -354,6 +358,7 @@ impl Clip {
         let mut clip = Self {
             name: animation.name.clone(),
             animation: animation.clone(),
+            turns: turns(animation, rig, &bones),
             bones,
             travel: None,
         };
@@ -389,7 +394,8 @@ impl Clip {
 
     /// Moves the bones that it has to where they are at a time from its start.
     pub fn apply(&self, time: f32, rig: &Rig, pose: &mut [Place]) {
-        for (track, bone) in self.animation.tracks.iter().zip(&self.bones) {
+        let tracks = self.animation.tracks.iter().zip(&self.turns);
+        for ((track, [left, right]), bone) in tracks.zip(&self.bones) {
             let Some(bone) = *bone else {
                 continue;
             };
@@ -399,24 +405,75 @@ impl Clip {
                 let (own, other) = (rest.position.length(), track.rest.position.length());
                 place.position = if other <= 1e-6 {
                     // Its file doesn't say where it is at rest.
-                    position
+                    *left * position
                 } else {
                     // Another character can be larger, or its file can count in other units.
                     let ratio = if own > 1e-6 { own / other } else { 1.0 };
-                    rest.position + (position - track.rest.position) * ratio
+                    rest.position + *left * (position - track.rest.position) * ratio
                 };
             }
             if let Some(rotation) = track.rotations.at(time, Quat::slerp) {
-                place.rotation = rotation;
+                place.rotation = (*left * rotation * *right).normalize();
             }
             if let Some(scale) = track.scales.at(time, |a, b, part| a.lerp(b, part)) {
-                place.scale = scale;
+                // A file that counts in other units can have them in a scale.
+                let other = track.rest.scale;
+                let is_known = other.abs().min_element() > 1e-6;
+                place.scale = if is_known {
+                    rest.scale * (scale / other)
+                } else {
+                    scale
+                };
             }
         }
         if let Some((bone, way)) = self.travel {
             pose[bone].position -= way * (time / self.length().max(1e-6)).clamp(0.0, 1.0);
         }
     }
+}
+
+/// Programs turn what a skeleton hangs on in different ways: Blender writes it lying down into an FBX file,
+/// and upright into a glTF file. This makes up for it, so that an animation from one file fits a character
+/// from another. See `Clip::turns`.
+fn turns(animation: &Animation, rig: &Rig, bones: &[Option<usize>]) -> Vec<[Quat; 2]> {
+    let (_, base, _) = rig.base.to_scale_rotation_translation();
+    // How each bone is turned at rest, and how what it hangs on is.
+    let mut rest: Vec<Quat> = Vec::with_capacity(rig.bones.len());
+    let mut hangs = Vec::with_capacity(rig.bones.len());
+    // Whether it is part of the body, and not only something that carries it.
+    let mut is_body = vec![false; rig.bones.len()];
+    for joint in &rig.joints {
+        is_body[joint.bone] = true;
+    }
+    let mut is_moved = vec![false; rig.bones.len()];
+    for &bone in bones.iter().flatten() {
+        is_moved[bone] = true;
+    }
+    // Whether a part of the body that it hangs on is moved. The axes are right from there on.
+    let mut is_below = vec![false; rig.bones.len()];
+    for (index, bone) in rig.bones.iter().enumerate() {
+        let on = bone.parent.map_or(base, |parent| rest[parent]);
+        hangs.push(on);
+        rest.push((on * bone.rest.rotation).normalize());
+        if let Some(parent) = bone.parent {
+            is_body[index] |= is_body[parent];
+            is_below[index] = is_below[parent] || is_body[parent] && is_moved[parent];
+        }
+    }
+    let turn = |(track, bone): (&BoneTrack, &Option<usize>)| match *bone {
+        Some(bone) if !is_below[bone] => {
+            let left = hangs[bone].inverse() * track.hangs;
+            let right = if is_body[bone] {
+                Quat::IDENTITY
+            } else {
+                // It only turns as far as it does in its own file.
+                (left * track.rest.rotation).inverse() * rig.bones[bone].rest.rotation
+            };
+            [left, right]
+        }
+        _ => [Quat::IDENTITY; 2],
+    };
+    animation.tracks.iter().zip(bones).map(turn).collect()
 }
 
 fn own_name((index, bone): (usize, &Bone)) -> (&str, usize) {
@@ -858,6 +915,7 @@ pub mod tests {
         BoneTrack {
             bone: bone.into(),
             rest: at(rest),
+            hangs: Quat::IDENTITY,
             positions: Keys {
                 times: vec![0.0, length],
                 values: vec![rest, to],
@@ -1051,6 +1109,109 @@ pub mod tests {
         playing.play(3.0, &away, ALL);
         assert!((playing.pose(3.5, &rig)[0].position.y - 1.5).abs() < 1e-4);
         assert!(playing.changed_after(2.0));
+    }
+
+    /// Blender writes the same character lying down and in centimeters into an FBX file, and upright into
+    /// a glTF file.
+    #[test]
+    fn animations_fit_however_the_skeleton_hangs() {
+        fn one<T>(value: T) -> Keys<T> {
+            Keys {
+                times: vec![0.0],
+                values: vec![value],
+                steps: false,
+            }
+        }
+        let lies = Quat::from_rotation_x(-FRAC_PI_2);
+        let rig = |lies: Quat, size: f32| {
+            let armature = Place {
+                rotation: lies,
+                scale: Vec3::splat(size),
+                ..at(Vec3::ZERO)
+            };
+            let hips = Place {
+                rotation: lies.inverse(),
+                ..at(lies.inverse() * Vec3::Y / size)
+            };
+            let bone = |name: &str, parent, rest| Bone {
+                name: name.into(),
+                parent,
+                rest,
+            };
+            let bones = vec![
+                bone("Armature", None, armature),
+                bone("Hips", Some(0), hips),
+                bone("Spine", Some(1), at(Vec3::Y / size)),
+            ];
+            let joint = |bone| Joint {
+                bone,
+                inverse: Mat4::IDENTITY,
+            };
+            Rig {
+                bones,
+                joints: vec![joint(1), joint(2)],
+                base: Mat4::IDENTITY,
+                bends: true,
+            }
+        };
+        let rigs = [rig(lies, 0.01), rig(Quat::IDENTITY, 1.0)];
+        // Each bone turns, and the hips go up and to the front.
+        let track = |rig: &Rig, bone: usize, turn: Quat, way: Vec3| {
+            let Bone { name, parent, rest } = &rig.bones[bone];
+            let hangs = match parent {
+                Some(0) => rig.bones[0].rest.rotation,
+                _ => Quat::IDENTITY,
+            };
+            let size = if bone == 0 {
+                1.0
+            } else {
+                rig.bones[0].rest.scale.x
+            };
+            BoneTrack {
+                bone: name.clone(),
+                rest: *rest,
+                hangs,
+                positions: one(rest.position + hangs.inverse() * way / size),
+                rotations: one(hangs.inverse() * turn * hangs * rest.rotation),
+                scales: one(rest.scale),
+            }
+        };
+        for with_armature in [false, true] {
+            let [lying, upright] = [0, 1].map(|from: usize| {
+                let rig = &rigs[from];
+                let mut tracks = vec![
+                    track(rig, 1, Quat::from_rotation_y(0.7), vec3(0.0, 0.2, 0.5)),
+                    track(rig, 2, Quat::from_rotation_z(0.4), Vec3::ZERO),
+                ];
+                if with_armature {
+                    tracks.push(track(rig, 0, Quat::from_rotation_y(0.3), Vec3::ZERO));
+                }
+                animation("turn", 1.0, tracks)
+            });
+            let places = |rig: &Rig, animation| {
+                let mut pose = rig.rest();
+                clip(animation, rig).apply(0.0, rig, &mut pose);
+                let places = rig.places(&pose);
+                let ends = places.iter().map(|place| {
+                    let (size, turn, position) = place.to_scale_rotation_translation();
+                    (size, turn, position)
+                });
+                ends.collect::<Vec<_>>()
+            };
+            for (own, other) in [(&lying, &upright), (&upright, &lying)] {
+                let rig = if Arc::ptr_eq(own, &lying) {
+                    &rigs[0]
+                } else {
+                    &rigs[1]
+                };
+                let pairs = places(rig, own).into_iter().zip(places(rig, other));
+                for (own, other) in pairs {
+                    assert!(own.0.abs_diff_eq(other.0, 1e-4), "{own:?} {other:?}");
+                    assert!(own.1.angle_between(other.1) < 1e-3, "{own:?} {other:?}");
+                    assert!(own.2.abs_diff_eq(other.2, 1e-4), "{own:?} {other:?}");
+                }
+            }
+        }
     }
 
     #[test]

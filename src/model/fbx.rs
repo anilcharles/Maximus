@@ -226,9 +226,14 @@ fn animations(scene: &ufbx::Scene, names: &[String]) -> Vec<Animation> {
                     (key.time as f32, rotation)
                 })
                 .unzip();
+            let above = std::iter::successors(own.parent.as_deref(), |node| node.parent.as_deref());
+            let hangs = above.fold(Quat::IDENTITY, |below, node| {
+                place(&node.local_transform).rotation * below
+            });
             Some(BoneTrack {
                 bone: names[index].clone(),
                 rest: place(&own.local_transform),
+                hangs: hangs.normalize(),
                 positions: vectors(&node.translation_keys).unwrap_or_default(),
                 rotations: Keys::new(times, values, false).unwrap_or_default(),
                 scales: vectors(&node.scale_keys).unwrap_or_default(),

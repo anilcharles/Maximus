@@ -675,6 +675,16 @@ impl Nodes {
         })
     }
 
+    /// How what an object hangs on is turned when nothing plays.
+    fn hangs(&self, node: usize) -> Quat {
+        let parent = |node: usize| self.order.iter().find(|(own, _)| *own == node)?.1;
+        let above = std::iter::successors(parent(node), |&node| parent(node));
+        let turned = above.fold(Quat::IDENTITY, |below, node| {
+            self.rest[node].rotation * below
+        });
+        turned.normalize()
+    }
+
     fn skeletons(
         &self,
         document: &gltf::Document,
@@ -759,6 +769,7 @@ impl Nodes {
                     tracks.push(BoneTrack {
                         bone: name.clone(),
                         rest: self.rest[node],
+                        hangs: self.hangs(node),
                         positions: Keys::default(),
                         rotations: Keys::default(),
                         scales: Keys::default(),
