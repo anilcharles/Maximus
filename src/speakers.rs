@@ -32,13 +32,18 @@ use kira::{
 
 use crate::{
     bus::{Board, Bus, Ear, Meter, Number},
+    cues::Values,
+    document::Document,
+    made::{self, AGAIN, MadeHandle},
     mixer::{MASTER, MOST_GROUPS, Mixer, decibels as in_decibels},
+    music_player::{MusicEngine, MusicLive, Place},
     physics::Physics,
     sound_files::SoundFile,
     sound_walls::{self, Reflections, Spot},
-    sounds::{CLEAR, Echo, SOUND_FILES, is_sound},
+    sounds::{CLEAR, Echo, SOUND_FILES, SoundAsset, is_sound},
     space::{Back, Ears, Space, Together, Way},
     steam_audio::{Head, Reflected, Stand, SteamAudio, steam_audio},
+    synth_player::{Clip, Clips, Plan, SynthEngine, SynthLive},
 };
 
 /// How many sounds can play at once.
@@ -65,6 +70,8 @@ pub struct Heard<'a> {
     /// A sound starts when its number is new, and stops when it is no longer there.
     pub number: u64,
     pub file: &'a Path,
+    /// It is computed, instead of coming from a file.
+    pub made: Option<Made<'a>>,
     /// It is read while it plays.
     pub streams: bool,
     pub repeats: bool,
@@ -72,6 +79,8 @@ pub struct Heard<'a> {
     pub group: u32,
     /// Where it starts, in seconds.
     pub from: f32,
+    /// Where music goes on.
+    pub music: Option<Place>,
     /// 1 is as loud as the file.
     pub volume: f32,
     /// 2 is twice as fast.
@@ -81,6 +90,30 @@ pub struct Heard<'a> {
     pub place: Option<Placed>,
     /// The lowest and the highest tone that are left by the sound itself, in hertz.
     pub cut: [f32; 2],
+}
+
+/// A synth or music.
+#[derive(Clone, Copy)]
+pub struct Made<'a> {
+    pub asset: &'a Arc<SoundAsset>,
+    /// For the files that it uses.
+    pub document: &'a Document,
+    /// What was said to its parameters.
+    pub values: &'a Values,
+}
+
+impl std::fmt::Debug for Made<'_> {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        to.write_str(&self.asset.name)
+    }
+}
+
+impl<'a> Made<'a> {
+    /// The sounds that it uses, each with its file.
+    fn files(self) -> impl Iterator<Item = (u32, &'a Path)> {
+        let sounds = self.asset.inside();
+        sounds.filter_map(|id| Some((id, self.document.sound(id)?.file.as_path())))
+    }
 }
 
 /// What sounds come back from, except for one object.
@@ -441,6 +474,8 @@ enum File {
 enum Handle {
     Whole(StaticSoundHandle),
     Streamed(StreamingSoundHandle<FromFileError>),
+    Synth(MadeHandle<SynthEngine>),
+    Music(MadeHandle<MusicEngine>),
 }
 
 macro_rules! each {
@@ -448,6 +483,8 @@ macro_rules! each {
         match $handle {
             Handle::Whole($sound) => $act,
             Handle::Streamed($sound) => $act,
+            Handle::Synth($sound) => $act,
+            Handle::Music($sound) => $act,
         }
     };
 }
@@ -469,8 +506,21 @@ struct Through {
     loud: Arc<Number>,
 }
 
+/// What is known about a sound that is computed, to change it while it plays.
+struct Maker {
+    /// As it was when it was made last.
+    asset: Arc<SoundAsset>,
+    live: Live,
+}
+
+enum Live {
+    Synth(Plan),
+    Music(Arc<MusicLive>),
+}
+
 struct Playing {
     handle: Handle,
+    maker: Option<Maker>,
     way: Through,
     /// The number of the group that it goes to, or 0.
     bus: u64,
@@ -634,10 +684,15 @@ where
             return Vec::new();
         }
         let now = Instant::now();
-        for sound in sounds.iter().filter(|sound| !sound.streams) {
-            match self.used.get_mut(sound.file) {
+        let whole = sounds
+            .iter()
+            .filter(|sound| !sound.streams && sound.made.is_none());
+        let inside = sounds.iter().filter_map(|sound| sound.made);
+        let inside = inside.flat_map(|made| made.files().map(|(_, file)| file));
+        for file in whole.map(|sound| sound.file).chain(inside) {
+            match self.used.get_mut(file) {
                 Some(used) => *used = now,
-                None => drop(self.used.insert(sound.file.into(), now)),
+                None => drop(self.used.insert(file.into(), now)),
             }
         }
         (self.used).retain(|_, used| now.duration_since(*used) < KEPT);
@@ -657,6 +712,7 @@ where
         }
         let rate = self.board.rate.get() as u32;
         for sound in sounds {
+            self.follow_maker(sound);
             let (left, bus) = self.left(sound.group);
             let echo = match &self.device {
                 Device::Open(device) => Some(&device.echo),
@@ -669,6 +725,13 @@ where
                     if let Some(problem) = playing.change(sound, left, echo, all) {
                         self.voices.insert(sound.number, Voice::Over);
                         self.say(problem);
+                    } else if playing.has_ended() && sound.made.is_some() && sound.repeats {
+                        self.voices.remove(&sound.number);
+                        self.start(&Heard {
+                            from: AGAIN,
+                            music: None,
+                            ..*sound
+                        });
                     } else if playing.has_ended() {
                         let voice = self.voices.insert(sound.number, Voice::Over);
                         self.ringing.extend(voice.and_then(Ringing::after));
@@ -680,8 +743,16 @@ where
                         // A sound can't go to another group or get another effect, so it starts there where it is.
                         let from = each!(&playing.handle, sound => sound.position()) as f32;
                         each!(&mut playing.handle, sound => sound.stop(SMOOTH));
+                        let music = match playing.maker.as_ref().map(|maker| &maker.live) {
+                            Some(Live::Music(live)) => Some(live.place()),
+                            _ => None,
+                        };
                         self.voices.remove(&sound.number);
-                        self.start(&Heard { from, ..*sound });
+                        self.start(&Heard {
+                            from,
+                            music,
+                            ..*sound
+                        });
                     }
                 }
                 // What starts during a pause would be heard for a moment.
@@ -812,6 +883,101 @@ where
         }
     }
 
+    pub fn rate(&self) -> f32 {
+        self.board.rate.get().max(1.0)
+    }
+
+    /// Where the music is, if this is some.
+    pub fn music(&self, number: u64) -> Option<Place> {
+        self.music_live(number).map(|live| live.place())
+    }
+
+    pub fn music_live(&self, number: u64) -> Option<&MusicLive> {
+        match &self.maker(number)?.live {
+            Live::Music(live) => Some(live),
+            Live::Synth(_) => None,
+        }
+    }
+
+    pub fn synth(&self, number: u64) -> Option<&SynthLive> {
+        match &self.maker(number)?.live {
+            Live::Synth(plan) => Some(&plan.live),
+            Live::Music(_) => None,
+        }
+    }
+
+    fn maker(&self, number: u64) -> Option<&Maker> {
+        match self.voices.get(&number)? {
+            Voice::Playing(playing) => playing.maker.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The files that a synth or music uses, once all of them are read. Those that can't be are left out.
+    fn clips(&mut self, made: Made) -> Option<Clips> {
+        let mut clips = Clips::new();
+        let mut is_ready = true;
+        for (id, file) in made.files() {
+            match self.file(file) {
+                File::Known(data) => {
+                    let clip = Clip {
+                        frames: data.frames.clone(),
+                        rate: data.sample_rate,
+                    };
+                    clips.insert(id, clip);
+                }
+                File::Reading(_) => is_ready = false,
+                File::Broken => {}
+            }
+        }
+        is_ready.then_some(clips)
+    }
+
+    /// Tells a sound that is computed what changed.
+    fn follow_maker(&mut self, sound: &Heard) {
+        let Some(made) = sound.made else { return };
+        let Some(Voice::Playing(playing)) = self.voices.get(&sound.number) else {
+            return;
+        };
+        let Some(maker) = &playing.maker else { return };
+        let is_same = match (&maker.live, &made.asset.cue) {
+            _ if Arc::ptr_eq(&maker.asset, made.asset) => true,
+            (Live::Synth(plan), Some(cue)) => plan.fits(cue),
+            _ => maker.asset.music == made.asset.music,
+        };
+        // Until its files are read, it plays as it was.
+        let clips = (!is_same).then(|| self.clips(made)).flatten();
+        let Some(Voice::Playing(playing)) = self.voices.get_mut(&sound.number) else {
+            return;
+        };
+        let Some(maker) = &mut playing.maker else {
+            return;
+        };
+        if let Some(clips) = clips {
+            let rate = self.board.rate.get().max(1.0);
+            match (&playing.handle, &made.asset.cue, &made.asset.music) {
+                (Handle::Synth(handle), Some(cue), _) => {
+                    let (plan, engine) =
+                        Plan::new(cue, made.values, &clips, rate, sound.number, 0.0);
+                    maker.live = Live::Synth(plan);
+                    handle.change(engine);
+                }
+                (Handle::Music(handle), _, Some(music)) => {
+                    let (live, engine) = MusicEngine::new(music, made.values, &clips, 0.0, None);
+                    maker.live = Live::Music(live);
+                    handle.change(engine);
+                }
+                _ => {}
+            }
+            maker.asset = made.asset.clone();
+        }
+        match (&maker.live, &made.asset.cue, &made.asset.music) {
+            (Live::Synth(plan), Some(cue), _) => plan.tell(cue, made.values),
+            (Live::Music(live), _, Some(music)) => live.tell(music, made.values),
+            _ => {}
+        }
+    }
+
     fn set_echo(&mut self, echo: Echo) {
         let Device::Open(device) = &mut self.device else {
             return;
@@ -848,6 +1014,7 @@ where
         enum Ready {
             Whole(StaticSoundData),
             Streamed(StreamingSoundData<FromFileError>),
+            Made(Clips),
         }
         let is_open = match &self.device {
             // It can be open only since this moment.
@@ -857,7 +1024,12 @@ where
             },
             _ => false,
         };
-        let ready = if sound.streams {
+        let ready = if let Some(made) = sound.made {
+            match self.clips(made) {
+                Some(clips) if is_open => Ready::Made(clips),
+                _ => return,
+            }
+        } else if sound.streams {
             let voice = self.voices.remove(&sound.number);
             let thread = match voice {
                 Some(Voice::Opening(thread)) => thread,
@@ -894,6 +1066,8 @@ where
         let length = match &ready {
             Ready::Whole(data) => data.duration(),
             Ready::Streamed(data) => data.duration(),
+            // It knows itself when it is over.
+            Ready::Made(_) => Duration::MAX,
         };
         let length = length.as_secs_f64();
         let mut from = f64::from(sound.from);
@@ -989,8 +1163,31 @@ where
             Some(bus) => (bus.number, bus.track.add_sub_track(track)),
             None => (0, device.manager.add_sub_track(track)),
         };
+        let rate = self.board.rate.get().max(1.0);
         let playing = track.ok().and_then(|mut track| {
+            let mut maker = None;
             let handle = match ready {
+                Ready::Made(clips) => {
+                    let Made { asset, values, .. } = sound.made?;
+                    let (from, side) = (sound.from, now.place.side);
+                    let (live, handle) = if let Some(music) = &asset.music {
+                        let (live, engine) =
+                            MusicEngine::new(music, values, &clips, from, sound.music);
+                        let data = made::Made::new(engine, from, now.volume, now.pitch, side);
+                        (Live::Music(live), Handle::Music(track.play(data).ok()?))
+                    } else {
+                        let cue = asset.cue.as_ref()?;
+                        let (plan, engine) =
+                            Plan::new(cue, values, &clips, rate, sound.number, from);
+                        let data = made::Made::new(engine, from, now.volume, now.pitch, side);
+                        (Live::Synth(plan), Handle::Synth(track.play(data).ok()?))
+                    };
+                    maker = Some(Maker {
+                        asset: asset.clone(),
+                        live,
+                    });
+                    handle
+                }
                 Ready::Whole(data) => Handle::Whole(track.play(set!(data)).ok()?),
                 Ready::Streamed(data) => Handle::Streamed(track.play(set!(data)).ok()?),
             };
@@ -1003,6 +1200,7 @@ where
             };
             Some(Playing {
                 handle,
+                maker,
                 way,
                 bus: number,
                 needs,
@@ -1187,7 +1385,7 @@ impl Playing {
         }
         match &mut self.handle {
             Handle::Streamed(sound) => sound.pop_error().map(|error| error.to_string()),
-            Handle::Whole(_) => None,
+            _ => None,
         }
     }
 }
@@ -1261,10 +1459,12 @@ pub mod tests {
         Heard {
             number: 1,
             file,
+            made: None,
             streams: false,
             repeats: true,
             group: MASTER,
             from: 0.0,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             paused: false,
