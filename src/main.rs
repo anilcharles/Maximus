@@ -423,7 +423,6 @@ impl App {
             || self.editor.pictures.is_drawing()
             || self.editor.walk.is_moving()
             || self.editor.hearing.is_previewing()
-            || self.editor.hearing.is_loud()
             || self.editor.flying && !self.keys.is_empty();
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));

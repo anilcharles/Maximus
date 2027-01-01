@@ -1,10 +1,10 @@
-//! What all scenes of a project have together: code files, sounds, attenuations, reusable objects, and
-//! the materials and images that those need or that were chosen for it.
+//! What all scenes of a project have together: code files, sounds, attenuations, the Mixer,
+//! reusable objects, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it
 //! is opened, and when the project is saved. In files, only the first scene has the code, the
-//! sounds, the attenuations and the reusable objects.
+//! sounds, the attenuations, the Mixer and the reusable objects.
 
 use std::{
     collections::{HashMap, HashSet},

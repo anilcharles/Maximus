@@ -16,6 +16,7 @@ pub const MASTER: u32 = 0;
 /// In decibels. At the lower end, nothing is left.
 pub const VOLUME: [f32; 2] = [-60.0, 6.0];
 pub const AT_ONCE: [u32; 2] = [1, 256];
+pub const MASTER_AT_ONCE: u32 = 128;
 /// How much quieter a group gets to make way, in decibels.
 pub const QUIETER: [f32; 2] = [0.0, 40.0];
 /// How long that takes, in seconds.
@@ -229,24 +230,28 @@ pub enum Off {
 pub struct Mixer {
     /// `MASTER` is the first.
     pub groups: Vec<Group>,
+    /// The highest id that any group had. A new one never gets that of one that was deleted, which objects
+    /// in other scenes can still have.
+    #[serde(default)]
+    last: u32,
 }
 
 impl Default for Mixer {
-    /// Only the group with everything.
+    /// Only the group with everything, which changes nothing. Projects from before there was a Mixer have it.
     fn default() -> Self {
-        let mut master = Group {
-            at_once: 128,
+        let master = Group {
+            at_once: AT_ONCE[1],
             ..Group::default()
         };
-        master.effects.limiter.on = true;
         Self {
             groups: vec![master],
+            last: MASTER,
         }
     }
 }
 
 impl Mixer {
-    /// What a new project starts with. Nothing in it changes how a sound is heard.
+    /// What a new project starts with.
     pub fn starter() -> Self {
         let mut new = Self::default();
         let names = ["Music", "Voices", "Ambience", "Effects"];
@@ -254,6 +259,9 @@ impl Mixer {
             .zip(names)
             .map(|(id, name)| Group::new(id, name, MASTER));
         new.groups.extend(groups);
+        new.groups[0].at_once = MASTER_AT_ONCE;
+        new.groups[0].effects.limiter.on = true;
+        new.last = names.len() as u32;
         new
     }
 
@@ -361,7 +369,12 @@ impl Mixer {
         if self.group(inside).is_none() {
             return Err("There is no such group.".into());
         }
-        let id = self.groups.iter().map(|group| group.id).max().unwrap_or(0) + 1;
+        let most = self.groups.iter().map(|group| group.id).max().unwrap_or(0);
+        let id = most
+            .max(self.last)
+            .checked_add(1)
+            .ok_or("There is no number left.")?;
+        self.last = id;
         let new = Group::new(id, &self.free_name(name, None), inside);
         self.groups.push(new);
         Ok(id)
@@ -488,7 +501,8 @@ impl Document {
         }
     }
 
-    /// Deletes a group. What was in it is in the one around it then.
+    /// Deletes a group. What was in it is in the one around it then. In other scenes, objects with this
+    /// group of their own get that of their sound when the scene is opened.
     pub fn delete_group(&mut self, id: u32) -> Result<(), String> {
         if id == MASTER {
             return Err("The Master is for everything, so it can't be deleted.".into());
@@ -496,6 +510,7 @@ impl Document {
         let group = self.mixer.group(id).ok_or("There is no such group.")?;
         let around = group.inside;
         let mixer = Arc::make_mut(&mut self.mixer);
+        mixer.last = mixer.last.max(id);
         mixer.groups.retain(|group| group.id != id);
         for group in &mut mixer.groups {
             if group.inside == id {
@@ -592,6 +607,10 @@ mod tests {
         assert_eq!(own.group, Some(effects));
         assert_eq!(document.mixer.group(music).unwrap().make_way.group, None);
         assert!(document.delete_group(MASTER).is_err());
+        let new = Arc::make_mut(&mut document.mixer)
+            .add("Radio", MASTER)
+            .unwrap();
+        assert!(new > steps, "another scene can still have the old one");
     }
 
     #[test]

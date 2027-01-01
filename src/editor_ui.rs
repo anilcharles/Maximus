@@ -1,6 +1,6 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
 //! viewport in the middle, the inspector on the right, and assets, messages
-//! and animation below.
+//! animation and the Mixer below.
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Event, Frame, Id, Layout, Margin, MouseWheelUnit, Panel,
@@ -2265,7 +2265,7 @@ impl Editor {
                     let cost = physics.cost().as_secs_f32() * 1000.0;
                     format!(", physics {cost:.2} ms a step")
                 });
-                format!("{state} {time:.1} s{physics}. Stop puts everything back.")
+                format!("{state} {time:.1} s{physics}. Stop puts everything back but the mix.")
             }
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();

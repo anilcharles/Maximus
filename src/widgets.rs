@@ -260,7 +260,6 @@ pub fn drop_button(ui: &mut Ui, text: &str) -> Response {
 
 /// The same with an icon in front of its text, and as wide as `width`.
 pub fn drop_button_with(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
     let edge = if response.hovered() { EDGE } else { LINE };
     ui.painter()
@@ -272,8 +271,8 @@ pub fn drop_button_with(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32)
         icon.paint(ui.painter(), square, TEXT);
         left += 20.0;
     }
-    let place = pos2(left, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(place, galley, TEXT);
+    let place = Rect::from_x_y_ranges(left..=rect.right() - 18.0, rect.y_range());
+    text_in(ui, place, Align::Min, text, font(NORMAL), TEXT);
     let arrow = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(12.0));
     icons::DOWN.paint(ui.painter(), arrow, TEXT);
     show_focus(ui, &response);
@@ -1098,7 +1097,6 @@ pub fn vector(ui: &mut Ui, name: &str, value: &mut Vec3, usual: Vec3, range: &Ra
     }
 }
 
-/// How a value lies between its limits, for the bar that shows it.
 /// How much room values have on a bar.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Room {
@@ -1109,6 +1107,7 @@ pub enum Room {
     Loud,
 }
 
+/// How a value lies between its limits, for the bar that shows it.
 pub struct Scale {
     pub limits: std::ops::RangeInclusive<f32>,
     pub room: Room,

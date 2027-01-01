@@ -308,6 +308,8 @@ pub struct Hearing {
     time: f32,
     /// What scripts said about the volume of groups.
     groups: HashMap<u32, Said>,
+    /// The same when this scene started, for starting it again.
+    brought: HashMap<u32, Said>,
     /// All sounds of the scene, for the Mixer.
     playing: Vec<Playing>,
     /// Those that had no room, and until when the list has them.
@@ -325,6 +327,7 @@ impl Hearing {
         self.own.clear();
         self.news.clear();
         self.groups.clear();
+        self.brought.clear();
         self.playing.clear();
         self.left_out.clear();
         self.time = 0.0;
@@ -351,7 +354,15 @@ impl Hearing {
     }
 
     pub fn keep_groups(&mut self, groups: HashMap<u32, Said>) {
+        self.brought.clone_from(&groups);
         self.groups = groups;
+    }
+
+    /// For a scene that starts again. What earlier scenes said about groups stays.
+    pub fn restart(&mut self) {
+        let brought = std::mem::take(&mut self.brought);
+        self.clear();
+        self.keep_groups(brought);
     }
 
     /// All sounds of the scene that plays, also those that aren't heard.
@@ -1274,6 +1285,9 @@ mod tests {
         test.hearing.keep_groups(kept);
         test.after(1.0);
         assert_eq!(test.hearing.groups[&4].volume, 0.0);
+        // Again from where this scene started.
+        test.hearing.restart();
+        assert!((test.hearing.groups[&4].volume - 0.5).abs() < 0.05);
         test.hearing.clear();
         assert!(test.hearing.groups.is_empty());
     }

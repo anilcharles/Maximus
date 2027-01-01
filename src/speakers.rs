@@ -266,10 +266,14 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
             let more = more.get(&group.id).copied().unwrap_or(1.0);
             self.board.tell(slot, group, more, way);
         }
-        for bus in &mut self.buses {
+        for index in 0..self.buses.len() {
+            // It leaves the group here, so the ones around it change it only this way.
+            let around = self.gain(self.buses[index].inside);
+            let bus = &mut self.buses[index];
             let echo = mixer.group(bus.id).map(|group| group.effects.echo);
-            let echo = echo.filter(|echo| echo.on).map_or(0.0, |echo| echo.at);
-            if echo != bus.echo {
+            let echo = echo.filter(|echo| echo.on);
+            let echo = echo.map_or(0.0, |echo| echo.at * around);
+            if has_changed(echo, bus.echo) {
                 bus.echo = echo;
                 // It is one of its sends.
                 let _ = bus.track.set_send(&self.echo, decibels(echo), SMOOTH);
@@ -277,9 +281,10 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         }
     }
 
-    /// How much all groups around a sound leave of it, without their filters.
+    /// How much all groups around a sound leave of it, without their filters. The one with everything
+    /// isn't counted, because the echo goes through it too.
     fn gain(&self, group: u32) -> f32 {
-        let mut all = self.board.gain(0);
+        let mut all = 1.0;
         let mut next = self.bus(group);
         while let Some(bus) = next {
             all *= self.board.gain(bus.slot);
@@ -307,6 +312,11 @@ macro_rules! each {
             Handle::Streamed($sound) => $act,
         }
     };
+}
+
+/// What the groups leave of a sound changes a little all the time, which nobody hears in the echo.
+fn has_changed(now: f32, heard: f32) -> bool {
+    (now - heard).abs() > 0.02 * heard
 }
 
 /// What a sound goes through.
@@ -446,7 +456,7 @@ where
                         self.say(problem);
                     } else if playing.has_ended() {
                         self.voices.insert(sound.number, Voice::Over);
-                    } else if playing.bus != bus {
+                    } else if playing.bus != bus && !sound.paused {
                         // A sound can't go to another group, so it starts there where it is.
                         let from = each!(&playing.handle, sound => sound.position()) as f32;
                         each!(&mut playing.handle, sound => sound.stop(SMOOTH));
@@ -488,9 +498,9 @@ where
     /// How loud a sound is after its groups, in decibels.
     pub fn loud(&self, number: u64, group: u32) -> Option<f32> {
         match self.voices.get(&number)? {
-            Voice::Playing(playing) => {
-                Some(in_decibels(playing.way.loud.get() * self.left(group).0))
-            }
+            Voice::Playing(playing) => Some(in_decibels(
+                playing.way.loud.get() * self.left(group).0 * self.board.gain(0),
+            )),
             _ => None,
         }
     }
@@ -747,7 +757,7 @@ impl Playing {
     fn change(&mut self, mut now: Now, echo: Option<&SendTrackHandle>) -> Option<String> {
         // What the groups leave of it changes a little all the time.
         let heard = self.now.place.echo;
-        if (now.place.echo - heard).abs() < 0.02 * heard {
+        if !has_changed(now.place.echo, heard) {
             now.place.echo = heard;
         }
         if let Some(echo) = echo.filter(|_| now.place.echo != heard) {
@@ -1086,6 +1096,84 @@ pub mod tests {
         speakers.update(&[sound], Echo::NONE);
         speakers.update(&[sound], Echo::NONE);
         half(speakers.listen()[0], 0.5);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_group_that_moves_in_a_pause_stays_silent_until_it_ends() {
+        let file = write_tone("moved.wav", 1.0);
+        let mut mixer = Mixer::starter();
+        let mut speakers = Speakers::<Recorder>::default();
+        let mut sound = Heard {
+            group: 4,
+            ..at(&file, 0.0)
+        };
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        speakers.settle(&[sound], Echo::NONE);
+        sound.paused = true;
+        speakers.update(&[sound], Echo::NONE);
+        speakers.listen();
+        let mut moved = mixer.group(4).unwrap().clone();
+        moved.inside = 3;
+        mixer.change(moved).unwrap();
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        for _ in 0..3 {
+            speakers.update(&[sound], Echo::NONE);
+            assert_eq!(speakers.listen(), [0.0; 2]);
+        }
+        sound.paused = false;
+        speakers.settle(&[sound], Echo::NONE);
+        speakers.update(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// How loud the echo is after a sound, with these volumes of the Master and of Effects. The sound is
+    /// in Steps inside of Effects, and either of the two sends it to the echo.
+    fn echo_with(file: &Path, master: f32, effects: f32, by_group: bool) -> f32 {
+        let mut mixer = Mixer::starter();
+        mixer.groups[0].volume = master;
+        mixer.groups[0].effects.limiter.on = false;
+        mixer.group_mut(4).unwrap().volume = effects;
+        let group = mixer.add("Steps", 4).unwrap();
+        mixer.group_mut(group).unwrap().effects.echo = crate::mixer::Effect {
+            on: by_group,
+            at: 1.0,
+        };
+        let mut sound = Heard {
+            group,
+            ..at(file, 0.0)
+        };
+        if by_group {
+            sound.place = None;
+        }
+        let mut speakers = Speakers::<Recorder>::default();
+        speakers.mix(&mixer.into(), HashMap::new());
+        let echo = Echo::PLACES[3].1;
+        speakers.settle(&[sound], echo);
+        for _ in 0..5 {
+            speakers.update(&[sound], echo);
+            speakers.hear();
+        }
+        // It ends, and only the echo is left.
+        speakers.update(&[], echo);
+        speakers.listen()[0]
+    }
+
+    #[test]
+    fn the_echo_gets_quieter_with_the_groups_around() {
+        let file = write_tone("around.wav", 1.0);
+        for by_group in [false, true] {
+            let loud = echo_with(&file, 0.0, 0.0, by_group);
+            assert!(loud > 0.05, "{loud}");
+            for (master, effects) in [(-12.0, 0.0), (0.0, -12.0)] {
+                let less = in_decibels(echo_with(&file, master, effects, by_group) / loud);
+                assert!(
+                    (less + 12.0).abs() < 1.5,
+                    "{by_group} {master} {effects}: {less}"
+                );
+            }
+        }
         std::fs::remove_file(file).unwrap();
     }
 

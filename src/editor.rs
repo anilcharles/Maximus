@@ -1228,6 +1228,13 @@ impl Editor {
             }
             // A mix is made while the scene plays.
             Command::Mixer(act) => self.run_mixer_act(act),
+            Command::Delete | Command::Rename if self.group_in_play().is_some() => {
+                let id = self.group_in_play().expect("it was found");
+                match command {
+                    Command::Delete => self.run_mixer_act(MixerAct::Delete(id)),
+                    _ => (self.rename, self.tab) = (true, Tab::Inspector),
+                }
+            }
             _ if self.play != Play::Stopped => {
                 self.say(Level::Warning, "Stop playing to edit the scene.");
             }
@@ -1573,7 +1580,7 @@ impl Editor {
         (self.camera_before_play).map_or(self.camera, |(camera, _)| camera)
     }
 
-    /// Ends playing, and puts everything back as it was, also which scene is open.
+    /// Ends playing, and puts everything but the mix back as it was, also which scene is open.
     pub fn stop(&mut self) {
         self.end_play();
         self.go_back_to_first();

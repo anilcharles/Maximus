@@ -323,7 +323,7 @@ const TOOLS: &[Tool] = &[
         change_mixer,
         "Makes, changes and deletes groups of sounds, such as Music or Voices: their volume, how many play \
          at once, effects, and for which other group they get quieter. change_sounds puts sounds into \
-         them. What isn't named stays as it is. Answers with all groups. If anything is wrong, nothing \
+         them. Not while the scene plays. What isn't named stays as it is. Answers with all groups. If anything is wrong, nothing \
          is changed."
     ),
     tool!(
@@ -618,7 +618,7 @@ const TOOLS: &[Tool] = &[
         play,
         "Plays, pauses, steps or stops the scene in the editor, or plays the whole game from its first \
          scene. While it plays, objects move and \
-         fall, and can't be changed. Stopping puts everything back."
+         fall, and can't be changed. Stopping puts everything back, except what the person changed in the Mixer."
     ),
     tool!(
         "change_view_settings",
@@ -680,7 +680,7 @@ const TOOLS: &[Tool] = &[
         ChangeScenes,
         change_scenes,
         "A project has one or more scenes, each with its own objects, and a tab for each. They are \
-         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds and \
+         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds, the Mixer and \
          reusable objects belong to all scenes, and so do the materials that those need or that \
          change_material shares. Other materials belong to one scene. \
          This opens another one, or adds, duplicates, moves, renames or deletes one. A new or duplicated scene is \

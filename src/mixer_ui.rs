@@ -20,8 +20,8 @@ use crate::{
     material_editor::Asset,
     material_ui::{asset_name, text_field},
     mixer::{
-        AT_ONCE, COMES_BACK, COMPRESSES, Effect, GOES_DOWN, Group, LIMITS, MASTER, Mixer, PART,
-        QUIETER, STRENGTH, TONES, VOLUME, WhenFull,
+        AT_ONCE, COMES_BACK, COMPRESSES, Effect, GOES_DOWN, Group, LIMITS, MASTER, MASTER_AT_ONCE,
+        Mixer, PART, QUIETER, STRENGTH, TONES, VOLUME, WhenFull,
     },
     widgets::*,
 };
@@ -32,6 +32,8 @@ const TREE: f32 = 164.0;
 const STRIP_WIDTH: f32 = 122.0;
 /// From this height on, the strips have room for their effects.
 const TALL: f32 = 250.0;
+/// The room that those take at the lower end.
+const EFFECTS: f32 = 111.0;
 const METER: Color32 = Color32::from_rgb(126, 178, 206);
 /// What a group would be without making way.
 const WOULD_BE: Color32 = Color32::from_rgb(38, 57, 78);
@@ -272,6 +274,12 @@ impl Editor {
             Some(Asset::Group(id)) if self.selected.is_empty() => Some(id),
             _ => None,
         }
+    }
+
+    /// The group that Delete and F2 are for while the scene plays, when nothing else can be changed.
+    pub fn group_in_play(&self) -> Option<u32> {
+        let is_seen = self.play != Play::Stopped && !self.is_tab_open();
+        self.chosen_group().filter(|_| is_seen)
     }
 
     /// The document with everything that plays, also what scripts brought in.
@@ -612,7 +620,10 @@ impl Editor {
         }
 
         let mut new = group.clone();
-        let low = rect.shrink2(vec2(6.0, 7.0)).with_min_y(head.bottom() + 7.0);
+        let whole = rect.shrink2(vec2(6.0, 7.0)).with_min_y(head.bottom() + 7.0);
+        let is_tall = rect.height() >= TALL;
+        let end = if is_tall { EFFECTS } else { 0.0 };
+        let low = whole.with_max_y(whole.bottom() - end);
         let meter = Rect::from_x_y_ranges(low.left() + 25.0..=low.left() + 55.0, low.y_range());
         self.volume_bar(ui, &mut new, meter, salt.with("volume"), passed);
         let side = Rect::from_x_y_ranges(meter.right() + 6.0..=low.right(), low.y_range());
@@ -651,14 +662,9 @@ impl Editor {
                 new.solo = !group.solo;
             }
         }
-        if rect.height() >= TALL {
-            self.strip_effects(
-                ui,
-                mixer,
-                &mut new,
-                side.with_min_y(side.top() + 76.0),
-                salt,
-            );
+        if is_tall {
+            let area = whole.with_min_y(low.bottom() + 7.0);
+            self.strip_effects(ui, mixer, &mut new, area, salt);
         } else if side.height() >= 88.0 {
             self.strip_note(ui, mixer, group, row(69.0, 19.0), salt);
         }
@@ -697,27 +703,45 @@ impl Editor {
     fn strip_effects(&self, ui: &mut Ui, mixer: &Mixer, group: &mut Group, area: Rect, salt: Id) {
         let meter = self.hearing.meter(group.id);
         let mut top = area.top();
-        for (index, (name, effect)) in Mixer::switches(group).into_iter().enumerate() {
-            // The others get a limiter in the inspector, where it is rarely needed.
-            if top + 19.0 > area.bottom() {
-                return;
-            }
-            if name == "Limiter" && group.id != MASTER && !effect.on {
-                continue;
-            }
+        let mut next = || {
             let row = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), 19.0));
             top += 21.0;
+            row
+        };
+        for (index, (name, effect)) in Mixer::switches(group).into_iter().enumerate() {
+            // Others rarely need a limiter, so it is only in the inspector. The echo goes through the
+            // Master itself.
+            let is_master = group.id == MASTER;
+            if name == "Limiter" && !is_master || name == "Echo" && is_master {
+                continue;
+            }
+            let row = next();
             let on = effect.on.then_some(SELECTED);
-            let button = toggle(ui, row, salt.with(name), name, on);
-            let about = match name {
-                "Low Cut" | "High Cut" => format!("At {}", hertz_text(effect.at)),
-                "Echo" => format!("{} %", whole(effect.at * 100.0)),
-                "Compressor" => format!("Above {}", decibels_text(effect.at)),
-                _ => format!("Up to {}", decibels_text(effect.at)),
+            let button = toggle(ui, row, salt.with(name), "", on);
+            let (value, about) = match name {
+                "Low Cut" => (hertz_text(effect.at), "Takes away deep tones below this"),
+                "High Cut" => (hertz_text(effect.at), "Takes away high tones above this"),
+                "Echo" => (
+                    format!("{} %", whole(effect.at * 100.0)),
+                    "How much goes to the echo of the place",
+                ),
+                "Compressor" => (
+                    decibels_text(effect.at),
+                    "What is louder than this is held back",
+                ),
+                _ => (decibels_text(effect.at), "Nothing gets louder than this"),
             };
+            let place = row.shrink2(vec2(6.0, 0.0));
+            let (color, small) = match effect.on {
+                true => (Color32::WHITE, ON_SELECTED),
+                false => (TEXT, DIM),
+            };
+            text_in(ui, place, Align::Min, name, font(SMALL), color);
+            let value = if effect.on { value } else { String::new() };
+            text_in(ui, place, Align::Max, &value, font(11.0), small);
             let about = match meter.held > 0.5 && index >= 3 && effect.on {
-                true => format!("{about}. Held back {} dB now", whole(meter.held)),
-                false => about,
+                true => format!("{about}. Now {} dB", whole(meter.held)),
+                false => about.into(),
             };
             if button.on_hover_text(about).clicked() {
                 let effects = &mut group.effects;
@@ -733,19 +757,18 @@ impl Editor {
                 }
             }
         }
-        if top + 19.0 <= area.bottom() {
-            let row = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), 19.0));
-            if group.make_way.group.is_some() {
-                let mut shown = group.clone();
-                shown.effects = Default::default();
-                shown.effects.limiter.on = false;
-                let way = meter.way > 0.5;
-                if way {
-                    self.strip_note(ui, mixer, &shown, row, salt);
-                } else {
-                    text_in(ui, row, Align::Min, "Makes way", font(SMALL), SOFT);
-                }
-            }
+        let other = group.make_way.group.and_then(|id| mixer.group(id));
+        if let Some(other) = other {
+            let row = next().shrink2(vec2(6.0, 0.0));
+            let text = format!("Makes way for {}", other.name);
+            let (text, color) = match meter.way > 0.5 {
+                true => (
+                    format!("{} dB for {}", -whole(meter.way), other.name),
+                    METER,
+                ),
+                false => (text, SOFT),
+            };
+            text_in(ui, row, Align::Min, &text, font(SMALL), color);
         }
     }
 
@@ -977,7 +1000,10 @@ impl Editor {
             _ => name.to_string(),
         };
         let reset = wide_property(ui, "Group", names, own.is_some(), |ui| {
-            let button = drop_button(ui, &text);
+            // Its name is cut off before the button beside it is.
+            let room = (ui.available_width() - 31.0).max(40.0);
+            let width = drop_button_width(ui, &text).min(room);
+            let button = drop_button_with(ui, None, &text, width);
             let button = button.on_hover_text("The group of the Mixer that it belongs to");
             Popup::menu(&button).show(|ui| {
                 tall_menu(ui, |ui| {
@@ -1028,6 +1054,9 @@ impl Editor {
         let usual = Group::default();
         let plays = self.play != Play::Stopped;
         let meter = self.hearing.meter(id);
+        if self.hearing.is_loud() {
+            ui.ctx().request_repaint();
+        }
         section(ui, "Group", |ui| {
             let hint = "0 dB leaves it as it is. 6 dB less is about half as strong";
             let bar = Bar {
@@ -1079,7 +1108,7 @@ impl Editor {
             let bar = Bar {
                 name: "At Once",
                 usual: Some(if id == MASTER {
-                    128.0
+                    MASTER_AT_ONCE as f32
                 } else {
                     usual.at_once as f32
                 }),
@@ -1585,6 +1614,9 @@ mod tests {
         assert!(window.group("Music").muted);
         window.editor.stop();
         assert!(window.group("Music").muted, "a mix stays");
+        window.editor.start(false);
+        window.editor.run_now(Command::Delete);
+        assert!(window.editor.document.mixer.called("Music").is_none());
     }
 
     #[test]

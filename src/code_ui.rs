@@ -439,7 +439,7 @@ impl Editor {
                 let (icon, text, hint, command) = match self.play {
                     Play::Stopped => (icons::PLAY, "Play  F5", "Starts the game", Command::Play),
                     _ => {
-                        let hint = "Stops the game and puts everything back";
+                        let hint = "Stops the game and puts everything back but the mix";
                         (icons::STOP, "Stop  Esc", hint, Command::Stop)
                     }
                 };

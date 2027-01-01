@@ -502,12 +502,12 @@ impl Editor {
         self.open_scene(place);
         self.played_from = Some(first).filter(|first| *first != self.scenes.place());
         self.start_with(full_window, memories);
-        self.hearing.keep_groups(groups);
         if self.play == Play::Stopped {
             // The code stops it, which was said already.
             self.go_back_to_first();
             return;
         }
+        self.hearing.keep_groups(groups);
         if was_paused {
             self.play = Play::Paused;
         }
@@ -532,7 +532,7 @@ impl Editor {
                     game.input.held = std::mem::take(&mut old.input.held);
                 }
                 self.physics = Physics::new(game.document(), &self.library);
-                self.hearing.clear();
+                self.hearing.restart();
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;
