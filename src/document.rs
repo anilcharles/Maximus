@@ -1139,7 +1139,10 @@ impl Document {
             }
         }
         self.objects.iter().try_for_each(Object::check)?;
-        self.objects.iter_mut().for_each(Object::follow_daylight);
+        // A script that makes a scene can leave out how the sun stands. One that was turned by hand stays so.
+        let suns = self.objects.iter_mut();
+        suns.filter(|sun| sun.rotation == Vec3::ZERO)
+            .for_each(Object::follow_daylight);
         let had_small_nodes = self.version < WITH_LARGE_NODES;
         if self.version < WITH_FILES {
             self.register_files();
@@ -2616,7 +2619,7 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
-    fn a_sun_with_a_place_is_where_it_belongs_from_the_start() {
+    fn a_sun_with_a_place_is_where_it_belongs_unless_it_was_turned() {
         let text = r#"{"version": 10, "objects": [{"name": "Sun", "shape": "sun", "daylight":
             {"city": "Singapore", "latitude": 1.35, "longitude": 103.82, "utc_offset": 8.0,
              "year": 2027, "month": 3, "day": 21, "hour": 17.2}}]}"#;
@@ -2624,6 +2627,9 @@ mod tests {
         let (height, _) = sun.daylight.as_ref().unwrap().sun();
         assert!((20.0..40.0).contains(&height), "{height}");
         assert!((sun.sun().0 - height).abs() < 0.01);
+        let turned = text.replace(r#""daylight""#, r#""rotation": [-70, 10, 0], "daylight""#);
+        let sun = &Document::parse(&turned).unwrap().objects[0];
+        assert_eq!(sun.rotation, Vec3::new(-70.0, 10.0, 0.0));
     }
 
     #[test]

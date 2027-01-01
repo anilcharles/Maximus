@@ -409,10 +409,15 @@ fn glow(material: &gltf::Material) -> Vec3 {
     Vec3::from(material.emissive_factor()) * material.emissive_strength().unwrap_or(1.0)
 }
 
-/// If it becomes something that glows, which has no color of its own. What only glimmers keeps its
-/// color, and so does what has an image of where it glows.
+/// If it becomes something that glows, which has neither a color of its own nor images. What only
+/// glimmers stays as it is, and so does what has images of its color or of where it glows.
 fn glows(material: &gltf::Material) -> bool {
-    material.emissive_texture().is_none() && glow(material).max_element() >= 0.1
+    let surface = material.pbr_metallic_roughness();
+    let has_image = surface
+        .base_color_texture()
+        .or(material.emissive_texture())
+        .is_some();
+    !has_image && glow(material).max_element() >= 0.1
 }
 
 /// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
@@ -1303,22 +1308,30 @@ pub mod tests {
     fn what_glows_keeps_its_color_and_strength() {
         let path = write_square("glow", [0, 1, 2, 0, 2, 3]);
         let plain = fs::read_to_string(&path).unwrap();
-        let read = |extra: &str| {
+        let read = |extra: &str, keeps_image: bool| {
+            let image = r#""baseColorTexture": {"index": 0},"#;
             let start = r#""materials": [{"#;
-            fs::write(&path, plain.replace(start, &format!("{start}{extra}, "))).unwrap();
+            let text = plain.replace(start, &format!("{start}{extra}, "));
+            let text = if keeps_image {
+                text
+            } else {
+                text.replace(image, "")
+            };
+            fs::write(&path, text).unwrap();
             let model = Model::open(&path, None).unwrap();
             let material = model.pieces[0].parts[0].1;
             (material.color, material.emission, model.notes)
         };
         let lamp = r#""emissiveFactor": [1, 0.5, 0.25], "extensions":
             {"KHR_materials_emissive_strength": {"emissiveStrength": 8}}"#;
-        assert_eq!(read(lamp), (Vec3::new(1.0, 0.5, 0.25), 8.0, vec![]));
+        assert_eq!(read(lamp, false), (Vec3::new(1.0, 0.5, 0.25), 8.0, vec![]));
         let sign = r#""emissiveFactor": [0, 0.5, 0]"#;
-        assert_eq!(read(sign), (Vec3::Y, 0.5, vec![]));
+        assert_eq!(read(sign, false), (Vec3::Y, 0.5, vec![]));
+        assert_eq!(read(sign, true), (Vec3::ONE, 0.0, vec![NO_GLOW]));
         let faint = r#""emissiveFactor": [0.01, 0, 0]"#;
-        assert_eq!(read(faint), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        assert_eq!(read(faint, false), (Vec3::ONE, 0.0, vec![NO_GLOW]));
         let image = r#""emissiveFactor": [1, 1, 1], "emissiveTexture": {"index": 0}"#;
-        assert_eq!(read(image), (Vec3::ONE, 0.0, vec![NO_GLOW_IMAGES]));
+        assert_eq!(read(image, false), (Vec3::ONE, 0.0, vec![NO_GLOW_IMAGES]));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

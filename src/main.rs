@@ -851,7 +851,7 @@ Options:
                        --reference. Pictures and measurements show the scene
                        that was open when it was saved
   --camera NAME        with --reference and --open: the camera of the scene that takes
-                       the picture
+                       the picture. Its shape sets the height
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
                        forest.json
@@ -950,6 +950,11 @@ impl Arguments {
         if let Some(name) = parsed.scenes.iter().find(|name| !is_known(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
             return Err(format!("unknown scene: {name:?} (known: {known})"));
+        }
+        if parsed.camera.is_some()
+            && (parsed.file.is_none() || parsed.command.as_deref() != Some("--reference"))
+        {
+            return Err("--camera needs --reference and --open".into());
         }
         Ok(parsed)
     }

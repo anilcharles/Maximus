@@ -437,18 +437,20 @@ pub fn picture_of(
     camera: Option<&str>,
     settings: Settings,
     samples: u32,
-    size: UVec2,
+    mut size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
-    let (mut renderer, mut view) = open(gpu, file, Moves::Nothing, size)?;
-    if let Some(name) = camera {
-        let objects = Document::open(file)?.objects;
-        let found = objects
-            .iter()
-            .find(|object| object.shape == Shape::Camera && object.name == name);
-        view = found
-            .ok_or(format!("The scene has no camera named {name:?}"))?
-            .as_picture();
+    let taker = camera.map(|name| {
+        let mut objects = Document::open(file)?.objects.into_iter();
+        let found = objects.find(|object| object.shape == Shape::Camera && object.name == name);
+        found.ok_or(format!("The scene has no camera named {name:?}"))
+    });
+    let taker = taker.transpose()?;
+    if let Some(taker) = &taker {
+        // As in the Render Queue.
+        size.y = taker.picture_height(size.x);
     }
+    let (mut renderer, view) = open(gpu, file, Moves::Nothing, size)?;
+    let view = taker.map_or(view, |taker| taker.as_picture());
     let mut reference = Reference::new(gpu, &renderer)?;
     let canvas = Canvas::new(gpu, size);
     let start = Instant::now();
