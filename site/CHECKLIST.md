@@ -42,7 +42,9 @@ Go through this for every change to the website before calling it done.
 
    A new feature page goes into `src/features.ts` and `src/pages/features`. When the editor changes, take
    the pictures that show the change again.
-5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
+5. **Assets page.** It is switched off: Astro leaves out `src/pages/_assets.astro` because of the `_`. To bring it
+   back, revert the commit that renamed it, which also restores its links and the download of its models.
+   When it is on: its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
    Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.
 6. **Say what you did not check.**
