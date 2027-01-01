@@ -30,7 +30,7 @@ struct MeshBox {
     sides: vec3f,
 }
 
-const STEPS = 32u;
+const STEPS = 40u;
 const BLUR_SAMPLES = 16u;
 
 struct VertexOutput {
@@ -141,20 +141,21 @@ struct Met {
     known: f32,
 }
 
-fn meet(position: vec3f, direction: vec3f, shift: f32) -> Met {
+fn meet(position: vec3f, direction: vec3f) -> Met {
     var before = 0.0;
-    var next = 0.1 * (0.5 + shift);
+    var next = 0.05;
+    var was_in_front = true;
     for (var i = 0u; i < STEPS; i++) {
         let place = on_picture(position + direction * next);
         if place.z <= frame.slopes.z || !is_inside(place.xy) {
             return Met();
         }
-        let behind = place.z - distance_below(place.xy);
-        if behind > 0.0 && behind < 1.5 * (next - before) + 0.1 {
-            // Closer to where it is hit.
+        let is_in_front = place.z <= distance_below(place.xy);
+        if was_in_front && !is_in_front {
+            // Closer to where it got behind something.
             var near = before;
             var far = next;
-            for (var turn = 0u; turn < 6u; turn++) {
+            for (var turn = 0u; turn < 9u; turn++) {
                 let middle = (near + far) * 0.5;
                 let there = on_picture(position + direction * middle);
                 if there.z > distance_below(there.xy) {
@@ -164,11 +165,15 @@ fn meet(position: vec3f, direction: vec3f, shift: f32) -> Met {
                 }
             }
             let hit = on_picture(position + direction * far);
-            let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
-            return Met(hit.xy, far, saturate(edge * 12.0));
+            // Or it only went on behind the edge of something nearer.
+            if hit.z - distance_below(hit.xy) < 0.05 + 0.02 * hit.z {
+                let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+                return Met(hit.xy, far, saturate(edge * 12.0));
+            }
         }
+        was_in_front = is_in_front;
         before = next;
-        next *= 1.26;
+        next *= 1.25;
     }
     return Met();
 }
@@ -276,17 +281,14 @@ fn lamp_on(surface: Surface, index: u32, opacity: f32) -> vec3f {
     if distance >= light.range {
         return vec3f(0.0);
     }
-    return sent_on(surface, to_light / distance, opacity) * light.color
+    return sends(surface, to_light / distance, opacity) * light.color
         * falloff(distance, light.range);
 }
 
 // What it mirrors, and as much of its own color as there is of it.
-fn sent_on(surface: Surface, to_light: vec3f, opacity: f32) -> vec3f {
-    let all = brdf(surface, to_light);
-    if dot(surface.normal, to_light) <= 0.0 {
-        return all * opacity;
-    }
-    return max(all - matte_brdf(surface, to_light) * (1.0 - opacity), vec3f(0.0));
+fn sends(surface: Surface, to_light: vec3f, opacity: f32) -> vec3f {
+    let sent = sent_on(surface, to_light);
+    return sent.matte * opacity + sent.glossy;
 }
 
 @fragment
@@ -335,7 +337,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
                 there.uv = seen.xy;
             }
         } else {
-            there = meet(way.start, way.direction, shift);
+            there = meet(way.start, way.direction);
             if there.known <= 0.0 {
                 // Perhaps it goes to the sky.
                 let end = on_picture(way.start + way.direction * 1000.0);
@@ -397,7 +399,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         if uses(USE_SUN) {
             let sun = frame.sun_color.rgb * sun_reaches(in.position + flat * 0.02)
                 * cloud_shadow(in.position);
-            own += sent_on(surface, frame.sun_direction.xyz, opacity) * sun;
+            own += sends(surface, frame.sun_direction.xyz, opacity) * sun;
         }
         own += lamps_on(surface, uv, opacity);
         // From all around.
@@ -415,7 +417,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         let roughness = outer_roughness(surface);
         var mirrored = from_afar(in.position, surface.normal, surface.view, away, roughness);
         if roughness < 0.5 {
-            let met = meet(in.position, away, shift);
+            let met = meet(in.position, away);
             let seen = textureSampleLevel(below, linear_sampler, met.uv, 0.0).rgb;
             mirrored = mix(mirrored, seen, met.known * saturate(5.0 - 10.0 * roughness));
         }
