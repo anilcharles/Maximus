@@ -5,7 +5,7 @@
 //! there. The detailed ones share a pool, and only come once the camera is so close that it could
 //! tell the difference.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use glam::Vec3;
 use wgpu::BufferUsages as Usage;
@@ -128,7 +128,12 @@ impl Geometry {
         let mut meshes = Vec::new();
         let mut streamed = Vec::new();
         let mut numbers = Vec::new();
+        let mut reaches = HashMap::new();
+        for one in &scene.characters {
+            reaches.extend(one.meshes.iter().map(|&mesh| (mesh, one.reach)));
+        }
         for (number, mesh) in scene.meshes.iter().enumerate() {
+            let reach = reaches.get(&number).copied();
             let first_vertex = vertices.len() as u32;
             let mut add = |new: &[u32]| {
                 let first = indices.len() as u32;
@@ -136,7 +141,7 @@ impl Geometry {
                 first..indices.len() as u32
             };
             let simplest = mesh.lods.last().filter(|_| streams);
-            let simplest = simplest.filter(|_| bytes(lengths(mesh)) > SMALL);
+            let simplest = simplest.filter(|_| reach.is_none() && bytes(lengths(mesh)) > SMALL);
             let mut lods = Vec::new();
             if let Some(simplest) = simplest {
                 let all = uvs(mesh);
@@ -168,14 +173,22 @@ impl Geometry {
                 lods.extend(mesh.lods.iter().map(|lod| (add(&lod.indices), lod.error)));
                 numbers.push(None);
             }
-            let (center, radius) = mesh.bounds();
+            let (center, radius) = reach.unwrap_or_else(|| mesh.bounds());
+            let own_vertices = first_vertex..vertices.len() as u32;
+            if reach.is_some() {
+                // Room for where they were in the previous frame.
+                vertices.extend_from_slice(&mesh.vertices);
+                places.extend(uvs(mesh));
+            }
             meshes.push(MeshRange {
                 center,
                 radius,
                 lods,
-                vertices: first_vertex..vertices.len() as u32,
+                vertices: own_vertices,
                 cutout: mesh.cutout,
                 is_whole: simplest.is_none(),
+                is_posed: reach.is_some(),
+                pose: 0,
             });
         }
 

@@ -357,6 +357,98 @@ impl Object {
         unsafe { host::walk(self.0, velocity.x, velocity.y, velocity.z) != 0 }
     }
 
+    /// The names of its animations. Only a model with a skeleton or with moving parts has some. More of
+    /// them can be added from other files under Animation in the Inspector.
+    pub fn animations(self) -> Vec<String> {
+        let names = self.text_about_animations(0);
+        let names = names.split('\u{1}').filter(|name| !name.is_empty());
+        names.map(String::from).collect()
+    }
+
+    /// Plays an animation over and over. It takes `fade` seconds until only this one is seen. If it
+    /// plays already, it goes on, so this can be called in every `update`. Returns false if there is no
+    /// such animation.
+    ///
+    /// ```
+    /// me.play("Idle", 0.2);
+    /// ```
+    pub fn play(self, animation: &str, fade: f32) -> bool {
+        self.animate(0, animation, fade, 0.0)
+    }
+
+    /// Plays an animation once and stays as it is at its end, such as for lying down. If it
+    /// plays already, it goes on, and at its end it stays there. To see it again, play something else
+    /// before, or use `play_once`.
+    pub fn play_and_stay(self, animation: &str, fade: f32) -> bool {
+        self.animate(1, animation, fade, 0.0)
+    }
+
+    /// Plays an animation once. After that, what played before is seen again, such as for waving.
+    pub fn play_once(self, animation: &str, fade: f32) -> bool {
+        self.animate(2, animation, fade, 0.0)
+    }
+
+    /// The same for only a bone and all that hangs on it. From `"Spine"`, the arms can do something
+    /// while the legs go on walking.
+    pub fn play_once_from(self, bone: &str, animation: &str, fade: f32) -> bool {
+        self.animate(2, &format!("{animation}\u{1}{bone}"), fade, 0.0)
+    }
+
+    /// Mixes animations. Each belongs to a number, and the two next to `value` are seen, as much as they
+    /// are close to it. They keep step with each other. Call it in every `update`.
+    ///
+    /// ```
+    /// me.mix(&[("Idle", 0.0), ("Walk", 2.0), ("Run", 6.0)], speed, 0.2);
+    /// ```
+    pub fn mix(self, animations: &[(&str, f32)], value: f32, fade: f32) -> bool {
+        let parts = animations.iter();
+        let parts: Vec<_> = parts.map(|(name, at)| format!("{name}\u{1}{at}")).collect();
+        self.animate(3, &parts.join("\u{1}"), fade, value)
+    }
+
+    /// How fast its animation plays: 1 is as it was made, and 0 stands still. What `play`,
+    /// `play_and_stay` and `mix` start later keeps this speed, and `play_once` always has 1. Without this,
+    /// it is the speed in the Inspector.
+    pub fn set_animation_speed(self, speed: f32) {
+        self.animate(4, "", 0.0, speed);
+    }
+
+    /// The name of the animation that it plays, or nothing.
+    pub fn animation(self) -> String {
+        self.text_about_animations(1)
+    }
+
+    /// True once an animation that doesn't repeat is over.
+    pub fn animation_ended(self) -> bool {
+        unsafe { host::is(self.0, 2) != 0 }
+    }
+
+    /// Where one of its bones is now, such as `"RightHand"`.
+    pub fn bone(self, name: &str) -> Option<Vec3> {
+        let mut out = [0.0; 3];
+        let found =
+            unsafe { host::bone(self.0, name.as_ptr(), name.len() as u32, out.as_mut_ptr()) };
+        (found != 0).then(|| vec3(out[0], out[1], out[2]))
+    }
+
+    fn animate(self, what: u32, text: &str, fade: f32, value: f32) -> bool {
+        let length = text.len() as u32;
+        unsafe { host::animate(self.0, what, text.as_ptr(), length, fade, value) != 0 }
+    }
+
+    fn text_about_animations(self, what: u32) -> String {
+        let mut text = vec![0; 1000];
+        loop {
+            let most = text.len();
+            let length =
+                unsafe { host::animations(self.0, what, text.as_mut_ptr(), most as u32) } as usize;
+            text.resize(length, 0);
+            if length <= most {
+                return String::from_utf8_lossy(&text).into_owned();
+            }
+        }
+    }
+
     /// Nobody sees or touches it then. Its scripts go on.
     pub fn hide(self) {
         unsafe { host::hide(self.0, 1) }
@@ -556,6 +648,16 @@ mod host {
         pub fn get(object: u32, what: u32, out: *mut f32);
         pub fn set(object: u32, what: u32, x: f32, y: f32, z: f32);
         pub fn walk(object: u32, x: f32, y: f32, z: f32) -> u32;
+        pub fn animate(
+            object: u32,
+            what: u32,
+            text: *const u8,
+            length: u32,
+            fade: f32,
+            value: f32,
+        ) -> u32;
+        pub fn animations(object: u32, what: u32, out: *mut u8, most: u32) -> u32;
+        pub fn bone(object: u32, name: *const u8, length: u32, out: *mut f32) -> u32;
         pub fn hide(object: u32, hidden: u32);
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;

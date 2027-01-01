@@ -6,9 +6,9 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Quat, Vec3, vec3};
+use glam::{Mat4, Quat, Vec3, vec3};
 
-use crate::{foliage, random::Random};
+use crate::{foliage, random::Random, skeleton::SkinVertex};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -23,6 +23,9 @@ pub struct Mesh {
     pub indices: Vec<u32>,
     /// Where each vertex is on the images of its material. Empty if there are none.
     pub uvs: Vec<[f32; 2]>,
+    /// What each vertex is before its bones move it. Empty if it has none. `vertices` are where the
+    /// bones hold them when nothing plays.
+    pub skin: Vec<SkinVertex>,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
     /// The color of its material has holes, such as the space between needles.
@@ -134,6 +137,21 @@ impl Mesh {
         self.grid(first, 1, sides);
     }
 
+    /// Puts its vertices where the bones that it follows are.
+    pub fn follow(&mut self, joints: &[Mat4]) {
+        for (vertex, skin) in self.vertices.iter_mut().zip(&self.skin) {
+            let (position, normal) = skin.moved(joints);
+            (vertex.position, vertex.normal) = (position.to_array(), normal.to_array());
+        }
+        let first = self.skin.first().map(|skin| skin.joints[0] as usize);
+        if first.is_some_and(|joint| joints[joint].determinant() < 0.0) {
+            // A mirrored mesh would be inside out.
+            for triangle in self.indices.as_chunks_mut::<3>().0 {
+                triangle.swap(1, 2);
+            }
+        }
+    }
+
     /// Repeats images on it every meter if it doesn't say where they go, as with some tree trunks in
     /// files. Without this, all of it would have the color of one corner of the image.
     ///
@@ -142,6 +160,11 @@ impl Mesh {
     /// an image that they get later can be torn where their sides meet.
     pub fn tile_without_uvs(&mut self, has_images: bool) {
         if !self.uvs.is_empty() {
+            return;
+        }
+        if !self.skin.is_empty() {
+            // Images would swim over it as it moves, so they get their places now.
+            self.uvs = self.vertices.iter().map(box_place).collect();
             return;
         }
         self.tiled = true;
@@ -169,7 +192,7 @@ impl Mesh {
         self.own_vertices = Some(self.vertices.len());
         if let Some(piece) = self.piece {
             self.thin_out(piece);
-        } else if self.cutout && foliage::add_lods(&mut self) {
+        } else if self.cutout && self.skin.is_empty() && foliage::add_lods(&mut self) {
             // Simplifying it as one surface would make most leaves vanish.
         } else if !self.cutout {
             // Holes would move, so a surface with holes stays as it is.
@@ -200,13 +223,18 @@ impl Mesh {
         if self.keeps_edge {
             options |= meshopt::SimplifyOptions::LockBorder;
         }
+        let ways = self.ways_of_bones();
         let mut count = self.indices.len();
         while gets_simpler(self.lods.len(), count / 3) {
             let mut error = 0.0;
             // Always from the original, so that errors don't add up.
-            let indices = meshopt::simplify(
+            let indices = meshopt::simplify_with_attributes_and_locks(
                 &self.indices,
                 &adapter,
+                bytemuck::cast_slice(&ways),
+                if ways.is_empty() { &[] } else { &[1.0; 3] },
+                size_of::<Vec3>(),
+                &vec![false; self.vertices.len()],
                 count / 6 * 3,
                 f32::MAX,
                 options,
@@ -219,6 +247,24 @@ impl Mesh {
             count = indices.len();
             self.lods.push(Lod { indices, error });
         }
+    }
+
+    /// How far each vertex goes if every bone moves another way, against the size of the mesh. An arm
+    /// that is straight now needs its elbow once it bends, so simpler versions have to keep this too.
+    fn ways_of_bones(&self) -> Vec<Vec3> {
+        const WAY: f32 = 0.15;
+        let random = &mut Random::new(1);
+        let joints = self.skin.iter().flat_map(|vertex| vertex.joints).max();
+        let mut side = || random.between(-WAY, WAY);
+        let ways: Vec<_> = (0..=joints.unwrap_or(0))
+            .map(|_| vec3(side(), side(), side()))
+            .collect();
+        let bent = self.skin.iter().map(|vertex| {
+            let pairs = vertex.joints.into_iter().zip(vertex.weights);
+            let pairs = pairs.map(|(joint, weight)| ways[joint as usize] * f32::from(weight));
+            pairs.sum::<Vec3>() / f32::from(u16::MAX)
+        });
+        bent.collect()
     }
 
     /// Keeps half of the pieces each time, and makes them larger so that they cover as much as
@@ -265,6 +311,21 @@ impl Mesh {
         let corners = &self.vertices[index * piece..(index + 1) * piece];
         let distance = |v: &Vertex| center.distance(v.position.into());
         corners.iter().map(distance).fold(0.0, f32::max)
+    }
+
+    /// Without simpler versions, and with every vertex where its bones move it.
+    pub fn bent(&self, joints: &[Mat4]) -> Self {
+        let mut bent = Self {
+            lods: Vec::new(),
+            skin: Vec::new(),
+            ..self.clone()
+        }
+        .without_lods();
+        for (vertex, skin) in bent.vertices.iter_mut().zip(&self.skin) {
+            let (position, normal) = skin.moved(joints);
+            (vertex.position, vertex.normal) = (position.into(), normal.into());
+        }
+        bent
     }
 
     /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
@@ -321,6 +382,16 @@ impl Mesh {
         let center = (low + high) / 2.0;
         let radius = points().map(|p| p.distance(center)).fold(0.0, f32::max);
         (center, radius)
+    }
+}
+
+/// Where an image that repeats every meter is on a vertex, seen from the side that it faces.
+fn box_place(vertex: &Vertex) -> [f32; 2] {
+    let [x, y, z] = vertex.position;
+    match side_of(vertex.normal.into()) / 2 {
+        0 => [z, -y],
+        1 => [x, z],
+        _ => [x, -y],
     }
 }
 

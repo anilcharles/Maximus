@@ -42,6 +42,8 @@ pub enum CodeAct {
     Attach(Vec<usize>, u32),
     /// Adds a figure that walks, with a camera that follows.
     AddPlayer,
+    /// Makes this object what the keys move, with the same code.
+    MakePlayer(usize),
     /// Downloads what Rust needs for code files.
     SetUp,
     /// Compiles again, after something outside of Maximus changed.
@@ -98,21 +100,42 @@ impl Document {
     /// The ready-made player and its code, which is added only once. Its feet are at `floor`.
     /// Returns its place in the list.
     pub fn add_player(&mut self, floor: Vec3) -> Result<usize, String> {
-        let known = self.scripts.iter().find(|script| script.code == PLAYER);
-        let known = known.map(|script| script.id);
-        let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
         let mut player = Object::new(Shape::Cube);
         player.name = "Player".into();
         player.mesh = Some(SharedSolid::new(figure()));
-        player.body = Body::Moving;
-        player.mass = 70.0;
         player.color = [0.12, 0.3, 0.52];
         player.roughness = 0.5;
         player.position = floor + Vec3::Y * HALF_FIGURE;
         self.add(vec![player]);
         let index = self.objects.len() - 1;
-        self.attach(&[index], script)?;
+        self.make_player(index)?;
         Ok(index)
+    }
+
+    /// Lets the keys move an object, such as a character from a file.
+    pub fn make_player(&mut self, index: usize) -> Result<(), String> {
+        let object = self.objects.get(index).ok_or("No such object.")?;
+        let is_player = self.is_player(object);
+        let object = &mut self.objects[index];
+        object.body = Body::Moving;
+        object.mass = 70.0;
+        if is_player {
+            return Ok(());
+        }
+        let known = self.scripts.iter().find(|script| script.code == PLAYER);
+        let known = known.map(|script| script.id);
+        let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
+        self.attach(&[index], script)
+    }
+
+    /// Whether an object has the code that lets the keys move it.
+    pub fn is_player(&self, object: &Object) -> bool {
+        let mut scripts = object.scripts.iter();
+        scripts.any(|own| {
+            let script = self.script(own.script);
+            // Somebody may have changed it.
+            script.is_some_and(|script| script.code.contains("impl Script for Player "))
+        })
     }
 }
 
@@ -243,6 +266,15 @@ impl Editor {
                 self.show_viewport();
                 self.run_now(Command::Select(Some(index)));
             }
+            CodeAct::MakePlayer(index) => {
+                let object = self.document.objects.get_mut(index);
+                let object = object.ok_or("No such object.")?;
+                if object.animator.is_none() {
+                    // A scene from before there were animations.
+                    object.animator = self.library.usual_animator(object);
+                }
+                self.document.make_player(index)?;
+            }
             CodeAct::SetUp => {
                 self.say(Level::Info, "Downloading what Rust needs for code files");
                 self.builds.set_up();
@@ -298,6 +330,7 @@ impl Editor {
                     || !object.hidden
                         && (object.body == Body::Moving
                             || object.sway > 0.0
+                            || (object.animator.as_ref()).is_some_and(|own| !own.clip.is_empty())
                             || matches!(
                                 object.shape,
                                 Shape::Smoke | Shape::Dust | Shape::Sparks | Shape::Water
@@ -329,7 +362,9 @@ impl Editor {
                 self.waits_to_play = Some(full_window);
                 return Err(());
             }
-            Some(Outcome::Ready(built)) => Game::new(&self.document, built, self.camera),
+            Some(Outcome::Ready(built)) => {
+                Game::new(&self.document, &self.library, built, self.camera)
+            }
             Some(outcome) => Err(outcome.error(scripts).unwrap_or_default()),
         };
         game.map(Some).map_err(|error| {
@@ -401,7 +436,7 @@ impl Editor {
         let Some(Outcome::Ready(built)) = self.builds.outcome(&self.document.scripts) else {
             return;
         };
-        match Game::new(&self.document, built, camera) {
+        match Game::new(&self.document, &self.library, built, camera) {
             Ok(mut game) => {
                 if let Some(old) = &mut self.game {
                     // What is held stays held.

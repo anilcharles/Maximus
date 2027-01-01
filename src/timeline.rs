@@ -151,7 +151,10 @@ impl Editor {
     }
 
     pub fn moves(&self) -> Moves {
-        if self.play != Play::Stopped || self.document.clips.is_empty() {
+        if self.previewed_clip().is_none() && self.is_previewing_characters() {
+            // Everything else stays where it was put.
+            Moves::Nothing
+        } else if self.play != Play::Stopped || self.document.clips.is_empty() {
             Moves::Game
         } else {
             self.previewed_clip().map_or(Moves::Nothing, Moves::Clip)
@@ -162,6 +165,7 @@ impl Editor {
     pub fn shown_time(&self) -> f32 {
         match self.previewed_clip() {
             Some(clip) => self.timeline.time.min(self.length(clip)),
+            None if self.play == Play::Stopped => self.character_time.unwrap_or(self.time),
             None => self.time,
         }
     }
@@ -179,6 +183,9 @@ impl Editor {
     pub fn advance(&mut self, seconds: f32) {
         if self.play == Play::Playing {
             self.time += seconds;
+        }
+        if let Some(time) = &mut self.character_time {
+            *time += seconds;
         }
         if !self.timeline.playing {
             return;

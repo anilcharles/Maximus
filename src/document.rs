@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf, absolute},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, vec3};
@@ -13,6 +13,7 @@ use crate::{
     animation::{Animated, Clip, LONGEST, Moves, Property, Track},
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
+    characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
     displacement,
     environment::Environment,
     material_graph::Graph,
@@ -24,7 +25,7 @@ use crate::{
     procedural::{self, Generation},
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
-    scene::{Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scene::{Character, Light, LightKeys, Material, Motion, Scene, around_ellipse},
     scripts::{AttachedScript, ScriptAsset},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
@@ -288,6 +289,9 @@ pub struct Object {
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
+    /// What it plays, if it is a model with a skeleton or moving parts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animator: Option<Animator>,
     /// The code files that say what it does while the scene plays.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<AttachedScript>,
@@ -344,6 +348,7 @@ impl Default for Object {
             f_stop: 2.8,
             focus: 0.0,
             tracks: Vec::new(),
+            animator: None,
             scripts: Vec::new(),
             folder: None,
         }
@@ -443,7 +448,17 @@ impl Object {
     fn models_mut(&mut self) -> Vec<&mut PathBuf> {
         let placed = self.generation.iter_mut().flat_map(Generation::objects_mut);
         let placed = placed.filter_map(|object| object.model.as_mut());
-        self.model.iter_mut().chain(placed).collect()
+        let animations = self.animator.iter_mut().flat_map(|own| &mut own.files);
+        self.model
+            .iter_mut()
+            .chain(placed)
+            .chain(animations)
+            .collect()
+    }
+
+    /// The other files that its animations are from.
+    fn animation_files(&self) -> &[PathBuf] {
+        self.animator.as_ref().map_or(&[], |own| &own.files)
     }
 
     /// Whether it has a material, or places something that does.
@@ -481,6 +496,9 @@ impl Object {
             terrain
                 .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
+        }
+        if let Some(animator) = &self.animator {
+            (animator.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
         if let Some(volume) = &self.volume {
             volume
@@ -582,6 +600,11 @@ impl Object {
             self.mesh.clone_from(&after.mesh);
             self.model.clone_from(&after.model);
             self.piece = after.piece;
+            self.animator.clone_from(&after.animator);
+        } else if let (Some(own), Some(before), Some(after)) =
+            (&mut self.animator, &before.animator, &after.animator)
+        {
+            own.take_changes(before, after);
         }
         for axis in 0..2 {
             if before.circle[axis] != after.circle[axis] {
@@ -1244,6 +1267,42 @@ struct Picture {
     read: Option<ReadImage>,
 }
 
+/// A character as it is seen at a moment.
+pub struct Bent<'a> {
+    meshes: Vec<&'a Mesh>,
+    joints: Vec<Mat4>,
+    reach: (Vec3, f32),
+}
+
+impl Bent<'_> {
+    /// Some of its points, enough to draw a line around it.
+    pub fn points(&self) -> impl Iterator<Item = Vec3> {
+        const MOST: usize = 4000;
+        let count: usize = self.meshes.iter().map(|mesh| mesh.skin.len()).sum();
+        let vertices = self.meshes.iter().flat_map(|mesh| &mesh.skin);
+        let some = vertices.step_by(count.div_ceil(MOST).max(1));
+        some.map(|vertex| vertex.moved(&self.joints).0)
+    }
+
+    /// Like `Library::hit`.
+    pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
+        let (center, radius) = self.reach;
+        let near = along.dot(center - from) / along.length_squared();
+        if (from + along * near).distance(center) > radius {
+            return None;
+        }
+        let meshes = self.meshes.iter();
+        let hits = meshes.filter_map(|mesh| mesh.bent(&self.joints).hit(from, along));
+        hits.min_by(f32::total_cmp)
+    }
+}
+
+/// A file with animations for the models of other files.
+struct LoadedAnimations {
+    path: PathBuf,
+    read: Arc<ReadModel>,
+}
+
 /// A model of the open scene.
 struct Loaded {
     path: PathBuf,
@@ -1260,6 +1319,9 @@ pub struct Library {
     /// In the order of `SHAPES`.
     shapes: Vec<Look>,
     models: Vec<Loaded>,
+    animations: Vec<LoadedAnimations>,
+    /// The characters that were asked for. Finding out how far one reaches takes a moment.
+    casts: Mutex<HashMap<CastKey, Option<Arc<Cast>>>>,
     images: Vec<Arc<Image>>,
     pictures: Vec<Picture>,
     /// The HDRIs of skies.
@@ -1319,6 +1381,8 @@ impl Library {
                 })
                 .collect(),
             models: Vec::new(),
+            animations: Vec::new(),
+            casts: Mutex::default(),
             own_meshes: meshes.len(),
             images: Vec::new(),
             pictures: Vec::new(),
@@ -1389,6 +1453,7 @@ impl Library {
         }
         self.images.extend(model.images.iter().cloned());
         self.made.clear();
+        self.forget_casts();
         if let Some(known) = known {
             self.models.remove(known);
         }
@@ -1399,6 +1464,66 @@ impl Library {
             read: model,
         });
         Ok(notes)
+    }
+
+    /// Reads the animations of a file, unless they are known and still the same. Its meshes aren't used.
+    pub fn load_animations(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let known = self.animations.iter().position(|known| known.path == path);
+        let is_current = |known: &usize| self.animations[*known].read.is_current();
+        let known = match known.filter(is_current) {
+            Some(known) => known,
+            None => {
+                let read = self.files.model(path, self.cache.as_ref())?;
+                self.forget_casts();
+                self.animations.retain(|known| known.path != path);
+                let path = path.into();
+                self.animations.push(LoadedAnimations { path, read });
+                self.animations.len() - 1
+            }
+        };
+        let animations = self.animations[known].read.animations.iter();
+        let names: Vec<_> = animations.map(|animation| animation.name.clone()).collect();
+        if names.is_empty() {
+            return Err(format!("{} has no animations", path.display()));
+        }
+        Ok(names)
+    }
+
+    fn forget_casts(&mut self) {
+        self.casts = Mutex::default();
+    }
+
+    /// The skeleton and the animations of an object, if it has some.
+    pub fn cast(&self, object: &Object) -> Option<Arc<Cast>> {
+        if object.shape != Shape::Model || object.mesh.is_some() {
+            return None;
+        }
+        let path = object.model.as_ref()?;
+        let (in_place, files) = match &object.animator {
+            Some(animator) => (animator.in_place, animator.files.clone()),
+            None => (true, Vec::new()),
+        };
+        let key = (path.clone(), object.piece, in_place, files);
+        let mut casts = self.casts.lock().unwrap_or_else(PoisonError::into_inner);
+        let cast = casts
+            .entry(key)
+            .or_insert_with_key(|(_, _, in_place, files)| {
+                let model = self.models.iter().find(|model| model.path == *path)?;
+                let piece = model.pieces.get(object.piece)?;
+                let rig = piece.rig.as_ref()?;
+                let more = files.iter().filter_map(|file| {
+                    let known = self.animations.iter().find(|known| known.path == *file)?;
+                    Some(&known.read)
+                });
+                let files = std::iter::once(&model.read).chain(more);
+                let animations: Vec<_> = files.flat_map(|file| &file.animations).cloned().collect();
+                let meshes = piece.look.meshes.iter();
+                let meshes: Vec<_> = meshes.map(|(mesh, _)| &self.meshes[*mesh]).collect();
+                // Without a part that moves by itself, the way that it goes is what is meant.
+                let in_place = *in_place && rig.bends;
+                Some(Arc::new(Cast::new(rig, &animations, &meshes, in_place)))
+            });
+        cast.clone()
     }
 
     /// Reads an image for materials, unless it is known and still the same.
@@ -1473,6 +1598,8 @@ impl Library {
     /// said before.
     pub fn load_with_steps(&mut self, document: &Document, steps: &[&Document]) -> Vec<String> {
         self.models.clear();
+        self.animations.clear();
+        self.forget_casts();
         self.images.clear();
         self.meshes.truncate(self.own_meshes);
         self.pictures.clear();
@@ -1482,6 +1609,7 @@ impl Library {
         let more = files_of(steps);
         let all = Files {
             models: [&own.models[..], &more.models].concat(),
+            animations: [&own.animations[..], &more.animations].concat(),
             images: [&own.images[..], &more.images].concat(),
             skies: [&own.skies[..], &more.skies].concat(),
         };
@@ -1496,6 +1624,9 @@ impl Library {
         for path in &files.models {
             errors.extend(self.load(path).err());
         }
+        for path in &files.animations {
+            errors.extend(self.load_animations(path).err());
+        }
         for path in &files.images {
             errors.extend(self.load_image(path).err());
         }
@@ -1503,6 +1634,16 @@ impl Library {
             errors.extend(self.load_environment(path).err());
         }
         errors
+    }
+
+    /// Whether a file that was imported has animations, but nothing to see.
+    pub fn is_only_animations(&self, path: &Path) -> bool {
+        let Ok(path) = absolute(path) else {
+            return false;
+        };
+        let mut known = self.models.iter();
+        let known = known.find(|model| model.path == path);
+        known.is_some_and(|model| model.pieces.is_empty() && !model.read.animations.is_empty())
     }
 
     /// Lets go of what was kept for scenes that aren't open.
@@ -1520,18 +1661,28 @@ impl Library {
         let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
         let pieces = known.iter().flat_map(|model| &model.pieces).enumerate();
         let shown = pieces.filter(|(_, piece)| !piece.coarser);
-        let objects = shown.map(|(piece, LoadedPiece { name, position, .. })| Object {
-            name: if name.trim().is_empty() {
-                file_name.clone().into_owned()
-            } else {
-                name.clone()
-            },
-            model: Some(path.clone()),
-            piece,
-            position: *position,
-            ..Object::new(Shape::Model)
-        });
-        Ok((objects.collect(), notes))
+        let shown: Vec<_> = shown.collect();
+        if shown.is_empty() {
+            return Err(only_animations(&path));
+        }
+        let objects = shown
+            .iter()
+            .map(|(piece, LoadedPiece { name, position, .. })| Object {
+                name: if name.trim().is_empty() {
+                    file_name.clone().into_owned()
+                } else {
+                    name.clone()
+                },
+                model: Some(path.clone()),
+                piece: *piece,
+                position: *position,
+                ..Object::new(Shape::Model)
+            });
+        let mut objects: Vec<_> = objects.collect();
+        for object in &mut objects {
+            object.animator = self.usual_animator(object);
+        }
+        Ok((objects, notes))
     }
 
     fn look(&self, object: &Object) -> &Look {
@@ -1619,6 +1770,34 @@ impl Library {
         hits.min_by(f32::total_cmp)
     }
 
+    /// What a new character plays. A building with a door that turns stays as it is until somebody chooses
+    /// an animation, because what moves takes longer to draw.
+    pub fn usual_animator(&self, object: &Object) -> Option<Animator> {
+        let cast = self.cast(object).filter(|cast| cast.rig.bends)?;
+        Some(Animator {
+            clip: cast.usual(),
+            ..Animator::default()
+        })
+    }
+
+    /// The meshes of a character as its animation bends them, before its own transform. Nothing for
+    /// objects that don't bend.
+    pub fn bent(&self, object: &Object, time: f32) -> Option<Bent<'_>> {
+        let animator = object.animator.as_ref()?;
+        let cast = self.cast(object)?;
+        let joints = cast
+            .rig
+            .joints(&cast.playing(animator, 0.0).pose(time, &cast.rig));
+        let meshes = self.look(object).meshes.iter();
+        let meshes = meshes.map(|(mesh, _)| &*self.meshes[*mesh]).collect();
+        let reach = cast.reach;
+        Some(Bent {
+            meshes,
+            joints,
+            reach,
+        })
+    }
+
     /// Shapes with materials, only to look at those, in even light. `images` are the ids of those
     /// that the materials need. With a shape goes what moves its surface, if anything does, and the
     /// id of that material.
@@ -1678,15 +1857,17 @@ impl Library {
 
     /// Before anything moves. `moves` says what does when time passes.
     pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
-        self.scene_in_play(document, moves, None)
+        self.scene_in_play(document, moves, None, None)
     }
 
-    /// The scene while it plays, with what falls in it.
+    /// The scene while it plays, with what falls in it, and with the characters that scripts let play
+    /// something. Without those, each plays what was chosen for it.
     pub fn scene_in_play(
         &self,
         document: &Document,
         moves: Moves,
         physics: Option<&Physics>,
+        characters: Option<&Characters>,
     ) -> Scene {
         let world = document.world.clone();
         let path = |_| Camera::new(vec3(3.3, 2.4, 4.4), vec3(0.0, 0.5, 0.0));
@@ -1813,7 +1994,41 @@ impl Library {
                 true => own.as_slice(),
                 false => &self.look(object).meshes,
             };
-            let graph = object.material.filter(|_| shared.is_some());
+            // With a skeleton, every object has meshes for itself, because each is in another pose.
+            let actor = match characters {
+                Some(characters) => characters.moved(place).cloned(),
+                // What a generator places can be thousands, which stand still.
+                None if place >= document.objects.len() => None,
+                None => object
+                    .animator
+                    .as_ref()
+                    .and_then(|animator| Some(Actor::new(self.cast(object)?, animator, 0.0))),
+            };
+            let mut posed = Vec::new();
+            if let Some(Actor { cast, playing }) = actor {
+                // Also where its vertices were in the frame before.
+                let bytes = 2 * bytes_of(parts.iter().map(|(mesh, _)| &self.meshes[*mesh]));
+                if bytes > room {
+                    log::warn!("{} has no room for its animations", object.name);
+                } else {
+                    room -= bytes;
+                    posed.extend(parts.iter().map(|&(mesh, own)| {
+                        scene.meshes.push(self.meshes[mesh].clone());
+                        (scene.meshes.len() - 1, own)
+                    }));
+                    scene.characters.push(Character {
+                        rig: cast.rig.clone(),
+                        playing,
+                        meshes: posed.iter().map(|(mesh, _)| *mesh).collect(),
+                        reach: cast.reach,
+                    });
+                }
+            }
+            let parts = if posed.is_empty() { parts } else { &posed };
+            // What moves the surface of a mesh doesn't know about bones.
+            let graph = object
+                .material
+                .filter(|_| shared.is_some() && posed.is_empty());
             let graph = graph.and_then(|id| {
                 let graph = displacing.entry(id).or_insert_with(|| {
                     let (_, graph, values) = document.material(id)?.resolve(&document.materials)?;
@@ -1969,7 +2184,10 @@ fn files_of<'a>(documents: &[&'a Document]) -> Files<'a> {
     let mut models: Vec<_> = objects.flat_map(Object::models).collect();
     models.sort();
     let images = documents().flat_map(|document| &document.images);
+    let objects = documents().flat_map(|document| &document.objects);
+    let animations = objects.flat_map(Object::animation_files);
     Files {
+        animations: once(animations.collect()),
         models: once(models),
         images: once(images.map(|image| &image.file).collect()),
         skies: once(documents().flat_map(Document::skies).collect()),

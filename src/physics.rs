@@ -645,6 +645,18 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         Some(_) => Shape::Model,
         None => object.shape,
     };
+    // A character is about as thick everywhere, whatever it does with its arms.
+    if object.animator.is_some() && library.cast(object).is_some_and(|cast| cast.rig.bends) {
+        let [low, high] = library.corners(object).map(|corner| corner * scale);
+        let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
+        let middle = Vector::from_array(((low + high) / 2.0).to_array());
+        let radius = half.x.min(half.z);
+        let around = match half.y > radius {
+            true => ColliderBuilder::capsule_y(half.y - radius, radius),
+            false => ColliderBuilder::cuboid(half.x, half.y, half.z),
+        };
+        return Some(around.translation(middle));
+    }
     if shape == Shape::Model
         && object.body == Body::Fixed
         && let Some(surface) = hulls.surface(object, library)
@@ -1058,7 +1070,7 @@ mod tests {
         document.objects[2].body = Body::Moving;
         let library = Library::new();
         let mut physics = Physics::new(&document, &library).unwrap();
-        let mut scene = library.scene_in_play(&document, Moves::Game, Some(&physics));
+        let mut scene = library.scene_in_play(&document, Moves::Game, Some(&physics), None);
         for time in [0.29, 0.3] {
             physics.advance(time);
             physics.place(&mut scene, time);

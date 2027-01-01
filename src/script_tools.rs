@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::Moves,
-    document::Document,
+    document::{Document, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS},
     material_editor::Asset,
@@ -64,6 +64,10 @@ pub struct ChangeScripts {
 pub struct AddPlayer {
     /// Where its feet are. In front of the camera if left out.
     position: Option<[f32; 3]>,
+    /// The name of an object that becomes the player instead of a new figure, such as an imported
+    /// character. It stays where it is, and uses its animations with idle, walk, run and jump in their
+    /// names.
+    object: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -119,7 +123,12 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         let Build::Ready(built) = &build else {
             return Err(build.error(&editor.document.scripts).unwrap_or_default());
         };
-        game = Some(Game::new(&editor.document, built, editor.camera)?);
+        game = Some(Game::new(
+            &editor.document,
+            &editor.library,
+            built,
+            editor.camera,
+        )?);
     }
     let mut physics = Physics::new(&editor.document, &editor.library);
     if (physics.is_some() || game.is_some()) && time > LONGEST_FALL {
@@ -319,6 +328,23 @@ pub fn change_scripts(editor: &mut Editor, given: ChangeScripts) -> Result<Outco
 
 pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, String> {
     needs_editing(editor)?;
+    if let Some(name) = given.object {
+        if given.position.is_some() {
+            return Err("Give a position or an object, not both.".into());
+        }
+        let place = find(editor, &name)?;
+        let shape = editor.document.objects[place].shape;
+        if !matches!(shape, Shape::Model | Shape::Cube | Shape::Sphere) {
+            return Err(format!("{name:?} can't walk around."));
+        }
+        editor.run_for_tool(Command::Code(crate::code_editor::CodeAct::MakePlayer(
+            place,
+        )));
+        return Ok(Outcome::Done(
+            format!("Made {name} the player"),
+            json!({ "name": name }),
+        ));
+    }
     match given.position {
         Some(position) => {
             if !position.iter().all(|number| number.abs() <= 1e5) {
