@@ -1,6 +1,6 @@
 //! Pictures on the surfaces of other objects, such as cracks, dirt and signs. See decal.wgsl.
 
-use wgpu::{TextureFormat as Format, TextureUsages as Usage, TextureView};
+use wgpu::{TextureFormat as Format, TextureView};
 
 use crate::{
     gfx::{self, view},
@@ -57,44 +57,17 @@ pub fn create_pipeline(
             write_mask: wgpu::ColorWrites::COLOR,
         }),
     ];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("decals"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            // The sides that face away are seen even from inside.
-            cull_mode: Some(wgpu::Face::Front),
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &targets,
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    let primitive = wgpu::PrimitiveState {
+        // The sides that face away are seen even from inside.
+        cull_mode: Some(wgpu::Face::Front),
+        ..Default::default()
+    };
+    gfx::render_pipeline(device, "decals", &module, primitive, None, &targets)
 }
 
 impl Decals {
     pub fn new(device: &wgpu::Device, pipeline: wgpu::RenderPipeline, inputs: &Inputs) -> Self {
-        let texture = inputs.normal.texture();
-        let size = (texture.width(), texture.height());
-        let below = gfx::texture(
-            device,
-            "below decals",
-            size,
-            texture.format(),
-            Usage::COPY_DST,
-        );
+        let below = gfx::copy_of(device, "below decals", inputs.normal);
         let data = inputs.data;
         let bindings = gfx::bind(
             device,
@@ -124,26 +97,10 @@ impl Decals {
         inputs: &Inputs,
         profiler: &mut Option<&mut Profiler>,
     ) {
-        let normal = inputs.normal.texture();
-        encoder.copy_texture_to_texture(
-            normal.as_image_copy(),
-            self.below.texture().as_image_copy(),
-            normal.size(),
-        );
-        let attachments = [inputs.color, inputs.normal].map(|view| {
-            Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })
-        });
+        gfx::copy(encoder, inputs.normal, &self.below);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("decals"),
-            color_attachments: &attachments,
+            color_attachments: &[inputs.color, inputs.normal].map(gfx::draw_on),
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("decals")),
             ..Default::default()
         });

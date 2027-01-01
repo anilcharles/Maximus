@@ -22,6 +22,7 @@ const GROUND: &str = "Ground";
 /// Which sounds started already.
 #[derive(Default)]
 pub struct Moments {
+    /// The number of the last sound that started, to which `MOMENTS` is added.
     pub last: u32,
     /// Until when the keys were played.
     time: Option<f32>,

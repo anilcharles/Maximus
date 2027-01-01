@@ -195,7 +195,7 @@ pub fn get_mesh(editor: &mut Editor, given: GetMesh) -> Result<Outcome, String> 
         "points": points,
         "faces": faces,
     });
-    let end = given.skip + PAGE;
+    let end = given.skip.saturating_add(PAGE);
     if end < mesh.points.len().max(mesh.faces.len()) {
         answer["more"] = format!("Use skip {end} for the next ones.").into();
     }

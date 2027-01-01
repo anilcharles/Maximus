@@ -1,5 +1,6 @@
-//! Works out what is heard while a scene plays, or while the viewport shows how things move: which sounds, and how they reach the camera through
-//! the air, walls and the echo of a place. speakers.rs plays the result.
+//! Works out what is heard while a scene plays, or while the viewport shows how things move: which
+//! sounds, and how they reach the camera through the air, walls and the echo of a place. speakers.rs
+//! plays the result.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -173,7 +174,7 @@ struct Live {
     speed: f32,
     /// Of an object that plays it around the camera: its number for scripts, its group of the Mixer and how the
     /// sound reaches the camera.
-    given: Option<(u32, Option<u32>, Box<Attenuation>)>,
+    given: Option<(u32, Option<u32>, Arc<Attenuation>)>,
     /// How long a sound around the camera still waits, in seconds.
     waits: Option<f32>,
 }
@@ -594,7 +595,7 @@ impl Hearing {
     /// Lets the music that the assets play go to a section.
     pub fn try_section(&mut self, name: &str) {
         music::go_to(&mut self.try_values, word(name));
-        self.tried.extend([word(SECTION), hit_word(SECTION)]);
+        self.tried.extend([word(SECTION), music::asked()]);
     }
 
     /// Plays a sound as it is in its file, or stops it.
@@ -798,7 +799,7 @@ impl Hearing {
                 curve: Curve::Linear,
                 ..from.clone()
             };
-            let given = (live.script, own.group, Box::new(reach));
+            let given = (live.script, own.group, Arc::new(reach));
             let mut said = live.said;
             said.fade(live.said.volume * own.volume * reaches, 0.0);
             said.pitch *= own.pitch;
@@ -1035,9 +1036,9 @@ impl Hearing {
             }
             live.has_room = Some(playing.fate.is_heard());
             self.playing.push(playing);
+            let asset = document.sound(told.sound);
             // Others have its place until then, and it goes on from where it would be.
             if told.repeats && (full.is_some() || playing.fate == Fate::TooFar) {
-                let asset = document.sound(told.sound);
                 let passed = asset.map_or(passed, |asset| passed_for(asset)) * told.pitch;
                 live.played += passed;
                 if let Some(asset) = asset
@@ -1065,7 +1066,7 @@ impl Hearing {
                 continue;
             }
             live.silent = None;
-            let Some(asset) = document.sound(told.sound).filter(|asset| asset.is_cue()) else {
+            let Some(asset) = asset.filter(|asset| asset.is_cue()) else {
                 heard.push(told);
                 continue;
             };
@@ -1680,22 +1681,10 @@ mod tests {
         fn new(objects: Vec<Object>) -> Self {
             let mut document = Document::default();
             document.objects = objects;
-            document.sounds.push(Arc::new(SoundAsset {
-                id: 7,
-                name: "Hum".into(),
-                file: "hum.ogg".into(),
-                cue: None,
-                music: None,
-                volume: 1.0,
-                pitch: 1.0,
-                repeats: false,
-                streams: false,
-                plays_in_pause: false,
-                group: None,
-                priority: crate::mixer::USUAL_PRIORITY,
-                attenuation: None,
-                folder: None,
-            }));
+            let mut hum = SoundAsset::of_file("Hum".into(), "hum.ogg".into(), None);
+            hum.id = 7;
+            document.sounds.push(Arc::new(hum));
+
             Self {
                 physics: Physics::new(&document, &Library::new()),
                 document,
@@ -2159,6 +2148,16 @@ mod tests {
         let (told, _) = test.after(0.1);
         let last = told.iter().find(|told| told.number == 3).unwrap();
         assert!((last.from - 1.0).abs() < 0.1, "{last:?}");
+        // Music goes on in a pause, also while there is no room for it.
+        let mut test = crowd();
+        Arc::make_mut(&mut test.document.sounds[0]).plays_in_pause = true;
+        test.heard(0.1);
+        (test.paused, test.stands_still) = (true, true);
+        test.heard(1.0);
+        test.group().at_once = 3;
+        let (told, _) = test.after(0.1);
+        let last = told.iter().find(|told| told.number == 3).unwrap();
+        assert!((last.from - 1.1).abs() < 0.1, "{last:?}");
         // One that doesn't repeat can't come back in its middle.
         let mut test = crowd();
         Arc::make_mut(&mut test.document.sounds[0]).repeats = false;

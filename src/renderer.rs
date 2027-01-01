@@ -47,7 +47,9 @@ use crate::{
 };
 
 pub const MOTION_FORMAT: Format = Format::Rg16Float;
+/// For the camera, 1 is closest and 0 is where nothing is, which floats are most exact for.
 pub const DEPTH_FORMAT: Format = Format::Depth32Float;
+/// Light before the tone mapper, which has no upper limit.
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some, and then what
 /// only some materials have in `TRAITS_FORMAT`. Must match
@@ -214,6 +216,13 @@ fn hides(settings: Settings) -> bool {
     settings.has("occlusion") && !settings.has("virtualizedgeometry")
 }
 
+/// Without the sun or its shadows, there is nothing for virtual shadow maps to do.
+fn wants_virtual_shadows(settings: Settings) -> bool {
+    ["sun", "shadows", "virtualshadows"]
+        .iter()
+        .all(|name| settings.has(name))
+}
+
 /// What is drawn of the surfaces that the camera sees.
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -292,6 +301,31 @@ struct Shared {
     cloud_noise: CloudNoise,
 }
 
+impl Shared {
+    /// What the probes are bound to, once there is something that rays can hit.
+    fn probe_inputs(&self) -> Option<probes::Inputs<'_>> {
+        Some(probes::Inputs {
+            data: &self.data,
+            world: self.world.as_ref()?,
+            frame_buffer: &self.frame_buffer,
+            sampler: &self.linear_sampler,
+            panorama: &self.panorama,
+        })
+    }
+
+    /// Changes the probes, if there are any.
+    fn with_probes(&mut self, change: impl FnOnce(&mut Probes, probes::Inputs)) {
+        // They are taken out, because the inputs borrow everything else.
+        if let Some(mut probes) = self.probes.take() {
+            if let Some(inputs) = self.probe_inputs() {
+                change(&mut probes, inputs);
+            }
+            self.probes = Some(probes);
+        }
+    }
+}
+
+/// Draws a scene with the techniques of `Settings`, step by step: see `draw_once`.
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -551,22 +585,15 @@ impl Renderer {
         }
         self.edits = self.edits.wrapping_add(1);
         self.crowded = None;
-        if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
-            let inputs = probes::Inputs {
-                data: &shared.data,
-                world,
-                frame_buffer: &shared.frame_buffer,
-                sampler: &shared.linear_sampler,
-                panorama: &shared.panorama,
-            };
+        shared.with_probes(|probes, inputs| {
             probes.scene_changed(device, &self.scene, inputs, edit);
-        }
+        });
         if edit != Edit::Kept {
             self.targets.decals = None;
             self.targets.water = None;
             self.targets.glass = None;
             if let Some(virtualized) = &mut shared.virtualized {
-                virtualized.objects_replaced();
+                virtualized.objects_replaced(&self.scene);
             }
             let (data, frame_buffer) = (&shared.data, &shared.frame_buffer);
             (shared.visibility).objects_replaced(device, frame_buffer, data);
@@ -582,22 +609,14 @@ impl Renderer {
             (shared.clusters, shared.cluster_bindings) =
                 create_clusters(device, &shared.cluster_pipeline, frame_buffer, data);
             self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
-            if let Some(mut impostors) = shared.impostors.take() {
-                let inputs = self.impostor_inputs();
-                if extra_changed {
-                    impostors.replace_pipelines(&inputs);
-                }
-                impostors.scene_changed(&inputs);
-                self.shared.impostors = Some(impostors);
-            }
-            let shared = &self.shared;
+            self.update_impostors(extra_changed);
+            let (device, shared) = (&self.device, &self.shared);
             self.targets.lighting = self.targets.bind_lighting(device, shared);
             self.targets.bind_many_lights(device, shared);
             // Earlier frames don't show what was added, and still show what was removed.
             self.previous = None;
-        } else if let Some(mut impostors) = shared.impostors.take() {
-            impostors.scene_changed(&self.impostor_inputs());
-            self.shared.impostors = Some(impostors);
+        } else {
+            self.update_impostors(false);
         }
         if let Some(mut shadows) = self.shared.virtual_shadows.take() {
             let replaced = edit != Edit::Kept;
@@ -621,25 +640,12 @@ impl Renderer {
             self.glass_pipelines = None;
             self.targets.glass = None;
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
-            if let Some(mut impostors) = shared.impostors.take() {
-                let inputs = self.impostor_inputs();
-                impostors.replace_pipelines(&inputs);
-                impostors.scene_changed(&inputs);
-                self.shared.impostors = Some(impostors);
-            }
+            self.update_impostors(true);
         }
         self.bind_images();
-        let shared = &mut self.shared;
-        if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
-            let inputs = probes::Inputs {
-                data: &shared.data,
-                world,
-                frame_buffer: &shared.frame_buffer,
-                sampler: &shared.linear_sampler,
-                panorama: &shared.panorama,
-            };
+        self.shared.with_probes(|probes, inputs| {
             probes.scene_changed(&self.device, &self.scene, inputs, Edit::Replaced);
-        }
+        });
         // Waits for the tiles of the next picture.
         self.previous = None;
     }
@@ -653,7 +659,7 @@ impl Renderer {
         (shared.lamp_shadows).objects_replaced(device, caster, frame_buffer, data, visibility);
         (shared.shadows).objects_replaced(device, frame_buffer, data, visibility);
         if let Some(virtualized) = &mut shared.virtualized {
-            virtualized.objects_replaced();
+            virtualized.objects_replaced(&self.scene);
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
         if let Some(mut shadows) = shared.virtual_shadows.take() {
@@ -774,16 +780,10 @@ impl Renderer {
             let graphs = self.scene.graphs.shader_code();
             self.shared.many_lights = Some(many_lights::Pipelines::new(&self.device, graphs));
         }
-        let world = self.shared.world.as_ref().filter(|_| bounces);
-        if let (None, Some(world)) = (&self.shared.probes, world) {
-            let shared = &self.shared;
-            let inputs = probes::Inputs {
-                data: &shared.data,
-                world,
-                frame_buffer: &shared.frame_buffer,
-                sampler: &shared.linear_sampler,
-                panorama: &shared.panorama,
-            };
+        if bounces
+            && self.shared.probes.is_none()
+            && let Some(inputs) = self.shared.probe_inputs()
+        {
             let probes = Probes::new(&self.device, &self.scene, inputs);
             self.shared.probes = Some(probes);
         }
@@ -791,16 +791,7 @@ impl Renderer {
         if by_demand && self.shared.demand_pipeline.is_none() {
             let shared = &mut self.shared;
             shared.demand_pipeline = Some(probes::demand_pipeline(&self.device));
-            if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
-                let inputs = probes::Inputs {
-                    data: &shared.data,
-                    world,
-                    frame_buffer: &shared.frame_buffer,
-                    sampler: &shared.linear_sampler,
-                    panorama: &shared.panorama,
-                };
-                probes.prepare_demand(&self.device, inputs);
-            }
+            shared.with_probes(|probes, inputs| probes.prepare_demand(&self.device, inputs));
         }
         if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
             let shared = &mut self.shared;
@@ -978,8 +969,7 @@ impl Renderer {
     }
 
     fn has_virtual_shadows(&self, settings: Settings) -> bool {
-        let wanted = ["sun", "shadows", "virtualshadows"];
-        wanted.iter().all(|name| settings.has(name)) && self.can_page_shadows()
+        wants_virtual_shadows(settings) && self.can_page_shadows()
     }
 
     fn shadow_inputs(&self) -> virtual_shadows::Inputs<'_> {
@@ -1015,6 +1005,7 @@ impl Renderer {
         World::is_possible(&self.device)
     }
 
+    /// False if this computer has no MetalFX.
     pub fn can_upscale(&self) -> bool {
         Upscaler::is_possible(&self.device)
     }
@@ -1274,6 +1265,8 @@ impl Renderer {
         ]
     }
 
+    /// What every shader reads about the frame. It counts for all commands of the next submission, so
+    /// a picture of several submissions can change it in between.
     pub fn write_frame(&self, uniform: &FrameUniform) {
         self.queue
             .write_buffer(&self.shared.frame_buffer, 0, bytemuck::bytes_of(uniform));
@@ -1768,6 +1761,18 @@ impl Renderer {
         }
     }
 
+    /// Tells the impostors about an edited scene, or about other images.
+    fn update_impostors(&mut self, new_pipelines: bool) {
+        if let Some(mut impostors) = self.shared.impostors.take() {
+            let inputs = self.impostor_inputs();
+            if new_pipelines {
+                impostors.replace_pipelines(&inputs);
+            }
+            impostors.scene_changed(&inputs);
+            self.shared.impostors = Some(impostors);
+        }
+    }
+
     /// Takes the pictures that impostors need.
     fn take_pictures(&mut self) {
         let known = self.shared.impostors.take();
@@ -1933,6 +1938,7 @@ impl Renderer {
         bind_tonemap(device, &self.shared, &self.targets.exposure, hdr)
     }
 
+    /// The same as `tonemap`, for a picture from `bind_tonemap`.
     pub fn tonemap_from(
         &self,
         picture: &Shown,
@@ -2077,10 +2083,7 @@ impl Targets {
             });
         let part = (many_lights.as_ref()).map_or(&nothing_known, |known| &known.light);
         let sun = (shared.virtual_shadows.as_ref())
-            .filter(|_| {
-                let wanted = ["sun", "shadows", "virtualshadows"];
-                wanted.iter().all(|name| settings.has(name))
-            })
+            .filter(|_| wants_virtual_shadows(settings))
             .map(|shadows| {
                 let (normal, depth) = (&gbuffer[1], &depth);
                 virtual_shadows::Target::new(device, shadows, size, frame_buffer, normal, depth)
@@ -2624,6 +2627,12 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(160, 90);
 
+    /// A renderer that has only ever seen this document.
+    fn fresh(gpu: &Gpu, library: &Library, document: &Document, size: UVec2) -> Renderer {
+        let scene = library.scene(document, Moves::Game);
+        Renderer::new(gpu, scene, picture::FORMAT, size)
+    }
+
     fn draw(gpu: &Gpu, renderer: &mut Renderer, time: f32) -> Picture {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
@@ -2919,10 +2928,7 @@ mod tests {
         }
         let library = Library::new();
         let canvas = Canvas::new(&gpu, SIZE);
-        let new = |document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         let lit = |renderer: &mut Renderer| {
             renderer.number = 0;
             let frame = Frame {
@@ -3113,10 +3119,7 @@ mod tests {
             return;
         }
         let library = Library::new();
-        let new = |document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         // Enough frames to forget what was there before.
         let lit = |renderer: &mut Renderer| {
             let canvas = Canvas::new(&gpu, SIZE);
@@ -3161,10 +3164,7 @@ mod tests {
         }
         let size = UVec2::new(320, 180);
         let library = Library::new();
-        let new = |document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let lit = |renderer: &mut Renderer, by_demand: bool, frames: u32| {
             let canvas = Canvas::new(&gpu, size);
             let mut frame = frame(renderer, 0.0);
@@ -3336,10 +3336,7 @@ mod tests {
         let hdri = with_sky(&|sky| {
             (sky.source, sky.file) = (SkySource::Hdri, Some(file.clone()));
         });
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         let picture = |renderer: &mut Renderer| {
             renderer.number = 0;
             let canvas = Canvas::new(&gpu, SIZE);
@@ -3444,14 +3441,7 @@ mod tests {
         library.load_image(&image).unwrap();
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         let library = library;
-        let new = |document| {
-            Renderer::new(
-                &gpu,
-                library.scene(document, Moves::Game),
-                picture::FORMAT,
-                SIZE,
-            )
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         let mut documents = edits();
         // A model with an image and holes, then without the cube next to it.
         let mut with_model = Document::default();
@@ -4097,14 +4087,7 @@ mod tests {
             *object = moving.posed(object, Moves::Game, 1.0);
             object.tracks.clear();
         }
-        let new = |document| {
-            Renderer::new(
-                &gpu,
-                library.scene(document, Moves::Game),
-                picture::FORMAT,
-                SIZE,
-            )
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         let [mut moving, mut still] = [&moving, &still].map(new);
         let start = draw(&gpu, &mut moving, 0.0);
         let expected = draw(&gpu, &mut still, 1.0);
@@ -4144,6 +4127,39 @@ mod tests {
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
         }
+    }
+
+    /// Glass comes after the solid objects, often in the same group of 64 that is culled.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_is_not_drawn_as_solid_clusters_too() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [without, with] = [false, true].map(|has_glass| {
+            let mut document = with_graph(Graph {
+                blend: Blend::Translucent,
+                ..Graph::default()
+            });
+            document.objects[1].shape = Shape::Sphere;
+            document.objects[1].position = Vec3::Y * 50.0;
+            let mut wall = Object::new(Shape::Cube);
+            wall.position = Vec3::new(0.0, 50.0, -3.0);
+            document.objects.push(wall);
+            if !has_glass {
+                document.objects.remove(1);
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse("none+sky+virtualizedgeometry").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 50.0, 4.0), Vec3::Y * 50.0);
+            renderer.draw(&canvas.view, &frame, None);
+            renderer.shared.virtualized.as_ref().unwrap().counts(&gpu).0
+        });
+        assert!(without > 0);
+        assert_eq!(with, without);
     }
 
     #[test]
@@ -4268,10 +4284,7 @@ mod tests {
             let count = renderer.shared.impostors.as_ref().unwrap().count(&gpu);
             (canvas.read(&gpu).unwrap(), count)
         };
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, SIZE)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, SIZE);
         let mut edited = new(&documents[0]);
         for (index, document) in documents.iter().enumerate() {
             let scene = library.scene(document, Moves::Game);
@@ -4572,10 +4585,7 @@ mod tests {
             grass.position = Vec3::new(1.0 + x, 0.0, 3.5 - z);
             document.objects.push(grass);
         }
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let from = Vec3::new(3.5, 1.5, 7.0);
         let camera = Camera::new(from, from + Vec3::new(-0.3, -0.08, -1.0));
         let draw = |renderer: &mut Renderer, settings: &str, time: f32| {
@@ -4695,10 +4705,7 @@ mod tests {
         ball.circle = [0.0, 2.0];
         ball.circling = 500.0;
         document.objects.push(ball);
-        let new = || {
-            let scene = library.scene(&document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = || fresh(&gpu, &library, &document, size);
         let draw = |renderer: &mut Renderer, extra: &str, time: f32, turn: f32| {
             let from = Vec3::new(4.5, 1.5, 0.5);
             let frame = Frame {
@@ -4764,10 +4771,7 @@ mod tests {
         lighting.exposure = 4.0;
         document.set_lighting(&lighting, |_| true);
         let camera = Camera::new(Vec3::new(0.0, 0.7, 3.2), Vec3::new(0.0, 0.0, 1.4));
-        let new = || {
-            let scene = library.scene(&document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = || fresh(&gpu, &library, &document, size);
         let looks = |settings: &str| Frame {
             camera,
             settings: Settings::parse(settings).unwrap(),
@@ -4875,10 +4879,7 @@ mod tests {
         wall.color = [0.12, 0.1, 0.1];
         document.objects.push(wall);
         let camera = Camera::new(Vec3::new(0.3, 1.8, 6.0), Vec3::new(0.0, 1.5, 0.0));
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let draw = |renderer: &mut Renderer, extra: &str, time: f32| {
             let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
             let frame = Frame {
@@ -4971,10 +4972,7 @@ mod tests {
         let hard = document.clone();
         document.objects[place].subsurface = 8.0;
         let camera = Camera::new(Vec3::new(0.0, 1.12, 0.42), Vec3::new(0.0, 1.02, 0.0));
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let draw = |renderer: &mut Renderer, extra: &str, camera: Camera| {
             let settings = format!("none+sun+sky+lights+culling+lod+shadows+gtao{extra}");
             let frame = Frame {
@@ -5066,10 +5064,7 @@ mod tests {
         let last = document.objects.len() - 1;
 
         let camera = Camera::new(Vec3::new(0.0, 1.6, 7.0), Vec3::new(0.0, 0.2, 0.0));
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let draw_at = |renderer: &mut Renderer, extra: &str, time: f32, camera: Camera| {
             let settings = format!("none+sun+sky+culling+lod+shadows+gtao{extra}");
             let frame = Frame {
@@ -5195,10 +5190,7 @@ mod tests {
         decal(Vec3::new(1.0, 1.4, -2.15), -Vec3::Z, 1.2, Some(1));
 
         let camera = Camera::new(Vec3::new(0.5, 1.9, 4.5), Vec3::new(0.0, 0.8, 0.0));
-        let new = |document: &Document| {
-            let scene = library.scene(document, Moves::Game);
-            Renderer::new(&gpu, scene, picture::FORMAT, size)
-        };
+        let new = |document: &Document| fresh(&gpu, &library, document, size);
         let draw = |renderer: &mut Renderer, extra: &str| {
             let settings = format!("none+sun+sky+culling+lod+shadows+gtao{extra}");
             let frame = Frame {

@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node models/fetch.mjs || echo 'The Assets page has no models.'; astro dev",
-    "build": "node models/fetch.mjs && astro build",
+    "dev": "astro dev",
+    "build": "astro build",
     "preview": "astro preview",
-    "test": "node models/fetch.mjs && astro build && node --test test/*.test.mjs"
+    "test": "astro build && node --test test/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/outfit": "^6.0.1",

@@ -424,7 +424,7 @@ tab, or with `--with high+impostors`.
 The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
 as the picture shows anything, with texels about as small as its pixels. The shadow has ten levels of detail, cut into pages of 128×128 texels.
 Each frame notes which pages its pixels need, and only those are drawn, one or two frames later, or a few more if there are many. Until
-then a coarser page is shown. Pages stay until something in them moves, the scene is edited or the sun
+then a coarser page is shown. Pages stay until something in them moves, an edit changes what casts shadows or the sun
 turns, so where nothing moves, they cost no drawing.
 
 A tree 210 m away and its shadow, through a long lens, compared with the path tracer: the usual shadow maps show no
