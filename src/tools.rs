@@ -2026,7 +2026,7 @@ struct ViewSettings {
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
     /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on.
+    /// `vsync` is on. Path Traced always shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
@@ -2276,7 +2276,11 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
-            "frame_rate": editor.frame_rate.text(),
+            "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,

@@ -1,7 +1,22 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import settings from '../../assets/ai-tools.jpg';
+import { TOOLS } from '../../engine';
+
+// The actions, sorted by what they are for. Each belongs to the first that fits.
+const SORTED: [string, RegExp][] = [
+  ['Sound', /sound|Mixer/i], ['Animation', /animation|characters/i], ['Code and play', /script|player|game|Play the scene|console/i],
+  ['Pictures and cameras', /picture|Render|camera|rendering/i], ['Materials', /material|nodes|image/i], ['Landscapes and places', /procedural|terrain|volume|sun/i],
+  ['Models and shapes', /model|mesh/i], ['Objects', /objects?|folders|Look at the scene/i], ['Projects', /project|scenes/i], ['The editor', /./],
+];
+const areas = new Map<string, string[]>();
+for (const tool of TOOLS) {
+  const [area] = SORTED.find(([, fits]) => fits.test(tool))!;
+  areas.set(area, [...areas.get(area) ?? [], tool]);
+}
+const AREAS = SORTED.filter(([area]) => areas.has(area)).map(([area]) => [area, areas.get(area)!.join('. ') + '.'] as [string, string]);
 ---
 <Feature id="ai-tools" docs="#build" how="How to connect an AI tool">
   <div class="wrap big"><Shot first src={settings} alt="The settings for AI tools in Maximus, with a switch that lets them use the editor" /></div>
@@ -11,4 +26,20 @@ import settings from '../../assets/ai-tools.jpg';
     <div><h2>You stay in charge</h2><p>You see every change, and can undo changes to the scene. It is off until you turn it on.</p></div>
   </div>
   <section class="wrap aside"><h2>Connect it in a minute.</h2><p>Choose File, then Connect AI Tools, and turn it on. Paste the copied command in a terminal. Only programs on your computer that have the key can connect.</p></section>
+  <Details title="Everything it can do" text={`${TOOLS.length} actions, the same ones that you have in the editor.`} items={AREAS} />
+  <Details title={'Ways to use it'} items={[
+    ['Block out a scene', 'Describe a village, and change what you get by hand.'],
+    ['Do the dull part', 'Rename, sort into folders, or give fifty objects another material.'],
+    ['Write a script', 'It writes the code, tries the game and reads the messages.'],
+    ['Look for a mistake', 'Ask why a door doesn\'t open. It can look at the script and the scene.'],
+    ['Take pictures', 'It aims a camera and saves the picture in the size you ask for.'],
+    ['Learn', 'Ask how something in an example is made.'],
+  ]} />
+  <Details title={'How it is kept safe'} items={[
+    ['Off by default', 'Nothing can connect until you turn it on.'],
+    ['Only on your computer', 'Programs need the key that Maximus shows you.'],
+    ['You see it', 'Every change appears in the editor as it happens.'],
+    ['You can undo it', 'Changes to the scene go back with the same key as your own.'],
+    ['An open standard', 'It uses the Model Context Protocol, which many AI tools speak.'],
+  ]} />
 </Feature>

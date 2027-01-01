@@ -225,6 +225,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/denoise.py` | Cleaning a path-traced picture that was saved with few samples |
 | `docs/wood.py` | Building the fir wood on the website's page about procedural generation |
 | `docs/yard.py`, `docs/harbor.py` | Building the brick yard and the harbor on the website's pages about features |
+| `docs/materials.py` | Building the balls on the website's page about materials |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
 | `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |

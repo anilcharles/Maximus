@@ -1,4 +1,5 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import falling from '../../assets/editor-physics.jpg';
@@ -15,4 +16,34 @@ import after from '../../assets/editor-physics-after.jpg';
     <h2>A moment later.</h2><p>The same crates and barrels after they landed, this time path traced. Press Stop, and each one is back where it was.</p>
     <Shot src={after} alt="The crates and barrels lie on the cobbles after their fall" />
   </section>
+  <Details title={'What an object can be'} items={[
+    ['None', 'Others go through it, such as a hologram or a curtain of light.'],
+    ['Fixed', 'Stays in place and holds others up: floors, walls, stairs.'],
+    ['Moving', 'Falls, rolls, tips over and pushes what it meets.'],
+    ['Mass', 'A feather or an anvil. Heavy things push light ones away.'],
+    ['Bounce', 'From a sandbag to a rubber ball.'],
+    ['Sounds Like', 'Tiles, wood, carpet, metal and more, for how sounds come back from it.'],
+  ]} />
+  <Details title={'Shapes that fit'} items={[
+    ['Basic shapes', 'Balls roll and boxes land on their sides.'],
+    ['Models', 'Imported things collide with their own outline, and characters with a simple, rounded shape. A moving one does so without its dents and holes.'],
+    ['Walls and floors', 'Fixed models keep every step, hole and doorway, so you can walk through them.'],
+    ['Terrain', 'Things roll down its slopes.'],
+    ['Trees', 'With the built-in tree, you bump into the trunk, not into the leaves. Imported trees are solid as a whole.'],
+    ['Procedural woods', 'Mark a layer as solid, and nobody walks through its trees.'],
+  ]} />
+  <Details title={'The player'} items={[
+    ['Walks and climbs', 'Slopes up to 50 degrees, stairs, and ledges up to 35 cm.'],
+    ['Stops at walls', 'And slides along them instead of sticking.'],
+    ['Pushes', 'What is loose gives way.'],
+    ['Jumps', 'As high as you say in the Inspector.'],
+  ]} />
+  <Details title={'Together with code'} items={[
+    ['Push', 'Give something a kick, for an explosion or a ball.'],
+    ['Touch', 'A script hears when two things meet.'],
+    ['Rays', 'Find the first thing in a direction, where it was hit and which way its surface faces.'],
+    ['Velocity', 'Read how fast something is, or set it.'],
+    ['Held things', 'What a character holds doesn\'t fall until it lets go.'],
+    ['Back to the start', 'Stop puts everything back, however large the mess.'],
+  ]} />
 </Feature>

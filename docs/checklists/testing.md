@@ -58,6 +58,7 @@ Do these by hand:
    What Path Traced doesn't use should be gray in the Render tab, the toolbar, the Render menu and the settings.
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
+   In Path Traced, the samples should be at the top left instead of the frame rate, with and without View > Frame Rate.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
 5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
    Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the

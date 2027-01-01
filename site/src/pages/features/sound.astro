@@ -1,8 +1,11 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import mixer from '../../assets/editor-mixer.jpg';
 import cue from '../../assets/editor-cue.jpg';
+import { CUE_NODES, SYNTH_NODES } from '../../engine';
+import strips from '../../assets/card-mixer.jpg';
 ---
 <Feature id="sound" docs="#sound" how="How sound works">
   <div class="wrap big"><Shot first src={mixer} alt="A scene plays in the Maximus editor, and the meters of the Mixer show how loud the music, the ambience and the effects are" /></div>
@@ -17,4 +20,44 @@ import cue from '../../assets/editor-cue.jpg';
   </section>
   <section class="wrap aside"><h2>Music that follows the game.</h2><p>It goes from calm to fight on the beat, and a layer gets louder with the danger. A Synth computes its sound while it plays, so an engine gets higher with its speed without a seam.</p></section>
   <section class="wrap aside"><h2>A world that is never silent.</h2><p>Birds call around the camera, a fire crackles in its corner, and each step sounds like the ground it lands on. Scripts can start, fade and stop all of it.</p></section>
+  <section class="wrap feature">
+    <div><h2>A mixer, as in a studio.</h2><p>Each group has a strip with its volume, a meter, Mute and Solo. Change them while the scene plays, and hear it at once.</p></div>
+    <Shot half src={strips} opens={mixer} alt="The Mixer with strips for the music, the voices, the ambience and the effects" />
+  </section>
+  <Details title={'Sounds in the scene'} items={[
+    ['Files', 'WAV, OGG, MP3 and FLAC.'],
+    ['Volume, pitch and loop', 'For each sound, or different for a single object.'],
+    ['Streaming', 'Long pieces are read while they play, which saves memory.'],
+    ['Ambient Sound', 'A place you only hear, such as a stream.'],
+    ['Around Camera', 'Birds or drops at random places around you, with a different wait each time.'],
+    ['Everywhere', 'Music and voices that are equally loud wherever you are.'],
+  ]} />
+  <Details title={'How a place sounds'} items={[
+    ['Attenuation', 'A sphere, a capsule, a box or a cone in which a sound is loud, and how far it fades out around it.'],
+    ['Six curves', 'Linear, logarithmic, inverse, log reverse, natural, or one that you draw.'],
+    ['Walls', 'Make a sound quieter and duller while they are in the way.'],
+    ['Air', 'Takes the brightness from sounds far away.'],
+    ['Doppler', 'Turn it on for a car, and it sounds higher as it comes and lower as it goes.'],
+    ['Echo', 'Halls, caves and more, in the box of a Post Process Volume.'],
+    ['Reflections', 'Turn them on, and sounds come back from the real walls of the scene, and through an open door around the corner.'],
+    ['Materials', 'Concrete, brick, tiles, glass, metal, wood, plaster and carpet each give back sound in their own way.'],
+  ]} />
+  <Details title="The nodes of a Sound Cue" text="Connect sounds and rules. While you listen, the nodes that are heard light up." items={CUE_NODES} />
+  <Details title="The nodes of a Synth" text="Engines, wind and alarms without a file, computed while they play." items={SYNTH_NODES} />
+  <Details title={'Music that changes'} items={[
+    ['Sections', 'Calm, tense, fight: each is a column with its loops and its length.'],
+    ['Layers', 'Drums, bass and melody, each of which can get louder with a number from the game.'],
+    ['When it changes', 'At once, or at the next half beat, beat, bar, two bars, four bars or the end.'],
+    ['What comes next', 'Repeat a section, go to another, or stop.'],
+    ['Short hits', 'Play once on the beat, above everything else.'],
+    ['Tempo', 'Beats per minute and beats per bar, from a waltz to a march.'],
+  ]} />
+  <Details title={'The Mixer'} items={[
+    ['Groups in groups', 'Music, voices, ambience and effects to start with, and as many more as you add.'],
+    ['Mute and solo', 'Hear one thing alone.'],
+    ['Make Way', 'Choose a group that goes first, and music gets quieter while somebody speaks.'],
+    ['At Once', 'How many sounds of a group play together, and which one gives way.'],
+    ['Effects', 'Low cut, high cut, echo, compressor and limiter for a whole group.'],
+    ['Heard Now', 'What plays at this moment, how loud, and why something is silent.'],
+  ]} />
 </Feature>

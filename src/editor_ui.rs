@@ -148,20 +148,20 @@ impl Editor {
         };
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
-        self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
+        self.paint_counters(ui, place + vec2(0.0, 28.0));
         self.paint_game_text(ui, rect);
-        if let Some(progress) = self.path_progress() {
-            let place = rect.left_bottom() + vec2(12.0, -10.0);
-            label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
-        }
     }
 
-    fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
-        if !self.show_frame_rate {
-            return;
-        }
+    /// The frame rate and the memory. A path-traced picture has its samples instead of the frame
+    /// rate, which says nothing about when it is done. They show even if the rest is switched off.
+    fn paint_counters(&self, ui: &Ui, place: Pos2) {
+        let first = match self.is_path_tracing() {
+            true => self.path_progress(),
+            false => self.frame_rate.text().filter(|_| self.show_frame_rate),
+        };
+        let memory = self.memory.text().filter(|_| self.show_frame_rate);
         // One below the other: in one line, they would reach what is in the middle.
-        let texts = [self.frame_rate.text(), self.memory.text()];
+        let texts = [first, memory];
         for (line, text) in texts.into_iter().flatten().enumerate() {
             let place = place + vec2(0.0, 28.0 * line as f32);
             label_at(ui, place, Align2::LEFT_TOP, &text);
@@ -912,7 +912,7 @@ impl Editor {
         self.pilot_bar(ui);
         // Below the bar of a piloted camera.
         let top = if self.piloted().is_some() { 46.0 } else { 8.0 };
-        self.paint_frame_rate(ui, rect.min + vec2(8.0, top));
+        self.paint_counters(ui, rect.min + vec2(8.0, top));
         if self.can_edit() {
             self.paint_mesh_warning(ui);
         }
@@ -938,8 +938,7 @@ impl Editor {
                 "Screenshot: {samples} of {enough} samples. Esc stops it."
             ))
         } else {
-            let pilot = || self.pilot_note().map(String::from);
-            self.path_progress().or_else(pilot)
+            self.pilot_note().map(String::from)
         };
         if let Some(note) = note {
             note_at(ui, rect, &note);
@@ -3495,6 +3494,32 @@ pub mod tests {
             editor.frame_rate.rest(1.0 / 60.0);
         }
         assert!(editor.frame_rate.text().unwrap().starts_with("1 fps"));
+    }
+
+    #[test]
+    fn path_tracing_shows_its_samples_instead_of_the_frame_rate() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..60 {
+            editor.frame_rate.count(1.0 / 50.0);
+        }
+        editor.can_path_trace = true;
+        let mut seen = |path_tracing, show_frame_rate, full_window| {
+            editor.path_tracing = path_tracing;
+            editor.path_samples = path_tracing.then_some((10, 1024));
+            editor.show_frame_rate = show_frame_rate;
+            editor.full_window = full_window;
+            let texts = draw(&mut editor, &context, Vec::new());
+            let count = |part: &str| texts.iter().filter(|(text, _)| text.contains(part)).count();
+            (count(" fps"), count("10 of 1,024 samples"))
+        };
+        for full_window in [false, true] {
+            assert_eq!(seen(false, true, full_window), (1, 0));
+            assert_eq!(seen(true, true, full_window), (0, 1));
+            assert_eq!(seen(true, false, full_window), (0, 1));
+        }
     }
 
     #[test]
