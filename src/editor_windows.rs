@@ -244,6 +244,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Change it in the details",
             ),
             ("Drop a sound on a place", "Play it there"),
+            ("F2", "Give what is selected another name"),
             ("Delete", "Take away what is selected"),
             ("Esc", "Select nothing"),
         ],

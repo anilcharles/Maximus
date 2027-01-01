@@ -146,8 +146,20 @@ const PIECES: [(&str, &[(&str, &str)]); 8] = [
                 "me.own_sound().pitch(1.5);\n",
             ),
             (
-                "Change a parameter of a Sound Cue",
+                "Change a parameter of a cue, a synth or music",
                 "me.sound(\"Footsteps\").set(\"Ground\", \"Grass\");\n",
+            ),
+            (
+                "Let music go to another section, on the beat",
+                "let music = sound(\"Theme\");\nmusic.section(\"Fight\");\n",
+            ),
+            (
+                "Play a short hit of music, or start a Trigger",
+                "let music = sound(\"Theme\");\nmusic.hit(\"Discovery\");\n",
+            ),
+            (
+                "Ask where music is",
+                "let music = sound(\"Theme\");\nif music.is_in(\"Fight\") && music.beat() > 8.0 {\n    \n}\n",
             ),
             (
                 "Make a group of the Mixer quieter",

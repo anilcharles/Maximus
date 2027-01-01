@@ -605,8 +605,10 @@ impl Cue {
         }
         // Until it is known, for a file that was made by hand and has a circle.
         known.insert(id, Some(0.0));
-        let Some((_, kind, inputs)) = self.node(id).and_then(CueNode::made) else {
-            return Some(0.0);
+        let node = self.node(id);
+        let Some((_, kind, inputs)) = node.and_then(CueNode::made) else {
+            // The number of a parameter is always there.
+            return node.map_or(Some(0.0), |_| None);
         };
         let mut first = |of_file: &mut dyn FnMut(u32) -> f32| match inputs.first()?.from {
             Some(from) => self.node_lasts(from, of_file, known),

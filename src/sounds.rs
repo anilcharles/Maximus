@@ -1,4 +1,4 @@
-//! Sounds as they are saved: the files and Sound Cues in the assets, what an object plays, how a sound gets quieter
+//! Sounds as they are saved: the files, Sound Cues, synths and music in the assets, what an object plays, how a sound gets quieter
 //! with the distance, and how a place sounds. speakers.rs plays them, and hearing.rs says what is
 //! heard when.
 

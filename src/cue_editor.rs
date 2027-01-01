@@ -1,4 +1,4 @@
-//! What the editor does with Sound Cues: which of them are open, and every change to their nodes.
+//! What the editor does with Sound Cues, synths and music: which of them are open, and every change to their nodes.
 //! cue_graph.rs draws the nodes, and cue_ui.rs everything around them.
 
 use std::collections::{HashMap, HashSet};

@@ -23,6 +23,8 @@ use crate::bus::Number;
 
 /// How many frames are computed at once.
 pub const BLOCK: usize = 128;
+/// Where a sound starts that was heard before, in seconds. What was hit until then doesn't count for it.
+pub const AGAIN: f32 = 1e-6;
 /// How long a change of the volume takes, in seconds.
 const SMOOTH: f32 = 0.03;
 

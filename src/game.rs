@@ -229,7 +229,7 @@ struct Host {
     /// Which sound of the assets each of them is, for those that scripts started.
     played: HashMap<u32, u32>,
     /// Where the music is that plays.
-    music: HashMap<u32, Place>,
+    music: HashMap<u32, (u32, Place)>,
     sounds: u32,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
@@ -505,9 +505,12 @@ impl Game {
 
     /// Tells scripts which sounds started, and which are over.
     /// `music` says where each is.
-    pub fn hear(&mut self, news: &[(u32, bool)], music: Vec<(u32, Place)>) {
+    pub fn hear(&mut self, news: &[(u32, bool)], music: Vec<(u32, u32, Place)>) {
         let host = self.host_mut();
-        host.music = music.into_iter().collect();
+        host.music.clear();
+        for (script, sound, place) in music {
+            host.music.entry(script).or_insert((sound, place));
+        }
         for &(sound, plays) in news {
             match plays {
                 true => host.sounding.insert(sound),
@@ -1003,10 +1006,12 @@ impl Host {
 
     /// If music is in the section with this name.
     fn is_in_section(&self, sound: u32, name: &str) -> bool {
-        let music = self.asset_of(sound).and_then(|id| self.document.sound(id));
+        let Some((id, place)) = self.music.get(&sound) else {
+            return false;
+        };
+        let music = self.document.sound(*id);
         let music = music.and_then(|sound| sound.music.as_ref());
-        let place = self.music.get(&sound);
-        (music.zip(place)).is_some_and(|(music, place)| is_in(music, place, word(name)))
+        music.is_some_and(|music| is_in(music, place, word(name)))
     }
 
     /// Changes a parameter of a Sound Cue, a synth or music.
@@ -1530,7 +1535,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         },
     )?;
     linker.func_wrap(M, "beat", |caller: Of, sound: u32| {
-        (caller.data().music.get(&sound)).map_or(0.0, |place| place.beat)
+        (caller.data().music.get(&sound)).map_or(0.0, |(_, place)| place.beat)
     })?;
     linker.func_wrap(
         M,
@@ -2636,7 +2641,7 @@ impl Script for Chase {
             bars: 2,
             next: None,
         };
-        test.game().hear(&[(1, true)], vec![(1, place)]);
+        test.game().hear(&[(1, true)], vec![(1, 8, place)]);
         test.play(0.2);
         let said = test.said();
         assert!(said.iter().any(|text| text == "true false 8.5"), "{said:?}");

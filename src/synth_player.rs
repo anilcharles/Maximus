@@ -970,6 +970,34 @@ mod tests {
         crate::music::hit(&mut values, hit_word("beep"));
         let all = render(&cue, &values, &Clips::new(), RATE, 9600);
         assert!(all[7200..8160].iter().any(|frame| frame.left > 0.4));
+        // When it plays again, what was hit before is over.
+        let again = crate::made::AGAIN;
+        let (_, mut engine) = Plan::new(&cue, &values, &Clips::new(), RATE, 1, again);
+        for _ in 0..75 {
+            let mut all = [Frame::ZERO; BLOCK];
+            engine.render(&mut all, RATE);
+            assert!(all.iter().all(|frame| frame.left.abs() < 1e-5));
+        }
+    }
+
+    #[test]
+    fn a_parameter_as_the_volume_has_no_end() {
+        let mut cue = Cue::new_synth();
+        let wave = wave(&mut cue, 220.0);
+        let loud = CueKind::Parameter {
+            name: "Loud".into(),
+            choices: Vec::new(),
+            value: 0.5,
+            limits: None,
+        };
+        let loud = cue.add(loud, [0.0; 2]).unwrap();
+        let both = add(
+            &mut cue,
+            SynthKind::Multiply,
+            &[(0, Err(wave)), (1, Err(loud))],
+        );
+        put(&mut cue, OUTPUT, &[(0, Err(both))]);
+        assert_eq!(cue.lasts(&mut |_| 0.0), None);
     }
 
     #[test]

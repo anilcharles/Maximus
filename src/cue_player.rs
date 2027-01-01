@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     cues::{Cue, CueKind, CueNode, MOST_DEEP, OUTPUT, Values},
     document::Document,
+    made::AGAIN,
     sounds::CLEAR,
 };
 
@@ -58,6 +59,8 @@ pub struct Around<'a> {
     pub room: usize,
     /// How many play.
     pub runs: usize,
+    /// The cue played before this moment.
+    pub again: bool,
     pub document: &'a Document,
     /// Since the last time, in seconds.
     pub passed: f32,
@@ -156,6 +159,7 @@ impl Playback {
         self.seen.clear();
         around.room = MOST_RUNS.saturating_sub(self.runs);
         around.runs = 0;
+        around.again = self.has_started;
         if !self.has_started {
             self.has_started = true;
             self.run = start((sound, OUTPUT), 0, around);
@@ -212,7 +216,7 @@ fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
                 Some(Act::Sound {
                     number,
                     sound,
-                    from: 0.0,
+                    from: if around.again { AGAIN } else { 0.0 },
                 })
             }
         }
@@ -632,6 +636,7 @@ mod tests {
             let mut around = Around {
                 room: 0,
                 runs: 0,
+                again: false,
                 document: &self.document,
                 passed: 0.1,
                 distance: self.distance,

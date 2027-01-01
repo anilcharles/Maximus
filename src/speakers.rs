@@ -34,7 +34,7 @@ use crate::{
     bus::{Board, Bus, Ear, Meter, Number},
     cues::Values,
     document::Document,
-    made::{self, MadeHandle},
+    made::{self, AGAIN, MadeHandle},
     mixer::{MASTER, MOST_GROUPS, Mixer, decibels as in_decibels},
     music_player::{MusicEngine, MusicLive, Place},
     physics::Physics,
@@ -79,6 +79,8 @@ pub struct Heard<'a> {
     pub group: u32,
     /// Where it starts, in seconds.
     pub from: f32,
+    /// Where music goes on.
+    pub music: Option<Place>,
     /// 1 is as loud as the file.
     pub volume: f32,
     /// 2 is twice as fast.
@@ -589,8 +591,6 @@ pub struct Speakers<B: Backend = DefaultBackend> {
     used: HashMap<PathBuf, Instant>,
     voices: HashMap<u64, Voice>,
     ringing: Vec<Ringing>,
-    /// Where music goes on that starts again, such as in another group.
-    places: HashMap<u64, Place>,
     /// Sounds come back from walls, so those have to be known before one starts.
     has_walls: bool,
     echo: Echo,
@@ -610,7 +610,6 @@ impl<B: Backend> Default for Speakers<B> {
             used: HashMap::new(),
             voices: HashMap::new(),
             ringing: Vec::new(),
-            places: HashMap::new(),
             has_walls: false,
             echo: Echo::NONE,
             board: Arc::default(),
@@ -708,7 +707,6 @@ where
             self.ringing.extend(Ringing::after(voice));
         }
         self.ringing.retain(|ringing| now < ringing.until);
-        self.places.retain(|number, _| wanted.contains(number));
         if let Device::Open(device) = &mut self.device {
             device.follow(&self.mixer, &self.more);
         }
@@ -730,7 +728,8 @@ where
                     } else if playing.has_ended() && sound.made.is_some() && sound.repeats {
                         self.voices.remove(&sound.number);
                         self.start(&Heard {
-                            from: 0.0,
+                            from: AGAIN,
+                            music: None,
                             ..*sound
                         });
                     } else if playing.has_ended() {
@@ -744,13 +743,16 @@ where
                         // A sound can't go to another group or get another effect, so it starts there where it is.
                         let from = each!(&playing.handle, sound => sound.position()) as f32;
                         each!(&mut playing.handle, sound => sound.stop(SMOOTH));
-                        if let Some(Live::Music(live)) =
-                            playing.maker.as_ref().map(|maker| &maker.live)
-                        {
-                            self.places.insert(sound.number, live.place());
-                        }
+                        let music = match playing.maker.as_ref().map(|maker| &maker.live) {
+                            Some(Live::Music(live)) => Some(live.place()),
+                            _ => None,
+                        };
                         self.voices.remove(&sound.number);
-                        self.start(&Heard { from, ..*sound });
+                        self.start(&Heard {
+                            from,
+                            music,
+                            ..*sound
+                        });
                     }
                 }
                 // What starts during a pause would be heard for a moment.
@@ -1161,7 +1163,6 @@ where
             Some(bus) => (bus.number, bus.track.add_sub_track(track)),
             None => (0, device.manager.add_sub_track(track)),
         };
-        let place = self.places.remove(&sound.number);
         let rate = self.board.rate.get().max(1.0);
         let playing = track.ok().and_then(|mut track| {
             let mut maker = None;
@@ -1170,7 +1171,8 @@ where
                     let Made { asset, values, .. } = sound.made?;
                     let (from, side) = (sound.from, now.place.side);
                     let (live, handle) = if let Some(music) = &asset.music {
-                        let (live, engine) = MusicEngine::new(music, values, &clips, from, place);
+                        let (live, engine) =
+                            MusicEngine::new(music, values, &clips, from, sound.music);
                         let data = made::Made::new(engine, from, now.volume, now.pitch, side);
                         (Live::Music(live), Handle::Music(track.play(data).ok()?))
                     } else {
@@ -1462,6 +1464,7 @@ pub mod tests {
             repeats: true,
             group: MASTER,
             from: 0.0,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             paused: false,

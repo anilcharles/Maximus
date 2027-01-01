@@ -1323,6 +1323,7 @@ impl Editor {
             }
             if let Some((_, Some(Ok(facts)))) = &facts {
                 let bars = bars_of(facts.length, music.tempo, music.beats);
+                let whole = music.section(section).map_or(bars, |section| section.bars);
                 wide_property(ui, "Length", NAMES, false, |ui| {
                     ui.label(soft(format!(
                         "{}, {}",
@@ -1331,6 +1332,13 @@ impl Editor {
                     )));
                 });
                 let wanted = (bars * music.beats) as f32 * 60.0 / music.tempo;
+                if bars > whole {
+                    let text = format!(
+                        "It is longer than its section, so only {} of it are heard.",
+                        bars_text(whole)
+                    );
+                    ui.label(egui::RichText::new(text).color(WARNING));
+                }
                 // A loop that is a little too short has a hole, and a longer one rings on.
                 if facts.length < wanted - 0.05 {
                     let text = format!(
@@ -1360,11 +1368,11 @@ impl Editor {
         new.bars = bars.round() as u32;
         starts_row(
             ui,
-            "Changes",
+            "Starts",
             &mut new.starts,
             "When the music goes here after a script asked for it",
         );
-        let hint = "How long the one before takes to get silent, while this one gets loud";
+        let hint = "How long the one before takes to get silent, while this one gets loud. After the end of a section, this one is loud at once";
         bar_row(ui, "Fade", NAMES, &mut new.fade, 1.0, FADE, " beats", hint);
         bar_row(
             ui,
