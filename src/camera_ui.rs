@@ -127,7 +127,7 @@ impl Editor {
                 ui.set_width(270.0);
                 let walk = &mut self.walk;
                 let changed = walk.speed != USUAL_SPEED;
-                let reset = wide_property(ui, "Camera speed", 90.0, changed, |ui| {
+                let reset = wide_property(ui, "Camera Speed", 90.0, changed, |ui| {
                     let (limits, usual) = (SLOWEST..=FASTEST, Some(USUAL_SPEED));
                     value_bar(ui, &mut walk.speed, limits, true, " m/s", usual)
                         .on_hover_text(format!("How fast W A S D move the view. {BAR_HINT}"));
@@ -136,7 +136,7 @@ impl Editor {
                     walk.speed = USUAL_SPEED;
                 }
                 let changed = walk.scrolling != USUAL_SCROLLING;
-                let reset = wide_property(ui, "Scroll speed", 90.0, changed, |ui| {
+                let reset = wide_property(ui, "Scroll Speed", 90.0, changed, |ui| {
                     let (limits, usual) = (LEAST_SCROLLING..=MOST_SCROLLING, USUAL_SCROLLING);
                     value_bar(ui, &mut walk.scrolling, limits, true, "×", Some(usual))
                         .on_hover_text(format!(
@@ -202,7 +202,7 @@ impl Editor {
             self.item(ui, "Render…", "", true, Command::ShowQueue(Some(index)));
             menu_line(ui);
         }
-        self.item(ui, "Look at Selected", "F", true, Command::Focus);
+        self.item(ui, "Focus on Selected", "F", true, Command::Focus);
         menu_line(ui);
         self.item(ui, "Rename", "F2", editable, Command::Rename);
         let keys = format!("{COMMAND}D");
