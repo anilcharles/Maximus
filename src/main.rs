@@ -111,6 +111,7 @@ mod renderer;
 mod reusable;
 mod reusable_tools;
 mod reusable_ui;
+mod routes;
 mod scene;
 mod scene_data;
 mod scene_tabs;
