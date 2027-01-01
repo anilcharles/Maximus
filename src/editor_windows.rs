@@ -801,6 +801,7 @@ impl Editor {
         }
         self.new_project_dialog(ctx);
         self.closing_dialog(ctx);
+        self.shader_window(ctx);
         self.delete_scene_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());

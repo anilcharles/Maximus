@@ -17,7 +17,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     seed_random(id.xy, frame.number * 0u);
     var sum = vec2f(0.0);
     for (var i = 0u; i < SAMPLES; i++) {
-        let half_way = visible_normal(view, alpha, random2());
+        let half_way = visible_normal(view, vec2f(alpha), random2());
         let light = reflect(-view, half_way);
         if light.z <= 0.0 {
             continue;

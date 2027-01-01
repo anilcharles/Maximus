@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
@@ -418,20 +418,89 @@ Not in it: rays, so bounced light, `manylights` and path tracing show plants sta
 virtual shadow maps, pages with plants in them are drawn again in each frame. **The speed on the M1 Max is not
 measured yet**, so it is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
+### Nodes of materials
+
+The nodes are named as in Unreal Engine (`src/material_graph.rs`). Each becomes shader code, and the same formula on the
+processor for displacement (`src/material_values.rs`). A test compares both (`the_graphics_card_gives_the_same`).
+
+- **Scene Depth**, **Scene Color** and **Depth Fade** know what is behind a see-through surface only in realtime. Path
+  tracing takes it for very far away and black, so nothing fades there. **DDX** and **DDY** give 0 when path traced.
+- **Normal From Height** and **Bump Offset** look deep, but move nothing. Displacement does.
+- **Per Instance Random** is the same for all parts of an object, and changes if objects before it are deleted. It is
+  always 0.5 in previews and decals, and in displacement, where objects that look the same share their shape.
+- **DDX**, **DDY**, **Antialiased Mask** and **Normal From Height** work out everything before them several times. No more
+  than four can follow each other.
+- With virtual shadow maps, the shadow of a mask that depends on the camera, such as one with **Pixel Depth**, is only drawn
+  again when something else changes.
+- Displacement has no camera. It takes each point as seen from straight above.
+- A **Material Function** is a material with **Function Output** nodes that other materials use as one node
+  (`src/material_functions.rs`). Before a graph becomes shader code, the nodes of its functions are put in their place, so a
+  function costs the same as its nodes. It has at most eight inputs and four results, can use other functions, but not
+  itself, and changes what uses it once it is applied. Named reroutes are taken away in the same step.
+- **Shader Code and Cost** counts math and image reads in the code of a material. It is no measured time.
+
+Not built: **Vertex Color**, because meshes keep none, **Custom** code, because a mistake in it would stop every shader,
+and the size of an object's box. **World Position Offset** is missing too: wind and displacement move surfaces.
+
+### Shading models
+
+**Shading Model** of a material says how light and its surface act on each other, as in Unreal Engine: Default Lit, Unlit,
+Subsurface, Two Sided Foliage, Clear Coat or Cloth. Each makes other inputs of the Material node count, and the rest
+are dimmed. Realtime and path tracing use the same formulas in `src/shaders/common.wgsl`, and a test compares a ball of
+each in both (`every_shading_looks_alike_in_realtime_and_path_traced`).
+
+- **Clear Coat** is a clear layer with its own roughness on top. It mirrors 4% of the light from straight ahead and more at the
+  edges, and what is below gets the rest.
+- **Cloth** adds soft fibers with the distribution of "Production Friendly Microfacet Sheen BRDF" (Estevez and Kulla, 2017).
+- **Anisotropy** stretches what is mirrored along the image on the surface, or across it below 0, as on brushed metal.
+  Light from all around isn't stretched in realtime.
+- **Ambient Occlusion** darkens light from all around: the sky's and what bounces. Lamps and the sun stay as they are. Path
+  tracing finds the shade of real corners by itself, but not that of cracks which are only in an image, so it uses it too.
+
+What these need is in one more texture of 64 bits for each pixel, 16 MB at 1920×1080. It is only made if a material in
+the scene needs it. **The speed on the M1 Max is not measured yet.**
+
+### See-through materials
+
+**Blend Mode** of a material says what happens to what is behind it, as in Unreal Engine. Masked cuts holes. With
+**Translucent**, **Opacity** is how much of its own color is there, and the rest lets through what is behind it, in the
+color of **Transmittance**. **Refraction** is how much stronger light bends in it than in air: 1 is not at all, 1.33 is
+water and 1.5 is glass. What is rough also blurs what is behind it. **Additive** adds its light to what is behind it, for
+beams and holograms. **Two Sided** shows the back too, and then a thing is a thin shell without an inside, such as a
+bubble, and bends nothing.
+
+Path tracing follows light through such things. Realtime draws them one after another on the lit picture, the furthest
+first, and looks up what is behind them in the picture (`src/shaders/glass.wgsl`). A test compares both
+(`glass_looks_alike_in_realtime_and_path_traced`). Realtime leaves out:
+
+- what isn't in the picture, for which it takes the sky and the light probes,
+- shadows: see-through things cast none, and lamps shine on them through walls,
+- the eight nearest sides see each other, but of those further away only what is solid,
+- light of their own on other things: only path tracing finds their **Emissive Color**,
+- parts seen through **Water**, if the middle of the thing isn't: when it is half in it, or at its edge,
+- themselves in mirrors: `reflections` shows what is solid, and see-through things only behind water,
+- that smoke, dust and sparks can be before it: it takes all of them for being behind.
+
+Bounced light goes through them as through air, and so does `manylights`. They are drawn after fog, clouds and
+particles, or before water if they are on its other side. Then both places have eight. Each of them needs a copy of the picture
+and its depths, about 24 MB to read and write at 1920×1080. Without such a material in the scene it costs nothing. **The
+speed on the M1 Max is not measured yet.**
+
 ### Subsurface scattering
 
 Light gets into skin, wax and marble, and comes out next to where it went in, red light the furthest. That softens
-shadows and small bumps on them. **Subsurface** says how far it gets, up to 20 mm, for an object in the Inspector or for
-a material in its details. Skin has about 4 mm. With `subsurface`, the matte light of such surfaces is spread over 32
+shadows and small bumps on them. **Subsurface** of an object in the Inspector says how far it gets, up to 20 mm. For a
+material it is **Scatter Radius**, once its **Shading Model** is Subsurface. Skin has about 4 mm. With `subsurface`, the matte light of such surfaces is spread over 32
 places in the picture, as in "Approximate Reflectance Profiles for Efficient Subsurface Scattering" (Christensen and
 Burley, 2015). What is mirrored stays sharp. From far away it can't be seen, and then it is skipped.
 
-Leaves are different: light shines through them. **Light Through** of a material, or **Through** of
-an object, says how much, and needs no technique. What glows has neither. New trees
+Leaves are different: light shines through them. **Light Through** of a material whose Shading Model is Two Sided
+Foliage, or **Through** of an object, says how much, and needs no technique. What glows has neither. New trees
 and grass have 0.4. Those in scenes from before stay as they were.
 
-Not in it: rays, so path tracing shows skin as a usual surface, though it does show light through leaves. An ear in front of
-the sun doesn't glow red, because it is a surface with subsurface scattering or with light through it, not both. It
+Path tracing always shows it, and needs no technique: a path goes in at one point and comes out at another, found with a
+ray, by the same profile. So it also shows light that comes around an edge that the picture doesn't show. Not in it: the
+rays of bounced light. In realtime an ear in front of the sun doesn't glow red, because it is a surface with subsurface scattering or with light through it, not both. It
 takes 16 MB at 1920×1080. **The speed on the M1 Max is not measured yet**, so it is off in every preset but Cinematic. Switch it on in
 the Render tab, or with `--with high+subsurface`.
 
@@ -520,7 +589,8 @@ parts. Surfaces that face away from the decal's upper side stay as they are, and
 Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
 nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
 at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
-path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+path tracing leaves decals out, and bounced light doesn't get their color. A decal only brings its color, roughness, metal
+and bumps, not the rest of its Shading Model, and on varnish it changes how rough the varnish is. **The speed on the M1 Max is not
 measured yet.**
 
 ### Film look
@@ -636,8 +706,8 @@ Built and left out: path guiding, which learns from which sides light comes. Wit
 `indoor` from 14.5 to 13.1, but each sample took about 28% longer, so it was no better for the same time. In
 `night` and `outdoor` it also gained less than it cost.
 
-Not built, because they don't fit: bidirectional path tracing and photon mapping are for caustics through
-glass, which Maximus doesn't have yet. Metropolis light transport follows each path from the last one,
+Not built, because they don't fit: bidirectional path tracing and photon mapping are for caustics, such
+as the bright spot behind a glass ball. Here, see-through things only color and weaken the light of lamps and the sun. Metropolis light transport follows each path from the last one,
 which a graphics card with thousands of paths at once is bad at, and its noise comes in blotches.
 
 To measure it again, with `SCENE` as indoor, night, outdoor or sky:
@@ -805,7 +875,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - CPU time covers recording and submitting a frame, not waiting for the graphics card.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces. It has no `volumetrics`, `subsurface`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
   nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 
@@ -819,6 +889,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   until a cleaner picture takes over. While nothing moves, fine details can get lost for as long as Clean Up is on.
 - In **Path Traced**, ReSTIR GI can make corners too dark with few samples, and Light Cache is only about right near edges and
   thin walls. Brute Force has neither problem.
+- In **Path Traced**, the edges of flat triangles can show where light ends on a round surface if the light comes from
+  an HDRI, if the model is marked as seen from both sides or lets light through, or if it is made of very few triangles or has
+  strong bumps. Elsewhere the sun and lamps don't show them.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
 - Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
@@ -828,7 +901,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
-  Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
+  Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
   new ones in the editor do.
@@ -836,6 +909,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
+- Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
+  streaming and displacement by a material leave them out. How many a scene can have was not measured.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

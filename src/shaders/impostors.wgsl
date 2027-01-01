@@ -140,7 +140,8 @@ struct FragmentOutput {
     @location(1) normal: vec4f,
     @location(2) motion: vec2f,
     //#glow @location(3) glow: vec4f,
-    //#tiles @location(4) wanted: u32,
+    //#traits @location(4) traits: vec2u,
+    //#tiles @location(5) wanted: u32,
 }
 
 // From "Next Generation Post Processing in Call of Duty: Advanced Warfare" (Jimenez, 2014).
@@ -231,6 +232,7 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     let now = clip.xy / clip.w - frame.jitter.xy;
     out.motion = (now - previous.xy / previous.w) * vec2f(0.5, -0.5);
     //#glow out.glow = vec4f(0.0);
+    //#traits out.traits = vec2u(0u);
     //#tiles out.wanted = 0u;
     return out;
 }

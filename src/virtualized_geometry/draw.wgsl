@@ -44,6 +44,7 @@ fn vs_cluster(@builtin(vertex_index) index: u32) -> VertexOutput {
     out.clip_position = clip;
     out.normal = transform_normal((*object).model, normal);
     out.material = (*object).material;
+    out.object = item.object;
     out.now = clip.xyw;
     out.before = previous.xyw;
     out.uv = image_place(*object, vec2f(vertex.u, vertex.v), position, normal);

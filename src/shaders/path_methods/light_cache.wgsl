@@ -27,8 +27,9 @@ fn prepare(hit: Hit, bounces: u32) {
 fn known_light(hit: Hit, bounces: u32, density: f32) -> vec4f {
     let size = cell_size(hit.surface.position);
     // Places can be told apart in sharp reflections and close to an edge.
-    if bounces == 0u || teaches && bounces == 1u || density > 2.0 || hit.surface.roughness < 0.4
-        || hit.surface.translucent > 0.0 || hit.distance < size * 1.5 {
+    if bounces == 0u || teaches && bounces == 1u || density > 2.0
+        || sharpest_roughness(hit.surface) < 0.4
+        || hit.surface.translucent > 0.0 || hit.surface.scatter > 0.0 || hit.distance < size * 1.5 {
         return vec4f(0.0);
     }
     // From somewhere near, which hides the edges between places.
@@ -86,3 +87,7 @@ fn shared_light(hit: Hit, own: Bounce, light: vec3f) -> Shared {
 }
 
 fn share_nothing() {}
+
+fn shares(hit: Hit) -> bool {
+    return false;
+}

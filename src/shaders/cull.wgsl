@@ -68,6 +68,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let object = objects[id.x];
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
@@ -143,6 +146,9 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let object = objects[id.x];
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);

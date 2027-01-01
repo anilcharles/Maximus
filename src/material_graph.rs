@@ -6,13 +6,19 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
+    sync::Arc,
 };
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::material_functions::{MOST_NODES, Signature, TYPES, most_pins};
 
 /// What the graphics card can tell apart in one material without getting slow.
 pub const MOST_IMAGES: usize = 16;
-const MOST_VALUES: usize = 128;
+const MOST_VALUES: usize = 256;
+/// How many nodes in a row can compare neighboring pixels.
+const MOST_DEEP: u8 = 4;
 
 /// A setting of a node.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -95,7 +101,7 @@ pub struct Input {
     pub name: &'static str,
     width: Width,
     /// What it is without a connection, unless that is a setting of the node.
-    free: Option<Free>,
+    pub free: Option<Free>,
 }
 
 impl Input {
@@ -110,12 +116,19 @@ impl Input {
 
 /// What the shader knows about each point.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Free {
+pub enum Free {
     Uv,
     Position,
     Time,
-    /// Straight out of the surface.
+    /// Straight out of the surface, as in an image of bumps.
     Flat,
+    /// The same as a direction in the scene.
+    Facing,
+    Up,
+    /// Where the object is.
+    Middle,
+    /// What a function has to say itself.
+    Nothing,
 }
 
 #[derive(PartialEq)]
@@ -155,9 +168,13 @@ pub enum Kind {
     Material,
     TextureSample,
     WorldAlignedTexture,
+    BumpOffset,
+    Flipbook,
+    TextureCrop,
     Constant,
     Constant2Vector,
     Constant3Vector,
+    Constant4Vector,
     ScalarParameter,
     VectorParameter,
     TextureParameter,
@@ -168,14 +185,37 @@ pub enum Kind {
     WorldPosition,
     VertexNormal,
     CameraVector,
+    ReflectionVector,
+    VertexTangent,
+    TwoSidedSign,
+    CameraPosition,
+    CameraDirection,
+    ObjectPosition,
+    ObjectScale,
+    ObjectOrientation,
+    PerInstanceRandom,
+    Transform,
+    TransformPosition,
+    ScreenPosition,
+    ViewSize,
+    PixelDepth,
+    SceneDepth,
+    SceneColor,
+    DepthFade,
     Multiply,
     Add,
     Subtract,
     Divide,
     Lerp,
     OneMinus,
+    ConstantBiasScale,
+    Remap,
+    CheapContrast,
     Power,
     SquareRoot,
+    Exponential,
+    Logarithm2,
+    Logarithm10,
     Min,
     Max,
     Clamp,
@@ -183,43 +223,75 @@ pub enum Kind {
     Abs,
     Floor,
     Ceil,
+    Round,
+    Truncate,
+    Sign,
     Frac,
     Modulo,
     Sine,
     Cosine,
+    Tangent,
+    Arcsine,
+    Arccosine,
+    Arctangent,
+    Arctangent2,
     If,
+    Step,
+    AntialiasedMask,
+    Ddx,
+    Ddy,
     SmoothStep,
     HeightBlend,
     Desaturation,
     HueShift,
+    Blend,
+    ThreeColorBlend,
+    BlackBody,
+    FuzzyShading,
     ComponentMask,
     Append,
+    SplitComponents,
     Normalize,
     DotProduct,
     CrossProduct,
     Distance,
+    Length,
+    RotateAboutAxis,
     BlendNormals,
     NormalStrength,
+    BlendAngleCorrectedNormals,
+    DeriveNormalZ,
+    NormalFromHeight,
     Noise,
+    VectorNoise,
     Voronoi,
     Checkerboard,
+    Gradient,
     SphereMask,
     Fresnel,
     Slope,
+    WorldAlignedBlend,
     Time,
     Reroute,
     Comment,
+    MaterialFunction,
+    FunctionInput,
+    FunctionOutput,
+    NamedReroute,
+    NamedRerouteUsage,
 }
 
 /// In the order of the palette.
-pub const GROUPS: [&str; 8] = [
+pub const GROUPS: [&str; 10] = [
     "Texture",
     "Constants",
     "Parameters",
     "Coordinates",
     "Math",
+    "Color",
     "Vectors",
     "Patterns",
+    "Functions",
     "Notes",
 ];
 
@@ -238,6 +310,16 @@ const fn knows(id: &'static str, name: &'static str, width: u8, free: Free) -> I
         name,
         width: Width::Exactly(width),
         free: Some(free),
+    }
+}
+
+/// An input of a function, whose name and width the function says.
+const fn gets(id: &'static str) -> Input {
+    Input {
+        id,
+        name: "Preview",
+        width: Width::Free,
+        free: Some(Free::Nothing),
     }
 }
 
@@ -262,7 +344,7 @@ const SAME: Width = Width::Same;
 const ANY: &[Output] = &[gives("out", "", SAME, "")];
 const NUMBER: &[Output] = &[gives("out", "", ONE, "")];
 
-pub const KINDS: [Info; 57] = [
+pub const KINDS: [Info; 114] = [
     Info {
         kind: Kind::Material,
         name: "Material",
@@ -273,10 +355,22 @@ pub const KINDS: [Info; 57] = [
         inputs: &[
             takes("base_color", "Base Color", THREE),
             takes("metallic", "Metallic", ONE),
+            takes("specular", "Specular", ONE),
             takes("roughness", "Roughness", ONE),
+            takes("anisotropy", "Anisotropy", ONE),
             takes("emissive_color", "Emissive Color", THREE),
             takes("opacity_mask", "Opacity Mask", ONE),
+            takes("opacity", "Opacity", ONE),
+            takes("refraction", "Refraction", ONE),
+            takes("transmittance", "Transmittance", THREE),
             knows("normal", "Normal", 3, Free::Flat),
+            takes("ambient_occlusion", "Ambient Occlusion", ONE),
+            takes("subsurface_color", "Subsurface Color", THREE),
+            takes("subsurface", "Subsurface", ONE),
+            takes("clear_coat", "Clear Coat", ONE),
+            takes("clear_coat_roughness", "Coat Roughness", ONE),
+            takes("fuzz_color", "Fuzz Color", THREE),
+            takes("cloth", "Cloth", ONE),
             // Without a connection, the surface stays where it is.
             takes("displacement", "Displacement", ONE),
         ],
@@ -284,9 +378,25 @@ pub const KINDS: [Info; 57] = [
         settings: &[
             setting("base_color", "Base Color", Usual::Color([0.32; 3])),
             setting("metallic", "Metallic", Usual::Number(0.0)),
+            setting("specular", "Specular", Usual::Number(0.5)),
             setting("roughness", "Roughness", Usual::Number(0.5)),
+            setting("anisotropy", "Anisotropy", Usual::Number(0.0)),
             setting("emissive_color", "Emissive Color", Usual::Color([0.0; 3])),
             setting("opacity_mask", "Opacity Mask", Usual::Number(1.0)),
+            setting("opacity", "Opacity", Usual::Number(0.3)),
+            setting("refraction", "Refraction", Usual::Number(1.0)),
+            setting("transmittance", "Transmittance", Usual::Color([1.0; 3])),
+            setting("ambient_occlusion", "Ambient Occlusion", Usual::Number(1.0)),
+            setting(
+                "subsurface_color",
+                "Subsurface Color",
+                Usual::Color([1.0; 3]),
+            ),
+            setting("subsurface", "Subsurface", Usual::Number(1.0)),
+            setting("clear_coat", "Clear Coat", Usual::Number(1.0)),
+            setting("clear_coat_roughness", "Coat Roughness", Usual::Number(0.1)),
+            setting("fuzz_color", "Fuzz Color", Usual::Color([0.5; 3])),
+            setting("cloth", "Cloth", Usual::Number(1.0)),
         ],
     },
     Info {
@@ -335,6 +445,57 @@ pub const KINDS: [Info; 57] = [
         ],
     },
     Info {
+        kind: Kind::BumpOffset,
+        name: "Bump Offset",
+        group: "Texture",
+        key: "B",
+        words: "parallax height depth",
+        about: "Moves an image by how high it is, which makes it look deep. Connect it to the UVs of the other images.",
+        inputs: &[
+            knows("uvs", "UVs", 2, Free::Uv),
+            takes("height", "Height", ONE),
+        ],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[
+            setting("height", "Height", Usual::Number(0.5)),
+            setting("height_ratio", "Height Ratio", Usual::Number(0.05)),
+            setting("reference_plane", "Reference Plane", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::Flipbook,
+        name: "Flipbook",
+        group: "Texture",
+        key: "",
+        words: "animation frames sprite sheet atlas subuv",
+        about: "Plays the pictures of a sheet, one after the other. Phase 1 is once through all of them.",
+        inputs: &[
+            knows("uvs", "UVs", 2, Free::Uv),
+            knows("phase", "Phase", 1, Free::Time),
+        ],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[
+            setting("columns", "Columns", Usual::Number(4.0)),
+            setting("rows", "Rows", Usual::Number(4.0)),
+        ],
+    },
+    Info {
+        kind: Kind::TextureCrop,
+        name: "Texture Cropping",
+        group: "Texture",
+        key: "",
+        words: "part cut atlas trim",
+        about: "Uses only a part of an image. The edges are from 0 to 1.",
+        inputs: &[knows("uvs", "UVs", 2, Free::Uv)],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[
+            setting("left", "Left", Usual::Number(0.0)),
+            setting("top", "Top", Usual::Number(0.0)),
+            setting("right", "Right", Usual::Number(0.5)),
+            setting("bottom", "Bottom", Usual::Number(0.5)),
+        ],
+    },
+    Info {
         kind: Kind::Constant,
         name: "Constant",
         group: "Constants",
@@ -371,6 +532,20 @@ pub const KINDS: [Info; 57] = [
         settings: &[setting("value", "Color", Usual::Color([0.5; 3]))],
     },
     Info {
+        kind: Kind::Constant4Vector,
+        name: "Constant4Vector",
+        group: "Constants",
+        key: "4",
+        words: "rgba color alpha four vector",
+        about: "A color and a fourth number that stay the same.",
+        inputs: &[],
+        outputs: &[gives("out", "", Width::Exactly(4), "")],
+        settings: &[
+            setting("value", "Color", Usual::Color([0.5; 3])),
+            setting("alpha", "Alpha", Usual::Number(1.0)),
+        ],
+    },
+    Info {
         kind: Kind::ScalarParameter,
         name: "Scalar Parameter",
         group: "Parameters",
@@ -385,6 +560,8 @@ pub const KINDS: [Info; 57] = [
             setting("least", "Minimum", Usual::Number(0.0)),
             setting("most", "Maximum", Usual::Number(1.0)),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -400,6 +577,8 @@ pub const KINDS: [Info; 57] = [
             setting("name", "Name", Usual::Text("Color")),
             setting("value", "Default", Usual::Color([0.5; 3])),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -422,6 +601,8 @@ pub const KINDS: [Info; 57] = [
             setting("image", "Default", Usual::Number(0.0)),
             setting("read_as", "Read as", Usual::Text("Color")),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -439,6 +620,8 @@ pub const KINDS: [Info; 57] = [
             setting("on", "On", Usual::Number(1.0)),
             setting("off", "Off", Usual::Number(0.0)),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -529,6 +712,205 @@ pub const KINDS: [Info; 57] = [
         settings: &[],
     },
     Info {
+        kind: Kind::ReflectionVector,
+        name: "Reflection Vector",
+        group: "Coordinates",
+        key: "R",
+        words: "mirror direction reflectionvectorws",
+        about: "The direction in which the surface mirrors the camera's view, in the scene.",
+        inputs: &[knows("normal", "Normal", 3, Free::Facing)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::VertexTangent,
+        name: "Vertex Tangent",
+        group: "Coordinates",
+        key: "",
+        words: "direction right vertextangentws",
+        about: "The direction in which an image goes to the right on the surface, in the scene.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::TwoSidedSign,
+        name: "Two Sided Sign",
+        group: "Coordinates",
+        key: "",
+        words: "back front face",
+        about: "1 on the front of the surface and -1 on its back. For materials that are Two Sided.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::CameraPosition,
+        name: "Camera Position",
+        group: "Coordinates",
+        key: "",
+        words: "eye view place camerapositionws",
+        about: "Where the camera is in the scene, in meters.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::CameraDirection,
+        name: "Camera Direction",
+        group: "Coordinates",
+        key: "",
+        words: "view forward cameradirectionvector",
+        about: "Which way the camera looks.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::ObjectPosition,
+        name: "Object Position",
+        group: "Coordinates",
+        key: "",
+        words: "pivot center actor",
+        about: "Where the object is in the scene, in meters. The same for all of its points.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::ObjectScale,
+        name: "Object Scale",
+        group: "Coordinates",
+        key: "",
+        words: "size actor",
+        about: "How much the object is scaled along each of its axes.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::ObjectOrientation,
+        name: "Object Orientation",
+        group: "Coordinates",
+        key: "",
+        words: "up direction turn actor",
+        about: "Which way the top of the object points in the scene.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::PerInstanceRandom,
+        name: "Per Instance Random",
+        group: "Coordinates",
+        key: "",
+        words: "perinstancerandom seed variation vary",
+        about: "A random number from 0 to 1 for each object, so that copies don't all look the same.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Transform,
+        name: "Transform Vector",
+        group: "Coordinates",
+        key: "",
+        words: "space local world tangent convert direction",
+        about: "Turns a direction from one space into another. Tangent is that of the surface, as in an image of bumps.",
+        inputs: &[knows("vector", "Vector", 3, Free::Flat)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("from", "From", Usual::Text("Tangent")),
+            setting("to", "To", Usual::Text("World")),
+        ],
+    },
+    Info {
+        kind: Kind::TransformPosition,
+        name: "Transform Position",
+        group: "Coordinates",
+        key: "",
+        words: "space local world convert place",
+        about: "Says where a place is in another space. In Object, it moves with the object.",
+        inputs: &[knows("position", "Position", 3, Free::Position)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("from", "From", Usual::Text("World")),
+            setting("to", "To", Usual::Text("Object")),
+        ],
+    },
+    Info {
+        kind: Kind::ScreenPosition,
+        name: "Screen Position",
+        group: "Coordinates",
+        key: "",
+        words: "viewport uv pixel",
+        about: "Where each point is in the picture: from 0 to 1, to the right and down.",
+        inputs: &[],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::ViewSize,
+        name: "View Size",
+        group: "Coordinates",
+        key: "",
+        words: "resolution viewport pixels",
+        about: "How many pixels the picture is wide and high.",
+        inputs: &[],
+        outputs: &[gives("out", "", TWO, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::PixelDepth,
+        name: "Pixel Depth",
+        group: "Coordinates",
+        key: "",
+        words: "distance camera far",
+        about: "How far the surface is from the camera, in meters, straight ahead.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::SceneDepth,
+        name: "Scene Depth",
+        group: "Coordinates",
+        key: "",
+        words: "distance behind far",
+        about: "How far what is behind a see-through surface is from the camera, in meters.",
+        inputs: &[],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::SceneColor,
+        name: "Scene Color",
+        group: "Coordinates",
+        key: "",
+        words: "behind background picture",
+        about: "The color of what is behind a see-through surface.",
+        inputs: &[],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::DepthFade,
+        name: "Depth Fade",
+        group: "Coordinates",
+        key: "",
+        words: "soft intersection edge fog opacity",
+        about: "Lets a see-through surface fade where it is close to what is behind it. Connect it to Opacity.",
+        inputs: &[
+            takes("opacity", "Opacity", ONE),
+            takes("fade_distance", "Fade Distance", ONE),
+        ],
+        outputs: NUMBER,
+        settings: &[
+            setting("opacity", "Opacity", Usual::Number(1.0)),
+            setting("fade_distance", "Fade Distance", Usual::Number(1.0)),
+        ],
+    },
+    Info {
         kind: Kind::Multiply,
         name: "Multiply",
         group: "Math",
@@ -615,6 +997,48 @@ pub const KINDS: [Info; 57] = [
         settings: &[],
     },
     Info {
+        kind: Kind::ConstantBiasScale,
+        name: "Constant Bias Scale",
+        group: "Math",
+        key: "",
+        words: "bias scale -1 0",
+        about: "Adds Bias, then multiplies by Scale. As it is, it turns -1 to 1 into 0 to 1.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("bias", "Bias", Usual::Number(1.0)),
+            setting("times", "Scale", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::Remap,
+        name: "Remap Value Range",
+        group: "Math",
+        key: "",
+        words: "remapvaluerange levels inverse lerp map",
+        about: "Turns the range from Input Low to Input High into that from Target Low to Target High.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("input_low", "Input Low", Usual::Number(0.0)),
+            setting("input_high", "Input High", Usual::Number(1.0)),
+            setting("target_low", "Target Low", Usual::Number(0.0)),
+            setting("target_high", "Target High", Usual::Number(1.0)),
+            setting("clamped", "Clamp", Usual::Flag(true)),
+        ],
+    },
+    Info {
+        kind: Kind::CheapContrast,
+        name: "Cheap Contrast",
+        group: "Math",
+        key: "",
+        words: "levels sharpen",
+        about: "Makes dark darker and bright brighter, and keeps both between 0 and 1.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[setting("contrast", "Contrast", Usual::Number(0.5))],
+    },
+    Info {
         kind: Kind::Power,
         name: "Power",
         group: "Math",
@@ -632,6 +1056,39 @@ pub const KINDS: [Info; 57] = [
         key: "",
         words: "sqrt",
         about: "The square root of the input. Below 0 it gives 0.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Exponential,
+        name: "Exponential",
+        group: "Math",
+        key: "",
+        words: "exp e",
+        about: "e to the power of the input.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Logarithm2,
+        name: "Logarithm 2",
+        group: "Math",
+        key: "",
+        words: "log2 octaves",
+        about: "How often 2 has to be multiplied to get the input.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Logarithm10,
+        name: "Logarithm 10",
+        group: "Math",
+        key: "",
+        words: "log10",
+        about: "How often 10 has to be multiplied to get the input.",
         inputs: &[takes("input", "Input", SAME)],
         outputs: ANY,
         settings: &[],
@@ -727,6 +1184,39 @@ pub const KINDS: [Info; 57] = [
         settings: &[],
     },
     Info {
+        kind: Kind::Round,
+        name: "Round",
+        group: "Math",
+        key: "",
+        words: "nearest whole steps",
+        about: "The nearest whole number.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Truncate,
+        name: "Truncate",
+        group: "Math",
+        key: "",
+        words: "trunc integer whole",
+        about: "Leaves out what is behind the point.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Sign,
+        name: "Sign",
+        group: "Math",
+        key: "",
+        words: "negative positive",
+        about: "1 above 0, -1 below 0, and 0 at 0.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
         kind: Kind::Frac,
         name: "Frac",
         group: "Math",
@@ -774,6 +1264,64 @@ pub const KINDS: [Info; 57] = [
         settings: &[setting("period", "Period", Usual::Number(1.0))],
     },
     Info {
+        kind: Kind::Tangent,
+        name: "Tangent",
+        group: "Math",
+        key: "",
+        words: "tan trigonometry",
+        about: "The tangent of the input. Period is how much of it makes one turn.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[setting("period", "Period", Usual::Number(1.0))],
+    },
+    Info {
+        kind: Kind::Arcsine,
+        name: "Arcsine",
+        group: "Math",
+        key: "",
+        words: "asin trigonometry angle",
+        about: "The angle with that sine, in radians.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Arccosine,
+        name: "Arccosine",
+        group: "Math",
+        key: "",
+        words: "acos trigonometry angle",
+        about: "The angle with that cosine, in radians.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Arctangent,
+        name: "Arctangent",
+        group: "Math",
+        key: "",
+        words: "atan trigonometry angle",
+        about: "The angle with that tangent, in radians.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Arctangent2,
+        name: "Arctangent2",
+        group: "Math",
+        key: "",
+        words: "atan2 angle direction",
+        about: "The angle of the direction with X to the right and Y up, in radians.",
+        inputs: &[takes("y", "Y", SAME), takes("x", "X", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("y", "Y", Usual::Number(0.0)),
+            setting("x", "X", Usual::Number(1.0)),
+        ],
+    },
+    Info {
         kind: Kind::If,
         name: "If",
         group: "Math",
@@ -795,6 +1343,56 @@ pub const KINDS: [Info; 57] = [
             setting("equal", "A = B", Usual::Number(1.0)),
             setting("less", "A < B", Usual::Number(0.0)),
         ],
+    },
+    Info {
+        kind: Kind::Step,
+        name: "Step",
+        group: "Math",
+        key: "",
+        words: "threshold edge compare",
+        about: "1 where X is at least Y, and 0 elsewhere.",
+        inputs: &[takes("y", "Y", SAME), takes("x", "X", SAME)],
+        outputs: ANY,
+        settings: &[
+            setting("y", "Y", Usual::Number(0.5)),
+            setting("x", "X", Usual::Number(0.0)),
+        ],
+    },
+    Info {
+        kind: Kind::AntialiasedMask,
+        name: "Antialiased Mask",
+        group: "Math",
+        key: "",
+        words: "antialiasedtexturemask threshold edge sharp",
+        about: "1 where the input is above the threshold and 0 elsewhere, with an edge that is one pixel soft.",
+        inputs: &[takes("input", "Input", ONE)],
+        outputs: NUMBER,
+        settings: &[
+            setting("input", "Input", Usual::Number(0.0)),
+            setting("threshold", "Threshold", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::Ddx,
+        name: "DDX",
+        group: "Math",
+        key: "",
+        words: "derivative change",
+        about: "How much the input changes from a pixel to the next one on the right. 0 in path tracing.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::Ddy,
+        name: "DDY",
+        group: "Math",
+        key: "",
+        words: "derivative change",
+        about: "How much the input changes from a pixel to the next one below. 0 in path tracing.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: ANY,
+        settings: &[],
     },
     Info {
         kind: Kind::SmoothStep,
@@ -839,7 +1437,7 @@ pub const KINDS: [Info; 57] = [
     Info {
         kind: Kind::Desaturation,
         name: "Desaturation",
-        group: "Math",
+        group: "Color",
         key: "",
         words: "saturation gray grey color",
         about: "Takes the color out of a color. Fraction 1 gives gray.",
@@ -856,7 +1454,7 @@ pub const KINDS: [Info; 57] = [
     Info {
         kind: Kind::HueShift,
         name: "Hue Shift",
-        group: "Math",
+        group: "Color",
         key: "",
         words: "color tint rotate",
         about: "Turns a color around the color wheel. Shift 1 is once around.",
@@ -865,6 +1463,77 @@ pub const KINDS: [Info; 57] = [
         settings: &[
             setting("color", "Color", Usual::Color([0.5; 3])),
             setting("shift", "Shift", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::Blend,
+        name: "Blend",
+        group: "Color",
+        key: "",
+        words: "overlay screen soft light hard light color burn dodge darken lighten difference exclusion linear pin layer photoshop",
+        about: "Lays one color over another, as the layers of a picture. Mode says how.",
+        inputs: &[
+            takes("base", "Base", THREE),
+            takes("blend", "Blend", THREE),
+            takes("alpha", "Alpha", ONE),
+        ],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("base", "Base", Usual::Color([0.5; 3])),
+            setting("blend", "Blend", Usual::Color([0.5; 3])),
+            setting("alpha", "Alpha", Usual::Number(1.0)),
+            setting("mode", "Mode", Usual::Text("Overlay")),
+        ],
+    },
+    Info {
+        kind: Kind::ThreeColorBlend,
+        name: "3 Color Blend",
+        group: "Color",
+        key: "",
+        words: "3colorblend gradient ramp lerp",
+        about: "Alpha 0 gives A, 0.5 gives B and 1 gives C.",
+        inputs: &[
+            takes("a", "A", THREE),
+            takes("b", "B", THREE),
+            takes("c", "C", THREE),
+            takes("alpha", "Alpha", ONE),
+        ],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("a", "A", Usual::Color([0.0; 3])),
+            setting("b", "B", Usual::Color([0.5; 3])),
+            setting("c", "C", Usual::Color([1.0; 3])),
+            setting("alpha", "Alpha", Usual::Number(0.5)),
+        ],
+    },
+    Info {
+        kind: Kind::BlackBody,
+        name: "Black Body",
+        group: "Color",
+        key: "",
+        words: "temperature kelvin fire lava hot",
+        about: "The light of something this hot, in kelvins. A candle has about 1900, and the sun 5800.",
+        inputs: &[takes("temperature", "Temperature", ONE)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[setting("temperature", "Temperature", Usual::Number(2000.0))],
+    },
+    Info {
+        kind: Kind::FuzzyShading,
+        name: "Fuzzy Shading",
+        group: "Color",
+        key: "",
+        words: "moss velvet peach cloth",
+        about: "Darkens the middle of a color and brightens its edges, as on moss or velvet.",
+        inputs: &[
+            takes("color", "Color", THREE),
+            knows("normal", "Normal", 3, Free::Facing),
+        ],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("color", "Color", Usual::Color([0.5; 3])),
+            setting("core_darkness", "Core Darkness", Usual::Number(0.8)),
+            setting("power", "Power", Usual::Number(6.0)),
+            setting("edge_brightness", "Edge Brightness", Usual::Number(0.5)),
         ],
     },
     Info {
@@ -892,6 +1561,22 @@ pub const KINDS: [Info; 57] = [
         about: "Joins A and B, for example two single values to a pair.",
         inputs: &[takes("a", "A", Width::Free), takes("b", "B", Width::Free)],
         outputs: ANY,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::SplitComponents,
+        name: "Split Components",
+        group: "Vectors",
+        key: "",
+        words: "breakout break separate channels",
+        about: "Gives each part of the input on its own. The first is at the heading.",
+        inputs: &[takes("input", "Input", Width::Free)],
+        outputs: &[
+            gives("r", "R", ONE, "x"),
+            gives("g", "G", ONE, "y"),
+            gives("b", "B", ONE, "z"),
+            gives("a", "A", ONE, "w"),
+        ],
         settings: &[],
     },
     Info {
@@ -942,6 +1627,33 @@ pub const KINDS: [Info; 57] = [
         ],
     },
     Info {
+        kind: Kind::Length,
+        name: "Length",
+        group: "Vectors",
+        key: "",
+        words: "size magnitude",
+        about: "How long the input is.",
+        inputs: &[takes("input", "Input", SAME)],
+        outputs: NUMBER,
+        settings: &[],
+    },
+    Info {
+        kind: Kind::RotateAboutAxis,
+        name: "Rotate About Axis",
+        group: "Vectors",
+        key: "",
+        words: "turn spin position",
+        about: "Turns a place around a line through Pivot that points along Axis. Without wires, the line goes up through the middle of the object.",
+        inputs: &[
+            knows("position", "Position", 3, Free::Position),
+            knows("axis", "Axis", 3, Free::Up),
+            knows("pivot", "Pivot", 3, Free::Middle),
+            takes("degrees", "Degrees", ONE),
+        ],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[setting("degrees", "Degrees", Usual::Number(45.0))],
+    },
+    Info {
         kind: Kind::BlendNormals,
         name: "Blend Normals",
         group: "Vectors",
@@ -970,6 +1682,45 @@ pub const KINDS: [Info; 57] = [
         settings: &[setting("strength", "Strength", Usual::Number(1.0))],
     },
     Info {
+        kind: Kind::BlendAngleCorrectedNormals,
+        name: "Blend Angle Corrected Normals",
+        group: "Vectors",
+        key: "",
+        words: "bumps detail reoriented combine",
+        about: "Lays the bumps of Detail on those of Base. More exact than Blend Normals where Base is steep.",
+        inputs: &[
+            knows("base", "Base", 3, Free::Flat),
+            knows("detail", "Detail", 3, Free::Flat),
+        ],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[],
+    },
+    Info {
+        kind: Kind::DeriveNormalZ,
+        name: "Derive Normal Z",
+        group: "Vectors",
+        key: "",
+        words: "bumps reconstruct xy",
+        about: "Finds the third part of a normal from its first two.",
+        inputs: &[takes("xy", "XY", TWO)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[setting("xy", "XY", Usual::Number(0.0))],
+    },
+    Info {
+        kind: Kind::NormalFromHeight,
+        name: "Normal From Height",
+        group: "Vectors",
+        key: "",
+        words: "normalfromheightmap bumps slope",
+        about: "Makes bumps for Normal from a height. Depth is how many meters high 1 is.",
+        inputs: &[takes("height", "Height", ONE)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("height", "Height", Usual::Number(0.0)),
+            setting("depth", "Depth", Usual::Number(0.02)),
+        ],
+    },
+    Info {
         kind: Kind::Noise,
         name: "Noise",
         group: "Patterns",
@@ -979,10 +1730,25 @@ pub const KINDS: [Info; 57] = [
         inputs: &[knows("position", "Position", 3, Free::Position)],
         outputs: NUMBER,
         settings: &[
+            setting("function", "Function", Usual::Text("Value")),
             setting("scale", "Scale", Usual::Number(1.0)),
             setting("levels", "Levels", Usual::Number(4.0)),
             setting("output_min", "Output Min", Usual::Number(-1.0)),
             setting("output_max", "Output Max", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::VectorNoise,
+        name: "Vector Noise",
+        group: "Patterns",
+        key: "",
+        words: "random cells three color",
+        about: "Three random numbers for each place, for example to move an image with.",
+        inputs: &[knows("position", "Position", 3, Free::Position)],
+        outputs: &[gives("out", "", THREE, "")],
+        settings: &[
+            setting("function", "Function", Usual::Text("Smooth")),
+            setting("scale", "Scale", Usual::Number(1.0)),
         ],
     },
     Info {
@@ -1006,6 +1772,17 @@ pub const KINDS: [Info; 57] = [
         inputs: &[knows("uvs", "UVs", 2, Free::Uv)],
         outputs: NUMBER,
         settings: &[setting("scale", "Scale", Usual::Number(8.0))],
+    },
+    Info {
+        kind: Kind::Gradient,
+        name: "Gradient",
+        group: "Patterns",
+        key: "",
+        words: "radial linear diamond vignette radialgradientexponential",
+        about: "Goes from 0 to 1 over the image. Shape says how.",
+        inputs: &[knows("uvs", "UVs", 2, Free::Uv)],
+        outputs: NUMBER,
+        settings: &[setting("shape", "Shape", Usual::Text("Radial"))],
     },
     Info {
         kind: Kind::SphereMask,
@@ -1034,6 +1811,7 @@ pub const KINDS: [Info; 57] = [
         inputs: &[
             takes("exponent", "Exponent", ONE),
             takes("base_reflect", "Base Reflect", ONE),
+            knows("normal", "Normal", 3, Free::Facing),
         ],
         outputs: NUMBER,
         settings: &[
@@ -1053,6 +1831,20 @@ pub const KINDS: [Info; 57] = [
         settings: &[],
     },
     Info {
+        kind: Kind::WorldAlignedBlend,
+        name: "World Aligned Blend",
+        group: "Patterns",
+        key: "",
+        words: "snow moss top up",
+        about: "1 on what faces up and 0 on what faces down, for snow or moss. More Contrast gives a sharper edge, more Bias covers more.",
+        inputs: &[knows("normal", "Normal", 3, Free::Facing)],
+        outputs: NUMBER,
+        settings: &[
+            setting("contrast", "Contrast", Usual::Number(4.0)),
+            setting("bias", "Bias", Usual::Number(0.0)),
+        ],
+    },
+    Info {
         kind: Kind::Time,
         name: "Time",
         group: "Patterns",
@@ -1062,6 +1854,88 @@ pub const KINDS: [Info; 57] = [
         inputs: &[],
         outputs: NUMBER,
         settings: &[],
+    },
+    Info {
+        kind: Kind::MaterialFunction,
+        name: "Material Function",
+        group: "Functions",
+        key: "",
+        words: "call reuse group",
+        about: "Nodes that were made once, for use in any material. Choose which ones in Details.",
+        inputs: &[
+            gets("in1"),
+            gets("in2"),
+            gets("in3"),
+            gets("in4"),
+            gets("in5"),
+            gets("in6"),
+            gets("in7"),
+            gets("in8"),
+        ],
+        outputs: &[
+            gives("out1", "", Width::Free, ""),
+            gives("out2", "", Width::Free, ""),
+            gives("out3", "", Width::Free, ""),
+            gives("out4", "", Width::Free, ""),
+        ],
+        // The id of a material that has Function Outputs. 0 is none.
+        settings: &[setting("function", "Function", Usual::Number(0.0))],
+    },
+    Info {
+        kind: Kind::FunctionInput,
+        name: "Function Input",
+        group: "Functions",
+        key: "",
+        words: "parameter argument",
+        about: "Something that a material gives to this function. Without a connection there, it is what is connected to Preview here, or else X, Y, Z and W.",
+        inputs: &[gets("preview")],
+        outputs: &[gives("out", "", Width::Free, "")],
+        settings: &[
+            setting("name", "Name", Usual::Text("In")),
+            setting("type", "Type", Usual::Text("Vector3")),
+            // Which pin it is, from the top.
+            setting("number", "Place", Usual::Number(1.0)),
+            setting("x", "X", Usual::Number(0.0)),
+            setting("y", "Y", Usual::Number(0.0)),
+            setting("z", "Z", Usual::Number(0.0)),
+            setting("w", "W", Usual::Number(0.0)),
+        ],
+    },
+    Info {
+        kind: Kind::FunctionOutput,
+        name: "Function Output",
+        group: "Functions",
+        key: "",
+        words: "result return",
+        about: "A result of this function. A material with one of these can be used as a node in others.",
+        inputs: &[takes("input", "Result", SAME)],
+        outputs: &[],
+        settings: &[
+            setting("name", "Name", Usual::Text("Result")),
+            setting("number", "Place", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::NamedReroute,
+        name: "Named Reroute",
+        group: "Notes",
+        key: "",
+        words: "declaration wire variable",
+        about: "Gives a value a name. It can be used anywhere in the graph by that name, without a wire.",
+        inputs: &[takes("input", "", SAME)],
+        outputs: ANY,
+        settings: &[setting("name", "Name", Usual::Text("Named"))],
+    },
+    Info {
+        kind: Kind::NamedRerouteUsage,
+        name: "Named Reroute Usage",
+        group: "Notes",
+        key: "",
+        words: "wire variable",
+        about: "The value of the Named Reroute that has this name.",
+        inputs: &[],
+        outputs: ANY,
+        settings: &[setting("name", "Name", Usual::Text(""))],
     },
     Info {
         kind: Kind::Reroute,
@@ -1095,6 +1969,24 @@ pub const KINDS: [Info; 57] = [
 
 /// How the numbers of an image can be understood.
 pub const READINGS: [&str; 3] = ["Color", "Linear", "Normal"];
+pub const BLENDS: [&str; 14] = [
+    "Color Burn",
+    "Color Dodge",
+    "Darken",
+    "Difference",
+    "Exclusion",
+    "Hard Light",
+    "Lighten",
+    "Linear Burn",
+    "Linear Dodge",
+    "Linear Light",
+    "Overlay",
+    "Pin Light",
+    "Screen",
+    "Soft Light",
+];
+/// Places have no tangent space, so that one is last.
+pub const SPACES: [&str; 4] = ["World", "Object", "Camera", "Tangent"];
 
 impl Kind {
     pub fn info(self) -> &'static Info {
@@ -1107,6 +1999,37 @@ impl Kind {
             self,
             Self::TextureSample | Self::WorldAlignedTexture | Self::TextureParameter
         )
+    }
+
+    /// What a setting can be, if it is one of a few words. Those are part of the code.
+    pub fn choices(self, setting: &str) -> Option<&'static [&'static str]> {
+        Some(match (self, setting) {
+            (_, "read_as") => &READINGS,
+            (Self::Blend, "mode") => &BLENDS,
+            (Self::FunctionInput, "type") => &TYPES,
+            (Self::Noise, "function") => &["Value", "Gradient", "Turbulence"],
+            (Self::VectorNoise, "function") => &["Smooth", "Cells"],
+            (Self::Gradient, "shape") => &["Radial", "Diamond", "Across", "Down", "Around"],
+            (Self::Transform, "from" | "to") => &SPACES,
+            (Self::TransformPosition, "from" | "to") => &SPACES[..3],
+            _ => return None,
+        })
+    }
+
+    /// Nodes with a name in their settings that no other of the same class has.
+    fn class(self) -> Option<u8> {
+        match self {
+            kind if kind.is_parameter() => Some(0),
+            Self::FunctionInput => Some(1),
+            Self::FunctionOutput => Some(2),
+            Self::NamedReroute => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Whether its name is one of its settings.
+    pub fn names_itself(self) -> bool {
+        self.class().is_some() || matches!(self, Self::Comment | Self::NamedRerouteUsage)
     }
 
     pub fn is_parameter(self) -> bool {
@@ -1164,6 +2087,9 @@ pub struct Node {
     /// What is written above it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// What a Material Function node shows of its function. See `Graph::link`.
+    #[serde(skip)]
+    pub call: Option<Arc<Signature>>,
 }
 
 impl Node {
@@ -1175,7 +2101,48 @@ impl Node {
             settings: BTreeMap::new(),
             label: String::new(),
             note: String::new(),
+            call: None,
         }
+    }
+
+    /// Its inputs with their names. For a function, only those that it has.
+    pub fn inputs(&self) -> impl Iterator<Item = (&'static Input, &str)> {
+        let inputs = self.kind.info().inputs.iter();
+        inputs.filter_map(|input| {
+            if self.kind != Kind::MaterialFunction {
+                return Some((input, input.name));
+            }
+            let mut known = self.call.as_ref()?.inputs.iter();
+            let (_, name, _) = known.find(|(id, ..)| *id == input.id)?;
+            Some((input, name.as_str()))
+        })
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = (&'static Output, &str)> {
+        let outputs = self.kind.info().outputs.iter();
+        outputs.filter_map(|output| {
+            if self.kind != Kind::MaterialFunction {
+                return Some((output, output.name));
+            }
+            let mut known = self.call.as_ref()?.outputs.iter();
+            let (_, name) = known.find(|(id, _)| *id == output.id)?;
+            Some((output, name.as_str()))
+        })
+    }
+
+    /// Whether a Function Input has so many values that one of its settings counts.
+    pub fn has_part(&self, id: &str) -> bool {
+        let mut ids = ["x", "y", "z", "w"]
+            .into_iter()
+            .take(self.choice("type") + 1);
+        ids.any(|known| known == id)
+    }
+
+    /// How many values an input takes, if that is always the same.
+    pub fn takes(&self, input: &Input) -> Option<u8> {
+        let known = self.call.as_ref().map(|call| call.inputs.iter());
+        let known = known.and_then(|mut known| known.find(|(id, ..)| *id == input.id));
+        known.map(|(.., width)| *width).or(input.takes())
     }
 
     pub fn get(&self, id: &str) -> Value {
@@ -1184,11 +2151,20 @@ impl Node {
         known.or_else(usual).unwrap_or(Value::Number(0.0))
     }
 
+    /// Which of the `choices` of a setting it is.
+    pub fn choice(&self, id: &str) -> usize {
+        let (known, choices) = (self.get(id), self.kind.choices(id).unwrap_or_default());
+        let found = choices.iter().position(|choice| *choice == known.text());
+        found.unwrap_or(0)
+    }
+
     pub fn title(&self) -> String {
         let named = match self.kind {
             Kind::Comment => self.get("text"),
-            kind if kind.is_parameter() => self.get("name"),
+            kind if kind.names_itself() => self.get("name"),
             _ if !self.label.is_empty() => return self.label.clone(),
+            Kind::Blend => return format!("Blend {}", self.get("mode").text()),
+            Kind::MaterialFunction if let Some(call) = &self.call => return call.name.clone(),
             _ => return self.kind.info().name.into(),
         };
         named.text().into()
@@ -1241,6 +2217,128 @@ pub struct Wire {
     pub input: String,
 }
 
+/// How a surface and what is behind it are put together.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, JsonSchema)]
+pub enum Blend {
+    /// Nothing behind it is seen.
+    #[default]
+    Opaque,
+    /// There is nothing where the Opacity Mask is less than the clip value.
+    Masked,
+    /// Lets through what its Opacity leaves, as glass does.
+    Translucent,
+    /// Adds its light to what is behind it, as fire and holograms do.
+    Additive,
+}
+
+impl Blend {
+    pub const ALL: [Self; 4] = [
+        Self::Opaque,
+        Self::Masked,
+        Self::Translucent,
+        Self::Additive,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "Opaque",
+            Self::Masked => "Masked",
+            Self::Translucent => "Translucent",
+            Self::Additive => "Additive",
+        }
+    }
+
+    /// What it is for, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Opaque => "solid things",
+            Self::Masked => "with holes",
+            Self::Translucent => "glass, plastic",
+            Self::Additive => "fire, holograms",
+        }
+    }
+
+    /// What is behind it can be seen.
+    pub fn is_see_through(self) -> bool {
+        matches!(self, Self::Translucent | Self::Additive)
+    }
+}
+
+impl<'de> Deserialize<'de> for Blend {
+    /// Older files only say whether it is masked.
+    fn deserialize<D: serde::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Known {
+            Masked(bool),
+            Name(String),
+        }
+        match Known::deserialize(source)? {
+            Known::Masked(false) => Ok(Self::Opaque),
+            Known::Masked(true) => Ok(Self::Masked),
+            Known::Name(name) => (Self::ALL.into_iter())
+                .find(|blend| blend.name() == name)
+                .ok_or_else(|| serde::de::Error::custom(format!("no blend mode {name:?}"))),
+        }
+    }
+}
+
+/// How light and a surface act on each other.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize, JsonSchema)]
+pub enum Shading {
+    /// Most things: metal, stone, wood, plastic.
+    #[default]
+    DefaultLit,
+    /// Only shows its Emissive Color. No light or shadow falls on it.
+    Unlit,
+    /// Light gets inside and comes out nearby, as in skin, wax and marble.
+    Subsurface,
+    /// Light shines through to the other side, as in leaves and paper.
+    Foliage,
+    /// A second, clear layer that mirrors, as on car paint and lacquered wood.
+    ClearCoat,
+    /// Soft fibers that are bright at the edges, as on velvet and wool.
+    Cloth,
+}
+
+impl Shading {
+    pub const ALL: [Self; 6] = [
+        Self::DefaultLit,
+        Self::Unlit,
+        Self::Subsurface,
+        Self::Foliage,
+        Self::ClearCoat,
+        Self::Cloth,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DefaultLit => "Default Lit",
+            Self::Unlit => "Unlit",
+            Self::Subsurface => "Subsurface",
+            Self::Foliage => "Two Sided Foliage",
+            Self::ClearCoat => "Clear Coat",
+            Self::Cloth => "Cloth",
+        }
+    }
+
+    /// What it is for, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::DefaultLit => "most things",
+            Self::Unlit => "only its own light",
+            Self::Subsurface => "skin, wax, marble",
+            Self::Foliage => "leaves, paper",
+            Self::ClearCoat => "car paint, lacquer",
+            Self::Cloth => "velvet, wool",
+        }
+    }
+
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// How the Displacement of a material moves its surface.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -1287,11 +2385,17 @@ impl Default for Displacement {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Graph {
-    /// There is nothing where the opacity mask is less than `clip`.
-    pub masked: bool,
+    #[serde(alias = "masked")]
+    pub blend: Blend,
+    /// With `Blend::Masked`, there is nothing where the opacity mask is less than this.
     pub clip: f32,
+    /// The back of it is seen too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_sided: bool,
+    #[serde(skip_serializing_if = "Shading::is_usual")]
+    pub shading: Shading,
     /// How much of the light shines through to the other side, and how far it gets inside, in
-    /// millimeters. As in `Object`.
+    /// millimeters. As in `Object`. The first only counts for `Foliage`, the second for `Subsurface`.
     pub translucent: f32,
     pub subsurface: f32,
     #[serde(skip_serializing_if = "Displacement::is_usual")]
@@ -1304,14 +2408,29 @@ pub struct Graph {
     /// New nodes get higher ids than this. Only while a graph is edited.
     #[serde(skip)]
     pub reserved: u32,
+    /// What a function does, for those that use it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip)]
+    pub linked: Box<Linked>,
+}
+
+/// What a graph has from others: see material_functions.rs.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Linked {
+    pub functions: BTreeMap<u32, Arc<Graph>>,
+    /// The graph without functions.
+    pub flat: Option<Arc<Graph>>,
 }
 
 impl Default for Graph {
     /// Only the node that everything has to reach.
     fn default() -> Self {
         Self {
-            masked: false,
+            blend: Blend::default(),
             clip: 0.333,
+            two_sided: false,
+            shading: Shading::default(),
             translucent: 0.0,
             subsurface: 0.0,
             displacement: Displacement::default(),
@@ -1319,6 +2438,8 @@ impl Default for Graph {
             wires: Vec::new(),
             roomy: true,
             reserved: 0,
+            about: String::new(),
+            linked: Box::default(),
         }
     }
 }
@@ -1386,12 +2507,12 @@ impl Graph {
             .collect()
     }
 
-    /// A name that no other parameter has.
-    fn free_name(&self, name: &str, except: Option<u32>) -> String {
+    /// A name that no other parameter has, or no other node of the same class.
+    fn free_name(&self, class: Option<u8>, name: &str, except: Option<u32>) -> String {
         let taken = |name: &str| {
             let mut others = self.nodes.iter();
             others.any(|node| {
-                node.kind.is_parameter() && Some(node.id) != except && node.title() == name
+                node.kind.class() == class && Some(node.id) != except && node.title() == name
             })
         };
         if !taken(name) {
@@ -1410,12 +2531,30 @@ impl Graph {
         }
         let id = self.free_id();
         let mut node = Node::new(id, kind, place);
-        if kind.is_parameter() {
-            let name = self.free_name(&node.title(), None);
+        if kind.class().is_some() {
+            let name = self.free_name(kind.class(), &node.title(), None);
             node.settings.insert("name".into(), Value::Text(name));
+        }
+        if matches!(kind, Kind::FunctionInput | Kind::FunctionOutput) {
+            let number = self.free_number(kind)?;
+            node.settings
+                .insert("number".into(), Value::Number(number as f32));
         }
         self.nodes.push(node);
         Ok(id)
+    }
+
+    /// The first place of a function that no other input or output has.
+    fn free_number(&self, kind: Kind) -> Result<usize, String> {
+        let most = most_pins(kind);
+        let nodes = self.nodes.iter().filter(|node| node.kind == kind);
+        let taken: Vec<_> = nodes
+            .map(|node| node.get("number").number() as usize)
+            .collect();
+        let mut numbers = 1..=most;
+        let free = numbers.find(|number| !taken.contains(number));
+        let name = kind.info().name;
+        free.ok_or_else(|| format!("A function has no more than {most} {name} nodes."))
     }
 
     /// Removes nodes with all their wires. The main node stays.
@@ -1428,21 +2567,49 @@ impl Graph {
 
     /// Adds copies of nodes, with the wires between them, and returns the ids of the copies.
     pub fn paste(&mut self, from: &Self, moved: [f32; 2]) -> Vec<u32> {
+        let mut new: Vec<_> = self.paste_all(from, moved).into_values().collect();
+        new.sort_unstable();
+        new
+    }
+
+    /// The same, with the id of the copy for each node.
+    pub fn paste_all(&mut self, from: &Self, moved: [f32; 2]) -> HashMap<u32, u32> {
         let mut ids = HashMap::new();
+        let mut names = HashMap::new();
         for node in &from.nodes {
             if node.kind == Kind::Material {
                 continue;
             }
             let mut node = node.clone();
+            if matches!(node.kind, Kind::FunctionInput | Kind::FunctionOutput) {
+                let Ok(number) = self.free_number(node.kind) else {
+                    continue;
+                };
+                let number = Value::Number(number as f32);
+                node.settings.insert("number".into(), number);
+            }
             let id = self.free_id();
             ids.insert(node.id, id);
             node.id = id;
             node.place = [node.place[0] + moved[0], node.place[1] + moved[1]];
-            if node.kind.is_parameter() {
-                let name = self.free_name(&node.title(), None);
+            if node.kind.class().is_some() {
+                let name = self.free_name(node.kind.class(), &node.title(), None);
+                if node.kind == Kind::NamedReroute {
+                    names.insert(node.title(), name.clone());
+                }
                 node.settings.insert("name".into(), Value::Text(name));
             }
             self.nodes.push(node);
+        }
+        // Copies of both lead to each other.
+        for node in &mut self.nodes {
+            if node.kind == Kind::NamedRerouteUsage
+                && ids.values().any(|id| *id == node.id)
+                && let Some(name) = names.get(&node.title())
+            {
+                let name = Value::Text(name.clone());
+                node.settings.insert("name".into(), name);
+            }
         }
         for wire in &from.wires {
             if let (Some(&from), Some(&to)) = (ids.get(&wire.from), ids.get(&wire.to)) {
@@ -1453,9 +2620,7 @@ impl Graph {
                 });
             }
         }
-        let mut new: Vec<_> = ids.into_values().collect();
-        new.sort_unstable();
-        new
+        ids
     }
 
     /// Only some of the nodes, and the wires between them.
@@ -1484,19 +2649,37 @@ impl Graph {
         if !value.fits(&usual.value()) {
             return Err(format!("That is not a value for {setting:?} of {name}."));
         }
-        if setting == "read_as" && !READINGS.contains(&value.text()) {
-            return Err(format!(
-                "An image is read as one of {}.",
-                READINGS.join(", ")
-            ));
+        if let Some(choices) = kind.choices(setting)
+            && !choices.contains(&value.text())
+        {
+            return Err(format!("{setting:?} is one of {}.", choices.join(", ")));
         }
         let value = match value {
-            Value::Text(text) if setting == "name" => {
+            Value::Text(text) if setting == "name" && kind.class().is_some() => {
                 let text = text.trim();
                 if text.is_empty() {
-                    return Err("A parameter needs a name.".into());
+                    return Err(format!("A {name} needs a name."));
                 }
-                Value::Text(self.free_name(text, Some(node)))
+                let text = self.free_name(kind.class(), text, Some(node));
+                if kind == Kind::NamedReroute {
+                    self.rename_uses(node, &text);
+                }
+                Value::Text(text)
+            }
+            Value::Number(number)
+                if setting == "number"
+                    && matches!(kind, Kind::FunctionInput | Kind::FunctionOutput) =>
+            {
+                let number = Value::Number(number.round().clamp(1.0, most_pins(kind) as f32));
+                let old = self.node_mut(node)?.get("number");
+                // The one that had this place gets the other.
+                let mut others = self.nodes.iter_mut();
+                if let Some(other) =
+                    others.find(|other| other.kind == kind && other.get("number") == number)
+                {
+                    other.settings.insert("number".into(), old);
+                }
+                number
             }
             value => value,
         };
@@ -1509,20 +2692,32 @@ impl Graph {
         Ok(())
     }
 
+    /// Where a Named Reroute is used, its new name has to be known too.
+    fn rename_uses(&mut self, node: u32, name: &str) {
+        let Some(known) = self.node(node).map(Node::title) else {
+            return;
+        };
+        for node in &mut self.nodes {
+            if node.kind == Kind::NamedRerouteUsage && node.title() == known {
+                node.settings
+                    .insert("name".into(), Value::Text(name.into()));
+            }
+        }
+    }
+
     /// Connects an output to an input, in place of what was connected there. Says why if they
     /// don't fit.
     pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<(), String> {
-        let (source, target) = (
-            self.node_mut(from)?.kind.info(),
-            self.node_mut(to)?.kind.info(),
-        );
-        let missing = |info: &Info, what, id| format!("{} has no {what} {id:?}.", info.name);
-        source
-            .output(output)
-            .ok_or_else(|| missing(source, "output", output))?;
-        target
-            .input(input)
-            .ok_or_else(|| missing(target, "input", input))?;
+        let gone = |id| format!("There is no node {id}.");
+        let source = self.node(from).ok_or_else(|| gone(from))?;
+        let target = self.node(to).ok_or_else(|| gone(to))?;
+        let missing = |node: &Node, what, id| format!("{} has no {what} {id:?}.", node.title());
+        if !source.outputs().any(|(known, _)| known.id == output) {
+            return Err(missing(source, "output", output));
+        }
+        if !target.inputs().any(|(known, _)| known.id == input) {
+            return Err(missing(target, "input", input));
+        }
         let mut next = self.clone();
         next.disconnect(to, input);
         let before = next.check().problems;
@@ -1556,13 +2751,13 @@ impl Graph {
 
     /// The first pin of a node that another can be connected to.
     pub fn fitting(&self, pin: &Pin, node: u32) -> Option<Pin> {
-        let info = self.node(node)?.kind.info();
+        let own = self.node(node)?;
         let pins: Vec<Pin> = match pin.is_output {
-            true => (info.inputs.iter())
-                .map(|input| Pin::input(node, input.id))
+            true => (own.inputs())
+                .map(|(input, _)| Pin::input(node, input.id))
                 .collect(),
-            false => (info.outputs.iter())
-                .map(|output| Pin::output(node, output.id))
+            false => (own.outputs())
+                .map(|(output, _)| Pin::output(node, output.id))
                 .collect(),
         };
         let fits = |other: &Pin| self.clone().join(pin, other).is_ok();
@@ -1571,17 +2766,30 @@ impl Graph {
 
     /// The ids of the images that it reads, some more than once.
     pub fn images(&self) -> impl Iterator<Item = u32> {
-        let nodes = self.nodes.iter();
+        let nodes = self.real().nodes.iter();
         let nodes = nodes.filter(|node| node.kind.has_image());
         let images = nodes.map(|node| node.get("image").number() as u32);
         images.filter(|image| *image != 0)
     }
 
-    /// The nodes that change nothing, because they don't reach the main node.
+    /// The nodes that change nothing, because they reach neither the main node nor a result of a
+    /// function.
     pub fn unused(&self) -> Vec<u32> {
         let mut used = vec![self.main().id];
+        let results = self.nodes.iter();
+        let results = results.filter(|node| node.kind == Kind::FunctionOutput);
+        used.extend(results.map(|node| node.id));
+        let named = |id: u32| {
+            let name = self.node(id);
+            let name = name.filter(|node| node.kind == Kind::NamedRerouteUsage)?;
+            let mut nodes = self.nodes.iter();
+            let found =
+                nodes.find(|node| node.kind == Kind::NamedReroute && node.title() == name.title());
+            Some(found?.id)
+        };
         let mut next = 0;
         while let Some(&node) = used.get(next) {
+            used.extend(named(node).filter(|id| !used.contains(id)));
             for wire in self.wires.iter().filter(|wire| wire.to == node) {
                 if !used.contains(&wire.from) {
                     used.push(wire.from);
@@ -1599,8 +2807,8 @@ impl Graph {
     pub fn differs_only_in_layout(&self, other: &Self) -> bool {
         let look = |graph: &Self| {
             (
-                (graph.masked, graph.clip),
-                (graph.translucent, graph.subsurface),
+                (graph.blend, graph.clip, graph.shading),
+                (graph.translucent, graph.subsurface, graph.two_sided),
                 graph.displacement,
             )
         };
@@ -1609,7 +2817,8 @@ impl Graph {
             let nodes = nodes.filter(|node| node.kind != Kind::Comment);
             nodes.map(|node| (node.id, node.kind, &node.settings))
         }
-        look(self) == look(other) && self.wires == other.wires && nodes(self).eq(nodes(other))
+        let (own, others) = (self.real(), other.real());
+        look(self) == look(other) && own.wires == others.wires && nodes(own).eq(nodes(others))
     }
 
     /// True if nobody can tell the two apart in the scene, or in what instances can change.
@@ -1625,7 +2834,7 @@ impl Graph {
             (
                 slots.collect::<Vec<_>>(),
                 parameters.collect::<Vec<_>>(),
-                (graph.masked, graph.clip),
+                (graph.blend, graph.clip, graph.shading),
                 (graph.translucent, graph.subsurface, graph.displacement),
                 graph.displacing().map(|graph| {
                     let nodes = graph.nodes.into_iter();
@@ -1635,7 +2844,7 @@ impl Graph {
                 compiled.code,
             )
         };
-        let (own, others) = (look(self), look(other));
+        let (own, others) = (look(self.real()), look(other.real()));
         // Without code there is an error, which may be another one.
         own == others && !own.5.is_empty()
     }
@@ -1706,7 +2915,7 @@ impl Graph {
                 node.settings.insert(id.into(), Value::Number(number));
             }
         }
-        let name = self.free_name(&name, Some(id));
+        let name = self.free_name(kind.class(), &name, Some(id));
         self.set(id, "name", Value::Text(name))
     }
 
@@ -1717,7 +2926,7 @@ impl Graph {
         match node.kind {
             Kind::Material => Err("The Material node has no name of its own.".into()),
             Kind::Comment => self.set(id, "text", Value::Text(name.into())),
-            kind if kind.is_parameter() => self.set(id, "name", Value::Text(name.into())),
+            kind if kind.names_itself() => self.set(id, "name", Value::Text(name.into())),
             kind => {
                 node.label = match name == kind.info().name {
                     true => String::new(),
@@ -1761,6 +2970,9 @@ impl Graph {
 
     /// Only the nodes that move the surface, if any do and there is no error.
     pub fn displacing(&self) -> Option<Self> {
+        if self.linked.flat.is_some() {
+            return self.real().displacing();
+        }
         let main = self.main().id;
         self.wire_to(main, "displacement")?;
         if self.displacement.height == 0.0 {
@@ -1775,6 +2987,91 @@ impl Graph {
             .retain(|wire| wire.to != main || wire.input == "displacement");
         part.displacement = self.displacement;
         Some(part)
+    }
+
+    /// Why an input of the Material node changes nothing, because of how the material is set.
+    pub fn why_idle(&self, input: &str) -> Option<String> {
+        use Shading::{ClearCoat, Cloth, Foliage, Subsurface, Unlit};
+        let blends = |known: &[Blend]| {
+            let names: Vec<_> = known.iter().map(|blend| blend.name()).collect();
+            let text = format!("Blend Mode is {}", names.join(" or "));
+            (!known.contains(&self.blend)).then_some(text)
+        };
+        let only = |known: &[Shading]| {
+            let names: Vec<_> = known.iter().map(|shading| shading.name()).collect();
+            let text = format!("Shading Model is {}", names.join(" or "));
+            (!known.contains(&self.shading)).then_some(text)
+        };
+        let lit = || (self.shading == Unlit).then(|| "Shading Model isn't Unlit".into());
+        match input {
+            "opacity_mask" => blends(&[Blend::Masked]),
+            "opacity" => blends(&[Blend::Translucent, Blend::Additive]),
+            "refraction" | "transmittance" => blends(&[Blend::Translucent]),
+            "subsurface_color" | "subsurface" => {
+                only(&[Subsurface, Foliage]).or_else(|| blends(&[Blend::Opaque, Blend::Masked]))
+            }
+            "clear_coat" | "clear_coat_roughness" => only(&[ClearCoat]),
+            "fuzz_color" | "cloth" => only(&[Cloth]),
+            "emissive_color" | "displacement" => None,
+            _ => lit(),
+        }
+    }
+
+    /// How much light shines through, and how far it gets inside in millimeters, as it counts.
+    pub fn inside(&self) -> (f32, f32) {
+        match self.shading {
+            _ if self.blend.is_see_through() => (0.0, 0.0),
+            Shading::Foliage => (self.translucent, 0.0),
+            Shading::Subsurface => (0.0, self.subsurface),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Changes how light acts on it. What that needs gets a usual value if it has none.
+    pub fn shade(&mut self, shading: Shading) {
+        self.shading = shading;
+        // What is left of another choice would count again with `let_in`, or with the file.
+        if shading != Shading::Foliage {
+            self.translucent = 0.0;
+        }
+        if shading != Shading::Subsurface {
+            self.subsurface = 0.0;
+        }
+        if shading == Shading::Foliage && self.translucent == 0.0 {
+            self.translucent = 0.4;
+        }
+        if shading == Shading::Subsurface && self.subsurface == 0.0 {
+            self.subsurface = 4.0;
+        }
+    }
+
+    /// Changes how much light gets through or inside, and with it the shading that this needs.
+    pub fn let_in(&mut self, translucent: f32, subsurface: f32) {
+        (self.translucent, self.subsurface) = (translucent, subsurface);
+        let is_inside = matches!(self.shading, Shading::Foliage | Shading::Subsurface);
+        if is_inside || self.shading == Shading::DefaultLit {
+            // As it was before there was a choice: with both, nothing shines through.
+            self.shading = match (translucent > 0.0, subsurface > 0.0) {
+                (_, true) => Shading::Subsurface,
+                (true, false) => Shading::Foliage,
+                (false, false) => Shading::DefaultLit,
+            };
+        }
+    }
+
+    /// Whether the G-buffer needs more than usual for it.
+    fn has_traits(&self) -> bool {
+        let main = self.main();
+        let differs = |id: &str| {
+            let is_set = main.settings.contains_key(id);
+            self.why_idle(id).is_none() && (is_set || self.wire_to(main.id, id).is_some())
+        };
+        let coats = matches!(self.shading, Shading::ClearCoat | Shading::Cloth);
+        // Less than the usual specular has room elsewhere.
+        let shines = self.wire_to(main.id, "specular").is_some() && differs("specular")
+            || differs("specular") && main.get("specular").number() > 0.5;
+        let more = ["anisotropy", "ambient_occlusion", "subsurface_color"];
+        coats || shines || more.into_iter().any(differs)
     }
 
     /// Repairs what a file says, or tells what is wrong with it.
@@ -1796,6 +3093,11 @@ impl Graph {
             return Err("it has a number that is too large".into());
         }
         self.displacement = self.displacement.limited();
+        if self.shading == Shading::DefaultLit && (self.translucent > 0.0 || self.subsurface > 0.0)
+        {
+            // From before there was a choice.
+            self.let_in(self.translucent, self.subsurface);
+        }
         for node in &mut self.nodes {
             let info = node.kind.info();
             node.settings.retain(|id, value| {
@@ -1816,54 +3118,112 @@ impl Graph {
         Ok(())
     }
 
-    /// The parameters that change the material, in the order of their groups and names.
+    /// The parameters that change the material, in the order of their groups, their Sort Priority and
+    /// their names.
     pub fn parameters(&self) -> Vec<&Node> {
-        let used = self.compile(None).used;
-        let nodes = self.nodes.iter();
+        let graph = self.real();
+        let used = graph.compile(None).used;
+        let nodes = graph.nodes.iter();
         let mut found: Vec<_> = nodes
             .filter(|node| node.kind.is_parameter() && used.contains(&node.id))
             .collect();
         found.sort_by_key(|node| {
             let group = node.get("group").text().to_owned();
-            (group.is_empty(), group, node.title())
+            let priority = (node.get("priority").number() * 1000.0) as i64;
+            (group.is_empty(), group, priority, node.title())
         });
+        // A function that is used twice still has the same parameters.
+        let mut names = HashSet::new();
+        found.retain(|node| names.insert(node.title()));
         found
     }
 
     /// Looks at every node, also those that don't reach the main node.
     pub fn check(&self) -> Checked {
-        let mut builder = Builder::new(self);
-        for node in &self.nodes {
+        let flat = self.flat();
+        let graph = &flat.graph;
+        let mut builder = Builder::new(graph);
+        // What is in functions is only looked at as far as it is used.
+        let results = flat.results.values().filter_map(|(id, _)| graph.node(*id));
+        let own = graph.nodes.iter();
+        let own = own.filter(|node| !flat.owners.contains_key(&node.id));
+        for node in own.chain(results) {
             if !matches!(node.kind, Kind::Material | Kind::Comment) {
                 builder.visit(node);
             }
         }
-        let main = self.main();
+        let main = graph.main();
         for input in main.kind.info().inputs {
-            if self.wire_to(main.id, input.id).is_some() {
+            if graph.wire_to(main.id, input.id).is_some() {
                 builder.input(main, input);
             }
         }
-        let widths = builder.widths();
-        Checked {
-            problems: builder.problems,
-            widths,
+        let mut widths = builder.widths();
+        for ((node, output), (from, own)) in &flat.results {
+            let known = self.node(*node).map(|node| node.kind.info());
+            let output = known.and_then(|info| info.output(output));
+            let mut all = widths.iter();
+            let width = all.find(|((id, name), _)| id == from && name == own);
+            if let (Some(output), Some(width)) = (output, width.map(|(_, width)| *width)) {
+                widths.insert((*node, output.id), width);
+            }
         }
+        let mut problems = builder.problems;
+        flat.show(&mut problems, self);
+        Checked { problems, widths }
     }
 
     /// Makes shader code. With `shown`, the material is the plain first output of that node.
     pub fn compile(&self, shown: Option<u32>) -> Compiled {
+        let flat = self.flat();
+        let shown = shown.map(|id| {
+            let output = self.node(id).and_then(|node| node.outputs().next());
+            let output = output.map_or("out", |(output, _)| output.id);
+            let own = (id, output.to_string());
+            flat.results.get(&own).cloned().unwrap_or(own)
+        });
+        let mut compiled = flat.graph.compile_plain(shown, &flat.owners);
+        flat.show(&mut compiled.problems, self);
+        compiled
+    }
+
+    /// For a function that has nothing in its Material node yet: what gives its first result.
+    fn first_result(&self) -> Option<(u32, String)> {
+        let main = self.main().id;
+        if self.wires.iter().any(|wire| wire.to == main) {
+            return None;
+        }
+        let results = self.nodes.iter();
+        let results = results.filter(|node| node.kind == Kind::FunctionOutput);
+        let first = results.min_by(|a, b| {
+            let number = |node: &Node| node.get("number").number();
+            number(a).total_cmp(&number(b))
+        })?;
+        let wire = self.wire_to(first.id, "input")?;
+        Some((wire.from, wire.output.clone()))
+    }
+
+    /// The same for a graph without functions. `owners` has the nodes that come from some.
+    fn compile_plain(&self, shown: Option<(u32, String)>, owners: &HashMap<u32, u32>) -> Compiled {
         let mut builder = Builder::new(self);
         let main = self.main();
         let mut results = Vec::new();
-        let shown = shown.and_then(|id| self.node(id));
-        if let Some(node) = shown {
+        let shown = shown.or_else(|| self.first_result());
+        let shown = shown.and_then(|(id, output)| Some((self.node(id)?, output)));
+        if let Some((node, output)) = &shown {
             if let Some(found) = builder.visit(node) {
-                results.push(("shown", found.output(node, 0).cast(3)));
+                let mut outputs = node.kind.info().outputs.iter();
+                let index = outputs.position(|known| known.id == *output);
+                let found = found.output(node, index.unwrap_or(0));
+                results.push(("shown", found.cast(3)));
             }
         } else {
             for input in main.kind.info().inputs {
                 if input.id == "displacement" {
+                    continue;
+                }
+                let is_idle = self.why_idle(input.id).is_some();
+                if is_idle && self.wire_to(main.id, input.id).is_none() {
                     continue;
                 }
                 if let Some(found) = builder.input(main, input) {
@@ -1872,10 +3232,21 @@ impl Graph {
             }
             self.check_displacement(&mut builder);
         }
+        for node in self.nodes.iter().filter(|n| n.kind == Kind::FunctionOutput) {
+            let mut own = Builder::new(self);
+            own.visit(node);
+            let problems = own.problems.into_iter();
+            builder.problems.extend(problems);
+            let used: Vec<_> = own.used.into_iter().collect();
+            let used = used.into_iter().filter(|id| !builder.used.contains(id));
+            let used: Vec<_> = used.collect();
+            builder.used.extend(used);
+        }
         let mut names = HashSet::new();
         for id in &builder.used {
             let node = self.node(*id).expect("only known nodes are used");
-            if node.kind.is_parameter() && !names.insert(node.title()) {
+            let is_own = node.kind.is_parameter() && !owners.contains_key(id);
+            if is_own && !names.insert(node.title()) {
                 builder.problems.push(Problem {
                     node: *id,
                     text: format!(
@@ -1886,14 +3257,20 @@ impl Graph {
                 });
             }
         }
-        if !self.masked && self.wire_to(main.id, "opacity_mask").is_some() {
-            builder.problems.push(Problem {
-                node: main.id,
-                text: "Opacity Mask does nothing while Blend Mode is Opaque. Choose Masked in \
-                       Details."
-                    .into(),
-                is_error: false,
-            });
+        for input in main.kind.info().inputs {
+            if self.wire_to(main.id, input.id).is_some()
+                && let Some(when) = self.why_idle(input.id)
+            {
+                let text = format!(
+                    "{} only counts if {when}. Choose that in Details.",
+                    input.name
+                );
+                builder.problems.push(Problem {
+                    node: main.id,
+                    text,
+                    is_error: false,
+                });
+            }
         }
         if builder.slots.len() > MOST_VALUES {
             builder.error(
@@ -1901,10 +3278,11 @@ impl Graph {
                 "This graph has too many values for one material.".into(),
             );
         }
-        let masked = self.masked && shown.is_none();
+        let masked = self.blend == Blend::Masked && shown.is_none();
+        let see_through = self.blend.is_see_through() && shown.is_none();
         let is_right = !builder.problems.iter().any(|problem| problem.is_error);
         let code = if is_right {
-            builder.code(&results, masked)
+            builder.code(&results, masked, shown.is_none() && self.has_traits())
         } else {
             String::new()
         };
@@ -1912,8 +3290,13 @@ impl Graph {
             code,
             slots: builder.slots,
             masked,
-            glows: self.wire_to(main.id, "emissive_color").is_some()
-                || main.get("emissive_color").color() != [0.0; 3],
+            // What is see-through is drawn later, so the G-buffer doesn't need this for it.
+            glows: !see_through
+                && (self.wire_to(main.id, "emissive_color").is_some()
+                    || main.get("emissive_color").color() != [0.0; 3]),
+            traits: !see_through && shown.is_none() && self.has_traits(),
+            see_through,
+            two_sided: self.two_sided,
             changes: builder.changes,
             used: builder.used,
             problems: builder.problems,
@@ -1941,11 +3324,35 @@ impl Graph {
                 builder.problems.push(problem);
             }
         }
-        const STILL: [Kind; 3] = [Kind::Time, Kind::Fresnel, Kind::CameraVector];
+        const STILL: [Kind; 14] = [
+            Kind::Time,
+            Kind::Fresnel,
+            Kind::CameraVector,
+            Kind::CameraPosition,
+            Kind::CameraDirection,
+            Kind::ReflectionVector,
+            Kind::FuzzyShading,
+            Kind::ScreenPosition,
+            Kind::ViewSize,
+            Kind::PixelDepth,
+            Kind::SceneDepth,
+            Kind::SceneColor,
+            Kind::DepthFade,
+            Kind::BumpOffset,
+        ];
         let still = own.used.iter().filter_map(|id| self.node(*id));
         let moves = |node: &&Node| {
-            let runs = node.kind == Kind::Panner && self.wire_to(node.id, "time").is_none();
-            runs || STILL.contains(&node.kind)
+            let input = match node.kind {
+                Kind::Panner => Some("time"),
+                Kind::Flipbook => Some("phase"),
+                _ => None,
+            };
+            let runs = input.is_some_and(|input| self.wire_to(node.id, input).is_none());
+            let turns = matches!(node.kind, Kind::Transform | Kind::TransformPosition)
+                && ["from", "to"]
+                    .iter()
+                    .any(|id| node.get(id).text() == "Camera");
+            runs || turns || STILL.contains(&node.kind)
         };
         if let Some(node) = { still }.find(moves) {
             builder.problems.push(Problem {
@@ -1994,12 +3401,54 @@ pub struct Compiled {
     pub code: String,
     pub slots: Vec<Slot>,
     pub masked: bool,
+    /// What is behind it can be seen.
+    pub see_through: bool,
+    /// The back of it is seen too.
+    pub two_sided: bool,
     /// It has an emissive color.
     pub glows: bool,
+    /// It has something that only few materials have, such as clear varnish: see `pack_traits` in
+    /// common.wgsl.
+    pub traits: bool,
     /// It looks different as time passes.
     pub changes: bool,
     pub used: Vec<u32>,
     pub problems: Vec<Problem>,
+}
+
+/// About how much work the code of a material is for each pixel.
+pub struct Cost {
+    /// Operators and functions in it.
+    pub steps: usize,
+    /// How often it reads an image.
+    pub reads: usize,
+}
+
+impl Compiled {
+    pub fn cost(&self) -> Cost {
+        let (mut steps, mut reads) = (0, 0);
+        for line in self.code.lines().filter(|line| !line.contains("fn ")) {
+            let words = line.split_whitespace();
+            steps += words
+                .filter(|word| ["+", "-", "*", "/", ">", "<", "=="].contains(word))
+                .count();
+            // What is in front of each bracket, such as the name of a function.
+            let mut parts: Vec<_> = line.split('(').collect();
+            parts.pop();
+            for part in parts {
+                let end = part.rsplit(|letter: char| !letter.is_alphanumeric() && letter != '_');
+                let name = end.into_iter().next().unwrap_or_default();
+                match name {
+                    "graph_image" => reads += 1,
+                    // From three sides.
+                    "graph_world_image" => reads += 3,
+                    name if name.is_empty() || name.starts_with("vec") || name == "u32" => {}
+                    _ => steps += 1,
+                }
+            }
+        }
+        Cost { steps, reads }
+    }
 }
 
 /// A piece of code that gives `width` values.
@@ -2067,6 +3516,8 @@ struct Builder<'a> {
     used: Vec<u32>,
     problems: Vec<Problem>,
     changes: bool,
+    /// How many functions of `place_function` this is in.
+    deep: u8,
 }
 
 impl<'a> Builder<'a> {
@@ -2082,6 +3533,7 @@ impl<'a> Builder<'a> {
             used: Vec::new(),
             problems: Vec::new(),
             changes: false,
+            deep: 0,
         }
     }
 
@@ -2143,6 +3595,10 @@ impl<'a> Builder<'a> {
                 Free::Position => Part::new(3, "p.position"),
                 Free::Time => Part::new(1, "p.time"),
                 Free::Flat => Part::new(3, "vec3f(0.0, 0.0, 1.0)"),
+                Free::Facing => Part::new(3, "p.normal"),
+                Free::Up => Part::new(3, "vec3f(0.0, 1.0, 0.0)"),
+                Free::Middle => Part::new(3, "graph_middle(p)"),
+                Free::Nothing => Part::new(1, "0.0"),
             }
         } else if node.kind.info().usual(input.id).is_some() {
             self.slot(node, input.id)
@@ -2292,7 +3748,57 @@ impl<'a> Builder<'a> {
             }
             Kind::VertexNormal => Part::new(3, "p.normal"),
             Kind::CameraVector => Part::new(3, "p.view"),
-            Kind::Reroute => inputs[0].clone(),
+            Kind::Reroute | Kind::NamedReroute | Kind::FunctionOutput => inputs[0].clone(),
+            Kind::NamedRerouteUsage => {
+                let text = match node.title().as_str() {
+                    "" => "Choose which Named Reroute this is.".into(),
+                    name => format!("No Named Reroute is called {name}."),
+                };
+                self.error(node, text);
+                return None;
+            }
+            Kind::MaterialFunction => {
+                let text = match &node.call {
+                    None => "Choose a function for this node in Details.".into(),
+                    Some(call) if call.name.is_empty() => format!(
+                        "A function can't use itself, or have more than {MOST_NODES} nodes in it."
+                    ),
+                    Some(call) => {
+                        format!("Nothing is connected to that result in {}.", call.name)
+                    }
+                };
+                self.error(node, text);
+                return None;
+            }
+            Kind::FunctionInput => {
+                let width = node.choice("type") as u8 + 1;
+                if self.graph.wire_to(node.id, "preview").is_none() {
+                    let ids = ["x", "y", "z", "w"].into_iter().take(width.into());
+                    let parts: Vec<_> = ids.map(|id| self.slot(node, id).code).collect();
+                    return Some(match width {
+                        1 => Part::new(1, parts[0].clone()),
+                        _ => Part::new(width, format!("vec{width}f({})", parts.join(", "))),
+                    });
+                }
+                let found = inputs[0].clone();
+                match (found.width, width) {
+                    (own, width) if own == width || own == 1 || (own, width) == (4, 3) => {
+                        found.cast(width)
+                    }
+                    // A color is opaque.
+                    (3, 4) => Part::new(4, format!("vec4f({}, 1.0)", found.code)),
+                    (own, _) => {
+                        let text = format!(
+                            "{} takes {}, but this gives {}.",
+                            node.title(),
+                            WORDS[usize::from(width)],
+                            WORDS[usize::from(own)],
+                        );
+                        self.error(node, text);
+                        return None;
+                    }
+                }
+            }
             Kind::Subtract => Part::new(width, format!("{} - {}", code(0), code(1))),
             Kind::Divide => Part::new(width, format!("{} / {}", code(0), not_zero(&inputs[1]))),
             Kind::Modulo => {
@@ -2426,10 +3932,18 @@ impl<'a> Builder<'a> {
                 // It decides how long the loop is, so it is part of the code.
                 let levels = node.get("levels").number().round().clamp(1.0, 8.0) as u32;
                 let noise = format!("graph_noise({} * {scale}, {levels}u)", code(0));
+                let noise = match node.choice("function") {
+                    0 => noise,
+                    kind => format!(
+                        "graph_gradient_noise({} * {scale}, {levels}u, {})",
+                        code(0),
+                        kind == 2
+                    ),
+                };
                 Part::new(1, format!("mix({least}, {most}, {noise})"))
             }
             Kind::Fresnel => {
-                let edge = "1.0 - saturate(dot(p.normal, p.view))";
+                let edge = format!("1.0 - saturate(dot({}, p.view))", code(2));
                 let power = format!("pow({edge}, max({}, 0.001))", code(0));
                 Part::new(1, format!("mix({power}, 1.0, {})", code(1)))
             }
@@ -2437,7 +3951,237 @@ impl<'a> Builder<'a> {
                 self.changes = true;
                 Part::new(1, "p.time")
             }
+            Kind::Constant4Vector => {
+                let (color, alpha) = (self.slot(node, "value"), self.slot(node, "alpha"));
+                Part::new(4, format!("vec4f({}, {})", color.code, alpha.code))
+            }
+            Kind::ReflectionVector => {
+                Part::new(3, format!("reflect(-p.view, normalize({}))", code(0)))
+            }
+            Kind::VertexTangent => Part::new(3, "graph_tangents(p)[0]"),
+            Kind::TwoSidedSign => Part::new(1, "p.front"),
+            Kind::CameraPosition => Part::new(3, "frame.camera_position.xyz"),
+            Kind::CameraDirection => Part::new(
+                3,
+                "-vec3f(frame.view[0].z, frame.view[1].z, frame.view[2].z)",
+            ),
+            Kind::ObjectPosition => Part::new(3, "graph_middle(p)"),
+            Kind::ObjectScale => Part::new(3, "graph_scale(p)"),
+            Kind::ObjectOrientation => Part::new(3, "graph_up(p)"),
+            Kind::PerInstanceRandom => Part::new(1, "p.random"),
+            Kind::Transform | Kind::TransformPosition => {
+                let (from, to) = (node.choice("from"), node.choice("to"));
+                let w = match node.kind {
+                    Kind::Transform => "0.0",
+                    _ => "1.0",
+                };
+                let inner = format!("graph_to_world({}, {w}, {from}u, p)", code(0));
+                Part::new(3, format!("graph_from_world({inner}, {w}, {to}u, p)"))
+            }
+            Kind::ScreenPosition => Part::new(2, "graph_screen(p)"),
+            Kind::ViewSize => Part::new(2, "frame.size.xy"),
+            Kind::PixelDepth => Part::new(1, "graph_depth(p)"),
+            Kind::SceneDepth => Part::new(1, "max(p.behind, graph_depth(p))"),
+            Kind::SceneColor => Part::new(3, "p.color_behind"),
+            Kind::DepthFade => {
+                let far = format!("(p.behind - graph_depth(p)) / max({}, 1e-4)", code(1));
+                Part::new(1, format!("{} * saturate({far})", code(0)))
+            }
+            Kind::BumpOffset => {
+                let [ratio, plane] =
+                    ["height_ratio", "reference_plane"].map(|id| self.slot(node, id).code);
+                let high = format!("({} - {plane}) * {ratio}", code(1));
+                Part::new(2, format!("{} + graph_view_on_image(p) * {high}", code(0)))
+            }
+            Kind::Flipbook => {
+                let [columns, rows] = ["columns", "rows"].map(|id| self.slot(node, id).code);
+                let sheet = format!("vec2f({columns}, {rows})");
+                Part::new(
+                    2,
+                    format!("graph_flipbook({}, {}, {sheet})", code(0), code(1)),
+                )
+            }
+            Kind::TextureCrop => {
+                let [left, top, right, bottom] =
+                    ["left", "top", "right", "bottom"].map(|id| self.slot(node, id).code);
+                let ends = format!("vec2f({left}, {top}), vec2f({right}, {bottom})");
+                Part::new(2, format!("mix({ends}, fract({}))", code(0)))
+            }
+            Kind::Tangent => {
+                let period = self.slot(node, "period").code;
+                let text = format!("tan({} * (2.0 * PI / max({period}, 1e-4)))", code(0));
+                Part::new(width, text)
+            }
+            Kind::Arcsine | Kind::Arccosine => {
+                let name = match node.kind {
+                    Kind::Arcsine => "asin",
+                    _ => "acos",
+                };
+                let [low, high] = ["-1.0", "1.0"].map(|end| Part::new(1, end).cast(width).code);
+                Part::new(width, format!("{name}(clamp({}, {low}, {high}))", code(0)))
+            }
+            Kind::Arctangent => Part::new(width, format!("atan({})", code(0))),
+            Kind::Arctangent2 => Part::new(width, format!("atan2({}, {})", code(0), code(1))),
+            Kind::Exponential => Part::new(width, format!("exp({})", code(0))),
+            Kind::Logarithm2 | Kind::Logarithm10 => {
+                let least = Part::new(1, "1e-6").cast(width).code;
+                let times = match node.kind {
+                    Kind::Logarithm2 => "",
+                    _ => " * 0.30103",
+                };
+                Part::new(width, format!("log2(max({}, {least})){times}", code(0)))
+            }
+            Kind::Round => Part::new(width, format!("round({})", code(0))),
+            Kind::Truncate => Part::new(width, format!("trunc({})", code(0))),
+            Kind::Sign => Part::new(width, format!("sign({})", code(0))),
+            Kind::Step => Part::new(width, format!("step({}, {})", code(0), code(1))),
+            Kind::AntialiasedMask => {
+                let over = format!("{} - {}", code(0), self.slot(node, "threshold").code);
+                let [x, y] = ["x", "y"].map(|side| self.change(node, &inputs[0], side));
+                Part::new(
+                    1,
+                    format!("graph_soft_step({over}, abs({}) + abs({}))", x?, y?),
+                )
+            }
+            Kind::Ddx => Part::new(width, self.change(node, &inputs[0], "x")?),
+            Kind::Ddy => Part::new(width, self.change(node, &inputs[0], "y")?),
+            Kind::ConstantBiasScale => {
+                let [bias, times] = ["bias", "times"].map(|id| self.slot(node, id).code);
+                Part::new(width, format!("({} + {bias}) * {times}", code(0)))
+            }
+            Kind::Remap => {
+                let [low, high, least, most] =
+                    ["input_low", "input_high", "target_low", "target_high"]
+                        .map(|id| self.slot(node, id));
+                let size = not_zero(&Part::new(1, format!("({} - {})", high.code, low.code)));
+                let mut part = format!("({} - {}) / {size}", code(0), low.code);
+                if node.get("clamped") == Value::Flag(true) {
+                    part = format!("saturate({part})");
+                }
+                let text = format!("{0} + ({1} - {0}) * ({part})", least.code, most.code);
+                Part::new(width, text)
+            }
+            Kind::CheapContrast => {
+                let more = self.slot(node, "contrast").code;
+                let text = format!("saturate({} * (1.0 + 2.0 * {more}) - {more})", code(0));
+                Part::new(width, text)
+            }
+            Kind::Blend => {
+                let mode = node.choice("mode");
+                let (base, over) = (code(0), code(1));
+                let text = format!("graph_blend({mode}u, {base}, {over})");
+                Part::new(3, format!("mix({base}, {text}, {})", code(2)))
+            }
+            Kind::ThreeColorBlend => {
+                let (a, b, c) = (code(0), code(1), code(2));
+                let first = format!("mix({a}, {b}, saturate({} * 2.0))", code(3));
+                let text = format!("mix({first}, {c}, saturate({} * 2.0 - 1.0))", code(3));
+                Part::new(3, text)
+            }
+            Kind::BlackBody => Part::new(3, format!("graph_black_body({})", code(0))),
+            Kind::FuzzyShading => {
+                let [dark, power, bright] = ["core_darkness", "power", "edge_brightness"]
+                    .map(|id| self.slot(node, id).code);
+                let inputs = format!("{}, {}, p.view", code(0), code(1));
+                Part::new(
+                    3,
+                    format!("graph_fuzzy({inputs}, {dark}, {power}, {bright})"),
+                )
+            }
+            Kind::SplitComponents => {
+                let zeros = ", 0.0".repeat(4 - usize::from(width));
+                Part::new(4, format!("vec4f({}{zeros})", code(0)))
+            }
+            Kind::Length => Part::new(1, format!("length({})", code(0))),
+            Kind::RotateAboutAxis => {
+                let inputs = [0, 1, 2, 3].map(code).join(", ");
+                Part::new(3, format!("graph_turned_about({inputs})"))
+            }
+            Kind::BlendAngleCorrectedNormals => {
+                Part::new(3, format!("graph_laid_on({}, {})", code(0), code(1)))
+            }
+            Kind::DeriveNormalZ => Part::new(3, format!("graph_whole_normal({})", code(0))),
+            Kind::NormalFromHeight => {
+                let name = self.place_function(node, &inputs[0])?;
+                let depth = self.slot(node, "depth").code;
+                let beside = |side| format!("{name}(graph_moved(p, {side}u), v)");
+                let (right, down) = (beside(0), beside(1));
+                let text = format!("graph_slope({}, {right}, {down}, {depth}, p)", code(0));
+                Part::new(3, text)
+            }
+            Kind::VectorNoise => {
+                let scale = self.slot(node, "scale").code;
+                let name = match node.choice("function") {
+                    0 => "graph_noises",
+                    _ => "graph_randoms",
+                };
+                Part::new(3, format!("{name}({} * {scale})", code(0)))
+            }
+            Kind::Gradient => {
+                let shape = node.choice("shape");
+                Part::new(1, format!("graph_gradient({shape}u, {})", code(0)))
+            }
+            Kind::WorldAlignedBlend => {
+                let [sharp, bias] = ["contrast", "bias"].map(|id| self.slot(node, id).code);
+                let up = format!("normalize({}).y + {bias}", code(0));
+                Part::new(1, format!("saturate(({up}) * {sharp} * 0.5 + 0.5)"))
+            }
         })
+    }
+
+    /// A function that works out the first input of a node for another place.
+    fn place_function(&mut self, node: &'a Node, input: &Part) -> Option<String> {
+        let name = format!("graph_#_place_{}", node.id);
+        // Each works out everything before it again, so the work doubles with every one in a row.
+        if self.deep == MOST_DEEP {
+            let text = format!(
+                "{}: too many nodes in a row compare neighboring pixels, such as Normal From Height.",
+                node.title()
+            );
+            self.error(node, text);
+            return None;
+        }
+        let mut own = Builder {
+            slots: std::mem::take(&mut self.slots),
+            deep: self.deep + 1,
+            ..Builder::new(self.graph)
+        };
+        let found = own.input(node, &node.kind.info().inputs[0]);
+        // The functions that it needs are there already, because `input` needed them too.
+        self.slots = own.slots;
+        if found.is_none() {
+            for problem in own.problems {
+                if !self.problems.contains(&problem) {
+                    self.problems.push(problem);
+                }
+            }
+        }
+        let (width, lines) = (input.width, own.lines.join("\n"));
+        let result = match width {
+            1 => "f32".into(),
+            _ => format!("vec{width}f"),
+        };
+        self.places.push(format!(
+            "fn {name}(p: GraphPlace, v: u32) -> {result} {{\n{lines}\nreturn {};\n}}\n",
+            found?.cast(width).code
+        ));
+        Some(name)
+    }
+
+    /// How much the first input of a node changes until the next pixel.
+    fn change(&mut self, node: &'a Node, input: &Part, side: &str) -> Option<String> {
+        let name = format!("graph_#_place_{}", node.id);
+        if !self
+            .places
+            .iter()
+            .any(|place| place.contains(&format!("fn {name}(")))
+        {
+            self.place_function(node, input)?;
+        }
+        Some(format!(
+            "{name}(graph_beside_{side}(p), v) - {}",
+            input.code
+        ))
     }
 
     /// Counts the image of a node. Nothing if it has none, or there are too many.
@@ -2459,21 +4203,13 @@ impl<'a> Builder<'a> {
         Some(())
     }
 
-    /// The number of what `read_as` says.
-    fn reading(node: &Node) -> usize {
-        let reading = node.get("read_as");
-        let mut readings = READINGS.iter();
-        let known = readings.position(|known| *known == reading.text());
-        known.unwrap_or(0)
-    }
-
     fn world_image(&mut self, node: &'a Node, position: &Part) -> Option<Part> {
         self.count_image(node)?;
         let (image, size) = (self.slot(node, "image").code, self.slot(node, "size").code);
         let varies = node.get("vary") == Value::Flag(true);
         let text = format!(
             "graph_world_image({}u, u32({image}), {}, {size}, {varies}, p)",
-            Self::reading(node),
+            node.choice("read_as"),
             position.code
         );
         Some(Part::new(4, text))
@@ -2485,23 +4221,38 @@ impl<'a> Builder<'a> {
         let sizes = if uv.code == "p.uv" || uv.has_image {
             "p.uv_x, p.uv_y".into()
         } else {
-            let name = format!("graph_#_place_{}", node.id);
-            let mut own = Builder {
-                slots: std::mem::take(&mut self.slots),
-                ..Builder::new(self.graph)
+            let name = self.place_function(node, uv)?;
+            let jumps = |id: &u32| {
+                let kind = self.graph.node(*id).map(|node| node.kind);
+                matches!(
+                    kind,
+                    Some(
+                        Kind::Frac
+                            | Kind::Modulo
+                            | Kind::Floor
+                            | Kind::Ceil
+                            | Kind::Round
+                            | Kind::Truncate
+                            | Kind::Gradient
+                            | Kind::Flipbook
+                            | Kind::TextureCrop
+                    )
+                )
             };
-            let input = &node.kind.info().inputs[0];
-            let found = own.input(node, input);
-            self.slots = own.slots;
-            self.places.push(format!(
-                "fn {name}(p: GraphPlace, v: u32) -> vec2f {{\n{}\nreturn {};\n}}\n",
-                own.lines.join("\n"),
-                found?.code
-            ));
-            let at = |side| format!("{name}(graph_beside_{side}(p), v) - {}", uv.code);
+            let jumps = self.used.iter().any(jumps);
+            let at = |side| {
+                let after = format!("{name}(graph_beside_{side}(p), v) - {}", uv.code);
+                match jumps {
+                    true => format!(
+                        "graph_shorter({after}, {} - {name}(graph_before_{side}(p), v))",
+                        uv.code
+                    ),
+                    false => after,
+                }
+            };
             format!("{}, {}", at("x"), at("y"))
         };
-        let reading = Self::reading(node);
+        let reading = node.choice("read_as");
         let number = self.slot(node, "image").code;
         Some(Part::new(
             4,
@@ -2512,8 +4263,11 @@ impl<'a> Builder<'a> {
         ))
     }
 
-    fn code(&self, results: &[(&str, Part)], masked: bool) -> String {
-        let find = |id: &str| results.iter().find(|(known, _)| *known == id);
+    fn code(&self, results: &[(&str, Part)], masked: bool, traits: bool) -> String {
+        let find = |id: &str| {
+            let is_used = id == "shown" || self.graph.why_idle(id).is_none();
+            results.iter().find(|(known, _)| is_used && *known == id)
+        };
         let mut out = self.places.concat();
         let start = |out: &mut String, name: &str, result: &str| {
             let _ = writeln!(
@@ -2525,13 +4279,38 @@ impl<'a> Builder<'a> {
             }
         };
         start(&mut out, "", "GraphResult");
-        out += "var out: GraphResult;\n";
+        out += "var out = graph_plain();\n";
+        if self.graph.shading == Shading::Unlit {
+            // Black, and mirrors nothing.
+            out += "out.roughness = 1.0;\nout.specular = 0.0;\n";
+        }
+        if traits {
+            out += "out.special = true;\n";
+        }
+        if self.graph.two_sided {
+            out += "out.two_sided = true;\n";
+        }
+        if self.graph.blend == Blend::Additive {
+            out += "out.adds = true;\n";
+        }
         for (field, id) in [
             ("color", "base_color"),
             ("metallic", "metallic"),
             ("roughness", "roughness"),
             ("glow", "emissive_color"),
             ("normal", "normal"),
+            ("specular", "specular"),
+            ("anisotropy", "anisotropy"),
+            ("occlusion", "ambient_occlusion"),
+            ("tint", "subsurface_color"),
+            ("inner", "subsurface"),
+            ("opacity", "opacity"),
+            ("bends", "refraction"),
+            ("passes", "transmittance"),
+            ("coat", "clear_coat"),
+            ("coat_roughness", "clear_coat_roughness"),
+            ("tint", "fuzz_color"),
+            ("cloth", "cloth"),
             ("color", "shown"),
         ] {
             if let Some((_, part)) = find(id) {
@@ -2557,7 +4336,7 @@ pub mod tests {
     /// A graph with every kind of node, which all count.
     pub fn everything(image: u32) -> Graph {
         let mut graph = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         };
         let mut add = |kind| graph.add(kind, [0.0; 2]).unwrap();
@@ -2669,7 +4448,12 @@ pub mod tests {
         let sources = [(gray, "out"), (green, "out"), (tiling, "out")];
         let mut last = flip;
         for info in &KINDS {
-            if graph.nodes.iter().any(|node| node.kind == info.kind) {
+            // What these do depends on other nodes: see material_functions.rs.
+            let is_other = matches!(
+                info.kind,
+                Kind::MaterialFunction | Kind::FunctionOutput | Kind::NamedRerouteUsage
+            );
+            if is_other || graph.nodes.iter().any(|node| node.kind == info.kind) {
                 continue;
             }
             let node = graph.add(info.kind, [0.0; 2]).unwrap();
@@ -2709,7 +4493,8 @@ pub mod tests {
         );
         for node in &shown {
             let compiled = graph.compile(*node);
-            assert_eq!(compiled.problems.iter().filter(|p| p.is_error).count(), 0);
+            let wrong = compiled.problems.iter().filter(|p| p.is_error);
+            assert_eq!(wrong.collect::<Vec<_>>(), Vec::<&Problem>::new());
             graphs.add_code(&compiled).unwrap();
         }
         let used = graph.compile(None);
@@ -2719,6 +4504,8 @@ pub mod tests {
         for shader in [
             include_str!("shaders/gbuffer.wgsl"),
             include_str!("shaders/shadow.wgsl"),
+            include_str!("shaders/decal.wgsl"),
+            include_str!("shaders/glass.wgsl"),
             include_str!("shaders/path_trace.wgsl"),
         ] {
             // Only path_trace.wgsl needs it, and the others don't mind.
@@ -2726,13 +4513,74 @@ pub mod tests {
                 true => crate::path_methods::code(crate::path_settings::Method::BruteForce),
                 false => "",
             };
-            let source = crate::gfx::full_source(&(graphs.shader_code() + extra), shader);
+            graphs.scatters = true;
+            let source = crate::gfx::full_source(&(graphs.path_code() + extra), shader);
             let module = wgpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
             let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
             if let Err(error) = validator.validate(&module) {
                 panic!("{}", error.emit_to_string(&source));
             }
+        }
+    }
+
+    #[test]
+    fn a_shading_model_says_which_inputs_count() {
+        let inputs = Kind::Material.info().inputs;
+        for shading in Shading::ALL {
+            let mut graph = Graph::default();
+            graph.shade(shading);
+            // A file keeps it, also if it needs nothing else.
+            let text = serde_json::to_string(&graph).unwrap();
+            let mut again: Graph = serde_json::from_str(&text).unwrap();
+            again.repair().unwrap();
+            assert_eq!((again.shading, again.inside()), (shading, graph.inside()));
+            // The rest is as if nothing were connected.
+            let given = |graph: &Graph| {
+                let code = graph.compile(None).code;
+                let lines = code.lines().filter(|line| line.starts_with("out."));
+                // Where the values are changes with every node.
+                let known = lines.map(|line| line.replace(|c: char| c.is_ascii_digit(), ""));
+                known.collect::<Vec<_>>()
+            };
+            graph.blend = Blend::Masked;
+            let plain = given(&graph);
+            let noise = graph.add(Kind::Noise, [0.0; 2]).unwrap();
+            for input in inputs
+                .iter()
+                .filter(|i| !["displacement", "opacity_mask"].contains(&i.id))
+            {
+                let mut graph = graph.clone();
+                graph.connect(noise, "out", 1, input.id).unwrap();
+                let counts = given(&graph) != plain;
+                let is_idle = graph.why_idle(input.id).is_some();
+                assert_eq!(counts, !is_idle, "{shading:?} {}", input.id);
+            }
+        }
+        // One that was let go of doesn't come back with the file.
+        let mut graph = Graph::default();
+        graph.shade(Shading::Subsurface);
+        graph.shade(Shading::DefaultLit);
+        graph.repair().unwrap();
+        assert_eq!(graph.shading, Shading::DefaultLit);
+        graph.shade(Shading::Subsurface);
+        graph.shade(Shading::Foliage);
+        graph.let_in(0.6, graph.subsurface);
+        assert_eq!(graph.shading, Shading::Foliage);
+        // Files from before there was a choice.
+        for (text, shading) in [
+            (
+                r#"{"nodes":[{"id":1,"kind":"Material"}],"translucent":0.4}"#,
+                Shading::Foliage,
+            ),
+            (
+                r#"{"nodes":[{"id":1,"kind":"Material"}],"subsurface":4.0}"#,
+                Shading::Subsurface,
+            ),
+        ] {
+            let mut graph: Graph = serde_json::from_str(text).unwrap();
+            graph.repair().unwrap();
+            assert_eq!(graph.shading, shading);
         }
     }
 
@@ -2899,9 +4747,28 @@ pub mod tests {
         graph.connect(time, "out", 1, "displacement").unwrap();
         let problems = graph.compile(None).problems;
         assert!(problems.len() == 1 && !problems[0].is_error);
+        let sheet = graph.add(Kind::Flipbook, [0.0; 2]).unwrap();
+        let long = graph.add(Kind::Length, [0.0; 2]).unwrap();
+        graph.connect(sheet, "out", long, "input").unwrap();
+        graph.connect(long, "out", 1, "displacement").unwrap();
+        let problems = graph.compile(None).problems;
+        assert!(problems.len() == 1 && problems[0].node == sheet);
         let texture = graph.add(Kind::TextureSample, [0.0; 2]).unwrap();
         graph.connect(texture, "r", 1, "displacement").unwrap();
         assert!(graph.compile(None).code.is_empty(), "it has no image");
+    }
+
+    #[test]
+    fn many_slopes_in_a_row_are_refused() {
+        let mut graph = Graph::default();
+        let mut last = graph.add(Kind::Noise, [0.0; 2]).unwrap();
+        for count in 1..=usize::from(MOST_DEEP) + 1 {
+            let next = graph.add(Kind::Ddx, [0.0; 2]).unwrap();
+            let works = count <= usize::from(MOST_DEEP);
+            let connected = graph.connect(last, "out", next, "input");
+            assert_eq!(connected.is_ok(), works, "{count}: {connected:?}");
+            last = next;
+        }
     }
 
     #[test]

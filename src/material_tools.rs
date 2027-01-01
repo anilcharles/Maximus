@@ -10,7 +10,9 @@ use crate::{
     document::Document,
     editor::Editor,
     material_editor::{Act, Edit, is_image},
-    material_graph::{Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Value as Setting},
+    material_graph::{
+        Blend, Displacement, Graph, KINDS, Kind, Node, Pin, Shading, Value as Setting,
+    },
     materials::Source,
     tools::{
         Nothing, Outcome, all_or_nothing, find_all, folder, named, needs_editing, needs_list, shown,
@@ -39,6 +41,10 @@ pub struct AddMaterial {
     copy_of: Option<String>,
     /// Makes a material that shows this image, by the image's name.
     image: Option<String>,
+    /// Makes a Material Function instead: nodes that other materials use as one node. It starts with
+    /// a FunctionInput connected to a FunctionOutput.
+    #[serde(default)]
+    function: bool,
     /// The names of objects that get it.
     #[serde(default)]
     objects: Vec<String>,
@@ -51,14 +57,23 @@ pub struct ChangeMaterial {
     material: String,
     /// What it should be called.
     name: Option<String>,
-    /// Has holes where its opacity mask is less than the clip value.
-    masked: Option<bool>,
+    /// How it and what is behind it are put together. Masked has holes where its Opacity Mask is less
+    /// than the clip value. Translucent and Additive let through what their Opacity leaves.
+    blend: Option<Blend>,
+    /// Its back is seen too, as of a sheet of paper.
+    two_sided: Option<bool>,
     /// From which value of the opacity mask on there is something. 0.333 is usual.
     clip: Option<f32>,
-    /// How much light shines through to the other side, from 0 to 1. 0.4 is usual for leaves.
+    /// How light acts on it. Some inputs of the Material node only count for one of them:
+    /// Subsurface Color and Subsurface for Subsurface and Foliage, Clear Coat and Coat Roughness for
+    /// ClearCoat, and Fuzz Color and Cloth for Cloth.
+    shading: Option<Shading>,
+    /// How much light shines through to the other side, from 0 to 1. More than 0 makes the shading
+    /// Foliage, unless it is something special. 0.4 is usual for leaves.
     translucent: Option<f32>,
     /// How far light gets inside, from 0 to 20 millimeters. Skin has about 4. Only seen with the
-    /// technique subsurface. With it, nothing shines through.
+    /// technique subsurface, and in Path Traced. More than 0 makes the shading Subsurface. With it,
+    /// nothing shines through.
     subsurface: Option<f32>,
     /// How the Displacement of its Material node moves the surface.
     displacement: Option<ChangeDisplacement>,
@@ -157,9 +172,21 @@ enum Step {
         /// Where the point is in the graph.
         place: [f32; 2],
     },
+    /// Gives a Reroute a name, by which NamedRerouteUsage nodes can use it without a wire.
+    NameReroute { node: NodeName, name: String },
+    /// Makes a Material Function of nodes, and puts a node that uses it in their place.
+    Collapse {
+        nodes: Vec<NodeName>,
+        /// What the function is called.
+        name: String,
+    },
+    /// Puts the nodes of a function in the place of a MaterialFunction node.
+    Expand { node: NodeName },
+    /// Says what this function does, for those that use it.
+    About { text: String },
     /// Makes a constant, a color or a TextureSample into a parameter, which instances can change.
     MakeParameter { node: NodeName, name: String },
-    /// Removes all nodes that don't reach the Material node.
+    /// Removes all nodes that reach neither the Material node nor a FunctionOutput.
     Clean,
     /// Throws away all changes that were not applied yet.
     Discard,
@@ -267,6 +294,12 @@ pub fn overview(document: &Document) -> [Value; 2] {
         if let Source::Instance { parent, .. } = material.source {
             value["instance_of"] = material_name(document, parent);
         }
+        if let Some(graph) = material.draft().filter(|graph| graph.is_function()) {
+            value["function"] = match graph.about.as_str() {
+                "" => true.into(),
+                about => about.into(),
+            };
+        }
         value
     });
     let images = document.images.iter();
@@ -300,6 +333,11 @@ pub fn get_material(editor: &mut Editor, given: GetMaterial) -> Result<Outcome, 
         "parameters": parameters.collect::<Vec<_>>(),
         "objects": users.map(|object| object.name.as_str()).take(MOST).collect::<Vec<_>>(),
     });
+    let callers = document.callers(id).map(|known| known.name.as_str());
+    let callers: Vec<_> = callers.take(MOST).collect();
+    if !callers.is_empty() {
+        answer["materials_with_it_as_function"] = callers.into();
+    }
     match &material.source {
         Source::Instance { parent, .. } => {
             answer["instance_of"] = material_name(document, *parent);
@@ -325,6 +363,9 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
         let settings = node.kind.info().settings.iter().map(|setting| {
             let value = match (node.kind, setting.id) {
                 (kind, "image") if kind.has_image() => image_name(document, &node.get("image")),
+                (Kind::MaterialFunction, "function") => {
+                    material_name(document, node.get("function").number() as u32)
+                }
                 _ => shown(&node.get(setting.id)),
             };
             (setting.id.to_string(), value)
@@ -335,6 +376,16 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
             "place": shown(&node.place),
             "settings": settings.collect::<Map<_, _>>(),
         });
+        if let Some(call) = &node.call {
+            let inputs = call.inputs.iter();
+            let inputs =
+                inputs.map(|(id, name, width)| json!({ "id": id, "name": name, "values": width }));
+            answer["inputs"] = inputs.collect();
+            let outputs = call.outputs.iter();
+            answer["outputs"] = outputs
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect();
+        }
         for (id, text) in [("name", &node.label), ("note", &node.note)] {
             if !text.is_empty() {
                 answer[id] = text.as_str().into();
@@ -344,8 +395,10 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     });
     answer["nodes"] = nodes.collect();
     answer["wires"] = shown(&graph.wires);
-    answer["masked"] = graph.masked.into();
+    answer["blend"] = json!(graph.blend);
+    answer["two_sided"] = graph.two_sided.into();
     answer["clip"] = shown(&graph.clip);
+    answer["shading"] = json!(graph.shading);
     answer["translucent"] = shown(&graph.translucent);
     answer["subsurface"] = shown(&graph.subsurface);
     answer["displacement"] = shown(&graph.displacement);
@@ -362,17 +415,20 @@ pub fn list_material_nodes(_: &mut Editor, _: Nothing) -> Result<Outcome, String
         });
         let settings = info.settings.iter();
         let settings = settings.map(|setting| (setting.id.into(), shown(&setting.usual.value())));
+        let choices = info.settings.iter();
+        let choices = choices
+            .filter_map(|setting| Some((setting.id.into(), json!(info.kind.choices(setting.id)?))));
         json!({
             "kind": info.kind,
             "about": info.about,
             "inputs": inputs.collect::<Vec<_>>(),
             "outputs": info.outputs.iter().map(|output| output.id).collect::<Vec<_>>(),
             "settings": settings.collect::<Map<_, _>>(),
+            "choices": choices.collect::<Map<_, _>>(),
         })
     });
     Ok(Outcome::Tell(json!({
         "nodes": kinds.collect::<Vec<_>>(),
-        "read_as": READINGS,
         "note": "An input with a setting of the same name uses that while nothing is connected. \
                  Without wires, uvs are those of the surface, and position is that in the world.",
     })))
@@ -387,6 +443,10 @@ pub fn add_material(editor: &mut Editor, given: AddMaterial) -> Result<Outcome, 
     let (instance, copy) = (given.instance_of.as_deref(), given.copy_of.as_deref());
     let find = |name| find_material(&editor.document, name);
     let act = match (instance, copy, given.image.as_deref()) {
+        (None, None, None) if given.function => Act::NewFunction,
+        _ if given.function => {
+            return Err("A function can't be made of something else here.".into());
+        }
         (None, None, None) => Act::New(Vec::new()),
         (Some(parent), None, None) => Act::Instance(find(parent)?, Vec::new()),
         (None, Some(known), None) => Act::Duplicate(find(known)?),
@@ -426,35 +486,52 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         };
         acts.push(Act::SetValue(id, name, value));
     }
-    let blend = given.masked.is_some() || given.clip.is_some();
+    let blend = given.blend.is_some() || given.clip.is_some();
     let inside = given.translucent.is_some() || given.subsurface.is_some();
     if let Some(name) = &given.name {
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
     }
-    if acts.is_empty() && !blend && !inside && given.displacement.is_none() {
+    if acts.is_empty()
+        && !blend
+        && !inside
+        && given.shading.is_none()
+        && given.two_sided.is_none()
+        && given.displacement.is_none()
+    {
         return Err("Say what to change.".into());
     }
     all_or_nothing(editor, |editor| {
         for act in acts {
             editor.act_quietly(act)?;
         }
-        if blend || inside || given.displacement.is_some() {
+        if blend
+            || inside
+            || given.two_sided.is_some()
+            || given.shading.is_some()
+            || given.displacement.is_some()
+        {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
-            let graph = material
-                .draft()
-                .ok_or("Only its parent can be masked, let light in or be displaced.")?;
+            let graph = material.draft().ok_or(
+                "Only its parent can be blended or shaded another way, be two-sided or displaced.",
+            )?;
             let known = graph.displacement;
-            let masked = given.masked.unwrap_or(graph.masked);
+            let blending = given.blend.unwrap_or(graph.blend);
             let clip = given.clip.unwrap_or(graph.clip);
             let translucent = given.translucent.unwrap_or(graph.translucent);
             let subsurface = given.subsurface.unwrap_or(graph.subsurface);
             if blend {
-                editor.act_quietly(Act::Edit(id, Edit::Blend(masked, clip)))?;
+                editor.act_quietly(Act::Edit(id, Edit::Blend(blending, clip)))?;
+            }
+            if let Some(two_sided) = given.two_sided {
+                editor.act_quietly(Act::Edit(id, Edit::TwoSided(two_sided)))?;
             }
             if inside {
                 editor.act_quietly(Act::Edit(id, Edit::Inside(translucent, subsurface)))?;
+            }
+            if let Some(shading) = given.shading {
+                editor.act_quietly(Act::Edit(id, Edit::Shade(shading)))?;
             }
             if let Some(given) = given.displacement {
                 let displacement = Displacement {
@@ -501,6 +578,19 @@ fn setting_of(
             Value::String(image) => Ok(Setting::Number(find_image(document, &image)? as f32)),
             _ => Err("An image is given by its name.".into()),
         };
+    }
+    if kind == Kind::MaterialFunction && name == "function" {
+        let Value::String(name) = value else {
+            return Err("A function is given by its name.".into());
+        };
+        let id = find_material(document, &name)?;
+        let graph = document.material(id).and_then(|known| known.draft());
+        if !graph.is_some_and(|graph| graph.is_function()) {
+            return Err(format!(
+                "{name:?} has no FunctionOutput, so it is no function."
+            ));
+        }
+        return Ok(Setting::Number(id as f32));
     }
     setting(value)
 }
@@ -655,6 +745,28 @@ fn do_step(
             editor.act_quietly(Act::Edit(id, Edit::MakeParameter(node)))?;
             Edit::Set(node, "name".into(), Setting::Text(name))
         }
+        Step::NameReroute { node, name } => {
+            let node = find(&node)?.id;
+            editor.act_quietly(Act::Edit(id, Edit::NameReroute(node)))?;
+            Edit::Set(node, "name".into(), Setting::Text(name))
+        }
+        Step::Collapse { nodes, name } => {
+            let nodes = nodes.iter().map(|node| Ok(find(node)?.id));
+            let nodes = nodes.collect::<Result<_, String>>()?;
+            let made = editor.act_quietly(Act::Collapse(id, nodes))?;
+            editor.act_quietly(Act::Rename(made.ok_or("Nothing was made.")?, name))?;
+            return Ok(());
+        }
+        Step::Expand { node } => {
+            let node = find(&node)?;
+            let function = node.get("function").number() as u32;
+            let inside = graph.linked.functions.get(&function);
+            if graph.nodes.len() + inside.map_or(0, |inside| inside.nodes.len()) > MOST {
+                return Err(format!("A material can have at most {MOST} nodes."));
+            }
+            Edit::Expand(node.id)
+        }
+        Step::About { text } => Edit::About(text),
         Step::Clean => Edit::Clean,
         Step::Discard => {
             editor.act_quietly(Act::Discard(id))?;

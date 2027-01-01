@@ -12,9 +12,10 @@ use rapier3d::{
     control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     parry::shape::{ConvexPolyhedron, TriMesh},
     prelude::{
-        ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, PhysicsWorld,
-        Pose, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType,
-        Rotation, SharedShape, Vector,
+        ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, Group,
+        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray,
+        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
+        Vector,
     },
 };
 
@@ -417,6 +418,7 @@ impl Physics {
             self.world.bodies[handle].set_next_kinematic_position(to);
             return Some((false, is_new));
         };
+        let groups = collider.collision_groups();
         let (shape, mass) = (collider.shared_shape().clone(), 60.0);
         let own = collider
             .position_wrt_parent()
@@ -447,7 +449,7 @@ impl Physics {
         let mut hits = Vec::new();
         let filter = || {
             let filter = QueryFilter::default().exclude_sensors();
-            filter.exclude_rigid_body(handle)
+            filter.exclude_rigid_body(handle).groups(groups)
         };
         let world = &mut self.world;
         let queries = world.query_pipeline_with_filter(filter());
@@ -472,6 +474,19 @@ impl Physics {
             }
         }
         Some((moved.grounded, is_new))
+    }
+
+    /// Others of the crowd no longer stop it. Game scripts keep them apart, and in a large crowd
+    /// looking for every touch would take most of the time.
+    pub fn join_crowd(&mut self, index: usize) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        let crowd = Group::GROUP_2;
+        let groups = InteractionGroups::new(crowd, !crowd, InteractionTestMode::And);
+        for collider in self.world.bodies[handle].colliders().to_vec() {
+            self.world.colliders[collider].set_collision_groups(groups);
+        }
     }
 
     pub fn scale(&self, index: usize) -> Vec3 {
@@ -645,6 +660,18 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         Some(_) => Shape::Model,
         None => object.shape,
     };
+    // A character is about as thick everywhere, whatever it does with its arms.
+    if object.animator.is_some() && library.cast(object).is_some_and(|cast| cast.rig.bends) {
+        let [low, high] = library.corners(object).map(|corner| corner * scale);
+        let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
+        let middle = Vector::from_array(((low + high) / 2.0).to_array());
+        let radius = half.x.min(half.z);
+        let around = match half.y > radius {
+            true => ColliderBuilder::capsule_y(half.y - radius, radius),
+            false => ColliderBuilder::cuboid(half.x, half.y, half.z),
+        };
+        return Some(around.translation(middle));
+    }
     if shape == Shape::Model
         && object.body == Body::Fixed
         && let Some(surface) = hulls.surface(object, library)
@@ -1058,7 +1085,7 @@ mod tests {
         document.objects[2].body = Body::Moving;
         let library = Library::new();
         let mut physics = Physics::new(&document, &library).unwrap();
-        let mut scene = library.scene_in_play(&document, Moves::Game, Some(&physics));
+        let mut scene = library.scene_in_play(&document, Moves::Game, Some(&physics), None);
         for time in [0.29, 0.3] {
             physics.advance(time);
             physics.place(&mut scene, time);

@@ -10,15 +10,15 @@ with Windows and stands in for a graphics card.
 
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
-animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
-one that has the same values, and path-traced pictures with
+animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
+one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
 
@@ -76,10 +76,19 @@ Do these by hand:
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
    of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
+   Add a Blend between two colors, choose other Modes and look at its heading. Connect Voronoi to Normal From Height and that to
+   Normal: the ball should have bumps, also when path traced. Connect Per Instance Random to a Hue Shift on several objects.
+   Select three connected nodes, right click one and choose Collapse to Function: the ball should look the same. Change the function in its own
+   tab and apply it: the material changes too. Use it in a second material from the add menu, Expand it there, and undo. Drag it there from Assets too. Choose New Material Function in the Material menu, and give its parameters a Sort Priority.
+   Delete a function that is used: it should say why not. Change a parameter in a function with a Material Instance, and save and open the scene again. Make a Named Reroute, use
+   its name elsewhere and rename it. Align several nodes with a right click and with Shift+A, press Q to straighten a wire, and try both entries of View.
+   Choose each Shading Model and look at it in Realtime and Path Traced: the inputs it doesn't use are dimmed. Connect
+   Noise to Ambient Occlusion: only light from all around gets darker.
    Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the
-   shadow should have the bumps too, also in an imported model. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
+   shadow should have the bumps too, also in an imported model without animations. Look at it in Realtime and Path Traced. Create an instance, change a number, an image and a switch in the
    inspector and drag the instance onto another object. Rename the parameter in the material and apply: the instance keeps its value. Undo it all. Set Masked and an opacity mask: the
-   shadow should have the holes too. Save the scene, open it again, and close a tab without applying.
+   shadow should have the holes too. Set Translucent with a Refraction of 1.5, then a higher Roughness, then Additive, then Two Sided: look at each in
+   the preview, in Realtime and in Path Traced, also in front of the sky, half in Water, and with Volumetrics on. Save the scene, open it again, and close a tab without applying.
 9. Right click in the Hierarchy and in Assets and choose New Folder. Name them, drag objects and a
    material into them and out, delete the folders, undo, then save and open the scene again.
 10. In the Animation tab, record an object at two times, drag a key, preview it, undo, play and stop.
@@ -148,4 +157,14 @@ Do these by hand:
    an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
+   Choose Game > Add Player and Game > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
+   Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
+   Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
+23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
+   its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
+   line around a selected one follows. Change the speed, where it starts and In place, undo it all. Drop a file with only an
+   animation for the same bones on the window while the character is selected: it is in the list. Save and open the scene again.
+   Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
+   the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
+   Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

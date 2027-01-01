@@ -10,6 +10,7 @@ use crate::{
     materials::Graphs,
     mesh::Mesh,
     model::Image,
+    skeleton::{Pose, Rig, SharedPlaying},
     sky::{Look, Weather},
     volumes::{Mood, Volume},
 };
@@ -65,6 +66,10 @@ pub struct Material {
     pub dull: f32,
     /// How far light gets inside of it, in meters, as in skin. Then nothing shines through.
     pub scatter: f32,
+    /// What is behind it can be seen. Then it is drawn last, and light that bounces goes through it.
+    pub see_through: bool,
+    /// The back of it is seen too, whatever its mesh says.
+    pub two_sided: bool,
     pub images: Images,
     /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
     /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
@@ -83,6 +88,8 @@ impl Material {
             translucent: 0.0,
             dull: 0.0,
             scatter: 0.0,
+            see_through: false,
+            two_sided: false,
             images: Images::NONE,
             graph: 0,
             parameters: 0,
@@ -238,6 +245,8 @@ pub struct Object {
     pub sway: f32,
     /// How many meters one can see into it, if it is water.
     pub clear: f32,
+    /// From 0 to 1, to make copies look different.
+    pub random: f32,
 }
 
 impl Object {
@@ -267,6 +276,12 @@ impl Object {
             Some(motion @ Motion::Keys(_)) => motion.at(time),
         }
     }
+}
+
+/// Always the same number from 0 to 1 for the same index.
+pub fn random_of(index: usize) -> f32 {
+    // The steps of the golden ratio, so that neighbors differ a lot.
+    ((index as u32).wrapping_mul(2_654_435_769) >> 8) as f32 / 16_777_216.0
 }
 
 /// What a light is like at a time.
@@ -362,6 +377,47 @@ impl Sky {
     }
 }
 
+/// Something with bones, such as a person, that plays animations.
+#[derive(Clone)]
+pub struct Character {
+    pub rig: Arc<Rig>,
+    /// What it plays. Scripts change this while the scene is shown.
+    pub playing: SharedPlaying,
+    /// The places of its meshes in `Scene::meshes`. No other object has the same ones, because they
+    /// bend with it.
+    pub meshes: Vec<usize>,
+    /// A ball around it, wherever its animations move it, in the space of the object.
+    pub reach: (Vec3, f32),
+}
+
+impl Character {
+    fn pose_at(&self, time: f32) -> Pose {
+        let playing = self
+            .playing
+            .read()
+            .unwrap_or_else(|broken| broken.into_inner());
+        playing.pose(time, &self.rig)
+    }
+
+    /// What moves the vertices that follow each of its joints.
+    pub fn joints_at(&self, time: f32) -> Vec<Mat4> {
+        self.rig.joints(&self.pose_at(time))
+    }
+
+    fn is_same_at(&self, a: f32, b: f32) -> bool {
+        let playing = self
+            .playing
+            .read()
+            .unwrap_or_else(|broken| broken.into_inner());
+        let is_still = !playing.moves() && !playing.changed_after(a.min(b));
+        // Something else can have started since, in the same pose at both times.
+        a == b
+            || is_still
+            || !playing.changed_after(a.min(b))
+                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+    }
+}
+
 #[derive(Clone)]
 pub struct Scene {
     pub name: &'static str,
@@ -375,8 +431,9 @@ pub struct Scene {
     /// The materials that are different at other times, each only once.
     pub changing_materials: Vec<(usize, MaterialKeys)>,
     /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
-    /// cut out come last.
+    /// cut out come last. After all of them come those that are see-through, in any order.
     pub objects: Vec<Object>,
+    pub characters: Vec<Character>,
     /// Boxes that put their material on what is inside. They have no meaningful mesh.
     pub decals: Vec<Object>,
     /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
@@ -433,6 +490,7 @@ impl Scene {
                 && self.decals.iter().all(same_object)
                 && self.waters.iter().all(same_object)
                 && self.lights.iter().all(same_light)
+                && self.characters.iter().all(|one| one.is_same_at(a, b))
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
@@ -475,6 +533,7 @@ impl Scene {
             graphs: Graphs::default(),
             changing_materials: Vec::new(),
             objects: Vec::new(),
+            characters: Vec::new(),
             decals: Vec::new(),
             waters: Vec::new(),
             emitters: Vec::new(),
@@ -504,6 +563,7 @@ impl Scene {
             motion: None,
             sway: 0.0,
             clear: 0.0,
+            random: random_of(self.objects.len()),
         });
         self.objects.last_mut().expect("just added")
     }
@@ -511,9 +571,23 @@ impl Scene {
     /// Call once everything has been added.
     pub fn finish(mut self) -> Self {
         let materials = &self.materials;
-        self.objects
-            .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
+        self.objects.sort_by_key(|object| {
+            let material = &materials[object.material];
+            (
+                material.see_through,
+                object.mesh,
+                material.is_cut_out(),
+                material.two_sided,
+            )
+        });
+        self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
+    }
+
+    /// How many objects are not see-through. They come first.
+    pub fn solid_count(&self) -> usize {
+        self.objects
+            .partition_point(|object| !self.materials[object.material].see_through)
     }
 
     pub fn triangles(&self) -> usize {
@@ -570,6 +644,7 @@ mod tests {
         let object = |motion| Object {
             sway: 0.0,
             clear: 0.0,
+            random: 0.5,
             mesh: 0,
             material: 0,
             transform: Mat4::from_translation(Vec3::X),

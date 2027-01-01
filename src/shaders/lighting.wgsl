@@ -26,6 +26,8 @@
 @group(0) @binding(23) var sun_part_texture: texture_2d<f32>;
 // The matte light on surfaces that light gets into, for subsurface.wgsl. Or a single pixel.
 @group(0) @binding(26) var matte_output: texture_storage_2d<rgba16float, write>;
+// What only some materials have: see `pack_traits`. Or a single pixel, if none does.
+@group(0) @binding(27) var traits_texture: texture_2d<u32>;
 
 // That light, as far as it is added up. Only for such surfaces.
 var<private> matte: vec3f;
@@ -166,7 +168,9 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         return vec3f(0.0);
     }
     var arrives = vec3f(1.0);
-    let color = brdf(surface, to_light / distance) * light.color * falloff(distance, light.range);
+    let arriving = light.color * falloff(distance, light.range);
+    let sent = sent_on(surface, to_light / distance);
+    let color = (sent.matte + sent.glossy) * arriving;
     if uses(USE_LAMPSHADOWS) && !knows_lamp_part() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
@@ -180,8 +184,7 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         }
     }
     if surface.scatter > 0.0 {
-        matte += arrives * matte_brdf(surface, to_light / distance) * light.color
-            * falloff(distance, light.range);
+        matte += arrives * sent.matte * arriving;
     }
     return color * arrives;
 }
@@ -189,7 +192,8 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
 fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
     var light = vec3f(0.0);
     if uses(USE_SUN) {
-        let whole = brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb;
+        let sent = sent_on(surface, frame.sun_direction.xyz);
+        let whole = (sent.matte + sent.glossy) * frame.sun_color.rgb;
         var sun = 1.0;
         if uses(USE_SHADOWS) && any(whole > vec3f(0.0)) {
             let to_sun = lit_side(surface, frame.sun_direction.xyz);
@@ -206,7 +210,7 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
         sun *= cloud_shadow(surface.position);
         light += whole * sun;
         if surface.scatter > 0.0 {
-            matte += matte_brdf(surface, frame.sun_direction.xyz) * frame.sun_color.rgb * sun;
+            matte += sent.matte * frame.sun_color.rgb * sun;
         }
     }
     if uses(USE_LIGHTS) {
@@ -241,17 +245,34 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
 }
 
 // The light from all around: `diffuse` is all light on the surface, and `reflected` the
-// brightness in the direction it mirrors.
-fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f) -> vec3f {
+// brightness in the direction it mirrors. `varnished` is the same for clear varnish on it.
+fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f, varnished: vec3f) -> vec3f {
     let n_v = saturate(dot(surface.normal, surface.view));
     let table = textureSampleLevel(
         reflection_table, linear_sampler, vec2f(n_v, surface.roughness), 0.0).xy;
-    let specular = reflectance(surface) * table.x + grazing_reflectance(surface) * table.y;
-    let own = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
-    if surface.scatter > 0.0 {
-        matte += own * diffuse;
+    var specular = reflectance(surface) * table.x + grazing_reflectance(surface) * table.y;
+    var own = (1.0 - specular) * (1.0 - surface.metallic) * surface.color / PI;
+    var varnish = vec3f(0.0);
+    if surface.special {
+        if surface.fuzz > 0.0 {
+            let sum = fuzz_sum(surface.roughness, n_v);
+            let most = max(surface.tint.r, max(surface.tint.g, surface.tint.b));
+            own *= 1.0 - surface.fuzz * most * sum;
+            specular = mix(specular, surface.tint * sum, surface.fuzz);
+        }
+        if surface.coat > 0.0 {
+            let coat = textureSampleLevel(reflection_table, linear_sampler,
+                vec2f(n_v, surface.coat_roughness), 0.0).xy;
+            varnish = varnished * surface.coat * (0.04 * coat.x + coat.y);
+            let left = 1.0 - coat_fresnel(surface, n_v);
+            own *= left;
+            specular *= left;
+        }
     }
-    return own * diffuse + specular * reflected;
+    if surface.scatter > 0.0 {
+        matte += own * diffuse * (1.0 - surface.occluded);
+    }
+    return own * diffuse + specular * reflected + varnish;
 }
 
 // Light also bounces between the surfaces that block each other, more so if they are bright.
@@ -309,6 +330,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         surface.translucent = leaf.x;
         surface.dull = leaf.y;
         surface.scatter = leaf.z;
+        if all(pixel < textureDimensions(traits_texture)) {
+            surface = unpack_traits(textureLoad(traits_texture, pixel, 0).rg, surface);
+        }
         light = direct_light(surface, uv, depth);
         let probes = uses(USE_GI) && frame.probe_levels[0].w > 0.0;
         var seen = vec4f(0.0);
@@ -317,7 +341,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         if uses(USE_SKY) || probes || seen.a > 0.0 {
             let blur = surface.roughness * surface.roughness;
-            let mirrored = reflect(-view, surface.normal);
+            var mirrored = reflect(-view, surface.normal);
+            if surface.stretch != 0.0 {
+                // What is mirrored is longer across the lines: from "Moving Frostbite to Physically Based
+                // Rendering" (Lagarde and de Rousiers, 2014).
+                let axes = brushed_basis(surface);
+                let line = select(axes[0], axes[1], surface.stretch > 0.0);
+                let bent = normalize(cross(cross(line, view), line));
+                let turned = normalize(mix(surface.normal, bent,
+                    abs(surface.stretch) * saturate(5.0 * surface.roughness)));
+                mirrored = reflect(-view, turned);
+            }
+            var varnished = vec3f(0.0);
+            // What is not the color of the surface already.
+            let through = select(vec3f(1.0), surface.tint, surface.special);
             var diffuse = vec3f(0.0);
             var reflected = vec3f(0.0);
             if uses(USE_SKY) {
@@ -330,9 +367,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 }
                 diffuse = front;
                 if surface.translucent > 0.0 {
-                    diffuse = mix(front, sky_irradiance(-surface.normal), surface.translucent);
+                    diffuse = mix(front, sky_irradiance(-surface.normal) * through, surface.translucent);
                 }
                 reflected = mix(sky_reflection(mirrored, surface.roughness), front / PI, blur);
+                if surface.coat > 0.0 {
+                    let rough = surface.coat_roughness;
+                    varnished = mix(sky_reflection(mirrored, rough), front / PI, rough * rough);
+                }
             }
             var around = ProbeLight();
             if probes {
@@ -343,7 +384,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 if surface.translucent > 0.0 {
                     let back = probe_light_at(position, -surface.normal, view, mirrored);
                     if back.ready {
-                        diffuse = mix(diffuse, back.diffuse, surface.translucent);
+                        diffuse = mix(diffuse, back.diffuse * through, surface.translucent);
                     }
                 }
                 // Probes know no details. So where the sky is open, show it instead.
@@ -353,16 +394,27 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 let sharp = mix(
                     around.mirrored / PI, sky_reflection(mirrored, surface.roughness), clear);
                 reflected = mix(sharp, around.mirrored / PI, blur);
+                if surface.coat > 0.0 {
+                    let rough = surface.coat_roughness;
+                    let sharp = mix(around.mirrored / PI, sky_reflection(mirrored, rough), clear);
+                    varnished = mix(sharp, around.mirrored / PI, rough * rough);
+                }
             }
             if uses(USE_GTAO) {
                 let visible = textureLoad(occlusion_texture, pixel, 0).r;
                 diffuse *= with_bounces(visible, surface.color);
                 reflected *= reflection_visibility(
                     visible, saturate(dot(surface.normal, view)), surface.roughness);
+                varnished *= visible;
             }
             // What is in the picture is better known than what the sky and the probes say.
-            reflected = mix(reflected, seen.rgb, seen.a);
-            light += ambient_light(surface, diffuse, reflected);
+            if surface.coat > 0.0 {
+                // The varnish is what mirrors it.
+                varnished = mix(varnished, seen.rgb, seen.a);
+            } else {
+                reflected = mix(reflected, seen.rgb, seen.a);
+            }
+            light += ambient_light(surface, diffuse, reflected, varnished) * (1.0 - surface.occluded);
         }
         if uses(USE_SUBSURFACE) && surface.scatter > 0.0 {
             matte = matte / max(surface.color, vec3f(1e-3));

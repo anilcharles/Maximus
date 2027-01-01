@@ -76,7 +76,7 @@ impl Subsurface {
         device: &wgpu::Device,
         pipeline: &wgpu::RenderPipeline,
         frame_buffer: &wgpu::Buffer,
-        [color, depth, matte]: [&TextureView; 3],
+        [color, depth, matte, traits]: [&TextureView; 4],
     ) -> Self {
         let layout = pipeline.get_bind_group_layout(0);
         let resources = [
@@ -84,6 +84,7 @@ impl Subsurface {
             (1, view(color)),
             (2, view(depth)),
             (3, view(matte)),
+            (4, view(traits)),
         ];
         Self {
             pipeline: pipeline.clone(),

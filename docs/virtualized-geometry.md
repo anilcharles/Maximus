@@ -10,7 +10,8 @@ It is off in every preset. Switch it on in the **Render** tab under **Large Scen
 ## How it works
 
 1. **Clusters.** Every mesh is cut into clusters of up to 128 triangles. Neighbouring clusters are
-   simplified together, again and again, with `clusterlod.h` from meshoptimizer. A mesh that the
+   simplified together, again and again, with `clusterlod.h` from meshoptimizer. Objects that play
+   animations are not cut, and drawn whole. A mesh that the
    editor shows for the first time is cut in the background, and drawn whole until that is done.
 2. **Loose pieces.** Twigs, leaves and grass vanish if they are simplified as a surface. So each piece
    is simplified on its own, and then every second one is left out while the others grow to cover as

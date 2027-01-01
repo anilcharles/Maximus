@@ -121,7 +121,7 @@ impl Reference {
             glow: renderer.glow().clone(),
             images: renderer.data().colors.clone(),
             pipeline,
-            graphs: renderer.scene.graphs.shader_code(),
+            graphs: renderer.scene.graphs.path_code(),
             part,
             world,
             paths,
@@ -132,8 +132,8 @@ impl Reference {
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
         let graphs = &renderer.scene.graphs;
-        if self.graphs != graphs.shader_code() {
-            self.graphs = graphs.shader_code();
+        if self.graphs != graphs.path_code() {
+            self.graphs = graphs.path_code();
             self.pipeline = create_pipeline(device, graphs, self.memory.method());
         }
         self.images = renderer.data().colors.clone();
@@ -175,6 +175,7 @@ impl Reference {
         }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.world.bend(&mut encoder, renderer.data());
         self.world
             .place(&mut encoder, &renderer.scene, frame.time, false);
         gpu.queue.submit([encoder.finish()]);
@@ -218,7 +219,7 @@ fn create_pipeline(
     let module = gfx::shader_with(
         device,
         "path trace",
-        &(graphs.shader_code() + path_methods::code(method)),
+        &(graphs.path_code() + path_methods::code(method)),
         source,
     );
     gfx::compute_pipeline(device, "path trace", &module, "main")
@@ -587,7 +588,8 @@ impl Live {
                     !scene.changing_materials.is_empty()
                         || scene.objects.iter().any(|object| object.motion.is_some())
                 };
-                if self.placed.is_none_or(|time| time != frame.time && moves()) {
+                let bends = (self.reference.world).bend(&mut encoder, renderer.data());
+                if bends || self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
                     self.reference
                         .world

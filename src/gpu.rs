@@ -116,6 +116,10 @@ impl Gpu {
             max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384),
             // Every image of a scene is a layer.
             max_texture_array_layers: adapter.limits().max_texture_array_layers.min(2048),
+            // The G-buffer has more parts if materials glow, or have varnish, cloth and the like.
+            max_color_attachment_bytes_per_sample: (adapter.limits())
+                .max_color_attachment_bytes_per_sample
+                .clamp(32, 64),
             // The clusters of a large scene take more than usual.
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,

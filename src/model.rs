@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
 
-use glam::{Affine2, Mat3, Mat4, Vec3};
+use glam::{Affine2, Mat3, Mat4, Quat, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
 use image::{RgbaImage, imageops};
 use intel_tex_2::{RgbaSurface, bc7};
@@ -11,10 +11,14 @@ use crate::{
     mesh::Mesh,
     read_files::Stamp,
     scene::{Images, Material},
+    skeleton::{Animation, BoneTrack, Keys, Place, Rig, SkinVertex, upright},
     texture_cache::TextureCache,
 };
 
+mod bones;
 mod fbx;
+
+use bones::{Follows, Skeletons};
 
 /// Larger images are made smaller, or a scene with many of them would fill the main memory. Only virtual
 /// texturing shows them this large: see `LARGEST_WHOLE` in scene_data.rs.
@@ -32,10 +36,14 @@ pub struct Piece {
     pub coarser: bool,
     /// Each has one material.
     pub parts: Vec<(Mesh, Material)>,
+    /// What moves it, if the file has something for that.
+    pub rig: Option<Arc<Rig>>,
 }
 
 pub struct Model {
+    /// None if the file only has animations for the characters of other files.
     pub pieces: Vec<Piece>,
+    pub animations: Vec<Arc<Animation>>,
     /// What `Material::images` refers to.
     pub images: Vec<Arc<Image>>,
     /// What the file has that is not shown.
@@ -73,7 +81,8 @@ fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
 
 const ONE_LEVEL: &str =
     "Only the most detailed level of each object with levels of detail is shown.";
-const NO_ANIMATIONS: &str = "Its animations are left out.";
+const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
+const NO_TRIANGLES: &str = "it has no triangles";
 
 /// A square image, followed by versions of it that are each half as large.
 ///
@@ -501,29 +510,26 @@ impl Model {
             cache,
             has_written: false,
         };
-        let mut pieces = Vec::new();
+        let nodes = Nodes::new(&document, &scene)?;
         let mut notes = Vec::new();
         let mut note = |text| {
             if !notes.contains(&text) {
                 notes.push(text);
             }
         };
-        let roots = coarser(scene.nodes().map(|node| node.name().unwrap_or_default()));
-        for (root, is_coarser) in scene.nodes().zip(roots) {
-            if is_coarser {
-                note(ONE_LEVEL);
-            }
-            let own = Mat4::from_cols_array_2d(&root.transform().matrix());
-            let position = own.w_axis.truncate();
-            let name = root.name().unwrap_or_default().to_owned();
+        let roots: Vec<_> = scene.nodes().collect();
+        let is_coarser = coarser(roots.iter().map(|node| node.name().unwrap_or_default()));
+        if is_coarser.contains(&true) {
+            note(ONE_LEVEL);
+        }
+        let skeletons = nodes.skeletons(&document, &roots, &is_coarser);
+        // The parts of a root. With a rig, they are as they were before the bones moved them.
+        let mut parts_of = |root: &gltf::Node, start: Mat4, mut rig: Option<&mut Rig>| {
             let mut parts = Vec::new();
-            let mut waiting = vec![(root, Mat4::from_translation(-position))];
-            let mut seen = 0;
+            // Where the joints of each skin start in the rig.
+            let mut skins = HashMap::new();
+            let mut waiting = vec![(root.clone(), start)];
             while let Some((node, parent)) = waiting.pop() {
-                seen += 1;
-                if seen > document.nodes().len() {
-                    return Err("an object is inside itself".into());
-                }
                 let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
                 let names = node
                     .children()
@@ -550,39 +556,275 @@ impl Model {
                     if material.emissive_factor() != [0.0; 3] {
                         note("Its glow is left out.");
                     }
-                    let mut mesh = mesh(&primitive, &buffers, place)?;
+                    if primitive.morph_targets().next().is_some() {
+                        note(NO_SHAPES);
+                    }
+                    let mesh = match &mut rig {
+                        Some(rig) => {
+                            let follows = nodes.follows(&node, rig, &mut skins, &buffers)?;
+                            mesh(&primitive, &buffers, Mat4::IDENTITY, Some(follows))?
+                        }
+                        None => mesh(&primitive, &buffers, place, None)?,
+                    };
                     if !mesh.indices.is_empty() {
-                        let material = known.material(&material)?;
-                        mesh.cutout = material.images.cutoff > 0.0;
-                        mesh.tile_without_uvs(material.images.any());
-                        parts.push((mesh, material));
+                        parts.push((mesh, known.material(&material)?));
                     }
                 }
             }
-            if !parts.is_empty() {
-                pieces.push(Piece {
-                    name,
-                    position,
-                    coarser: is_coarser,
-                    parts,
-                });
+            Ok::<_, String>(parts)
+        };
+        let mut pieces = Vec::new();
+        for planned in skeletons.plan(roots.len()) {
+            let (index, root) = (planned.root, &roots[planned.root]);
+            let own = Mat4::from_cols_array_2d(&root.transform().matrix());
+            let position = own.w_axis.truncate();
+            let mut piece = Piece {
+                name: root.name().unwrap_or_default().to_owned(),
+                position,
+                coarser: is_coarser[index] || planned.is_part,
+                parts: Vec::new(),
+                rig: None,
+            };
+            if let Some((members, bones)) = planned.group {
+                let mut rig = Rig {
+                    bones,
+                    joints: Vec::new(),
+                    base: Mat4::from_translation(-position),
+                    bends: false,
+                };
+                for member in members {
+                    let parts = parts_of(&roots[member], Mat4::IDENTITY, Some(&mut rig))?;
+                    piece.parts.extend(parts);
+                }
+                piece.hang_on(rig);
+            } else {
+                piece.parts = parts_of(root, Mat4::from_translation(-position), None)?;
+            }
+            for (mesh, material) in &mut piece.parts {
+                mesh.cutout = material.images.cutoff > 0.0;
+                mesh.tile_without_uvs(material.images.any());
+            }
+            if !piece.parts.is_empty() {
+                pieces.push(piece);
             }
         }
-        if document.animations().next().is_some() {
-            note(NO_ANIMATIONS);
-        }
-        if pieces.is_empty() {
-            return Err("it has no triangles".into());
+        let animations = nodes.animations(&document, &buffers);
+        let animations = bones::named(animations, path);
+        if pieces.is_empty() && animations.is_empty() {
+            return Err(NO_TRIANGLES.into());
         }
         if let Some(cache) = cache.filter(|_| known.has_written) {
             cache.tidy();
         }
         Ok(Self {
             pieces,
+            animations,
             images: known.images,
             notes,
             files,
         })
+    }
+}
+
+impl Piece {
+    /// Puts its parts where the bones are when nothing plays.
+    fn hang_on(&mut self, rig: Rig) {
+        let joints = rig.joints(&rig.rest());
+        for (mesh, _) in &mut self.parts {
+            mesh.follow(&joints);
+        }
+        self.rig = Some(Arc::new(rig));
+    }
+}
+
+/// How the objects of a glTF file hang on each other.
+struct Nodes {
+    names: Vec<String>,
+    /// Those that the scene shows, each after the one that it hangs on.
+    order: Vec<(usize, Option<usize>)>,
+    rest: Vec<Place>,
+}
+
+impl Nodes {
+    fn new(document: &gltf::Document, scene: &gltf::Scene) -> Result<Self, String> {
+        let names = document
+            .nodes()
+            .map(|node| node.name().unwrap_or_default().to_owned());
+        let rest = document.nodes().map(|node| {
+            let (position, rotation, scale) = node.transform().decomposed();
+            let rotation = Quat::from_array(rotation);
+            Place {
+                position: position.into(),
+                rotation: upright(rotation),
+                scale: scale.into(),
+            }
+        });
+        let mut order = Vec::new();
+        let mut waiting: Vec<_> = scene.nodes().map(|node| (node, None)).collect();
+        while let Some((node, parent)) = waiting.pop() {
+            order.push((node.index(), parent));
+            if order.len() > document.nodes().len() {
+                return Err("an object is inside itself".into());
+            }
+            waiting.extend(node.children().map(|child| (child, Some(node.index()))));
+        }
+        Ok(Self {
+            names: bones::unlike(names),
+            order,
+            rest: rest.collect(),
+        })
+    }
+
+    /// How what an object hangs on is turned when nothing plays.
+    fn hangs(&self, node: usize) -> Quat {
+        let parent = |node: usize| self.order.iter().find(|(own, _)| *own == node)?.1;
+        let above = std::iter::successors(parent(node), |&node| parent(node));
+        let turned = above.fold(Quat::IDENTITY, |below, node| {
+            self.rest[node].rotation * below
+        });
+        turned.normalize()
+    }
+
+    fn skeletons(
+        &self,
+        document: &gltf::Document,
+        roots: &[gltf::Node],
+        is_coarser: &[bool],
+    ) -> Skeletons {
+        let mut skeletons = Skeletons::new(document.nodes().len());
+        for &(node, parent) in &self.order {
+            skeletons.add(node, parent, &self.names[node], self.rest[node]);
+        }
+        for node in document.nodes().filter(|node| node.mesh().is_some()) {
+            skeletons.has_mesh(node.index());
+            for joint in node.skin().iter().flat_map(|skin| skin.joints()) {
+                skeletons.join(node.index(), joint.index());
+            }
+        }
+        for channel in document.animations().flat_map(|a| a.channels()) {
+            skeletons.moves(channel.target().node().index());
+        }
+        let roots: Vec<_> = roots.iter().map(|root| root.index()).collect();
+        skeletons.finish(&roots, is_coarser);
+        skeletons
+    }
+
+    /// What the vertices of an object's mesh follow, which gets a place in the rig.
+    fn follows(
+        &self,
+        node: &gltf::Node,
+        rig: &mut Rig,
+        skins: &mut HashMap<usize, u16>,
+        buffers: &[gltf::buffer::Data],
+    ) -> Result<Follows, String> {
+        let bone = |node: usize| {
+            let mut bones = rig.bones.iter();
+            bones.position(|bone| bone.name == self.names[node])
+        };
+        let bones = node.skin().and_then(|skin| {
+            let bones: Option<Vec<_>> = skin.joints().map(|joint| bone(joint.index())).collect();
+            Some((skin, bones?))
+        });
+        let Some((skin, bones)) = bones else {
+            // It moves as a whole.
+            let own = bone(node.index()).ok_or("an object has no place")?;
+            return Ok(Follows::One(bones::joint(rig, own, Mat4::IDENTITY)?));
+        };
+        rig.bends = true;
+        if let Some(&first) = skins.get(&skin.index()) {
+            return Ok(Follows::Several {
+                first,
+                count: bones.len(),
+            });
+        }
+        let reader = skin.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
+        let inverses = reader.read_inverse_bind_matrices();
+        let mut inverses = inverses.into_iter().flatten();
+        let mut first = None;
+        let count = bones.len();
+        for bone in bones {
+            let inverse = inverses.next();
+            let inverse =
+                inverse.map_or(Mat4::IDENTITY, |inverse| Mat4::from_cols_array_2d(&inverse));
+            let joint = bones::joint(rig, bone, inverse)?;
+            first.get_or_insert(joint);
+        }
+        let first = first.ok_or("a skin has no bones")?;
+        skins.insert(skin.index(), first);
+        Ok(Follows::Several { first, count })
+    }
+
+    fn animations(
+        &self,
+        document: &gltf::Document,
+        buffers: &[gltf::buffer::Data],
+    ) -> Vec<Animation> {
+        let animations = document.animations().filter_map(|animation| {
+            let mut tracks: Vec<BoneTrack> = Vec::new();
+            for channel in animation.channels() {
+                let node = channel.target().node().index();
+                let name = &self.names[node];
+                let known = tracks.iter().position(|track| track.bone == *name);
+                let known = known.unwrap_or_else(|| {
+                    tracks.push(BoneTrack {
+                        bone: name.clone(),
+                        rest: self.rest[node],
+                        hangs: self.hangs(node),
+                        positions: Keys::default(),
+                        rotations: Keys::default(),
+                        scales: Keys::default(),
+                    });
+                    tracks.len() - 1
+                });
+                read_channel(&channel, buffers, &mut tracks[known]);
+            }
+            Animation::new(animation.name().unwrap_or_default().to_owned(), tracks)
+        });
+        animations.collect()
+    }
+}
+
+/// Adds the keys of a channel to the track of its bone. What can't be read is left out.
+fn read_channel(
+    channel: &gltf::animation::Channel,
+    buffers: &[gltf::buffer::Data],
+    track: &mut BoneTrack,
+) {
+    use gltf::animation::{Interpolation, util::ReadOutputs};
+    let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
+    let (Some(times), Some(values)) = (reader.read_inputs(), reader.read_outputs()) else {
+        return;
+    };
+    let times: Vec<f32> = times.collect();
+    let way = channel.sampler().interpolation();
+    let vectors = |values: Vec<Vec3>| {
+        let (times, values) = match way {
+            Interpolation::CubicSpline => bones::without_curves(&times, &values)?,
+            _ => (times.clone(), values),
+        };
+        Keys::new(times, values, way == Interpolation::Step)
+            .filter(|keys| keys.values.iter().all(|value| value.is_finite()))
+    };
+    match values {
+        ReadOutputs::Translations(values) => {
+            track.positions = vectors(values.map(Vec3::from).collect()).unwrap_or_default();
+        }
+        ReadOutputs::Scales(values) => {
+            track.scales = vectors(values.map(Vec3::from).collect()).unwrap_or_default();
+        }
+        ReadOutputs::Rotations(values) => {
+            let values = values.into_f32().map(Quat::from_array).collect::<Vec<_>>();
+            let keys = match way {
+                Interpolation::CubicSpline => bones::without_curves(&times, &values),
+                _ => Some((times.clone(), values)),
+            };
+            let keys = keys.and_then(|(times, values)| {
+                let values = values.into_iter().map(upright).collect();
+                Keys::new(times, values, way == Interpolation::Step)
+            });
+            track.rotations = keys.unwrap_or_default();
+        }
+        ReadOutputs::MorphTargetWeights(_) => {}
     }
 }
 
@@ -633,6 +875,7 @@ fn mesh(
     primitive: &gltf::Primitive,
     buffers: &[gltf::buffer::Data],
     place: Mat4,
+    follows: Option<Follows>,
 ) -> Result<Mesh, String> {
     let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
     let positions = reader.read_positions().ok_or("a mesh has no points")?;
@@ -683,6 +926,9 @@ fn mesh(
             .map(|normal| (turn * Vec3::from(normal)).normalize_or(Vec3::Y))
             .collect()
     });
+    let follow = follows.map(|follows| follows.of_vertices(&reader, positions.len()));
+    let corners = indices.clone();
+    let is_flat = normals.as_ref().is_none_or(|n| n.len() != positions.len());
     let mut mesh = match normals.filter(|normals| normals.len() == positions.len()) {
         Some(normals) => Mesh::new(positions.iter().copied().zip(normals), indices, uvs),
         // Without directions, every triangle is flat.
@@ -696,6 +942,19 @@ fn mesh(
             Mesh::new(flat, (0..indices.len() as u32).collect(), uvs)
         }
     };
+    if let Some(follow) = follow {
+        let vertices = mesh.vertices.iter().enumerate();
+        let skin = vertices.map(|(index, vertex)| {
+            let source = if is_flat {
+                corners[index] as usize
+            } else {
+                index
+            };
+            let (position, normal) = (vertex.position.into(), vertex.normal.into());
+            SkinVertex::new(position, normal, follow[source].iter().copied())
+        });
+        mesh.skin = skin.collect();
+    }
     mesh.two_sided = material.double_sided();
     Ok(mesh)
 }
@@ -744,6 +1003,186 @@ pub mod tests {
                 {"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}]}"#;
         fs::write(&path, text).unwrap();
         path
+    }
+
+    /// Files with a pillar of two bones, 2 high: `pillar.gltf` stands still in "Idle" and bends to -x in
+    /// "Lean", which also takes it 2 away along z, and `wave.gltf` only has an animation to the other side.
+    /// Each takes a second.
+    pub fn write_pillar(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("maximus-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        let (mut views, mut accessors) = (Vec::new(), Vec::new());
+        let mut add = |bytes: &[u8], component: u32, count: usize, kind: &str, high: f32| {
+            views.push(serde_json::json!({
+                "buffer": 0, "byteOffset": data.len(), "byteLength": bytes.len()
+            }));
+            data.extend(bytes);
+            data.resize(data.len().next_multiple_of(4), 0);
+            accessors.push(serde_json::json!({
+                "bufferView": views.len() - 1, "componentType": component, "count": count,
+                "type": kind, "min": [-0.25, 0.0, -0.25], "max": [0.25, high, 0.25]
+            }));
+            if kind != "VEC3" {
+                let last = accessors.last_mut().unwrap().as_object_mut().unwrap();
+                last.retain(|name, _| name != "min" && name != "max");
+            }
+            if kind == "SCALAR" && component == 5126 {
+                accessors.last_mut().unwrap()["min"] = serde_json::json!([0.0]);
+                accessors.last_mut().unwrap()["max"] = serde_json::json!([high]);
+            }
+            accessors.len() - 1
+        };
+        // Four sides of rings that are 0.25 apart.
+        const RINGS: u16 = 9;
+        let (mut places, mut normals) = (Vec::new(), Vec::new());
+        let (mut joints, mut weights, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+        for side in 0..4_u16 {
+            let angle = f32::from(side) * std::f32::consts::FRAC_PI_2;
+            let (x, z) = (angle.cos().round(), angle.sin().round());
+            for ring in 0..RINGS {
+                let y = f32::from(ring) * 0.25;
+                for edge in [-1.0, 1.0] {
+                    places.push([(x - z * edge) * 0.25, y, (z + x * edge) * 0.25]);
+                    normals.push([x, 0.0, z]);
+                    let upper = (y - 0.75).clamp(0.0, 0.5) * 2.0;
+                    joints.push([0_u8, 1, 0, 0]);
+                    weights.push([1.0 - upper, upper, 0.0, 0.0]);
+                }
+                if ring + 1 < RINGS {
+                    let first = (side * RINGS + ring) * 2;
+                    indices.extend([0, 2, 1, 1, 2, 3].map(|corner| first + corner));
+                }
+            }
+        }
+        let count = places.len();
+        let places = add(bytemuck::cast_slice(&places), 5126, count, "VEC3", 2.0);
+        let normals = add(bytemuck::cast_slice(&normals), 5126, count, "VEC3", 1.0);
+        let joints = add(bytemuck::cast_slice(&joints), 5121, count, "VEC4", 0.0);
+        let weights = add(bytemuck::cast_slice(&weights), 5126, count, "VEC4", 0.0);
+        let length = indices.len();
+        let indices = add(bytemuck::cast_slice(&indices), 5123, length, "SCALAR", 0.0);
+        let inverse = [0.0, -1.0].map(|y| glam::Mat4::from_translation(glam::Vec3::Y * y));
+        let inverse = add(bytemuck::cast_slice(&inverse), 5126, 2, "MAT4", 0.0);
+        let times = add(
+            bytemuck::cast_slice(&[0.0_f32, 1.0]),
+            5126,
+            2,
+            "SCALAR",
+            1.0,
+        );
+        let angle = std::f32::consts::FRAC_PI_2;
+        let [none, left, right] = [0.0, angle, -angle].map(glam::Quat::from_rotation_z);
+        let still = add(bytemuck::cast_slice(&[none, none]), 5126, 2, "VEC4", 0.0);
+        let left = add(bytemuck::cast_slice(&[none, left]), 5126, 2, "VEC4", 0.0);
+        let right = add(bytemuck::cast_slice(&[none, right]), 5126, 2, "VEC4", 0.0);
+        let way = [[0.0_f32; 3], [0.0, 0.0, 2.0]];
+        let way = add(bytemuck::cast_slice(&way), 5126, 2, "VEC3", 2.0);
+        let turn = |name: &str, values: usize, moves: bool| {
+            let mut channels = vec![serde_json::json!({
+                "sampler": 0, "target": { "node": 2, "path": "rotation" }
+            })];
+            if moves {
+                channels.push(serde_json::json!({
+                    "sampler": 1, "target": { "node": 1, "path": "translation" }
+                }));
+            }
+            serde_json::json!({
+                "name": name, "channels": channels,
+                "samplers": [{ "input": times, "output": values }, { "input": times, "output": way }]
+            })
+        };
+        let mut file = serde_json::json!({
+            "asset": { "version": "2.0" }, "scene": 0,
+            "scenes": [{ "nodes": [0, 3] }],
+            "nodes": [
+                { "name": "Armature", "children": [1] },
+                { "name": "Hips", "children": [2] },
+                { "name": "Spine", "translation": [0, 1, 0] },
+                { "name": "Pillar", "mesh": 0, "skin": 0 }
+            ],
+            "meshes": [{ "primitives": [{
+                "attributes": { "POSITION": places, "NORMAL": normals, "JOINTS_0": joints, "WEIGHTS_0": weights },
+                "indices": indices
+            }] }],
+            "skins": [{ "joints": [1, 2], "inverseBindMatrices": inverse }],
+            "animations": [turn("Armature|Lean", left, true), turn("Idle", still, false)],
+            "buffers": [{ "uri": "pillar.bin", "byteLength": data.len() }],
+            "bufferViews": views, "accessors": accessors
+        });
+        fs::write(dir.join("pillar.bin"), &data).unwrap();
+        let path = dir.join("pillar.gltf");
+        fs::write(&path, file.to_string()).unwrap();
+        file["scenes"][0]["nodes"] = serde_json::json!([0]);
+        file["nodes"].as_array_mut().unwrap().pop();
+        file["animations"] = serde_json::json!([turn("mixamo.com", right, false)]);
+        for unused in ["meshes", "skins"] {
+            file.as_object_mut().unwrap().remove(unused);
+        }
+        fs::write(dir.join("wave.gltf"), file.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_character_of_several_meshes_is_one_and_old_scenes_keep_their_pieces() {
+        let path = write_pillar("parts");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["scenes"][0]["nodes"] = serde_json::json!([0, 3, 4]);
+        let hat = serde_json::json!({ "name": "Hat", "mesh": 0, "skin": 0 });
+        file["nodes"].as_array_mut().unwrap().push(hat);
+        fs::write(&path, file.to_string()).unwrap();
+        let model = Model::read(&path, None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let pieces = model.pieces.iter();
+        let pieces = pieces.map(|piece| (piece.coarser, piece.parts.len(), piece.rig.is_some()));
+        let expected = [(true, 1, false), (true, 1, false), (false, 2, true)];
+        assert_eq!(pieces.collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn a_skeleton_and_its_animations_are_read() {
+        let path = write_pillar("bones");
+        let model = Model::read(&path, None).unwrap();
+        let more = Model::read(&path.with_file_name("wave.gltf"), None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        // The skeleton and its mesh are one thing, although the file has them next to each other.
+        assert_eq!(model.pieces.len(), 1);
+        let piece = &model.pieces[0];
+        let rig = piece.rig.as_ref().unwrap();
+        assert!(rig.bends && rig.joints.len() >= 2);
+        let names = |model: &Model| {
+            let all = model.animations.iter();
+            all.map(|one| one.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&model), ["Lean", "Idle"]);
+        assert!(more.pieces.is_empty() && names(&more) == ["wave"]);
+        let (mesh, _) = &piece.parts[0];
+        assert_eq!(mesh.skin.len(), mesh.vertices.len());
+        // Without an animation, nothing is somewhere else than in the file.
+        let highest = |pose: &crate::skeleton::Pose| {
+            let joints = rig.joints(pose);
+            let places = mesh.skin.iter().map(|vertex| vertex.moved(&joints).0);
+            places.fold(
+                [glam::Vec3::NEG_INFINITY, glam::Vec3::INFINITY],
+                |[high, low], place| [high.max(place), low.min(place)],
+            )
+        };
+        let [high, low] = highest(&rig.rest());
+        assert!((high.y - low.y - 2.0).abs() < 1e-3, "{low} {high}");
+        // Bent by 90 degrees, its upper half lies on its side, and it stays in its place.
+        let clip = crate::skeleton::Clip::new(&model.animations[0], rig, true).unwrap();
+        let mut pose = rig.rest();
+        clip.apply(1.0, rig, &mut pose);
+        let [bent, lowest] = highest(&pose);
+        assert!((lowest.x - low.x + 0.75).abs() < 0.02, "{lowest}");
+        assert!(
+            (bent.z - high.z).abs() < 0.02 && bent.y - low.y < 1.4,
+            "{bent}"
+        );
+        let goes = crate::skeleton::Clip::new(&model.animations[0], rig, false).unwrap();
+        goes.apply(1.0, rig, &mut pose);
+        assert!((highest(&pose)[0].z - high.z - 2.0).abs() < 0.02);
     }
 
     #[test]

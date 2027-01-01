@@ -64,6 +64,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |
+| `src/material_functions.rs` | Material functions and named reroutes: graphs that are put into others |
+| `src/graph_layout.rs` | Aligning nodes, and which ones have to do with each other |
 | `src/material_values.rs` | What the nodes give at a point, worked out by the processor. The formulas have to match those in the shader |
 | `src/displacement.rs` | Displacement: moving the surface of a mesh by its material |
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
@@ -81,12 +83,18 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
+| `src/player_script_old.rs` | The player before it had health, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
 | `src/code_editor.rs` | What the editor does with code files, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
 | `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
+| `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
+| `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
+| `src/character_ui.rs` | How they look in the inspector |
+| `src/character_tools.rs` | What AI tools can do with them |
+| `src/skinning.rs` | Bending their meshes on the graphics card |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
@@ -104,6 +112,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
 | `src/model/fbx.rs` | Reading FBX models |
+| `src/model/bones.rs` | Finding the skeletons and animations in those files |
 | `src/read_files.rs` | Models, images and HDRIs that stay in memory for when a scene opens again |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |
@@ -132,6 +141,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/subsurface.rs` | Light that gets into skin and wax |
 | `src/particles.rs` | Smoke, dust and sparks |
 | `src/water.rs` | Water with waves |
+| `src/glass.rs` | See-through objects, which bend what is behind them |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
@@ -155,6 +165,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
+| `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |

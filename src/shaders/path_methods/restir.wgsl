@@ -106,12 +106,19 @@ fn worth(hit: Hit, found: Found) -> f32 {
     return dot(reflected(hit, direction) * found.light, vec3f(0.2126, 0.7152, 0.0722));
 }
 
+// If a surface can use what its neighbors found.
+fn shares(hit: Hit) -> bool {
+    let surface = hit.surface;
+    return sharpest_roughness(surface) >= 0.25 && surface.translucent == 0.0
+        && surface.scatter == 0.0;
+}
+
 // `light` is what the path found that `own` started.
 fn shared_light(hit: Hit, own: Bounce, light: vec3f) -> Shared {
     let surface = hit.surface;
     var out: Shared;
     // Mirrors show each pixel something else.
-    if surface.roughness < 0.25 || surface.translucent > 0.0 {
+    if !shares(hit) {
         share_nothing();
         out.light = own.weight * light;
         out.direction = own.direction;

@@ -61,15 +61,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         // As if everything were matte: a mirrored lamp is too rare to be found evenly.
         hit.surface.roughness = 1.0;
         hit.surface.metallic = 0.0;
+        // The same for varnish, whose sparks would fill a probe with light.
+        hit.only_matte = hit.surface.special;
         if uses(USE_SUN) {
-            ray.light += sunlight(hit);
+            let found = sunlight(hit);
+            ray.light += select(found, vec3f(0.0), is_dark(found));
         }
         if uses(USE_LIGHTS) {
-            ray.light += lamplight(hit);
+            let found = lamplight(hit);
+            ray.light += select(found, vec3f(0.0), is_dark(found));
         }
         let around_hit = probe_light_at(
             hit.surface.position, hit.surface.normal, -direction, hit.surface.normal);
-        ray.light += around_hit.diffuse * hit.surface.color / PI;
+        ray.light += around_hit.diffuse * hit.surface.color * (1.0 - hit.surface.occluded) / PI;
         pass_demand_on(probe, direction, hit.surface);
     }
     // One broken value would stay in the probes, and spread to all of them until everything is black.

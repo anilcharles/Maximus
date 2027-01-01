@@ -16,3 +16,7 @@ fn shared_light(hit: Hit, own: Bounce, light: vec3f) -> Shared {
 }
 
 fn share_nothing() {}
+
+fn shares(hit: Hit) -> bool {
+    return false;
+}

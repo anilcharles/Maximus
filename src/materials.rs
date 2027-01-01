@@ -140,7 +140,7 @@ impl MaterialAsset {
         // Whoever has more parents than there are materials is in a loop.
         for _ in 0..=all.len() {
             match &material.source {
-                Source::Nodes { graph, .. } => return Some((material, graph, values)),
+                Source::Nodes { graph, .. } => return Some((material, graph.real(), values)),
                 Source::Instance {
                     parent,
                     values: own,
@@ -169,6 +169,12 @@ pub struct Graphs {
     pub change: bool,
     /// Some have an emissive color.
     pub glow: bool,
+    /// Some have what only few materials have: see `Compiled::traits`.
+    pub traits: bool,
+    /// Some are see-through.
+    pub see_through: bool,
+    /// Light gets into some materials, also into those without nodes.
+    pub scatters: bool,
 }
 
 impl Graphs {
@@ -181,6 +187,8 @@ impl Graphs {
         self.code += &compiled.code.replace('#', &self.count.to_string());
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
+        self.traits |= compiled.traits;
+        self.see_through |= compiled.see_through;
         Some(self.count)
     }
 
@@ -197,14 +205,14 @@ impl Graphs {
             }
         }
         format!(
-            "{}\n{}
+            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
                     default: {{}}
                 }}
                 // Never happens, but shaders have to use everything that is bound to them.
-                var out: GraphResult;
+                var out = graph_plain();
                 out.color = parameters[v].xyz;
                 return out;
             }}
@@ -220,8 +228,20 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.traits || self.see_through,
+            self.see_through,
             include_str!("shaders/graph.wgsl"),
             self.code,
+        )
+    }
+
+    /// The same for following light. What no material needs is left out, because the processor may
+    /// take too long to get a larger shader ready.
+    pub fn path_code(&self) -> String {
+        format!(
+            "const HAS_SCATTER = {};\n{}",
+            self.scatters,
+            self.shader_code()
         )
     }
 }
@@ -275,6 +295,7 @@ impl<'a> Maker<'a> {
     /// One graph that is in no document, as it looks at one of its nodes if there is a `shown`.
     pub fn graph(&mut self, graph: &Graph, shown: Option<u32>) -> Option<Material> {
         let compiled = graph.compile(shown);
+        let graph = graph.real();
         let number = self.graphs.add_code(&compiled)?;
         Some(self.fill(number, &compiled, graph, &BTreeMap::new()))
     }
@@ -307,11 +328,14 @@ impl<'a> Maker<'a> {
                 _ => [value.number(), 0.0, 0.0, 0.0],
             });
         }
+        let (translucent, subsurface) = graph.inside();
         Material {
             graph: number,
             parameters: first,
-            translucent: graph.translucent,
-            scatter: graph.subsurface / 1000.0,
+            translucent,
+            scatter: subsurface / 1000.0,
+            see_through: compiled.see_through,
+            two_sided: compiled.two_sided,
             images: Images {
                 cutoff: if compiled.masked { 1.0 } else { 0.0 },
                 ..Images::NONE
@@ -358,10 +382,10 @@ mod tests {
         let mut maker = Maker::new(&all, &|_| None);
         let made: Vec<_> = (1..=3).map(|id| maker.material(id).unwrap()).collect();
         assert!(made.iter().all(|material| material.graph == 1));
-        // After the clip value and the plain base color, metal and so on.
+        // After the clip value and the plain base color, metal and specular.
         let shine = made.iter().map(|material| {
             let own = &maker.graphs.parameters[material.parameters as usize..];
-            own[3][0]
+            own[4][0]
         });
         assert_eq!(shine.collect::<Vec<_>>(), [0.5, 0.1, 0.1]);
         assert!(maker.material(4).is_none() && maker.material(9).is_none());

@@ -6,14 +6,19 @@ use std::{
     sync::Arc,
 };
 
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use image::{DynamicImage, RgbaImage, imageops};
 
-use super::{Image, Model, NO_ANIMATIONS, ONE_LEVEL, Piece, coarser, level_of};
+use super::{
+    Image, Model, NO_SHAPES, NO_TRIANGLES, ONE_LEVEL, Piece,
+    bones::{self, Skeletons},
+    coarser, level_of,
+};
 use crate::{
     mesh::Mesh,
     read_files::Stamp,
     scene::{Images, Material},
+    skeleton::{Animation, BoneTrack, Keys, Place, Rig, SkinVertex, upright},
     texture_cache::TextureCache,
 };
 
@@ -40,6 +45,8 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         generate_missing_normals: true,
         // Blender writes roughness and metal in places that are meant for something else.
         use_blender_pbr_material: true,
+        // Some programs don't let the size of a bone count for those that hang on it.
+        inherit_mode_handling: ufbx::InheritModeHandling::Compensate,
         node_depth_limit: DEEPEST,
         file_format: ufbx::FileFormat::Fbx,
         ..Default::default()
@@ -60,46 +67,239 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
     let mut pieces = Vec::new();
     let roots = visible(&scene.root_node, &mut known.notes);
     let simpler = coarser(roots.iter().map(|node| &*node.element.name));
-    for (root, is_coarser) in roots.into_iter().zip(simpler) {
+    let names = scene.nodes.iter().map(|node| node.element.name.to_string());
+    let names = bones::unlike(names);
+    let skeletons = skeletons(&scene, &names, &roots, &simpler);
+    let bone_names = Bones { names: &names };
+    for planned in skeletons.plan(roots.len()) {
+        let (index, root) = (planned.root, &roots[planned.root]);
         // No scene has used them yet, so they don't have to be kept at all.
-        if is_coarser {
+        if simpler[index] {
             note(&mut known.notes, ONE_LEVEL);
             continue;
         }
         let position = matrix(&root.node_to_world).w_axis.truncate();
-        let mut parts = Vec::new();
-        let mut waiting = vec![root];
-        while let Some(node) = waiting.pop() {
-            waiting.extend(children(node, &mut known.notes));
-            if let Some(mesh) = &node.mesh {
-                let place = Mat4::from_translation(-position) * matrix(&node.geometry_to_world);
-                known.parts(node, mesh, place, &mut parts)?;
+        let mut piece = Piece {
+            name: root.element.name.to_string(),
+            position,
+            coarser: planned.is_part,
+            parts: Vec::new(),
+            rig: None,
+        };
+        let (members, mut rig) = match planned.group {
+            Some((members, bones)) => {
+                let top = place(&scene.root_node.local_transform).matrix();
+                let rig = Rig {
+                    bones,
+                    joints: Vec::new(),
+                    base: Mat4::from_translation(-position) * top,
+                    bends: false,
+                };
+                (members, Some(rig))
+            }
+            None => (vec![index], None),
+        };
+        for member in members {
+            let mut waiting = vec![roots[member]];
+            while let Some(node) = waiting.pop() {
+                waiting.extend(children(node, &mut known.notes));
+                if let Some(mesh) = &node.mesh {
+                    if !mesh.blend_deformers.is_empty() {
+                        note(&mut known.notes, NO_SHAPES);
+                    }
+                    let (place, follows) = match &mut rig {
+                        Some(rig) => (Mat4::IDENTITY, Some(bone_names.follows(node, mesh, rig)?)),
+                        None => {
+                            let place = matrix(&node.geometry_to_world);
+                            (Mat4::from_translation(-position) * place, None)
+                        }
+                    };
+                    known.parts(node, mesh, place, follows.as_ref(), &mut piece.parts)?;
+                }
             }
         }
-        if !parts.is_empty() {
-            pieces.push(Piece {
-                name: root.element.name.to_string(),
-                position,
-                coarser: false,
-                parts,
-            });
+        if let Some(rig) = rig {
+            piece.hang_on(rig);
+        }
+        for (mesh, material) in &mut piece.parts {
+            mesh.tile_without_uvs(material.images.any());
+        }
+        if !piece.parts.is_empty() {
+            pieces.push(piece);
         }
     }
-    if !scene.anim_curves.is_empty() {
-        note(&mut known.notes, NO_ANIMATIONS);
-    }
-    if pieces.is_empty() {
-        return Err("it has no triangles".into());
+    let animations = bones::named(animations(&scene, &names), path);
+    if pieces.is_empty() && animations.is_empty() {
+        return Err(NO_TRIANGLES.into());
     }
     if let Some(cache) = cache.filter(|_| known.has_written) {
         cache.tidy();
     }
     Ok(Model {
         pieces,
+        animations,
         images: known.images,
         notes: known.notes,
         files: known.files,
     })
+}
+
+fn place(transform: &ufbx::Transform) -> Place {
+    let rotation = quat(transform.rotation);
+    Place {
+        position: vector(transform.translation),
+        rotation: upright(rotation),
+        scale: vector(transform.scale),
+    }
+}
+
+fn quat(q: ufbx::Quat) -> Quat {
+    Quat::from_xyzw(q.x as f32, q.y as f32, q.z as f32, q.w as f32)
+}
+
+fn id(node: &ufbx::Node) -> usize {
+    node.element.typed_id as usize
+}
+
+fn skeletons(
+    scene: &ufbx::Scene,
+    names: &[String],
+    roots: &[&ufbx::Node],
+    simpler: &[bool],
+) -> Skeletons {
+    let mut skeletons = Skeletons::new(scene.nodes.len());
+    let top = scene.root_node.children.iter();
+    let mut waiting: Vec<(&ufbx::Node, _)> = top.map(|node| (&**node, None)).collect();
+    while let Some((node, parent)) = waiting.pop() {
+        let index = id(node);
+        skeletons.add(index, parent, &names[index], place(&node.local_transform));
+        waiting.extend(node.children.iter().map(|child| (&**child, Some(index))));
+    }
+    for node in scene.nodes.iter() {
+        let Some(mesh) = &node.mesh else {
+            continue;
+        };
+        skeletons.has_mesh(id(node));
+        let clusters = mesh.skin_deformers.iter().flat_map(|skin| &skin.clusters);
+        for bone in clusters.filter_map(|cluster| cluster.bone_node.as_ref()) {
+            skeletons.join(id(node), id(bone));
+        }
+    }
+    let values = scene.anim_layers.iter().flat_map(|layer| &layer.anim_props);
+    for moved in values {
+        if moved.element.type_ == ufbx::ElementType::Node && moved.prop_name.starts_with("Lcl ") {
+            skeletons.moves(moved.element.typed_id as usize);
+        }
+    }
+    let roots: Vec<_> = roots.iter().map(|root| id(root)).collect();
+    skeletons.finish(&roots, simpler);
+    skeletons
+}
+
+/// The animations, with a value for every moment where the curves of the file bend.
+fn animations(scene: &ufbx::Scene, names: &[String]) -> Vec<Animation> {
+    let stacks = scene.anim_stacks.iter();
+    let animations = stacks.filter_map(|stack| {
+        let options = ufbx::BakeOpts {
+            trim_start_time: true,
+            key_reduction_enabled: true,
+            key_reduction_rotation: true,
+            ..Default::default()
+        };
+        let baked = ufbx::bake_anim(scene, &stack.anim, options).ok()?;
+        let vectors = |keys: &[ufbx::BakedVec3]| {
+            let times = keys.iter().map(|key| key.time as f32).collect();
+            Keys::new(
+                times,
+                keys.iter().map(|key| vector(key.value)).collect(),
+                false,
+            )
+        };
+        let tracks = baked.nodes.iter().filter_map(|node| {
+            let index = node.typed_id as usize;
+            // The top of the file turns and scales everything into meters, and doesn't move.
+            let own = scene.nodes.get(index).filter(|node| !node.is_root)?;
+            let turns = node.rotation_keys.iter();
+            let (times, values) = turns
+                .map(|key| {
+                    let rotation = upright(quat(key.value));
+                    (key.time as f32, rotation)
+                })
+                .unzip();
+            let above = std::iter::successors(own.parent.as_deref(), |node| node.parent.as_deref());
+            let hangs = above.fold(Quat::IDENTITY, |below, node| {
+                place(&node.local_transform).rotation * below
+            });
+            Some(BoneTrack {
+                bone: names[index].clone(),
+                rest: place(&own.local_transform),
+                hangs: hangs.normalize(),
+                positions: vectors(&node.translation_keys).unwrap_or_default(),
+                rotations: Keys::new(times, values, false).unwrap_or_default(),
+                scales: vectors(&node.scale_keys).unwrap_or_default(),
+            })
+        });
+        Animation::new(stack.element.name.to_string(), tracks.collect())
+    });
+    animations.collect()
+}
+
+/// For each point of a mesh, the joints that it follows and how much.
+type Following = Vec<Vec<(u16, f32)>>;
+
+struct Bones<'a> {
+    names: &'a [String],
+}
+
+impl Bones<'_> {
+    fn find(&self, rig: &Rig, node: &ufbx::Node) -> Option<usize> {
+        let name = &self.names[id(node)];
+        rig.bones.iter().position(|bone| bone.name == *name)
+    }
+
+    /// What the mesh of an object follows, which gets a place in the rig.
+    fn follows(
+        &self,
+        node: &ufbx::Node,
+        mesh: &ufbx::Mesh,
+        rig: &mut Rig,
+    ) -> Result<Following, String> {
+        let own = self.find(rig, node).ok_or("an object has no place")?;
+        // For what follows no bone, or if there are none.
+        let whole = bones::joint(rig, own, matrix(&node.geometry_to_node))?;
+        let mut following = vec![Vec::new(); mesh.num_vertices];
+        if let Some(skin) = mesh.skin_deformers.first() {
+            let mut joints = Vec::new();
+            for cluster in &skin.clusters {
+                let bone = cluster.bone_node.as_ref();
+                let bone = bone.and_then(|bone| self.find(rig, bone));
+                joints.push(match bone {
+                    Some(bone) => {
+                        rig.bends = true;
+                        let inverse = matrix(&cluster.geometry_to_bone);
+                        Some(bones::joint(rig, bone, inverse)?)
+                    }
+                    None => None,
+                });
+            }
+            for (follows, vertex) in following.iter_mut().zip(skin.vertices.iter()) {
+                let first = vertex.weight_begin as usize;
+                let weights = skin.weights.get(first..first + vertex.num_weights as usize);
+                for weight in weights.into_iter().flatten() {
+                    let joint = joints.get(weight.cluster_index as usize).copied();
+                    if let Some(joint) = joint.flatten().filter(|_| weight.weight > 0.0) {
+                        follows.push((joint, weight.weight as f32));
+                    }
+                }
+            }
+        }
+        for follows in &mut following {
+            if follows.is_empty() {
+                follows.push((whole, 1.0));
+            }
+        }
+        Ok(following)
+    }
 }
 
 /// The objects inside one that aren't hidden.
@@ -218,6 +418,7 @@ impl Known<'_> {
         node: &ufbx::Node,
         mesh: &ufbx::Mesh,
         place: Mat4,
+        follows: Option<&Following>,
         parts: &mut Vec<(Mesh, Material)>,
     ) -> Result<(), String> {
         let turn = Mat3::from_mat4(place);
@@ -244,6 +445,7 @@ impl Known<'_> {
             };
             let has_uvs = mesh.vertex_uv.exists;
             let mut points = Vec::new();
+            let mut skin = Vec::new();
             let mut uvs = Vec::new();
             let mut indices = Vec::new();
             // Corners that are alike become one point.
@@ -272,13 +474,20 @@ impl Known<'_> {
                             // v points up in the file.
                             [uv.x, 1.0 - uv.y]
                         });
+                        // Two points at the same place can follow different bones.
+                        let source = follows.map(|_| mesh.vertex_indices[corner]);
                         let key = (
+                            source,
                             point.to_array().map(f32::to_bits),
                             normal.to_array().map(f32::to_bits),
                             uv.map(|uv| uv.map(f32::to_bits)),
                         );
                         let index = *seen.entry(key).or_insert_with(|| {
                             points.push((point, normal));
+                            if let Some((follows, source)) = follows.zip(source) {
+                                let follows = follows[source as usize].iter().copied();
+                                skin.push(SkinVertex::new(point, normal, follows));
+                            }
                             uvs.extend(uv);
                             points.len() as u32 - 1
                         });
@@ -290,9 +499,9 @@ impl Known<'_> {
                 continue;
             }
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
+            mesh.skin = skin;
             mesh.two_sided = surface.two_sided;
             mesh.cutout = surface.material.images.cutoff > 0.0;
-            mesh.tile_without_uvs(surface.material.images.any());
             parts.push((mesh, surface.material));
         }
         Ok(())

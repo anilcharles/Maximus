@@ -56,6 +56,11 @@ type Look = (usize, [Option<usize>; 3], u32);
 
 /// The look of an object, if pictures can show it.
 fn look(scene: &Scene, object: &Object) -> Option<Look> {
+    // A picture can't show how a character moves.
+    let mut characters = scene.characters.iter();
+    if characters.any(|one| one.meshes.contains(&object.mesh)) {
+        return None;
+    }
     let material = &scene.materials[object.material];
     let images = material.images;
     let all = [images.color, images.normal, images.surface];
@@ -231,7 +236,7 @@ pub struct Inputs<'a> {
     /// Those of the G-buffer, unless they read images in tiles.
     pub pipelines: Option<&'a [wgpu::RenderPipeline; 3]>,
     /// Without the one that asks for tiles.
-    pub formats: &'a [Format],
+    pub formats: Vec<Format>,
     pub depth_format: Format,
     pub frame_buffer: &'a wgpu::Buffer,
     pub visibility: &'a Visibility,
@@ -593,6 +598,7 @@ impl Impostors {
                     (5, view(&data.colors)),
                     (6, view(&data.values)),
                     (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                    (9, data.vertices.as_entire_binding()),
                     (8, data.parameters.as_entire_binding()),
                 ],
             );
@@ -682,12 +688,8 @@ impl Impostors {
 }
 
 fn source(inputs: &Inputs) -> String {
-    let mut source = include_str!("shaders/impostors.wgsl").to_owned();
-    if inputs.scene.graphs.glow {
-        source = source.replace("//#glow ", "");
-    } else {
-        source = source.replace("@location(4) wanted", "@location(3) wanted");
-    }
+    let source = include_str!("shaders/impostors.wgsl");
+    let mut source = renderer::with_extra(&inputs.scene.graphs, source);
     if inputs.data.has_tiles() {
         source = source.replace("//#tiles ", "");
     }
