@@ -501,6 +501,7 @@ impl Known<'_> {
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
             mesh.skin = skin;
             mesh.two_sided = surface.two_sided;
+            mesh.name = material.map_or(String::new(), |known| known.element.name.to_string());
             mesh.cutout = surface.material.images.cutoff > 0.0;
             parts.push((mesh, surface.material));
         }

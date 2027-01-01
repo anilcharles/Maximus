@@ -956,6 +956,7 @@ fn mesh(
         mesh.skin = skin.collect();
     }
     mesh.two_sided = material.double_sided();
+    mesh.name = material.name().unwrap_or_default().to_owned();
     Ok(mesh)
 }
 
@@ -1120,6 +1121,17 @@ pub mod tests {
             file.as_object_mut().unwrap().remove(unused);
         }
         fs::write(dir.join("wave.gltf"), file.to_string()).unwrap();
+        path
+    }
+
+    /// The same pillar, whose only material has a name.
+    pub fn write_pillar_of(name: &str, material: &str) -> PathBuf {
+        let path = write_pillar(name);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["materials"] = serde_json::json!([{ "name": material }]);
+        file["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        fs::write(&path, file.to_string()).unwrap();
         path
     }
 

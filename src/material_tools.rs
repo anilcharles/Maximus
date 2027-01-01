@@ -67,7 +67,7 @@ pub struct ChangeMaterial {
     clip: Option<f32>,
     /// How light acts on it. Some inputs of the Material node only count for one of them:
     /// Subsurface Color and Subsurface for Subsurface and Foliage, Clear Coat and Coat Roughness for
-    /// ClearCoat, and Fuzz Color and Cloth for Cloth.
+    /// ClearCoat, Fuzz Color and Cloth for Cloth, and Scatter and Backlit for Hair.
     shading: Option<Shading>,
     /// How much light shines through to the other side, from 0 to 1. More than 0 makes the shading
     /// Foliage, unless it is something special. 0.4 is usual for leaves.

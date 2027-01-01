@@ -11,6 +11,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 use crate::{
     air::{self, Air, CloudNoise},
     camera::{Camera, NEAR},
+    cloth::Breeze,
     decals::{self, Decals},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
@@ -326,6 +327,8 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// The wind, and where the last frame was seen from.
+    breeze: Breeze,
     /// Whether the picture glows, which takes smaller versions of it.
     glows: bool,
     /// How this frame draws the sun's shadow.
@@ -477,6 +480,7 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            breeze: Breeze::default(),
             glows: false,
             planned_shadows: None,
             known_shadows: None,
@@ -504,7 +508,9 @@ impl Renderer {
         if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
-        let mut edit = shared.data.edit(device, &self.queue, &scene, time);
+        let mut edit = shared
+            .data
+            .edit(device, &self.queue, &scene, time, &self.breeze);
         let old_scene = std::mem::replace(&mut self.scene, scene);
         let old = &old_scene.graphs;
         let graphs = &self.scene.graphs;
@@ -1052,9 +1058,14 @@ impl Renderer {
         } else {
             64
         };
-        self.shared
-            .data
-            .update(&self.queue, &self.scene, frame.time, previous.time);
+        let windy = frame.settings.has("wind");
+        let wind = windy.then(|| (self.scene.sky)(frame.time).weather.wind());
+        self.breeze = Breeze {
+            wind: wind.unwrap_or_default(),
+            eye: frame.camera.position,
+        };
+        let times = [frame.time, previous.time];
+        (self.shared.data).update(&self.queue, &self.scene, times, &self.breeze);
         let environment = self.scene.environment.as_ref();
         self.shared.panorama.show(&self.queue, environment);
         let place = frame.camera.position;
@@ -3388,7 +3399,7 @@ mod tests {
         let (number, color) = (Value::Number, Value::Color);
         let red = || ("base_color", color([0.5, 0.05, 0.03]));
         let metal = || ("metallic", number(1.0));
-        use Shading::{ClearCoat, Cloth, DefaultLit, Foliage, Subsurface, Unlit};
+        use Shading::{ClearCoat, Cloth, DefaultLit, Foliage, Hair, Subsurface, Unlit};
         let graphs = [
             ("plain", graph(DefaultLit, &[red()])),
             (
@@ -3436,6 +3447,26 @@ mod tests {
                         red(),
                         ("fuzz_color", color([0.9, 0.5, 0.4])),
                         ("roughness", number(0.7)),
+                    ],
+                ),
+            ),
+            (
+                "brown hair",
+                graph(
+                    Hair,
+                    &[
+                        ("base_color", color([0.2, 0.09, 0.04])),
+                        ("roughness", number(0.4)),
+                    ],
+                ),
+            ),
+            (
+                "fair hair",
+                graph(
+                    Hair,
+                    &[
+                        ("base_color", color([0.7, 0.5, 0.25])),
+                        ("roughness", number(0.3)),
                     ],
                 ),
             ),
@@ -5662,5 +5693,53 @@ mod tests {
         println!("{blurry} at first, then {sharp}, with {loaded} of {all} tiles");
         assert!(sharp < 1.0 && sharp * 2.0 < blurry);
         assert!(loaded > 0 && loaded < all);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_cloak_swings_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar_of("swings", "Cloak");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.position = Vec3::ZERO;
+        // It stands still, but its object doesn't.
+        (pillar.circle, pillar.circling) = ([1.0; 2], 200.0);
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects.push(pillar);
+        let mut pictures = [true, false].map(|is_loose| {
+            if !is_loose {
+                let pillar = document.objects.last_mut().unwrap();
+                pillar.animator.as_mut().unwrap().loose.clear();
+            }
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = frame(&renderer, 0.7);
+            frame.settings.switch("gi", false);
+            renderer.draw_settled(&canvas.view, &frame);
+            let realtime = canvas.read(&gpu).unwrap();
+            let traced = Live::is_possible(&gpu).then(|| {
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                trace(&gpu, &mut renderer, &mut live, 0.7)
+            });
+            (realtime, traced)
+        });
+        let (stiff, loose) = pictures.split_last_mut().unwrap();
+        for (name, loose, stiff) in [
+            ("realtime", Some(&loose[0].0), Some(&stiff.0)),
+            ("path traced", loose[0].1.as_ref(), stiff.1.as_ref()),
+        ] {
+            let (Some(loose), Some(stiff)) = (loose, stiff) else {
+                continue;
+            };
+            save_for_a_look(loose, &format!("swings-{name}"));
+            save_for_a_look(stiff, &format!("stiff-{name}"));
+            let difference = loose.difference(stiff);
+            println!("{name}: {difference} apart");
+            assert!(difference > 0.5, "{name}: {difference}");
+        }
     }
 }

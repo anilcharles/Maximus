@@ -7,6 +7,7 @@ use glam::{Mat4, Vec3, Vec4};
 use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
+    cloth::Breeze,
     gfx,
     mesh::Mesh,
     model::{Image, decompress},
@@ -377,7 +378,7 @@ impl SceneData {
         } = Geometry::new(device, queue, scene, false);
         let largest_image = virtual_textures::TILE;
         let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
-        let skinning = Skinning::new(device, scene, &vertices, &meshes);
+        let skinning = Skinning::new(device, scene, &vertices, &meshes, None);
         let batches = batches(scene, &meshes);
         let Changing {
             objects,
@@ -529,6 +530,7 @@ impl SceneData {
         queue: &wgpu::Queue,
         scene: &Scene,
         time: f32,
+        air: &Breeze,
     ) -> Edit {
         self.moving = moving(scene);
         self.lights_move = scene.lights.iter().any(Light::changes);
@@ -543,12 +545,20 @@ impl SceneData {
             self.uvs = new.uvs;
             self.indices = new.indices;
             self.meshes = new.meshes;
-            self.skinning = Skinning::new(device, scene, &self.vertices, &self.meshes);
             self.sources = scene.meshes.clone();
+        }
+        if !same_meshes
+            || self
+                .skinning
+                .as_ref()
+                .is_some_and(|known| !known.fits(scene))
+        {
+            let last = self.skinning.take();
+            self.skinning = Skinning::new(device, scene, &self.vertices, &self.meshes, last);
         }
         if let Some(skinning) = &mut self.skinning {
             skinning.forget();
-            skinning.update(queue, scene, &mut self.meshes, time, time);
+            skinning.update(queue, scene, &mut self.meshes, time, time, air);
         }
         if let Some(streaming) = &mut self.streaming {
             streaming.objects_changed();
@@ -645,9 +655,15 @@ impl SceneData {
     }
 
     /// Moves everything that moves to where it is at `time`.
-    pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
+    pub fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        [time, previous_time]: [f32; 2],
+        air: &Breeze,
+    ) {
         if let Some(skinning) = &mut self.skinning {
-            skinning.update(queue, scene, &mut self.meshes, time, previous_time);
+            skinning.update(queue, scene, &mut self.meshes, time, previous_time, air);
         }
         for &index in &self.moving {
             self.object_copy[index] = object_data(

@@ -56,7 +56,7 @@ pub fn full_source(extra: &str, source: &str) -> String {
         .any(|code| code.contains("const HAS_TRAITS"))
     {
         // Nobody knows what the materials need.
-        full += "const HAS_TRAITS = true;\n";
+        full += "const HAS_TRAITS = true;\nconst HAS_HAIR = true;\n";
     }
     full += extra;
     if uses("rays") {

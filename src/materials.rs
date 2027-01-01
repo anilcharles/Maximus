@@ -174,6 +174,8 @@ pub struct Graphs {
     pub glow: bool,
     /// Some have what only few materials have: see `Compiled::traits`.
     pub traits: bool,
+    /// Some are hair.
+    pub hair: bool,
     /// Some are see-through.
     pub see_through: bool,
     /// Light gets into some materials, also into those without nodes.
@@ -191,6 +193,7 @@ impl Graphs {
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
         self.traits |= compiled.traits;
+        self.hair |= compiled.hair;
         self.see_through |= compiled.see_through;
         Some(self.count)
     }
@@ -208,7 +211,7 @@ impl Graphs {
             }
         }
         format!(
-            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\n{}\n{}
+            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\nconst HAS_HAIR = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -233,6 +236,7 @@ impl Graphs {
             }}\n",
             self.traits || self.see_through,
             self.see_through,
+            self.hair,
             include_str!("shaders/graph.wgsl"),
             self.code,
         )

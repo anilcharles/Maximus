@@ -98,6 +98,10 @@ struct GraphResult {
     coat: f32,
     coat_roughness: f32,
     cloth: f32,
+    // Only with `hair` do these two count.
+    hair: bool,
+    scatter: f32,
+    backlit: f32,
 }
 
 const FAR_BEHIND = 1e5;
@@ -145,6 +149,15 @@ fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
         surface.along = image_lies(plain.normal, place)[0];
         surface.fuzz = saturate(made.cloth);
         surface.tint = saturate(made.tint);
+        if made.hair {
+            surface.hair = true;
+            // Strands run from the top of the image to its bottom.
+            surface.along = normalize(image_lies(plain.normal, place)[1] + vec3f(0.0, -1e-20, 0.0));
+            surface.stretch = 0.0;
+            surface.metallic = 0.0;
+            surface.messy = saturate(made.scatter);
+            surface.backlit = saturate(made.backlit);
+        }
     }
     return surface;
 }

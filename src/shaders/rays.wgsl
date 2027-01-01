@@ -200,6 +200,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.coat = 0.0;
     (*hit).surface.stretch = 0.0;
     (*hit).surface.fuzz = 0.0;
+    (*hit).surface.hair = false;
     (*hit).glow = vec3f(0.0);
     (*hit).only_glossy = false;
     (*hit).see_through = object.batch == SEE_THROUGH;
@@ -288,7 +289,7 @@ fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
 
 // If light can leave a surface in a direction. Only thin things let it through.
 fn can_leave(hit: Hit, direction: vec3f) -> bool {
-    return hit.surface.translucent > 0.0 || dot(hit.flat_normal, direction) > 0.0;
+    return lets_through(hit.surface) || dot(hit.flat_normal, direction) > 0.0;
 }
 
 // Just off the surface, on the side of `direction`, so that a ray doesn't hit where it starts.

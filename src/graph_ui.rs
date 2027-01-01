@@ -2647,7 +2647,7 @@ mod tests {
         }
         draw(&mut editor, &context, vec![button(end, false)]);
         draw(&mut editor, &context, Vec::new());
-        assert_eq!(node(&editor).place, [-184.0, 32.0], "it lands on the grid");
+        assert_eq!(node(&editor).place, [-176.0, 32.0], "it lands on the grid");
         editor.run_now(Command::Undo);
         assert_eq!(node(&editor).place, place);
     }

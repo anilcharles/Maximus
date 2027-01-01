@@ -233,6 +233,11 @@ struct Surface {
     fuzz: f32,
     // The color of that fuzz, or of light that was inside of it.
     tint: vec3f,
+    // It is made of strands, which go `along`, from their root to their end.
+    hair: bool,
+    // How much light gets around among them, and how much shines through from behind.
+    messy: f32,
+    backlit: f32,
 }
 
 fn uses(technique: u32) -> bool {
@@ -686,10 +691,19 @@ fn pack_traits(surface: Surface) -> vec2u {
         return vec2u(0u);
     }
     let axes = basis(surface.normal);
+    if surface.hair {
+        // Here the way counts: what it mirrors is closer to the root. The roughness of varnish is never 0,
+        // which tells both apart.
+        let way = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / (2.0 * PI) + 1.0);
+        return vec2u(
+            u32(round(surface.occluded * 255.0)) | u32(round(surface.shiny * 15.0)) << 8u
+                | u32(round(surface.messy * 63.0)) << 26u,
+            (u32(round(way * 65536.0)) & 65535u) | u32(round(surface.backlit * 255.0)) << 16u | 1u << 31u);
+    }
     // The other way along the lines is the same.
     let angle = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / PI + 1.0);
     let part = vec4u(round(vec4f(surface.shiny * 15.0, surface.coat * 63.0,
-        surface.roughness * 255.0, surface.stretch * 31.0 + 31.0)));
+        max(surface.roughness * 255.0, 1.0), surface.stretch * 31.0 + 31.0)));
     let tint = vec3u(round(sqrt(saturate(surface.tint)) * 63.0));
     return vec2u(
         u32(round(surface.occluded * 255.0)) | part.x << 8u | part.y << 12u | part.z << 18u
@@ -706,6 +720,16 @@ fn unpack_traits(packed: vec2u, plain: Surface) -> Surface {
     surface.special = true;
     surface.occluded = f32(packed.x & 255u) / 255.0;
     surface.shiny = f32(packed.x >> 8u & 15u) / 15.0;
+    if (packed.x >> 18u & 255u) == 0u {
+        surface.hair = true;
+        surface.messy = f32(packed.x >> 26u) / 63.0;
+        surface.backlit = f32(packed.y >> 16u & 255u) / 255.0;
+        let way = f32(packed.y & 65535u) / 65536.0 * 2.0 * PI;
+        let axes = basis(surface.normal);
+        surface.along = axes[0] * cos(way) + axes[1] * sin(way);
+        surface.tint = vec3f(1.0);
+        return surface;
+    }
     surface.coat = f32(packed.x >> 12u & 63u) / 63.0;
     surface.stretch = f32(packed.x >> 26u) / 31.0 - 1.0;
     let tint = vec3f(vec3u(packed.y, packed.y >> 6u, packed.y >> 12u) & vec3u(63u)) / 63.0;
@@ -800,8 +824,82 @@ fn special_brdf(surface: Surface, light: vec3f) -> Sent {
     return Sent(matte * n_l, glossy * n_l);
 }
 
+// What strands of hair do with light, after "Light Scattering from Human Hair Fibers" (Marschner et al.,
+// 2003), in the short form of "Physically Based Hair Shading in Unreal" (Karis, 2016): what each strand mirrors,
+// what shines through it, and what is mirrored inside, which has its color. What gets around among many strands
+// is added as if it were matte. `blur` is for light that comes from more than one place.
+fn hair_light(surface: Surface, light: vec3f, backlit: f32, blur: f32) -> Sent {
+    let along = surface.along;
+    let view = surface.view;
+    let sine_l = clamp(dot(along, light), -1.0, 1.0);
+    let sine_v = clamp(dot(along, view), -1.0, 1.0);
+    let cosine = max(cos(0.5 * abs(asin(sine_v) - asin(sine_l))), 0.05);
+    let flat_l = light - sine_l * along;
+    let flat_v = view - sine_v * along;
+    let around = clamp(
+        dot(flat_l, flat_v) / sqrt(dot(flat_l, flat_l) * dot(flat_v, flat_v) + 1e-6), -1.0, 1.0);
+    let half_around = sqrt(saturate(0.5 + 0.5 * around));
+    let color = clamp(surface.color, vec3f(1e-4), vec3f(1.0));
+    let sum = sine_l + sine_v;
+    let lobes = hair_lobes(surface, blur);
+
+    // Mirrored by the outside.
+    let mirror = hair_fresnel(sqrt(saturate(0.5 + 0.5 * dot(view, light))));
+    let strength = 2.0 * (0.5 * (1.0 - surface.dull) * (1.0 + surface.shiny));
+    var glossy = vec3f(hair_spread(sum, lobes[0]) * 0.25 * half_around * mirror * strength);
+    // Straight through.
+    let bends = 1.19 / cosine + 0.36 * cosine;
+    let a = 1.0 / bends;
+    let h = half_around * (1.0 + a * (0.6 - 0.8 * around));
+    let enters = 1.0 - hair_fresnel(cosine * sqrt(saturate(1.0 - h * h)));
+    let through = pow(color, vec3f(0.5 * sqrt(saturate(1.0 - h * h * a * a)) / cosine));
+    glossy += hair_spread(sum, lobes[1]) * exp(-3.65 * around - 3.98) * enters * enters * through * backlit;
+    // Mirrored by the inside of the far side.
+    let inside = hair_fresnel(cosine * 0.5);
+    glossy += hair_spread(sum, lobes[2]) * exp(17.0 * around - 16.78)
+        * (1.0 - inside) * (1.0 - inside) * inside * pow(color, vec3f(0.8 / cosine));
+
+    // As if the strands had a side that faces the camera.
+    let side = flat_v / max(length(flat_v), 1e-4);
+    let wrapped = saturate((dot(side, light) + 1.0) * 0.25);
+    let matte = pow(color, vec3f(0.75)) * (wrapped * surface.messy / PI);
+    return Sent(matte, glossy);
+}
+
+// For each of the three, how far along the strand it is moved, and how wide it is.
+fn hair_lobes(surface: Surface, blur: f32) -> array<vec2f, 3> {
+    let wide = blur + max(surface.roughness * surface.roughness, 0.02);
+    return array(vec2f(-0.07, wide), vec2f(0.035, wide * 0.5 + blur * 0.5), vec2f(0.14, wide * 2.0));
+}
+
+fn hair_spread(sum: f32, lobe: vec2f) -> f32 {
+    let away = (sum - lobe.x) / lobe.y;
+    return exp(-0.5 * away * away) / (sqrt(2.0 * PI) * lobe.y);
+}
+
+fn hair_fresnel(cosine: f32) -> f32 {
+    // Hair bends light 1.55 times as much as air.
+    return 0.0465 + 0.9535 * pow(saturate(1.0 - cosine), 5.0);
+}
+
+// How much of even light from all around hair sends on. `blur` is as wide as such light needs.
+fn hair_around(surface: Surface) -> Sent {
+    let flat_v = surface.view - surface.along * dot(surface.along, surface.view);
+    let side = flat_v / max(length(flat_v), 1e-4);
+    let sent = hair_light(surface, side, 0.0, 0.2);
+    return Sent(sent.matte * 2.0 * PI, sent.glossy * 2.0 * PI);
+}
+
+// Light can come out on any side of it.
+fn lets_through(surface: Surface) -> bool {
+    return surface.translucent > 0.0 || surface.hair;
+}
+
 // How much light from `light` a surface sends to the camera, including the cosine.
 fn sent_on(surface: Surface, light: vec3f) -> Sent {
+    if HAS_HAIR && surface.hair {
+        return hair_light(surface, light, surface.backlit, 0.0);
+    }
     let n_l = dot(surface.normal, light);
     if n_l <= 0.0 && surface.translucent <= 0.0 {
         return Sent();

@@ -247,6 +247,10 @@ fn direct_light(surface: Surface, uv: vec2f, depth: f32) -> vec3f {
 // The light from all around: `diffuse` is all light on the surface, and `reflected` the
 // brightness in the direction it mirrors. `varnished` is the same for clear varnish on it.
 fn ambient_light(surface: Surface, diffuse: vec3f, reflected: vec3f, varnished: vec3f) -> vec3f {
+    if surface.hair {
+        let sent = hair_around(surface);
+        return (sent.matte + sent.glossy) * diffuse / PI;
+    }
     let n_v = saturate(dot(surface.normal, surface.view));
     let table = textureSampleLevel(
         reflection_table, linear_sampler, vec2f(n_v, surface.roughness), 0.0).xy;
@@ -341,6 +345,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         }
         if uses(USE_SKY) || probes || seen.a > 0.0 {
             let blur = surface.roughness * surface.roughness;
+            // Hair gets light from every side that the camera can see of a strand.
+            var facing = surface.normal;
+            if surface.hair {
+                facing = normalize(view - surface.along * dot(surface.along, view) + surface.normal * 0.5);
+            }
             var mirrored = reflect(-view, surface.normal);
             if surface.stretch != 0.0 {
                 // What is mirrored is longer across the lines: from "Moving Frostbite to Physically Based
@@ -358,7 +367,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             var diffuse = vec3f(0.0);
             var reflected = vec3f(0.0);
             if uses(USE_SKY) {
-                var front = sky_irradiance(surface.normal);
+                var front = sky_irradiance(facing);
                 if has_clouds() && uses(USE_SUN) {
                     // Clouds send on some of the sunlight they take, in all directions.
                     let taken = 1.0 - cloud_shadow(position);
@@ -377,7 +386,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             }
             var around = ProbeLight();
             if probes {
-                around = probe_light_at(position, surface.normal, view, mirrored);
+                around = probe_light_at(position, facing, view, mirrored);
             }
             if around.ready {
                 diffuse = around.diffuse;

@@ -6,15 +6,16 @@ use std::path::{Path, PathBuf};
 use egui::{Frame, Margin, Popup, ScrollArea, Ui};
 
 use crate::{
-    characters::{Animator, SPEEDS, STARTS},
+    characters::{Animator, Cast, SPEEDS, STARTS},
+    cloth::{self, Kind, Loose},
     code_editor::CodeAct,
     document::Object,
     editor::{Command, Editor, Level, Play},
     file_assets::{FileKind, full_path},
     icons,
     widgets::{
-        Look, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number, property,
-        section, soft, wide_button,
+        Look, choices, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number,
+        property, section, soft, wide_button,
     },
 };
 
@@ -231,6 +232,9 @@ impl Editor {
                     }
                 });
         });
+        if cast.rig.bends {
+            loose_section(ui, &cast, &mut animator.loose);
+        }
         if object.animator.as_ref() != Some(&animator)
             && (object.animator.is_some() || animator != usual)
         {
@@ -307,6 +311,132 @@ impl Editor {
             });
         });
     }
+}
+
+/// What a part is called. Few files have parts without a name.
+pub fn part_name(name: &str) -> &str {
+    if name.is_empty() { "Unnamed" } else { name }
+}
+
+/// The inspector's section for the parts of a character that swing.
+fn loose_section(ui: &mut Ui, cast: &Cast, loose: &mut Vec<Loose>) {
+    section(ui, "Cloth and Hair", |ui| {
+        let mut gone = None;
+        for (place, one) in loose.iter_mut().enumerate() {
+            ui.push_id(place, |ui| {
+                if place > 0 && !is_searching(ui) {
+                    ui.add_space(6.0);
+                }
+                let usual = one.kind.usual(&one.part);
+                property(ui, "Part", false, |ui| {
+                    let room = (ui.available_width() - 34.0).max(20.0);
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(egui::vec2(room, 22.0), left, |ui| {
+                        ui.set_min_width(room);
+                        ui.add(egui::Label::new(part_name(&one.part)).truncate());
+                    });
+                    let hint = "Let this part follow the bones again";
+                    if icon_button(ui, icons::CLOSE, hint, Look::Plain, true).clicked() {
+                        gone = Some(place);
+                    }
+                });
+                if !cast.parts.contains(&one.part) {
+                    ui.label(soft("The model has no such part any more."));
+                }
+                property(ui, "Kind", false, |ui| {
+                    let chosen = Kind::ALL.iter().position(|kind| *kind == one.kind);
+                    let row = ui.scope(|ui| choices(ui, &Kind::ALL.map(Kind::name), chosen));
+                    row.response.on_hover_text(
+                        "Cloth is one sheet that is held at its top. Hair is many strips that are each \
+                         held at their own top, and light acts on it as on hair",
+                    );
+                    if let Some(kind) = row.inner.map(|index| Kind::ALL[index])
+                        && kind != one.kind
+                    {
+                        *one = kind.usual(&one.part);
+                    }
+                });
+                let mut value = |name, value: &mut f32, usual, limits, hint| {
+                    let row = ui.scope(|ui| number(ui, name, value, usual, limits, false));
+                    row.response.on_hover_text(hint);
+                };
+                let parts = cloth::PARTS;
+                value(
+                    "Held",
+                    &mut one.held,
+                    usual.held,
+                    cloth::HELD,
+                    "How much of its height doesn't swing, from the top down",
+                );
+                value(
+                    "Stiffness",
+                    &mut one.stiffness,
+                    usual.stiffness,
+                    parts.clone(),
+                    "How much it resists being bent. Silk has little, and leather a lot",
+                );
+                value(
+                    "Shape",
+                    &mut one.keeps_shape,
+                    usual.keeps_shape,
+                    parts.clone(),
+                    "How much it goes back to how it was modelled, to keep a hairstyle",
+                );
+                value(
+                    "Damping",
+                    &mut one.damping,
+                    usual.damping,
+                    parts,
+                    "How quickly it comes to rest",
+                );
+                value(
+                    "Wind",
+                    &mut one.wind,
+                    usual.wind,
+                    cloth::WINDS,
+                    "How much the wind and the air that it moves through take it along",
+                );
+                value(
+                    "Gap",
+                    &mut one.gap,
+                    usual.gap,
+                    cloth::GAPS,
+                    "How far it stays away from the body, in meters",
+                );
+            });
+        }
+        if let Some(place) = gone {
+            loose.remove(place);
+        }
+        if is_searching(ui) {
+            return;
+        }
+        let is_loose = |part: &&String| loose.iter().any(|one| one.part == **part);
+        let left: Vec<_> = cast.parts.iter().filter(|part| !is_loose(part)).collect();
+        if left.is_empty() {
+            return;
+        }
+        Frame::new()
+            .inner_margin(Margin::symmetric(0, 4))
+            .show(ui, |ui| {
+                let width = ui.available_width() - 12.0;
+                let button = wide_button(ui, icons::PLUS, "Let a Part Swing", false, width);
+                let button = button.on_hover_text(
+                    "Lets a cloak, a skirt or hair swing while the character moves. Parts are told apart \
+                     by their materials in the file of the model. To see it, press Preview or Play",
+                );
+                Popup::menu(&button).show(|ui| {
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for part in left {
+                            let kind = Kind::of_name(part).unwrap_or_default();
+                            if menu_item(ui, part_name(part), kind.name(), false, true) {
+                                loose.push(kind.usual(part));
+                            }
+                        }
+                    });
+                });
+            });
+    });
 }
 
 /// The names of files for AI tools.
