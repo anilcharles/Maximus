@@ -123,6 +123,8 @@ pub struct Savings {
     pub shadows: bool,
     /// In a large scene, fewer probes are lit in each frame.
     pub probes: bool,
+    /// Bounced light only sees trees and the like that are close.
+    pub rays: bool,
 }
 
 impl Default for Savings {
@@ -130,6 +132,7 @@ impl Default for Savings {
         Self {
             shadows: true,
             probes: true,
+            rays: true,
         }
     }
 }
@@ -1512,6 +1515,7 @@ impl Renderer {
         }
         if many_lights && let Some(world) = &mut self.shared.world {
             let mut encoder = self.device.create_command_encoder(&Default::default());
+            world.sees_less(self.savings.rays);
             world.follow(
                 &mut encoder,
                 &self.scene,

@@ -34,6 +34,7 @@ const OWN: &str = "~own";
 /// The same, without one of `Savings`.
 const NO_SHADOWS_KEPT: &str = "~redrawn";
 const MORE_PROBES: &str = "~probes";
+const FAR_RAYS: &str = "~rays";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -290,6 +291,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     test.renderer.savings = Savings {
                         shadows: !name.contains(NO_SHADOWS_KEPT),
                         probes: !name.contains(MORE_PROBES),
+                        rays: !name.contains(FAR_RAYS),
                     };
                     let (mut result, picture) = test.run(camera, moves, *settings)?;
                     let is_good = result["wrong"].as_array().is_some_and(Vec::is_empty);
