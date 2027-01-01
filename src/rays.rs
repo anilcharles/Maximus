@@ -440,7 +440,7 @@ mod tests {
         let mut data = SceneData::new(&gpu.device, &gpu.queue, &first);
         let mut world = World::new(&gpu.device, &gpu.queue, &first, &data);
         let mut go = |world: &mut World, scene: Scene| {
-            let edit = data.edit(&gpu.device, &gpu.queue, &scene, 0.0);
+            let edit = data.edit(&gpu.device, &gpu.queue, &scene, 0.0, &Default::default());
             assert!(edit == Edit::ReplacedMeshes);
             world.edit(&gpu.device, &gpu.queue, &scene, &data, edit);
         };

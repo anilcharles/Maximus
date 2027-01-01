@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     character_ui::file_names,
+    cloth::{Kind, Loose},
     document::Object,
     editor::Editor,
     file_assets::FileKind,
@@ -42,6 +43,10 @@ pub struct ChangeCharacters {
     /// The name of the sound that plays each time one of its feet lands. Empty for none. If it is a Sound
     /// Cue, its parameter Ground gets the name of the material under the foot.
     footsteps: Option<String>,
+    /// Parts that swing, such as a cloak, a skirt or hair. What is left out stays as it was, or gets what is
+    /// usual for its kind.
+    #[serde(default)]
+    swing: Vec<ChangeLoose>,
     /// Objects that the character holds or wears from now on. They stay with one of its bones, and keep
     /// their size. Only for one character at a time. Later, moving them with change_objects changes how
     /// they are held.
@@ -52,6 +57,66 @@ pub struct ChangeCharacters {
     detach: Vec<String>,
     /// Lets all characters move in the viewport while nothing plays, or no longer.
     preview: Option<bool>,
+}
+
+/// How a part of a character swings. Everything from 0 to 1, unless it says otherwise.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeLoose {
+    /// One of the parts of the character in get_objects.
+    part: String,
+    /// False lets it follow the bones again.
+    on: Option<bool>,
+    /// Cloth is one sheet that is held at its top. Hair is many strips that are each held at their own
+    /// top, and light acts on it as on hair.
+    kind: Option<Kind>,
+    /// How much of its height doesn't swing, from the top down.
+    held: Option<f32>,
+    /// How much it resists being bent.
+    stiffness: Option<f32>,
+    /// How much it goes back to how it was modelled.
+    keeps_shape: Option<f32>,
+    /// How quickly it comes to rest.
+    damping: Option<f32>,
+    /// How much the air takes it along, from 0 to 4. 1 is usual.
+    wind: Option<f32>,
+    /// How far it stays away from the body, in meters, from 0 to 0.2.
+    gap: Option<f32>,
+}
+
+impl ChangeLoose {
+    fn apply(&self, parts: &[String], all: &mut Vec<Loose>) -> Result<(), String> {
+        let known = all.iter().position(|one| one.part == self.part);
+        if self.on == Some(false) {
+            all.retain(|one| one.part != self.part);
+            return Ok(());
+        }
+        if known.is_none() && !parts.contains(&self.part) {
+            let parts = parts.join(", ");
+            return Err(format!("There is no part {:?}, only: {parts}", self.part));
+        }
+        let kind = self.kind.or(known.map(|at| all[at].kind));
+        let kind = kind.or(Kind::of_name(&self.part)).unwrap_or_default();
+        let mut one = match known {
+            Some(at) if all[at].kind == kind => all[at].clone(),
+            _ => kind.usual(&self.part),
+        };
+        for (value, given) in [
+            (&mut one.held, self.held),
+            (&mut one.stiffness, self.stiffness),
+            (&mut one.keeps_shape, self.keeps_shape),
+            (&mut one.damping, self.damping),
+            (&mut one.wind, self.wind),
+            (&mut one.gap, self.gap),
+        ] {
+            *value = given.unwrap_or(*value);
+        }
+        match known {
+            Some(at) => all[at] = one,
+            None => all.push(one),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -138,6 +203,11 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
                 None => {}
             }
         }
+        if let Some(animator) = &mut object.animator {
+            for change in &given.swing {
+                change.apply(&cast.parts, &mut animator.loose)?;
+            }
+        }
         object.animator = object.animator.and_then(|own| own.kept(&cast.rig));
         object.check()?;
         editor.document.objects[place] = object;
@@ -191,6 +261,8 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
         "start": shown(&animator.start),
         "in_place": animator.in_place,
         "files": file_names(&animator.files),
+        "parts": cast.parts,
+        "swinging": animator.loose.iter().map(shown).collect::<Vec<_>>(),
         "footsteps": animator.steps.and_then(|id| editor.document.sound(id)).map(|known| &known.name),
     }))
 }
@@ -350,5 +422,57 @@ mod tests {
             object.animator,
             Some(crate::characters::Animator::default())
         );
+    }
+
+    #[test]
+    fn a_tool_lets_parts_of_a_character_swing() {
+        let mut editor = editor();
+        editor.run_for_tool(Command::New);
+        let file = crate::model::tests::write_pillar_of("loose", "Red Cloak");
+        let added = call(&mut editor, "import_model", json!({ "file": file })).unwrap();
+        let place = json!({ "model": added["added"] });
+        let added = call(&mut editor, "place_model", place).unwrap();
+        let name = added["added"][0].as_str().unwrap().to_owned();
+        let get = json!({ "objects": [name] });
+        let shown = call(&mut editor, "get_objects", get.clone()).unwrap();
+        // It swings by itself, because of its name.
+        let character = &shown[0]["character"];
+        assert_eq!(character["parts"], json!(["Red Cloak"]));
+        assert_eq!(character["swinging"][0]["part"], "Red Cloak");
+        assert_eq!(character["swinging"][0]["kind"], "Cloth");
+        let mut swing = |change: serde_json::Value| {
+            let change = json!({ "objects": [name], "swing": [change] });
+            let before = editor.document.clone();
+            let answer = call(&mut editor, "change_characters", change);
+            if answer.is_err() {
+                assert!(editor.document == before);
+            }
+            answer.map(|answer| answer[0]["character"]["swinging"].clone())
+        };
+        let changed = swing(json!({ "part": "Red Cloak", "stiffness": 0.8 })).unwrap();
+        assert_eq!(changed[0]["stiffness"], 0.8);
+        assert!(swing(json!({ "part": "Red Cloak", "stiffness": 3 })).is_err());
+        assert!(swing(json!({ "part": "Hat" })).is_err());
+        let changed = swing(json!({ "part": "Red Cloak", "kind": "Hair", "wind": 2 })).unwrap();
+        assert_eq!(
+            (&changed[0]["kind"], &changed[0]["wind"]),
+            (&json!("Hair"), &json!(2.0))
+        );
+        assert_eq!(changed.as_array().unwrap().len(), 1);
+
+        let scene = file.with_file_name("scene.json");
+        let again = |editor: &mut crate::editor::Editor| {
+            editor.save_file(scene.clone()).unwrap();
+            call(editor, "open_scene", json!({ "file": "scene.json" })).unwrap();
+            let shown = call(editor, "get_objects", get.clone()).unwrap();
+            shown[0]["character"]["swinging"].clone()
+        };
+        assert_eq!(again(&mut editor), changed);
+        // What was switched off stays so, and so does what older scenes have.
+        let off = json!({ "objects": [name], "swing": [{ "part": "Red Cloak", "on": false }] });
+        call(&mut editor, "change_characters", off).unwrap();
+        assert_eq!(again(&mut editor), json!([]));
+        assert!(!std::fs::read_to_string(&scene).unwrap().contains("loose"));
+        remove_dir_all(file.parent().unwrap()).unwrap();
     }
 }

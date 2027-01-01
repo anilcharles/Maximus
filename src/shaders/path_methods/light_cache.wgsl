@@ -29,7 +29,7 @@ fn known_light(hit: Hit, bounces: u32, density: f32) -> vec4f {
     // Places can be told apart in sharp reflections and close to an edge.
     if bounces == 0u || teaches && bounces == 1u || density > 2.0
         || sharpest_roughness(hit.surface) < 0.4
-        || hit.surface.translucent > 0.0 || hit.surface.scatter > 0.0 || hit.distance < size * 1.5 {
+        || lets_through(hit.surface) || hit.surface.scatter > 0.0 || hit.distance < size * 1.5 {
         return vec4f(0.0);
     }
     // From somewhere near, which hides the edges between places.
