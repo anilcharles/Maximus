@@ -377,8 +377,13 @@ mod tests {
         assert_eq!(editor.document.files[0].name, "Sign");
         run(&mut editor, Command::Select(Some(count)));
         run(&mut editor, Command::Delete);
+        let read = editor.library.asset(&path).unwrap().clone();
+        let pictures = &mut editor.materials.model_pictures;
+        pictures.insert(path.clone(), (read, None));
         run(&mut editor, Command::File(FileAct::Delete(id)));
         assert!(editor.document.files.is_empty());
+        // Its picture would keep the model in memory.
+        assert!(editor.materials.model_pictures.is_empty());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -14,7 +14,7 @@ use crate::{
     editor::Editor,
     music::{Cell, Hit, Layer, Music, Parameter, Section, Starts, Then},
     sound_editor::SoundAct,
-    sound_tools::{find_sound, read_node, with},
+    sound_tools::{find_or_make, find_sound, read_node, with},
     synth::{Line, SynthKind, Takes, hit_word},
     tools::shown,
 };
@@ -271,14 +271,6 @@ fn read_synth_node(document: &Document, mut set: JsonObject) -> Result<CueNode, 
         node.inputs = read_inputs(&kind, inputs).map_err(wrong)?;
     }
     Ok(node)
-}
-
-/// The sound with this name, or a new one.
-fn find_or_make(editor: &mut Editor, name: &str, act: SoundAct) -> Result<u32, String> {
-    match find_sound(&editor.document, name) {
-        Ok(id) => Ok(id),
-        Err(_) => Ok(editor.sound_act_quietly(act)?.ok_or("It is gone.")?),
-    }
 }
 
 pub fn change_synth(editor: &mut Editor, change: SynthChange) -> Result<(), String> {

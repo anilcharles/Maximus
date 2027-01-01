@@ -11,6 +11,7 @@ use glam::UVec2;
 
 use crate::{gpu::Gpu, pictures::free_file};
 
+/// What pictures are drawn to: 8-bit sRGB colors, like the ones in files.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// The colors of a picture: red, green and blue for each pixel.

@@ -33,8 +33,6 @@ It is at an early stage: games run inside Maximus and can't be exported as progr
 </tr>
 </table>
 
-**[3D models](https://anilcharles.github.io/Maximus/assets/)**: turn them around in your browser and download them for your own scenes.
-
 ## Get it
 
 You need Git, [Rust](https://rustup.rs) and a C++ compiler. The first build takes a few minutes.

@@ -3,7 +3,7 @@
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Event, Frame, Id, Key, Layout, Margin, Painter, Panel,
-    Popup, Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
+    Popup, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     music::{BARS, BEATS, FADE, Hit, LEVEL, Layer, Music, Section, Starts, TEMPO, Then, bars_of},
     music_player::Place,
     sound_editor::SoundAct,
-    sound_ui::{bar_row, length_text},
+    sound_ui::{bar_row, dashed, length_text, play_button, play_tool},
     sounds::{SoundAsset, VOLUME},
     speakers::Facts,
     widgets::{self, *},
@@ -145,6 +145,10 @@ fn paint_loop(
     bar: f32,
     played: Option<f32>,
 ) {
+    // Music can have many more loops than are in sight.
+    if !painter.clip_rect().intersects(rect) {
+        return;
+    }
     let middle = rect.center().y;
     let columns = (rect.width() / 2.0).max(1.0) as usize;
     let seconds = every.max(1) as f32 * bar;
@@ -180,22 +184,6 @@ fn paint_loop(
         let x = rect.left() + rect.width() * start as f32 / bars as f32;
         painter.vline(x, rect.y_range(), Stroke::new(1.0, EDGE));
     }
-}
-
-fn dashed(painter: &Painter, rect: Rect, color: Color32) {
-    let corners = [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-        rect.left_top(),
-    ];
-    painter.extend(Shape::dashed_line(
-        &corners,
-        Stroke::new(1.0, color),
-        3.0,
-        3.0,
-    ));
 }
 
 /// A section or a file above its loop: the name, and what is at the right.
@@ -332,10 +320,10 @@ impl Editor {
         let Some((id, music)) = self.shown_music().filter(|_| self.can_edit()) else {
             return;
         };
-        let before = music.clone();
-        let mut music = before.clone();
+        let mut music = music.clone();
         let result = change(&mut music).and_then(|()| {
-            let known = self.document.sound(id).filter(|_| music != before);
+            let known = self.document.sound(id);
+            let known = known.filter(|known| known.music.as_ref() != Some(&music));
             let Some(known) = known else { return Ok(()) };
             let mut new: SoundAsset = (**known).clone();
             new.music = Some(music);
@@ -495,11 +483,7 @@ impl Editor {
         Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.horizontal(|ui| {
-                let (icon, text) = match plays {
-                    true => (icons::STOP, "Stop"),
-                    false => (icons::PLAY, "Play"),
-                };
-                if wide_button(ui, icon, text, false, 78.0).clicked() {
+                if play_button(ui, plays, 78.0).clicked() {
                     self.listen_to_cue();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -546,12 +530,7 @@ impl Editor {
             .map(|place| counted(music, place, place.beat));
         let count = music.beats;
         bar(ui, 32.0, PANEL, 6.0, |ui| {
-            let (icon, text) = match plays {
-                true => (icons::STOP, "Stop"),
-                false => (icons::PLAY, "Play"),
-            };
-            let play = wide_button(ui, icon, text, plays, 78.0);
-            if play.on_hover_text(format!("{text}  Enter")).clicked() {
+            if play_tool(ui, plays) {
                 self.listen_to_cue();
             }
             ui.add_space(4.0);
@@ -712,12 +691,7 @@ impl Editor {
             self.play_section(grid.id, &section.name);
         }
         self.section_ruler(&painter, rect.with_min_y(head.bottom()), grid, section);
-        if response.double_clicked() {
-            self.cues.rename = true;
-        }
-        if response.clicked() || response.secondary_clicked() {
-            self.cues.part = Some(part);
-        }
+        self.select_part(&response, part);
         response.context_menu(|ui| {
             if menu_item(ui, "Play", "", false, true) {
                 self.play_section(grid.id, &section.name);
@@ -788,6 +762,16 @@ impl Editor {
         painter.rect_stroke(rect, 3.0, line, StrokeKind::Inside);
     }
 
+    /// A click selects a part, and a double click also lets its name be typed.
+    fn select_part(&mut self, response: &Response, part: MusicPart) {
+        if response.double_clicked() {
+            self.cues.rename = true;
+        }
+        if response.clicked() || response.secondary_clicked() {
+            self.cues.part = Some(part);
+        }
+    }
+
     fn part_menu(
         &mut self,
         ui: &mut Ui,
@@ -823,21 +807,19 @@ impl Editor {
                 Rect::from_min_size(Pos2::new(grid.left + 9.0, top), vec2(LAYER_WIDTH, GOES_ON));
             text_in(ui, place, Align::Min, "Goes on", font(SMALL), SOFT);
         }
-        let name = |id: u32| {
-            grid.music
-                .section(id)
-                .map_or("", |known| known.name.as_str())
-        };
-        let text = match section.then {
+        let text_of = |then: Then| match then {
             Then::Repeats => "Repeats".to_string(),
-            Then::Goes(id) => format!("Then {}", name(id)),
+            Then::Goes(id) => {
+                let next = grid.music.section(id);
+                format!("Then {}", next.map_or("", |known| &known.name))
+            }
             Then::Ends => "Then it ends".into(),
         };
         let mut new = section.then;
         inside(ui, rect, |ui| {
             ui.push_id(section.id, |ui| {
                 ui.add_enabled_ui(grid.editable, |ui| {
-                    let button = wide_drop(ui, &text);
+                    let button = wide_drop(ui, &text_of(section.then));
                     let hint = "What comes after it, as long as no script asks for another";
                     Popup::menu(&button.on_hover_text(hint)).show(|ui| {
                         let others = grid
@@ -848,12 +830,7 @@ impl Editor {
                         let all = [Then::Repeats].into_iter();
                         let all = all.chain(others.map(|known| Then::Goes(known.id)));
                         for then in all.chain([Then::Ends]) {
-                            let text = match then {
-                                Then::Repeats => "Repeats".to_string(),
-                                Then::Goes(id) => format!("Then {}", name(id)),
-                                Then::Ends => "Then it ends".into(),
-                            };
-                            if menu_item(ui, &text, "", then == section.then, true) {
+                            if menu_item(ui, &text_of(then), "", then == section.then, true) {
                                 new = then;
                             }
                         }
@@ -910,12 +887,7 @@ impl Editor {
             None => "Always heard".into(),
         };
         text_in(ui, line(50.0, 68.0), Align::Min, &words, font(SMALL), SOFT);
-        if response.double_clicked() {
-            self.cues.rename = true;
-        }
-        if response.clicked() || response.secondary_clicked() {
-            self.cues.part = Some(part);
-        }
+        self.select_part(&response, part);
         response.context_menu(|ui| {
             self.part_menu(
                 ui,
@@ -1169,12 +1141,7 @@ impl Editor {
             let area = rect.with_min_y(head.bottom()).shrink2(vec2(6.0, 5.0));
             paint_loop(&painter, area, facts, [1, 1], facts.length, None);
         }
-        if response.double_clicked() {
-            self.cues.rename = true;
-        }
-        if response.clicked() || response.secondary_clicked() {
-            self.cues.part = Some(part);
-        }
+        self.select_part(&response, part);
         response.context_menu(|ui| {
             if menu_item(ui, "Rename", "F2", false, grid.editable) {
                 (self.cues.part, self.cues.rename) = (Some(part), true);

@@ -78,6 +78,8 @@ impl Pushing {
     }
 }
 
+/// A world in which objects fall, push each other and are found by rays, for one run of a scene. Objects
+/// are known by their place in the list of the document. What generators place comes after those.
 pub struct Physics {
     world: PhysicsWorld,
     /// For each object of the document, if it falls.
@@ -139,19 +141,10 @@ impl Physics {
         let mut hulls = Hulls::default();
         let made = library.all_made(document);
         let made = made.iter().flat_map(|made| &made.objects);
-        // Each size of a mesh needs its own triangles, so thousands of sizes become a few. None is
-        // off by more than 3%.
-        let made = made.map(|object| Object {
-            scale: object
-                .scale
-                .map(|side| ((side.log2() * 12.0).round() / 12.0).exp2()),
-            ..object.clone()
-        });
-        let made: Vec<_> = made.collect();
         let mut surfaces = HashMap::new();
         let mut bodies = vec![None; document.objects.len()];
         let count = if scripted { bodies.len() } else { 0 };
-        for (index, object) in document.objects.iter().chain(&made).enumerate() {
+        for (index, object) in document.objects.iter().chain(made).enumerate() {
             falling.push(None);
             // A script can find, move and touch everything that has a place in the list.
             let is_scripted = index < count;
@@ -160,6 +153,14 @@ impl Physics {
             if is_missing && !is_scripted {
                 continue;
             }
+            let rounded;
+            let object = match index < document.objects.len() {
+                true => object,
+                false => {
+                    rounded = with_rounded_size(object);
+                    &rounded
+                }
+            };
             // Keys can say that it starts somewhere else.
             let object = &document.posed(object, Moves::Game, 0.0);
             let collider = collider(object, library, &mut hulls);
@@ -369,6 +370,7 @@ impl Physics {
         self.touched.sort_unstable();
     }
 
+    /// The pairs that began to touch in the last step, the lower number first.
     pub fn touched(&self) -> &[(usize, usize)] {
         &self.touched
     }
@@ -423,6 +425,7 @@ impl Physics {
         Some(is_new)
     }
 
+    /// In meters per second.
     pub fn velocity(&self, index: usize) -> Vec3 {
         let handle = self.handle(index);
         handle.map_or(Vec3::ZERO, |handle| {
@@ -442,6 +445,8 @@ impl Physics {
         }
     }
 
+    /// A short hit, in kilograms times meters per second: heavy things get slower than light ones. Does
+    /// nothing to what can't fall.
     pub fn push(&mut self, index: usize, push: Vec3) {
         if let Some(body) = self.falling_body(index) {
             body.apply_impulse(Vector::from_array(push.to_array()), true);
@@ -555,6 +560,7 @@ impl Physics {
         self.scales.get(index).copied().unwrap_or(Vec3::ONE)
     }
 
+    /// Makes something larger or smaller while the game runs. Returns what `take_over` does.
     pub fn set_scale(&mut self, index: usize, scale: Vec3) -> Option<bool> {
         let is_new = self.take_over(index)?;
         // Nothing can grow back from nothing.
@@ -594,6 +600,7 @@ impl Physics {
     pub fn remove(&mut self, index: usize) {
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
+            self.surfaces.remove(&handle);
             self.falling[index] = None;
             self.pushing.retain(|pushing| pushing.handle != handle);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
@@ -662,7 +669,12 @@ impl Physics {
         let queries = self.world.query_pipeline_with_filter(filter);
         let (collider, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
         let index = (self.world.colliders[collider].user_data as usize).checked_sub(1);
+        // Some models give a normal that is no number.
         let normal = Vec3::from_array(hit.normal.to_array());
+        let normal = match normal.is_finite() {
+            true => normal,
+            false => -way.normalize_or_zero(),
+        };
         Some((index, normal, hit.time_of_impact))
     }
 
@@ -804,6 +816,23 @@ fn place_from(pose: &Pose) -> (Vec3, Quat) {
     )
 }
 
+/// Each size of a mesh needs its own triangles, so the thousands of sizes that a generator makes
+/// become a few. None is off by more than 3%.
+fn with_rounded_size(object: &Object) -> Object {
+    let round = |side: f32| ((side.log2() * 12.0).round() / 12.0).exp2();
+    Object {
+        scale: object.scale.map(round),
+        ..object.clone()
+    }
+}
+
+/// The middle of a box around an object, and half of its size. A flat one gets some thickness.
+fn box_around(object: &Object, library: &Library) -> (Vector, Vec3) {
+    let [low, high] = library.corners(object).map(|corner| corner * object.scale);
+    let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
+    (Vector::from_array(((low + high) / 2.0).to_array()), half)
+}
+
 /// What an object collides with. Simpler than what is seen.
 fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<ColliderBuilder> {
     let scale = object.scale;
@@ -815,9 +844,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
     };
     // A character is about as thick everywhere, whatever it does with its arms.
     if object.animator.is_some() && library.cast(object).is_some_and(|cast| cast.rig.bends) {
-        let [low, high] = library.corners(object).map(|corner| corner * scale);
-        let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
-        let middle = Vector::from_array(((low + high) / 2.0).to_array());
+        let (middle, half) = box_around(object, library);
         let radius = half.x.min(half.z);
         let around = match half.y > radius {
             true => ColliderBuilder::capsule_y(half.y - radius, radius),
@@ -890,9 +917,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
                 Some(mut hull) => ColliderBuilder::new(hull.pop()?),
                 // A flat model, or one whose file is missing.
                 None => {
-                    let [low, high] = library.corners(object).map(|corner| corner * scale);
-                    let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
-                    let middle = Vector::from_array(((low + high) / 2.0).to_array());
+                    let (middle, half) = box_around(object, library);
                     ColliderBuilder::cuboid(half.x, half.y, half.z).translation(middle)
                 }
             }
@@ -904,15 +929,40 @@ fn is_even(scale: Vec3) -> bool {
     scale.max_element() - scale.min_element() < 1e-3 * scale.max_element()
 }
 
-/// Shapes without dents, at a scale of 1. Making one takes a moment, and a scene can have
-/// thousands of the same.
+/// The shapes that are known already. Making one takes a moment, and a scene can have thousands of
+/// the same.
 #[derive(Default)]
 struct Hulls {
+    /// Without dents, at a scale of 1.
     hulls: Vec<(Look, Vec<ConvexPolyhedron>)>,
+    scaled_hulls: BySize<Vec<SharedShape>>,
     /// At a scale of 1. One that is made larger needs more detail, so there is one for each
     /// doubling of the size.
     surfaces: Vec<(Look, f32, TriMesh)>,
-    scaled: Vec<(Look, Vec3, SharedShape)>,
+    scaled_surfaces: BySize<SharedShape>,
+}
+
+/// Finds what was made for a look at a scale. By the scale first, because that is quick to compare,
+/// and generators make many sizes of a few looks.
+struct BySize<T>(HashMap<[u32; 3], Vec<(Look, T)>>);
+
+impl<T> Default for BySize<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Clone> BySize<T> {
+    fn get(&self, scale: Vec3, look: &Look) -> Option<T> {
+        let known = self.0.get(&scale.to_array().map(f32::to_bits))?;
+        let found = known.iter().find(|(known, _)| known == look);
+        found.map(|(_, made)| made.clone())
+    }
+
+    fn add(&mut self, scale: Vec3, look: Look, made: T) {
+        let known = self.0.entry(scale.to_array().map(f32::to_bits));
+        known.or_default().push((look, made));
+    }
 }
 
 /// What decides how an object looks at a scale of 1: its shape, its model and the piece of it, or its
@@ -945,6 +995,9 @@ impl Hulls {
         points: impl Fn() -> Vec<Vec<Vec3>>,
     ) -> Option<Vec<SharedShape>> {
         let (scale, look) = (object.scale, look(object));
+        if let Some(known) = self.scaled_hulls.get(scale, &look) {
+            return Some(known);
+        }
         let hulls = |scale: Vec3| -> Option<Vec<ConvexPolyhedron>> {
             let groups = points().into_iter().map(|group| {
                 let group = group.into_iter().map(|point| (point * scale).to_array());
@@ -958,7 +1011,7 @@ impl Hulls {
             let known = match self.hulls.iter().position(|(known, _)| *known == look) {
                 Some(index) => index,
                 None => {
-                    self.hulls.push((look, hulls(Vec3::ONE)?));
+                    self.hulls.push((look.clone(), hulls(Vec3::ONE)?));
                     self.hulls.len() - 1
                 }
             };
@@ -969,15 +1022,16 @@ impl Hulls {
         } else {
             hulls(scale)?
         };
-        Some(found.into_iter().map(SharedShape::new).collect())
+        let found: Vec<_> = found.into_iter().map(SharedShape::new).collect();
+        self.scaled_hulls.add(scale, look, found.clone());
+        Some(found)
     }
 
     /// The triangles of an object.
     fn surface(&mut self, object: &Object, library: &Library) -> Option<ColliderBuilder> {
         let (scale, look) = (object.scale, look(object));
-        let mut scaled = self.scaled.iter();
-        if let Some((.., known)) = scaled.find(|(a, b, _)| *b == scale && *a == look) {
-            return Some(ColliderBuilder::new(known.clone()));
+        if let Some(known) = self.scaled_surfaces.get(scale, &look) {
+            return Some(ColliderBuilder::new(known));
         }
         let size = scale.max_element().log2().ceil().exp2();
         let mut known = self.surfaces.iter();
@@ -993,7 +1047,7 @@ impl Hulls {
             }
         };
         let surface = SharedShape::new(surface.scaled(Vector::from_array(scale.to_array())));
-        self.scaled.push((look, scale, surface.clone()));
+        self.scaled_surfaces.add(scale, look, surface.clone());
         Some(ColliderBuilder::new(surface))
     }
 }
@@ -1196,6 +1250,20 @@ mod tests {
             height(2)
         );
         assert!((height(3) - 2.0).abs() < 0.1, "flat: {}", height(3));
+    }
+
+    #[test]
+    fn nothing_is_left_of_copies_that_are_gone() {
+        let mut document = Document::default();
+        document.objects = vec![object(Shape::Cube, Body::Moving, Vec3::Y)];
+        let code = document.add_script("test", None);
+        document.attach(&[0], code).unwrap();
+        let mut physics = Physics::new(&document, &Library::new()).unwrap();
+        for _ in 0..5 {
+            physics.copy(0, 1);
+            physics.remove(1);
+        }
+        assert_eq!((physics.surfaces.len(), physics.world.bodies.len()), (1, 1));
     }
 
     #[test]

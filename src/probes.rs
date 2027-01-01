@@ -85,14 +85,10 @@ impl Textures {
     }
 }
 
-/// Starts out as zeros.
+/// `count` things of so many `bytes`, which start out as zeros.
 fn storage(device: &wgpu::Device, label: &str, count: u32, bytes: u32) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: u64::from(count) * u64::from(bytes),
-        usage: BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
+    let size = u64::from(count) * u64::from(bytes);
+    gfx::empty_buffer(device, label, size, BufferUsages::STORAGE)
 }
 
 struct Step {
@@ -281,6 +277,7 @@ impl Probes {
         [first, PER_FRAME, remembered, 0]
     }
 
+    /// Lights the probes whose turn it is, and with `by_demand` chooses them first.
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
         let demand = self.demand.as_ref().filter(|_| self.by_demand);
         let (choosing, steps) = match demand {
@@ -454,27 +451,16 @@ fn create_steps(
     let found = (1, buffers.rays.as_entire_binding());
     let states = (2, textures.states.as_entire_binding());
     let followed: Vec<_> = [
-        (1, world.tlas.as_binding()),
-        (2, data.objects.as_entire_binding()),
-        (3, data.materials.as_entire_binding()),
-        (4, world.meshes.as_entire_binding()),
-        (5, data.vertices.as_entire_binding()),
-        (6, data.indices.as_entire_binding()),
-        (7, data.lights.as_entire_binding()),
         (8, buffers.rays.as_entire_binding()),
         (13, view(&textures.light)),
         (14, view(&textures.distance)),
         (15, textures.states.as_entire_binding()),
         (16, wgpu::BindingResource::Sampler(sampler)),
-        (23, data.uvs.as_entire_binding()),
-        (24, view(&data.colors)),
-        (25, view(&data.values)),
-        (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
-        (27, data.parameters.as_entire_binding()),
         (20, view(&panorama.view)),
         (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
     ]
     .into_iter()
+    .chain(world.bindings(data))
     .chain(asked)
     .collect();
     [

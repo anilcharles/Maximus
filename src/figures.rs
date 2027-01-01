@@ -8,6 +8,7 @@ use crate::{
     solid::{SMOOTH, SharedSolid, Solid},
 };
 
+/// How far the middle of a person is above their feet, in meters.
 pub const HALF_FIGURE: f32 = 0.9;
 
 /// A person, standing on `floor`.
