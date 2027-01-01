@@ -99,8 +99,8 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
         "voxeltrees" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: a forest with detailed trees is drawn in about half the \
-             time.",
+            "Measured on an RTX 5070 Ti: a forest with detailed trees takes 45% less time. Simple \
+             scenes take as long as before.",
         ),
         "demandprobes" => (
             "Same speed",

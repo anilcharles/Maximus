@@ -372,7 +372,17 @@ Trunks, images that repeat every meter, materials made of nodes, glowing, see-th
 their meshes, and so do rays. The lists are made in the background once it is switched on, and again
 for meshes that are edited.
 
-@@TIMES@@
+Time on the graphics card for a frame at 2560×1440, drawn at full size, on an RTX 5070 Ti:
+
+| Scene | `high` | with `voxeltrees` |
+|---|---|---|
+| The fir forest of `docs/forest.py` | 13.21 ms | 7.32 ms |
+| `outdoor` | 2.88 ms | 2.79 ms |
+| `stress` | 1.42 ms | 1.43 ms |
+
+In the forest, the G-buffer goes from 5.83 to 2.28 ms and the sun's shadow maps from 5.77 to 3.24 ms. A first version, which
+changed to voxels earlier, took an M1 Max from 39.2 to 19.0 ms there, but broke up grass close to the camera. Single
+tufts of grass in the middle distance look a little thinner than as meshes.
 
 It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
 
