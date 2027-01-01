@@ -253,39 +253,27 @@ pub struct Particles {
 impl Particles {
     pub fn new(device: &wgpu::Device) -> Self {
         let module = gfx::shader(device, "particles", include_str!("shaders/particles.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("particles"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let target = wgpu::ColorTargetState {
+            format: HDR_FORMAT,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::COLOR,
+        };
+        let triangles = Default::default();
         Self {
-            pipeline,
-            buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("particles"),
-                size: (MOST * size_of::<Particle>()) as u64,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            pipeline: gfx::render_pipeline(
+                device,
+                "particles",
+                &module,
+                triangles,
+                None,
+                &[Some(target)],
+            ),
+            buffer: gfx::empty_buffer(
+                device,
+                "particles",
+                (MOST * size_of::<Particle>()) as u64,
+                BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            ),
         }
     }
 

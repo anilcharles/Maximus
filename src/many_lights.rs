@@ -183,30 +183,16 @@ fn bind_rays(
     output: &TextureView,
 ) -> wgpu::BindGroup {
     let Inputs { data, world, .. } = inputs;
-    gfx::bind(
-        device,
-        &pipelines.rays.get_bind_group_layout(0),
-        &[
-            (0, inputs.frame_buffer.as_entire_binding()),
-            (1, world.tlas.as_binding()),
-            (2, data.objects.as_entire_binding()),
-            (3, data.materials.as_entire_binding()),
-            (4, world.meshes.as_entire_binding()),
-            (5, data.vertices.as_entire_binding()),
-            (6, data.indices.as_entire_binding()),
-            (7, data.lights.as_entire_binding()),
-            (8, view(&inputs.gbuffer[0])),
-            (9, view(&inputs.gbuffer[1])),
-            (10, view(inputs.depth)),
-            (11, inputs.clusters.as_entire_binding()),
-            (12, view(output)),
-            (13, inputs.views.clone()),
-            (14, view(inputs.traits)),
-            (23, data.uvs.as_entire_binding()),
-            (24, view(&data.colors)),
-            (25, view(&data.values)),
-            (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
-            (27, data.parameters.as_entire_binding()),
-        ],
-    )
+    let own = [
+        (0, inputs.frame_buffer.as_entire_binding()),
+        (8, view(&inputs.gbuffer[0])),
+        (9, view(&inputs.gbuffer[1])),
+        (10, view(inputs.depth)),
+        (11, inputs.clusters.as_entire_binding()),
+        (12, view(output)),
+        (13, inputs.views.clone()),
+        (14, view(inputs.traits)),
+    ];
+    let layout = pipelines.rays.get_bind_group_layout(0);
+    gfx::bind(device, &layout, &[&own[..], &world.bindings(data)].concat())
 }
