@@ -329,6 +329,7 @@ impl Characters {
         actor.read(|playing| playing.current(time).map(str::to_owned))
     }
 
+    /// If nothing plays any more. That is also so for an object without animations.
     pub fn has_ended(&self, object: usize, time: f32) -> bool {
         let actor = self.actors.get(&object);
         actor.is_none_or(|actor| actor.read(|playing| playing.has_ended(time)))
