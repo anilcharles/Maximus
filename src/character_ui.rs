@@ -139,7 +139,11 @@ impl Editor {
         }
         let others = self.document.objects.iter().enumerate();
         let characters = others.filter(|(other, character)| {
-            let has_bones = || (self.library.cast(character)).is_some_and(|cast| cast.rig.bends);
+            // Every character has one, and asking for it is quick.
+            let has_bones = || {
+                character.animator.is_some()
+                    && (self.library.cast(character)).is_some_and(|cast| cast.rig.bends)
+            };
             *other != index && character.attached.is_none() && has_bones()
         });
         let characters: Vec<_> = characters.map(|(_, other)| other.name.clone()).collect();

@@ -579,7 +579,7 @@ impl Game {
         let host = self.host_mut();
         host.input = input;
         host.crowd.is_fresh = false;
-        host.free_places();
+        host.free_places(physics);
         host.lines = 0;
         let unsaid = std::mem::take(&mut host.unsaid);
         if unsaid > 0 {
@@ -768,8 +768,13 @@ impl Host {
 
     /// Copies that were taken out of the game make room for new ones, but not before the step is over.
     /// Until then, they stay among the removed.
-    fn free_places(&mut self) {
+    fn free_places(&mut self, physics: &mut Option<Physics>) {
         for index in std::mem::take(&mut self.gone) {
+            for (held, hold) in self.characters.all_held() {
+                if hold.owner == index {
+                    self.drop_from(held, physics);
+                }
+            }
             self.crowd.members.remove(&index);
             self.characters.remove(index);
             if self.following.is_some_and(|known| known.object == index) {
@@ -870,7 +875,9 @@ impl Host {
             }
             2 => {
                 object.scale = value;
-                self.changed |= Self::is_in_scene(object.shape);
+                // What is in a hand is drawn with the size that it had when the scene was made.
+                self.changed |=
+                    Self::is_in_scene(object.shape) || self.characters.hold(index).is_some();
                 if let Some(physics) = &mut self.physics {
                     self.changed |= physics.set_scale(index, value) == Some(true);
                 }
@@ -1090,24 +1097,41 @@ impl Host {
         ));
     }
 
+    /// What held something is gone. Then that isn't seen either.
+    fn drop_from(&mut self, index: usize, physics: &mut Option<Physics>) {
+        self.characters.detach(index);
+        self.document.objects[index].hidden = true;
+        if let Some(physics) = physics {
+            physics.set_hidden(index, true);
+        }
+        self.changed = true;
+    }
+
     /// Moves what characters hold to where their hands are after a step.
     fn carry(&mut self, physics: &mut Option<Physics>) {
-        let Some(physics) = physics else {
+        if physics.is_none() {
             return;
-        };
+        }
         for index in std::mem::take(&mut self.taken) {
-            if self.characters.hold(index).is_some() {
+            if let Some(physics) = physics
+                && self.characters.hold(index).is_some()
+            {
                 physics.hold(index, true, self.document.objects[index].body);
             }
         }
         for (index, hold) in self.characters.all_held() {
             if self.removed.contains(&hold.owner) {
-                // What nobody holds any more isn't seen either.
-                self.characters.detach(index);
-                self.document.objects[index].hidden = true;
-                physics.set_hidden(index, true);
-                self.changed = true;
+                self.drop_from(index, physics);
                 continue;
+            }
+            let Some(physics) = physics else {
+                return;
+            };
+            // Nobody touches what is in a hand that isn't seen.
+            let objects = &self.document.objects;
+            let is_hidden = objects[index].hidden || objects[hold.owner].hidden;
+            if physics.is_hidden(index) != is_hidden {
+                physics.set_hidden(index, is_hidden);
             }
             let Some(actor) = self.characters.get(hold.owner) else {
                 continue;
@@ -1172,6 +1196,7 @@ impl Host {
         let body = self.document.objects[index].body;
         if let Some(physics) = &mut self.physics {
             physics.hold(index, false, body);
+            physics.set_hidden(index, self.document.objects[index].hidden);
         }
         self.changed = true;
     }
@@ -2180,6 +2205,51 @@ impl Script for Test {{
         // Both fell: the copy at once, and the sword when nobody held it any more.
         assert!(test.at(2).y < 0.3, "{}", test.at(2));
         assert!(test.at(4).y < 0.3, "{}", test.at(4));
+    }
+
+    #[test]
+    fn what_is_held_shares_the_fate_of_who_holds_it() {
+        let (library, mut hero) = pillar("fate");
+        (hero.name, hero.position) = ("Hero".into(), Vec3::ZERO);
+        let sword = object("Sword", Body::Moving, vec3(0.5, 1.5, 0.0));
+        let other = object("Other", Body::Fixed, vec3(-9.0, 1.5, 0.0));
+        // The twin is gone before its place is used again, and the new one doesn't get the sword.
+        let update = r#"
+            let sword = Object::find("Sword").unwrap();
+            let hero = Object::find("Hero").unwrap();
+            self.count += 1;
+            if self.count == 1 {
+                let twin = hero.copy();
+                twin.set_position(vec3(3.0, 0.0, 0.0));
+                log(sword.attach_at(twin, "Spine", Vec3::ZERO, Vec3::ZERO));
+                twin.remove();
+                hero.hide();
+            }
+            if self.count == 2 {
+                let new = hero.copy();
+                new.set_position(vec3(50.0, 0.0, 0.0));
+            }
+            if self.count == 10 {
+                log(sword.position().x < 10.0 && sword.is_hidden());
+                sword.show();
+                sword.attach(hero, "Spine");
+            }
+            if self.count == 20 {
+                log(sword.is_hidden());
+                hero.show();
+                sword.set_scale(vec3(3.0, 3.0, 3.0));
+            }"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend([hero, sword, other]);
+        let id = document.add_script("test", Some(&script("", update, "")));
+        document.attach(&[3], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(0.25);
+        assert!(test.physics.as_ref().unwrap().is_hidden(2));
+        test.play(1.0);
+        assert!(!test.physics.as_ref().unwrap().is_hidden(2));
+        assert_eq!(test.said(), ["true", "true", "false"]);
     }
 
     #[test]

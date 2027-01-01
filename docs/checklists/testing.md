@@ -182,6 +182,8 @@ Do these by hand:
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
+   Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
+   both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
 24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.

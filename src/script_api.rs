@@ -1776,7 +1776,8 @@ impl Object {
         self.get(0)
     }
 
-    /// Puts it somewhere else, whatever is in the way.
+    /// Puts it somewhere else, whatever is in the way. What is attached goes back to its bone: use
+    /// `attach_at` to move it there.
     pub fn set_position(self, position: Vec3) {
         self.put(0, position);
     }
@@ -1998,7 +1999,7 @@ impl Object {
         }
     }
 
-    /// Nobody sees or touches it then. Its scripts go on.
+    /// Nobody sees or touches it then, nor what is attached to it. Its scripts go on.
     pub fn hide(self) {
         unsafe { host::hide(self.0, 1) }
     }
@@ -2048,7 +2049,8 @@ impl Object {
     }
 
     /// Another one like it, in the same place, with the same scripts. Hidden objects are good to
-    /// copy from: the copy is not hidden.
+    /// copy from: the copy is not hidden. The copy of a character holds nothing, and the copy of something
+    /// that is held is free.
     pub fn copy(self) -> Self {
         let copy = Self(unsafe { host::copy(self.0) });
         for script in own(self) {

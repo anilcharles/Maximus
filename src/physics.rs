@@ -167,8 +167,11 @@ impl Physics {
                 continue;
             }
             // A terrain never falls. It only moves with keys and scripts.
-            let moves =
-                object.body == Body::Moving && object.shape != Shape::Terrain && collider.is_some();
+            let is_held = is_scripted && library.hold(document, object).is_some();
+            let moves = object.body == Body::Moving
+                && !is_held
+                && object.shape != Shape::Terrain
+                && collider.is_some();
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
             let pushes = animated.is_some() || object.motion().is_some();
@@ -200,7 +203,7 @@ impl Physics {
                     // Without a body nothing is stopped, but scripts hear of it.
                     let kinds = ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED;
                     collider = (collider.user_data(index as u128 + 1))
-                        .sensor(object.body == Body::None)
+                        .sensor(object.body == Body::None || is_held)
                         .active_collision_types(kinds);
                 }
                 (world.colliders).insert_with_parent(collider, handle, &mut world.bodies);
@@ -581,6 +584,11 @@ impl Physics {
             self.world.bodies[handle].set_enabled(!hidden);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
         }
+    }
+
+    pub fn is_hidden(&self, index: usize) -> bool {
+        let handle = self.handle(index);
+        handle.is_some_and(|handle| !self.world.bodies[handle].is_enabled())
     }
 
     pub fn remove(&mut self, index: usize) {

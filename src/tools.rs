@@ -77,15 +77,16 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in six ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
 at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
-for location, rotation and scale say. get_scene and get_objects always give the places from before \
+for location, rotation and scale say. Attached: what a character holds moves with one of its bones, and \
+nothing else moves it, also not physics. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
 
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files that were imported, with change_characters. Scripts can play, blend and mix them.
+it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand. Scripts can play, blend and mix them.
 
 Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -346,12 +347,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_characters",
-        "Change what characters play",
+        "Change what characters play and hold",
         Changes,
         ChangeCharacters,
         change_characters,
-        "Changes which animation models with a skeleton play, adds animations from other files, and \
-         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+        "Changes which animation models with a skeleton play, adds animations from other files, \
+         previews them in the viewport, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -925,7 +927,7 @@ const OBJECT: &[Field] = &[
         "body",
         Kind::Body,
         "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
-         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         others up, and none lets them through. What is attached to a character does neither. Others only hit the trunk of a tree, and go through \
          grass. A model or an edited mesh that falls has no dents or \
          holes.",
     ),

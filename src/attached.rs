@@ -15,9 +15,11 @@ use crate::{
     document::{Document, Library, Object, Shape, angles_of, turn_of},
 };
 
-/// Differences that are only from rounding, in meters, and in the dot product of two turns.
-const SAME_PLACE: f32 = 1e-4;
-const SAME_TURN: f32 = 1e-6;
+/// Differences that are only from rounding: in meters, for each meter away from the center, and between
+/// two turns.
+const SAME_PLACE: f32 = 1e-5;
+const SAME_FAR: f32 = 1e-6;
+const SAME_TURN: f32 = 2e-5;
 
 /// Where something is, and how it is turned.
 pub type Place = (Vec3, Quat);
@@ -55,7 +57,14 @@ impl Attached {
 /// Where a bone is in the scene. What is attached keeps its size, however large the character is.
 pub fn bone_in_scene(owner: Mat4, bone: Mat4) -> Place {
     let (_, turn, position) = (owner * bone).to_scale_rotation_translation();
-    (position, turn.normalize())
+    // A bone without a size, which is how some files hide a part, has no turn.
+    let turn = turn.normalize();
+    let turn = if turn.is_finite() {
+        turn
+    } else {
+        Quat::IDENTITY
+    };
+    (position, turn)
 }
 
 /// Where something is that is at `place` as seen from `from`.
@@ -70,7 +79,8 @@ pub fn inward(from: Place, place: Place) -> Place {
 }
 
 fn is_same(a: Place, b: Place) -> bool {
-    a.0.distance(b.0) < SAME_PLACE && a.1.dot(b.1).abs() > 1.0 - SAME_TURN
+    let apart = (a.1 - b.1).length().min((a.1 + b.1).length());
+    a.0.distance(b.0) < SAME_PLACE + SAME_FAR * a.0.length() && apart < SAME_TURN
 }
 
 /// Something that is attached, by the places of both in the document.
@@ -209,10 +219,12 @@ impl Document {
             };
             let from = library.still_bone(&self.objects[hold.owner], cast, hold.bone);
             let (own, wanted) = (object.place(), outward(from, hold.place));
+            let last = known.0.get(&object.name).copied();
             let object = &mut self.objects[index];
+            // Until something follows, the last place stays, so that many tiny steps add up.
+            let mut settled = last.unwrap_or(own);
             if !is_same(own, wanted) {
-                let has_moved =
-                    (known.0.get(&object.name)).is_some_and(|last| !is_same(*last, own));
+                let has_moved = last.is_some_and(|last| !is_same(last, own));
                 match &mut object.attached {
                     Some(attached) if has_moved => attached.set_place(inward(from, own)),
                     _ => {
@@ -220,8 +232,9 @@ impl Document {
                         object.set_turn(wanted.1);
                     }
                 }
+                settled = object.place();
             }
-            next.insert(object.name.clone(), object.place());
+            next.insert(object.name.clone(), settled);
         }
         known.0 = next;
     }
@@ -375,6 +388,36 @@ mod tests {
             again.objects[2].attached,
             editor.document.objects[2].attached
         );
+    }
+
+    #[test]
+    fn many_tiny_steps_add_up() {
+        let mut editor = with_pillar("tiny");
+        let hold =
+            json!({ "objects": ["Hero"], "attach": [{ "object": "Sword", "bone": "Spine" }] });
+        call(&mut editor, "change_characters", hold).unwrap();
+        editor.finish_frame(false);
+        for _ in 0..100 {
+            editor.document.objects[2].rotation.y += 0.1;
+            editor.document.objects[2].position.x += 8e-5;
+            editor.finish_frame(true);
+        }
+        editor.document.objects[1].position.x += 1.0;
+        editor.finish_frame(false);
+        let sword = &editor.document.objects[2];
+        assert!((sword.rotation.y - 10.0).abs() < 0.01, "{}", sword.rotation);
+        assert!(
+            (sword.position.x - 1.508).abs() < 1e-4,
+            "{}",
+            sword.position
+        );
+    }
+
+    #[test]
+    fn a_bone_without_a_size_still_has_a_turn() {
+        let bone = Mat4::from_scale_rotation_translation(Vec3::ZERO, Quat::IDENTITY, Vec3::Y);
+        let (position, turn) = bone_in_scene(Mat4::IDENTITY, bone);
+        assert_eq!((position, turn), (Vec3::Y, Quat::IDENTITY));
     }
 
     #[test]

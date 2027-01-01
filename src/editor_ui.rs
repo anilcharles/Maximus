@@ -1697,6 +1697,10 @@ impl Editor {
             section.show(ui, physics);
         }
         let motion = |ui: &mut Ui| {
+            if let Some(attached) = &object.attached {
+                ui.label(soft(format!("It moves along with {}.", attached.to)));
+                return;
+            }
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
                 && !object.shape.is_particles()

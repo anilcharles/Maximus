@@ -265,7 +265,7 @@ pub struct Object {
     /// How brightly it glows. This lights nothing else: that takes a lamp.
     pub glow: f32,
     /// Degrees per second around the upright axis, while the scene plays. Physics moves an object
-    /// with a moving body instead, so this and the next ones don't count for it.
+    /// with a moving body instead, and a character what it holds, so this and the next ones don't count for it.
     pub turning: f32,
     /// Degrees per second around its own x axis, while the scene plays.
     pub tumbling: f32,
