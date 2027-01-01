@@ -19,7 +19,7 @@ use crate::{
     sound_editor::SoundAct,
     sounds::{
         self, ANGLE, AROUND, Ambience, Attenuation, Curve, Echo, FALLOFF, Form, MOST_POINTS, PART,
-        PITCH, SIZE, SoundAsset, VOLUME, WAIT,
+        PITCH, REFLECTIONS, SIZE, SoundAsset, VOLUME, WAIT,
     },
     speakers::Facts,
     widgets::*,
@@ -305,6 +305,24 @@ fn attenuation_rows(ui: &mut Ui, own: &mut Attenuation) {
         DOPPLER,
         "",
         "How much higher it gets while it comes closer, and lower while it goes away. 1 is as in the air",
+    );
+    check_row(
+        ui,
+        "Binaural",
+        NAMES,
+        &mut own.binaural,
+        usual.binaural,
+        "It comes from all around, also from above and behind. For headphones",
+    );
+    bar_row(
+        ui,
+        "Reflections",
+        NAMES,
+        &mut own.reflections,
+        usual.reflections,
+        REFLECTIONS,
+        "",
+        "How loud it comes back from the real walls of the scene while it plays. 1 is as in reality",
     );
 }
 

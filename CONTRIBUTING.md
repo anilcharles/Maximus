@@ -25,6 +25,9 @@ The processor can follow light in Path Traced instead of the graphics card. `./g
 `target/cpu-renderer`: [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html) for a Mac, and Microsoft's shader compiler for Windows.
 On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference --device cpu` draws with it too.
 
+Binaural sound and sounds that come back from walls need [Steam Audio](https://valvesoftware.github.io/steam-audio).
+`./get-steam-audio.sh` puts it into `target/steam-audio`. Without it, sounds come from their side.
+
 Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
 surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
 certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
@@ -89,6 +92,10 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/moments.rs` | Sounds that start at a moment: those on the timeline, and the steps of characters |
 | `src/sound_files.rs` | Reading sounds piece by piece |
 | `src/speakers.rs` | Giving sounds to the sound device, with Kira |
+| `src/space.rs` | How a sound reaches each ear and comes back from walls, on the thread of the sound device |
+| `src/sound_walls.rs` | Following sounds from wall to wall, on a thread of its own |
+| `src/surfaces.rs` | What surfaces do to sounds |
+| `src/steam_audio.rs` | The functions of Steam Audio that are used |
 | `src/mixer.rs` | The Mixer as it is saved: groups of sounds with a volume, a limit and effects |
 | `src/bus.rs` | What a group does to its sounds, on the thread of the sound device |
 | `src/mixer_ui.rs` | The Mixer below the viewport, the list of what is heard, and a group in the inspector |
@@ -183,7 +190,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
-| `get-denoiser.sh`, `get-cpu-renderer.sh` | Downloading Open Image Denoise, and what the processor needs to follow light |
+| `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh` | Downloading Open Image Denoise, what the processor needs to follow light, and Steam Audio |
 | `src/processor.rs` | Opening the processor as if it were a graphics card |
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |

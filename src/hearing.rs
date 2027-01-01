@@ -23,7 +23,8 @@ use crate::{
     moments::Moments,
     physics::Physics,
     sounds::{Attenuation, CLEAR, Curve, Echo, Form, dulled},
-    speakers::{self, Heard, Placed, Speakers, WHOLE},
+    speakers::{self, Heard, Placed, Solid, Speakers, WHOLE},
+    steam_audio::Stand,
     volumes::Volume,
 };
 
@@ -33,6 +34,8 @@ const AROUND_A_CORNER: f32 = 0.2;
 const LOOKS: f32 = 0.1;
 /// How much quieter a sound is that is fully muffled. It gets duller too.
 const MUFFLED: f32 = 0.6;
+/// How much of a sound from one side misses the other ear. That one never hears nothing.
+pub const ONE_EAR: f32 = 0.8;
 /// The numbers of sounds that start at a moment go from here to `OWN`: see moments.rs.
 pub const MOMENTS: u32 = 1 << 30;
 /// The sound that an object has in the inspector, for scripts. Its index is added to this.
@@ -209,6 +212,26 @@ impl Around<'_> {
     }
 
     /// If something is between the camera and a sound.
+    fn ear(&self) -> Stand {
+        let [right, up] = self.camera.sides();
+        Stand {
+            right: right.to_array(),
+            up: up.to_array(),
+            ahead: self.camera.forward().to_array(),
+            place: self.camera.position.to_array(),
+        }
+    }
+
+    /// Where a sound starts on its way to the walls. Not inside of what makes it, or in the floor below.
+    fn start_of(&self, sound: &Live) -> Vec3 {
+        let (ear, place) = (self.camera.position, sound.place.0);
+        let place = match (self.physics, sound.at) {
+            (Some(physics), At::Object(index)) => physics.outside_of(index, place, ear),
+            _ => place,
+        };
+        place + (ear - place).clamp_length_max(0.2)
+    }
+
     fn is_blocked(&self, sound: &Live) -> bool {
         let Some(physics) = self.physics else {
             return false;
@@ -838,7 +861,10 @@ impl Hearing {
             let placed = attenuation.map(|attenuation| {
                 live.look_for_walls(around, attenuation.walls, passed);
                 let outside = muffled_by(&volumes, ear, live.place.0);
-                let (reaches, placed) = live.placed(attenuation, outside, &around.camera);
+                let (reaches, mut placed) = live.placed(attenuation, outside, &around.camera);
+                if placed.reflected > 0.0 {
+                    placed.place = around.start_of(live);
+                }
                 let mut loudest = reaches;
                 volume *= reaches;
                 // Another one in a cue can reach farther.
@@ -978,7 +1004,9 @@ impl Hearing {
                 let other = other.filter(|_| told.place.is_some());
                 let mut new = told.with(part, live.speed);
                 if let Some(other) = other {
-                    let (reaches, placed) = live.placed(&other.settings, outside, &around.camera);
+                    let (reaches, mut placed) =
+                        live.placed(&other.settings, outside, &around.camera);
+                    placed.place = told.place.map_or(placed.place, |place| place.place);
                     let is_silent = !playing.fate.is_heard();
                     let volume = if is_silent { 0.0 } else { plain * reaches };
                     (new.volume, new.place) = (volume * part.change.volume, Some(placed));
@@ -1005,8 +1033,8 @@ impl Hearing {
         document: &Document,
         mixer: &Arc<Mixer>,
     ) -> Vec<String> {
-        let (mut told, echo) = match around {
-            Some(around) => self.listen(&around, orders, paused),
+        let (mut told, echo) = match &around {
+            Some(around) => self.listen(around, orders, paused),
             None => {
                 self.playing.clear();
                 self.left_out.clear();
@@ -1081,6 +1109,16 @@ impl Hearing {
         let mut heard: Vec<_> = heard.collect();
         heard.sort_by(|a, b| b.volume.total_cmp(&a.volume));
         let problems = self.speakers.update(&heard, echo);
+        let plays = around.as_ref().filter(|around| !around.is_shown);
+        let solid = plays.filter(|_| document.has_reflections());
+        let solid = solid.and_then(|around| {
+            around.physics.map(|physics| Solid {
+                physics,
+                without: around.following,
+            })
+        });
+        let ear = around.map_or(Stand::at(Vec3::ZERO), |around| around.ear());
+        self.speakers.surround(&heard, ear, solid);
         for live in &mut self.live {
             if let Some(played) = self.speakers.position(live.number) {
                 live.played = played;
@@ -1145,13 +1183,24 @@ impl Live {
         let muffled = 1.0 - (1.0 - self.blocked * attenuation.walls) * (1.0 - outside);
         let reaching = attenuation.at(self.place, camera.position);
         let way = (self.place.0 - camera.position).normalize_or_zero();
+        let sides = camera.sides();
+        let reach = reaching.volume * (1.0 - MUFFLED * muffled);
         let placed = Placed {
-            // One ear never hears nothing.
-            side: way.dot(camera.sides()[0]) * reaching.sided * 0.8,
+            place: self.place.0,
+            way: Vec3::new(
+                way.dot(sides[0]),
+                way.dot(sides[1]),
+                -way.dot(camera.forward()),
+            ),
+            sided: reaching.sided,
+            reach,
+            binaural: attenuation.binaural,
+            reflected: attenuation.reflections,
+            side: way.dot(sides[0]) * reaching.sided * ONE_EAR,
             clear_to: reaching.clear_to.min(dulled(muffled)).min(CLEAR),
             echo: attenuation.echo,
         };
-        (reaching.volume * (1.0 - MUFFLED * muffled), placed)
+        (reach, placed)
     }
 
     /// Notices how fast it gets closer.

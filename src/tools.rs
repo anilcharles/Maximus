@@ -939,6 +939,25 @@ const OBJECT: &[Field] = &[
         "How much it bounces off others, from 0 to 1.",
     ),
     field(
+        "sounds_like",
+        Kind::Choice(&[
+            "automatic",
+            "ordinary",
+            "concrete",
+            "brick",
+            "rock",
+            "tiles",
+            "glass",
+            "metal",
+            "wood",
+            "plaster",
+            "carpet",
+            "ground",
+        ]),
+        "What sounds that come back from it sound like, for attenuations with reflections. automatic goes by \
+         the names of its material and the object.",
+    ),
+    field(
         "power",
         Kind::Number(0.0, 1000.0),
         "How strong a lamp is, where 8 is usual, or how much smoke, dust or sparks there are, where 1 is.",
@@ -1048,7 +1067,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 8] = [
+const NOT_FOR_DECALS: [&str; 9] = [
     "translucent",
     "subsurface",
     "metallic",
@@ -1057,10 +1076,11 @@ const NOT_FOR_DECALS: [&str; 8] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 8] = [
+const NOT_FOR_WATER: [&str; 9] = [
     "translucent",
     "subsurface",
     "material",
@@ -1069,10 +1089,11 @@ const NOT_FOR_WATER: [&str; 8] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 9] = [
+const NOT_FOR_PARTICLES: [&str; 10] = [
     "translucent",
     "subsurface",
     "material",
@@ -1082,10 +1103,11 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 12] = [
+const NOT_FOR_TERRAIN: [&str; 13] = [
     "turning",
     "tumbling",
     "sway",
@@ -1095,6 +1117,7 @@ const NOT_FOR_TERRAIN: [&str; 12] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
     "power",
     "reach",
     "subsurface",
@@ -1119,7 +1142,7 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 20] = [
+const NOT_FOR_CAMERAS: [&str; 21] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1138,6 +1161,7 @@ const NOT_FOR_CAMERAS: [&str; 20] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
     "power",
     "reach",
 ];
@@ -3898,6 +3922,7 @@ pub mod tests {
         object.as_object_mut().unwrap().remove("tracks");
         // Only in the file if there is one.
         object["material"] = Value::Null;
+        object["sounds_like"] = json!("automatic");
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -3933,6 +3958,7 @@ pub mod tests {
             body: _,
             mass: _,
             bounce: _,
+            sounds_like: _,
             power: _,
             reach: _,
             filmback: _,

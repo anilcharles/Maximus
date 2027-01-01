@@ -95,7 +95,11 @@ impl Meter {
 }
 
 /// All groups, each in a slot that it keeps.
-pub struct Board(Vec<Slot>);
+pub struct Board {
+    slots: Vec<Slot>,
+    /// Frames for each second of the sound device.
+    pub rate: Number,
+}
 
 impl Default for Board {
     fn default() -> Self {
@@ -104,14 +108,17 @@ impl Default for Board {
             gain: Number(AtomicU32::new(1f32.to_bits())),
             ..Slot::default()
         };
-        Self((0..MOST_GROUPS).map(|_| new()).collect())
+        Self {
+            slots: (0..MOST_GROUPS).map(|_| new()).collect(),
+            rate: Number::default(),
+        }
     }
 }
 
 impl Board {
     /// Tells a group what it should do. `more` is what scripts do to its volume.
     pub fn tell(&self, slot: usize, group: &Group, more: f32, way_for: Option<usize>) {
-        let own = &self.0[slot];
+        let own = &self.slots[slot];
         own.volume.set(group.gain() * more);
         let effects = &group.effects;
         let cut = |effect: crate::mixer::Effect| if effect.on { effect.at } else { 0.0 };
@@ -132,7 +139,7 @@ impl Board {
 
     /// For a slot that gets another group.
     pub fn clear(&self, slot: usize) {
-        let own = &self.0[slot];
+        let own = &self.slots[slot];
         for number in [&own.left, &own.right, &own.key, &own.way, &own.held] {
             number.set(0.0);
         }
@@ -140,7 +147,7 @@ impl Board {
     }
 
     pub fn meter(&self, slot: usize) -> Meter {
-        let own = &self.0[slot];
+        let own = &self.slots[slot];
         Meter {
             left: decibels(own.left.get()),
             right: decibels(own.right.get()),
@@ -151,13 +158,13 @@ impl Board {
 
     /// How much is left of a sound after this group, without filters.
     pub fn gain(&self, slot: usize) -> f32 {
-        self.0[slot].gain.get()
+        self.slots[slot].gain.get()
     }
 }
 
 /// A filter that takes away what is below or above a tone.
 #[derive(Default)]
-struct Cut {
+pub struct Cut {
     /// Where it is now. It glides, so that nothing clicks.
     at: f32,
     first: [f32; 2],
@@ -165,7 +172,8 @@ struct Cut {
 }
 
 impl Cut {
-    fn process(&mut self, sound: &mut [Frame], rate: f32, goal: f32, is_low: bool) {
+    /// A `goal` of 0 is none. With `is_low`, what is below goes, and else what is above.
+    pub fn process(&mut self, sound: &mut [Frame], rate: f32, goal: f32, is_low: bool) {
         let off = if is_low { LOWEST } else { HIGHEST };
         let goal = if goal > 0.0 { goal } else { off };
         if self.at == 0.0 {
@@ -227,8 +235,8 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(board: Arc<Board>, slot: usize) -> Self {
-        let number = board.0[slot].newest.get() + 1.0;
-        board.0[slot].newest.set(number);
+        let number = board.slots[slot].newest.get() + 1.0;
+        board.slots[slot].newest.set(number);
         Self {
             board,
             slot,
@@ -261,11 +269,15 @@ fn rest(passed: f32, time: f32) -> f32 {
 }
 
 impl Effect for Bus {
+    fn init(&mut self, rate: u32, _: usize) {
+        self.board.rate.set(rate as f32);
+    }
+
     fn process(&mut self, sound: &mut [Frame], dt: f64, _: &Info) {
         if sound.is_empty() {
             return;
         }
-        let own = &self.board.0[self.slot];
+        let own = &self.board.slots[self.slot];
         let step = dt as f32;
         let passed = step * sound.len() as f32;
         for frame in sound.iter_mut() {
@@ -278,7 +290,7 @@ impl Effect for Bus {
         self.high_cut
             .process(sound, rate, own.high_cut.get(), false);
 
-        let other = self.board.0.get(own.way_for.get() as usize);
+        let other = self.board.slots.get(own.way_for.get() as usize);
         let other = other.filter(|_| own.way_for.get() >= 0.0);
         let is_heard = other.is_some_and(|other| decibels(other.key.get()) > HEARD);
         let (goal, time) = match (is_heard, other) {

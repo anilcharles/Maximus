@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use glam::Vec3;
 use kira::{
     AudioManager, AudioManagerSettings, Capacities, Decibels, DefaultBackend, Easing, Mix, Panning,
     PlaybackRate, StartTime, Tween,
@@ -32,8 +33,12 @@ use kira::{
 use crate::{
     bus::{Board, Bus, Ear, Meter, Number},
     mixer::{MASTER, MOST_GROUPS, Mixer, decibels as in_decibels},
+    physics::Physics,
     sound_files::SoundFile,
+    sound_walls::{self, Reflections, Spot},
     sounds::{CLEAR, Echo, SOUND_FILES, is_sound},
+    space::{Back, Ears, Space, Way},
+    steam_audio::{Head, Reflected, Stand, SteamAudio, steam_audio},
 };
 
 /// How many sounds can play at once.
@@ -78,18 +83,57 @@ pub struct Heard<'a> {
     pub cut: [f32; 2],
 }
 
+/// What sounds come back from, except for one object.
+#[derive(Clone, Copy)]
+pub struct Solid<'a> {
+    pub physics: &'a Physics,
+    pub without: Option<usize>,
+}
+
 /// Nothing is cut off.
 pub const WHOLE: [f32; 2] = [0.0, CLEAR];
 
 /// How a sound comes from where it is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Placed {
+    /// In the world.
+    pub place: Vec3,
+    /// From the camera: to the right, up and back.
+    pub way: Vec3,
+    /// How much that matters, from 0 to 1.
+    pub sided: f32,
+    /// What is left of it on the straight way. It is a part of `Heard::volume`.
+    pub reach: f32,
+    /// It comes from all around, as with headphones.
+    pub binaural: bool,
+    /// How loud it comes back from walls, where 1 is as in reality.
+    pub reflected: f32,
     /// From -1 for the left side to 1 for the right one.
     pub side: f32,
     /// The highest tone that is left, in hertz.
     pub clear_to: f32,
     /// How much of it goes to the echo, from 0 to 1.
     pub echo: f32,
+}
+
+impl Placed {
+    /// As it is in the file.
+    const NOWHERE: Self = Self {
+        place: Vec3::ZERO,
+        way: Vec3::NEG_Z,
+        sided: 0.0,
+        reach: 1.0,
+        binaural: false,
+        reflected: 0.0,
+        side: 0.0,
+        clear_to: CLEAR,
+        echo: 0.0,
+    };
+
+    /// If it is binaural, and if it comes back from walls. Both need an effect from its start on.
+    fn needs(&self) -> [bool; 2] {
+        [self.binaural, self.reflected > 0.0]
+    }
 }
 
 /// Opens a file to play it while it is read. Only its start is read here.
@@ -165,6 +209,42 @@ struct Open<B: Backend> {
     buses: Vec<BusTrack>,
     /// How many were made.
     made: u64,
+    /// For sounds that come from all around and back from walls, or why there is nothing for them.
+    around: Result<Around, String>,
+}
+
+/// What Steam Audio needs for all sounds together.
+struct Around {
+    /// For each of `Space::LENGTHS`.
+    heads: [Arc<Head>; 2],
+    ears: Arc<Ears>,
+    rate: u32,
+    audio: &'static SteamAudio,
+    /// From the first sound on that comes back from walls.
+    reflections: Option<Reflections>,
+}
+
+impl Around {
+    fn new(rate: u32) -> Result<Self, String> {
+        let audio = steam_audio()?;
+        let [short, long] = Space::LENGTHS;
+        Ok(Self {
+            heads: [
+                Head::new(audio, rate, short)?,
+                Head::new(audio, rate, long)?,
+            ],
+            ears: Arc::default(),
+            rate,
+            audio,
+            reflections: None,
+        })
+    }
+}
+
+/// How a sound comes from all around and back from walls.
+struct Spaced {
+    way: Arc<Way>,
+    spot: Option<Arc<Spot>>,
 }
 
 /// A group of the Mixer, which its sounds go through.
@@ -197,6 +277,8 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         let mut echo = SendTrackBuilder::new().volume(Decibels::SILENCE);
         let room = echo.add_effect(ReverbBuilder::new().mix(Mix::WET));
         let echo = manager.add_send_track(echo);
+        // Its first effect was told.
+        let around = Around::new(board.rate.get() as u32);
         Ok(Self {
             manager,
             echo: echo.map_err(|error| error.to_string())?,
@@ -204,6 +286,7 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
             board,
             buses: Vec::new(),
             made: 0,
+            around,
         })
     }
 
@@ -286,6 +369,34 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         }
     }
 
+    /// The effect that puts a sound where it is.
+    fn space(&mut self, sound: &Heard, needs: [bool; 2]) -> Result<(Space, Spaced), String> {
+        let around = self.around.as_mut().map_err(|error| error.clone())?;
+        let [is_binaural, is_reflected] = needs;
+        let [short, long] = &around.heads;
+        let reflections = around.reflections.as_ref().filter(|_| is_reflected);
+        // The others only come straight.
+        let reflections = reflections.filter(|reflections| reflections.has_room());
+        let back = reflections.map(|reflections| {
+            let effect = reflections.effect().map(Ok);
+            Ok::<_, String>(Back {
+                spot: Arc::default(),
+                common: reflections.common(),
+                effect: effect
+                    .unwrap_or_else(|| Reflected::new(long.clone(), sound_walls::SECONDS))?,
+                binaural: is_binaural,
+                number: sound.number,
+            })
+        });
+        let back = back.transpose()?;
+        let way = Arc::<Way>::default();
+        way.follow(&sound.place.unwrap_or(Placed::NOWHERE));
+        let spot = back.as_ref().map(|back| back.spot.clone());
+        let head = is_binaural.then(|| short.clone());
+        let space = Space::new(way.clone(), around.ears.clone(), head, back)?;
+        Ok((space, Spaced { way, spot }))
+    }
+
     /// How much all groups around a sound leave of it, without their filters. The one with everything
     /// isn't counted, because the echo goes through it too.
     fn gain(&self, group: u32) -> f32 {
@@ -325,21 +436,24 @@ fn has_changed(now: f32, heard: f32) -> bool {
 }
 
 /// What a sound goes through.
-struct Way {
+struct Through {
     /// Lets go of it when the sound is over.
     track: TrackHandle,
     /// If it is somewhere, or has a cut.
     filter: Option<FilterHandle>,
     low_cut: Option<FilterHandle>,
+    space: Option<Spaced>,
     /// How loud it is before its group.
     loud: Arc<Number>,
 }
 
 struct Playing {
     handle: Handle,
-    way: Way,
+    way: Through,
     /// The number of the group that it goes to, or 0.
     bus: u64,
+    /// What `Placed::needs` said at its start.
+    needs: [bool; 2],
     /// As it was told last.
     now: Now,
 }
@@ -352,6 +466,7 @@ struct Now {
     repeats: bool,
     paused: bool,
     place: Placed,
+    clear_to: f32,
     low: f32,
 }
 
@@ -363,6 +478,25 @@ enum Voice {
     Over,
 }
 
+/// What still comes back from walls after the sound itself is over.
+struct Ringing {
+    until: Instant,
+    _track: TrackHandle,
+}
+
+impl Ringing {
+    fn after(voice: Voice) -> Option<Self> {
+        let Voice::Playing(playing) = voice else {
+            return None;
+        };
+        playing.way.space.as_ref()?.spot.as_ref()?;
+        Some(Self {
+            until: Instant::now() + Duration::from_secs_f32(sound_walls::SECONDS),
+            _track: playing.way.track,
+        })
+    }
+}
+
 pub struct Speakers<B: Backend = DefaultBackend> {
     device: Device<B>,
     /// With when each was changed, to notice when it is exported again.
@@ -370,6 +504,7 @@ pub struct Speakers<B: Backend = DefaultBackend> {
     /// When each was needed last.
     used: HashMap<PathBuf, Instant>,
     voices: HashMap<u64, Voice>,
+    ringing: Vec<Ringing>,
     echo: Echo,
     board: Arc<Board>,
     mixer: Arc<Mixer>,
@@ -386,6 +521,7 @@ impl<B: Backend> Default for Speakers<B> {
             files: HashMap::new(),
             used: HashMap::new(),
             voices: HashMap::new(),
+            ringing: Vec::new(),
             echo: Echo::NONE,
             board: Arc::default(),
             mixer: Arc::default(),
@@ -396,25 +532,49 @@ impl<B: Backend> Default for Speakers<B> {
     }
 }
 
+impl Way {
+    fn follow(&self, placed: &Placed) {
+        for (own, side) in self.side.iter().zip(placed.way.to_array()) {
+            own.set(side);
+        }
+        self.sided.set(placed.sided);
+        self.reach.set(placed.reach);
+        self.clear_to.set(placed.clear_to);
+        // At the end of its reach nothing of it is heard, so nothing may come back either.
+        let reflected = placed.reflected * (placed.reach * 10.0).min(1.0);
+        self.reflected.set(reflected);
+    }
+}
+
 impl Heard<'_> {
+    fn needs(&self) -> [bool; 2] {
+        self.place.map_or([false; 2], |place| place.needs())
+    }
+
     /// `left` is what the groups leave of it. The echo is beside them, so it gets quieter here.
-    fn now(&self, left: f32) -> Now {
-        let mut place = self.place.unwrap_or(Placed {
-            side: 0.0,
-            clear_to: CLEAR,
-            echo: 0.0,
-        });
+    /// With `is_spaced`, `Space` does what depends on the place.
+    fn now(&self, left: f32, is_spaced: bool) -> Now {
+        let mut place = self.place.unwrap_or(Placed::NOWHERE);
         place.echo *= left;
-        place.clear_to = place.clear_to.min(self.cut[1]);
+        let mut volume = self.volume.max(0.0);
+        let clear_to = match is_spaced {
+            true => {
+                volume /= place.reach.max(1e-4);
+                place.side = 0.0;
+                self.cut[1]
+            }
+            false => place.clear_to.min(self.cut[1]),
+        };
         // `Panning` makes the nearer side louder than the file, which would distort. This way the
         // other side is quieter instead.
         let most = (1.0 + place.side.abs()).sqrt();
         Now {
-            volume: self.volume.max(0.0) / most,
+            volume: volume / most,
             pitch: self.pitch,
             repeats: self.repeats,
             paused: self.paused,
             place,
+            clear_to,
             low: self.cut[0],
         }
     }
@@ -427,7 +587,11 @@ where
     /// Makes what is heard match `sounds`, in a place with this echo. Returns what went wrong, and
     /// each problem only once.
     pub fn update(&mut self, sounds: &[Heard], echo: Echo) -> Vec<String> {
-        if sounds.is_empty() && self.voices.is_empty() && self.files.is_empty() {
+        if sounds.is_empty()
+            && self.voices.is_empty()
+            && self.files.is_empty()
+            && self.ringing.is_empty()
+        {
             return Vec::new();
         }
         let now = Instant::now();
@@ -441,13 +605,14 @@ where
         let used = &self.used;
         self.files.retain(|path, _| used.contains_key(path));
         let wanted: HashSet<u64> = sounds.iter().map(|sound| sound.number).collect();
-        self.voices.retain(|number, voice| {
-            let stays = wanted.contains(number);
-            if let (false, Voice::Playing(playing)) = (stays, voice) {
+        let gone = self.voices.extract_if(|number, _| !wanted.contains(number));
+        for (_, mut voice) in gone {
+            if let Voice::Playing(playing) = &mut voice {
                 each!(&mut playing.handle, sound => sound.stop(SMOOTH));
             }
-            stays
-        });
+            self.ringing.extend(Ringing::after(voice));
+        }
+        self.ringing.retain(|ringing| now < ringing.until);
         if let Device::Open(device) = &mut self.device {
             device.follow(&self.mixer, &self.more);
         }
@@ -460,13 +625,16 @@ where
             match self.voices.get_mut(&sound.number) {
                 Some(Voice::Over) => {}
                 Some(Voice::Playing(playing)) => {
-                    if let Some(problem) = playing.change(sound.now(left), echo) {
+                    if let Some(problem) = playing.change(sound, left, echo) {
                         self.voices.insert(sound.number, Voice::Over);
                         self.say(problem);
                     } else if playing.has_ended() {
-                        self.voices.insert(sound.number, Voice::Over);
-                    } else if playing.bus != bus && !sound.paused {
-                        // A sound can't go to another group, so it starts there where it is.
+                        let voice = self.voices.insert(sound.number, Voice::Over);
+                        self.ringing.extend(voice.and_then(Ringing::after));
+                    } else if (playing.bus != bus || playing.needs != sound.needs())
+                        && !sound.paused
+                    {
+                        // A sound can't go to another group or get another effect, so it starts there where it is.
                         let from = each!(&playing.handle, sound => sound.position()) as f32;
                         each!(&mut playing.handle, sound => sound.stop(SMOOTH));
                         self.voices.remove(&sound.number);
@@ -480,6 +648,42 @@ where
         }
         self.set_echo(echo);
         std::mem::take(&mut self.problems)
+    }
+
+    /// Says where the ears are, and what sounds come back from. Call after `update`, and also before there is
+    /// a sound that does, because finding out how takes a moment.
+    pub fn surround(&mut self, sounds: &[Heard], ear: Stand, solid: Option<Solid>) {
+        if solid.is_some() {
+            self.open();
+        }
+        let Device::Open(device) = &mut self.device else {
+            return;
+        };
+        let Ok(around) = &mut device.around else {
+            return;
+        };
+        around.ears.set(&ear);
+        let Some(Solid { physics, without }) = solid else {
+            around.reflections = None;
+            return;
+        };
+        let (audio, rate) = (around.audio, around.rate);
+        let head = &around.heads[1];
+        let reflections =
+            (around.reflections).get_or_insert_with(|| Reflections::new(audio, head.clone(), rate));
+        let spot = |sound: &Heard| match self.voices.get(&sound.number)? {
+            Voice::Playing(playing) => {
+                let spot = playing.way.space.as_ref()?.spot.clone()?;
+                Some((spot, sound.place?.place))
+            }
+            _ => None,
+        };
+        reflections.follow(
+            physics,
+            without,
+            ear,
+            sounds.iter().filter_map(spot).collect(),
+        );
     }
 
     /// What the groups should do from the next frame on.
@@ -626,7 +830,22 @@ where
         }
         // It is new to its group, which may be new too.
         device.follow(&self.mixer, &self.more);
-        let now = sound.now(device.gain(sound.group));
+        let needs = sound.needs();
+        let space = match needs.contains(&true).then(|| device.space(sound, needs)) {
+            Some(Ok(space)) => Some(space),
+            Some(Err(problem)) => {
+                // It still comes from its side.
+                let problem = format!(
+                    "Binaural sound and Reflections need Steam Audio, which can't be used: {problem}."
+                );
+                if self.said.insert(problem.clone()) {
+                    self.problems.push(problem);
+                }
+                None
+            }
+            None => None,
+        };
+        let now = sound.now(device.gain(sound.group), space.is_some());
         macro_rules! set {
             ($data:expr) => {
                 $data
@@ -645,10 +864,14 @@ where
         let [low, high] = sound.cut;
         // A cut has both, so that each can be changed while it plays.
         let filter = (sound.place.is_some() || high < CLEAR || low > 0.0)
-            .then(|| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to))));
+            .then(|| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.clear_to))));
         let low_cut = (low > 0.0).then(|| {
             let filter = FilterBuilder::new().mode(FilterMode::HighPass);
             track.add_effect(filter.cutoff(f64::from(low)))
+        });
+        let space = space.map(|(effect, space)| {
+            track.add_effect(effect);
+            space
         });
         let loud = Arc::new(Number::default());
         track.add_effect(Ear {
@@ -665,16 +888,18 @@ where
                 Ready::Whole(data) => Handle::Whole(track.play(set!(data)).ok()?),
                 Ready::Streamed(data) => Handle::Streamed(track.play(set!(data)).ok()?),
             };
-            let way = Way {
+            let way = Through {
                 track,
                 filter,
                 low_cut,
+                space,
                 loud,
             };
             Some(Playing {
                 handle,
                 way,
                 bus: number,
+                needs,
                 now,
             })
         });
@@ -769,7 +994,16 @@ impl Playing {
     }
 
     /// Returns what went wrong since the last time.
-    fn change(&mut self, mut now: Now, echo: Option<&SendTrackHandle>) -> Option<String> {
+    fn change(
+        &mut self,
+        sound: &Heard,
+        left: f32,
+        echo: Option<&SendTrackHandle>,
+    ) -> Option<String> {
+        let mut now = sound.now(left, self.way.space.is_some());
+        if let Some(space) = &self.way.space {
+            space.way.follow(&sound.place.unwrap_or(Placed::NOWHERE));
+        }
         // What the groups leave of it changes a little all the time.
         let heard = self.now.place.echo;
         if !has_changed(now.place.echo, heard) {
@@ -806,9 +1040,9 @@ impl Playing {
             filter.set_cutoff(f64::from(now.low), SMOOTH);
         }
         if let Some(filter) = &mut self.way.filter
-            && now.place.clear_to != before.place.clear_to
+            && now.clear_to != before.clear_to
         {
-            filter.set_cutoff(f64::from(now.place.clear_to), SMOOTH);
+            filter.set_cutoff(f64::from(now.clear_to), SMOOTH);
         }
         match &mut self.handle {
             Handle::Streamed(sound) => sound.pop_error().map(|error| error.to_string()),
@@ -895,8 +1129,8 @@ pub mod tests {
             paused: false,
             place: Some(Placed {
                 side,
-                clear_to: CLEAR,
                 echo: 1.0,
+                ..Placed::NOWHERE
             }),
             cut: WHOLE,
         }
@@ -1002,9 +1236,8 @@ pub mod tests {
                 assert!((95..=97).contains(&count), "{count}");
             }
             sound.place = Some(Placed {
-                side: 0.0,
                 clear_to: 100.0,
-                echo: 0.0,
+                ..Placed::NOWHERE
             });
             speakers.update(&[sound], Echo::NONE);
             let [left, _] = speakers.listen();
@@ -1335,5 +1568,137 @@ pub mod tests {
         assert!(found.iter().any(|text| text.contains("broken.ogg")));
         assert!(found.iter().any(|text| text.contains("only .wav")));
         std::fs::remove_file(broken).unwrap();
+    }
+
+    /// A room with four walls, a floor and a ceiling, or just the floor.
+    fn room(is_closed: bool) -> Physics {
+        use crate::document::{Document, Library, Object, Shape};
+        let mut document = Document::default();
+        document.objects.clear();
+        let sides = [
+            Vec3::NEG_Y,
+            Vec3::Y,
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ];
+        for side in sides.into_iter().take(if is_closed { 6 } else { 1 }) {
+            let mut wall = Object::new(Shape::Cube);
+            wall.position = side * 4.0;
+            wall.scale = Vec3::splat(8.0) - side.abs() * 7.0;
+            document.objects.push(wall);
+        }
+        let mut radio = Object::new(Shape::Sound);
+        radio.sound = Some(crate::sounds::ObjectSound {
+            sound: Some(1),
+            ..Default::default()
+        });
+        document.objects.push(radio);
+        Physics::new(&document, &Library::new()).unwrap()
+    }
+
+    fn has_steam_audio() -> bool {
+        let found = steam_audio();
+        if let Err(error) = found {
+            assert!(
+                std::env::var_os("NEEDS_STEAM_AUDIO").is_none(),
+                "no Steam Audio: {error}"
+            );
+        }
+        found.is_ok()
+    }
+
+    fn strength(frames: &[f32]) -> f32 {
+        (frames.iter().map(|value| value * value).sum::<f32>() / frames.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn binaural_sound_comes_from_all_around() {
+        if !has_steam_audio() {
+            return;
+        }
+        let file = write_tone("binaural.wav", 1.0);
+        let heard = |way: Vec3| {
+            let mut speakers = Speakers::<Recorder>::default();
+            let mut sound = at(&file, way.x);
+            let place = sound.place.as_mut().unwrap();
+            (place.way, place.sided, place.binaural) = (way, 1.0, true);
+            speakers.settle(&[sound], Echo::NONE);
+            speakers.hear();
+            speakers.hear()
+        };
+        let split = |frames: Vec<f32>| {
+            let side = |first: usize| -> Vec<f32> {
+                frames.iter().skip(first).step_by(2).copied().collect()
+            };
+            [side(0), side(1)].map(|side| strength(&side))
+        };
+        let [left, right] = split(heard(Vec3::X));
+        assert!(right > 1.3 * left && left > 0.02, "{left} {right}");
+        let [left, right] = split(heard(Vec3::NEG_X));
+        assert!(left > 1.3 * right && right > 0.02, "{left} {right}");
+        // The plain way can't tell these apart.
+        let [front, back] = [Vec3::NEG_Z, Vec3::Z].map(|way| split(heard(way))[0]);
+        let [above, below] = [Vec3::Y, Vec3::NEG_Y].map(|way| split(heard(way))[0]);
+        eprintln!("front {front}, back {back}, above {above}, below {below}");
+        assert!((front / back - 1.0).abs() > 0.02 && (above / below - 1.0).abs() > 0.02);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn sounds_come_back_from_the_walls_of_a_room() {
+        if !has_steam_audio() {
+            return;
+        }
+        let file = write_tone("room.wav", 0.1);
+        let ring = |is_closed: bool| {
+            let physics = room(is_closed);
+            let solid = Some(Solid {
+                physics: &physics,
+                without: None,
+            });
+            let mut speakers = Speakers::<Recorder>::default();
+            let ear = Stand::at(Vec3::ZERO);
+            for _ in 0..2000 {
+                speakers.surround(&[], ear, solid);
+                std::thread::sleep(Duration::from_millis(1));
+                if let Device::Open(device) = &speakers.device
+                    && let Ok(around) = &device.around
+                    && let Some(reflections) = &around.reflections
+                    && reflections.common().source().is_some()
+                {
+                    break;
+                }
+            }
+            let mut sound = at(&file, 0.0);
+            sound.repeats = false;
+            let place = sound.place.as_mut().unwrap();
+            (place.place, place.reflected, place.echo) = (Vec3::new(2.0, 0.0, 0.0), 1.0, 0.0);
+            speakers.settle(&[sound], Echo::NONE);
+            speakers.surround(&[sound], ear, solid);
+            let mut all = Vec::new();
+            while all.len() < RATE as usize * 2 {
+                all.extend(speakers.hear());
+                speakers.update(&[sound], Echo::NONE);
+                speakers.surround(&[sound], ear, solid);
+            }
+            // The sound is over after a tenth of a second.
+            let second = RATE as usize * 2;
+            [0.12, 0.3, 0.6].map(|time| {
+                let start = (time * second as f32) as usize;
+                strength(&all[start..start + second / 20])
+            })
+        };
+        let [near, later, last] = ring(true);
+        eprintln!("closed {near} {later} {last}");
+        assert!(
+            near > 0.01 && later < near && last < later,
+            "{near} {later} {last}"
+        );
+        let outside = ring(false);
+        eprintln!("open {outside:?}");
+        assert!(outside[0] < near / 4.0, "{outside:?}");
+        std::fs::remove_file(file).unwrap();
     }
 }

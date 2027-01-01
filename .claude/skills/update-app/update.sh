@@ -13,6 +13,7 @@ fi
 cargo build --locked --release
 ./get-denoiser.sh || echo "Going on without a new denoiser for path-traced pictures." >&2
 ./get-cpu-renderer.sh || echo "Going on without a new library for path tracing on the processor." >&2
+./get-steam-audio.sh || echo "Going on without a new library for binaural sound and reflections." >&2
 
 # The app of a release has another name for it.
 engine="$app/Contents/MacOS/engine"
@@ -21,7 +22,7 @@ engine="$app/Contents/MacOS/engine"
 # Moved into place, because macOS can refuse a signed program that was written over.
 cp target/release/maximus "$engine.new"
 mv -f "$engine.new" "$engine"
-for library in oidn cpu-renderer; do
+for library in oidn cpu-renderer steam-audio; do
     [ -d "target/$library" ] || continue
     mkdir -p "$app/Contents/Resources"
     rm -rf "$app/Contents/Resources/$library"

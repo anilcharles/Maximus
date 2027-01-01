@@ -80,7 +80,9 @@ struct Changed {
     /// custom), points (of a custom curve: pairs of the part of the way and how loud it is, from 0 to 1),
     /// directional, and from 0 to 1: air (duller with the distance), walls (quieter behind something)
     /// and echo (how much goes to the echo of a volume). And doppler, from 0 to 5: higher while it comes
-    /// closer and lower while it goes away, where 1 is as in the air.
+    /// closer and lower while it goes away, where 1 is as in the air. binaural (true lets it come from all
+    /// around for headphones), and reflections, from 0 to 4: how loud it comes back from the real walls
+    /// of the scene, where 1 is as in reality. sounds_like of an object says what such a wall is made of.
     set: JsonObject,
 }
 
@@ -161,8 +163,10 @@ pub fn is_within(what: &str, value: f32, [low, high]: [f32; 2]) -> Result<(), St
     }
 }
 
-const ATTENUATION: [&str; 11] = [
+const ATTENUATION: [&str; 13] = [
     "doppler",
+    "binaural",
+    "reflections",
     "form",
     "size",
     "angles",

@@ -208,3 +208,5 @@ Do these by hand:
    and press Preview: it is heard when a foot lands, and not while it jumps in the game. Use a cue with a Ground parameter, and walk
    from one material to another. Check Around Camera for an Ambient Sound and play: it comes from other sides each time, and ends
    outside of its range. Set Doppler to 1 and let the object drive past.
+   After `./get-steam-audio.sh`, check Binaural, put on headphones and turn around: it is heard from behind and above too. Set
+   Reflections to 1 and play in a closed room, outside, and with Sounds Like of the walls on Tiles and on Carpet.

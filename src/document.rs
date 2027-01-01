@@ -34,6 +34,7 @@ use crate::{
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     sounds::{AttenuationAsset, ObjectSound, SoundAsset},
+    surfaces::SoundsLike,
     terrain::{SharedTerrain, Terrain},
     texture_cache::TextureCache,
     volumes::{Volume, VolumeSettings},
@@ -280,6 +281,9 @@ pub struct Object {
     pub mass: f32,
     /// How much of its speed is left after it hits something, from 0 to 1.
     pub bounce: f32,
+    /// For sounds that come back from it.
+    #[serde(skip_serializing_if = "SoundsLike::is_automatic")]
+    pub sounds_like: SoundsLike,
     /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
     /// there are and how high they get, and how far one can see into water.
     pub power: f32,
@@ -365,6 +369,7 @@ impl Default for Object {
             body: Body::Fixed,
             mass: 1.0,
             bounce: 0.0,
+            sounds_like: SoundsLike::Automatic,
             power: 8.0,
             reach: 15.0,
             sky: None,
@@ -643,7 +648,8 @@ impl Object {
             circle_start,
             body,
             mass,
-            bounce
+            bounce,
+            sounds_like
         );
         if before.shape != after.shape || before.mesh != after.mesh {
             // Otherwise it would keep its mesh, or an imported model its file.
