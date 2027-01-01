@@ -68,6 +68,7 @@ struct Frame {
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
+    // w: 1 if so many lamps overlap that Many Lights only looks at some of them for each pixel
     lens: vec4f,
 }
 
@@ -198,6 +199,8 @@ struct Light {
     position: vec3f,
     range: f32,
     color: vec3f,
+    // The radius of what shines, in meters. 0 is a single point.
+    size: f32,
 }
 
 const PI = 3.14159265;
@@ -374,6 +377,15 @@ fn cluster_distance(slice: u32) -> f32 {
 fn cluster_slice(distance: f32) -> u32 {
     let steps = log(max(distance, 1e-3) / CLUSTER_NEAR) / log(CLUSTER_FAR / CLUSTER_NEAR);
     return u32(clamp(steps * f32(CLUSTERS.z - 2u) + 1.0, 0.0, f32(CLUSTERS.z - 1u)));
+}
+
+// For Many Lights: how many lamps are chosen for each of those blocks, and how many are remembered for
+// each tile of 8 x 8 pixels. Must match many_lights.rs.
+const CHOICES = 64u;
+const LAMPS_PER_TILE = 16u;
+
+fn lamp_tiles() -> vec2u {
+    return (vec2u(frame.size.xy) + 7u) / 8u;
 }
 
 // How many numbers hold one bit for each lamp.
@@ -824,6 +836,34 @@ fn sent_on(surface: Surface, light: vec3f) -> Sent {
     let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
         * (1.0 - surface.translucent);
     return Sent(diffuse * n_l, specular * n_l);
+}
+
+// What a lamp with a size is mirrored like: larger, as if the surface was rougher. After "Real Shading in
+// Unreal Engine 4" (Karis, 2013).
+fn facing_lamp(plain: Surface, light: Light, distance: f32) -> Surface {
+    if light.size <= 0.0 {
+        return plain;
+    }
+    var surface = plain;
+    let wider = 0.33 * light.size / max(distance, light.size);
+    surface.roughness = sqrt(saturate(ggx_alpha(plain.roughness) + wider));
+    surface.coat_roughness = sqrt(saturate(ggx_alpha(plain.coat_roughness) + wider));
+    return surface;
+}
+
+// Somewhere on a lamp, as seen from `position`. `u` is random.
+fn place_on_lamp(light: Light, position: vec3f, u: vec2f) -> vec3f {
+    if light.size <= 0.0 {
+        return light.position;
+    }
+    let to_light = light.position - position;
+    let distance = length(to_light);
+    if distance <= light.size {
+        return light.position;
+    }
+    let angle = u.x * 2.0 * PI;
+    let around = vec2f(cos(angle), sin(angle)) * (sqrt(u.y) * light.size);
+    return light.position + basis(to_light / distance) * vec3f(around, 0.0);
 }
 
 fn brdf(surface: Surface, light: vec3f) -> vec3f {
