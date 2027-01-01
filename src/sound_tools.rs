@@ -9,13 +9,18 @@ use serde_json::{Value, json};
 
 use crate::{
     cue_graph::arrange,
-    cues::{Cue, CueKind, CueNode},
+    cues::{self, Cue, CueKind, CueNode, word},
     document::{Document, Object},
     editor::Editor,
     hearing::{At, OWN, Order},
+    made_tools::{
+        MusicChange, SynthChange, change_music, change_synth, hit_name, section_name, shown_music,
+        shown_synth,
+    },
     material_editor::Asset,
     mixer::PRIORITY,
     mixer_tools::{find_group, group_name},
+    music::SECTION,
     sound_editor::SoundAct,
     sounds::{Attenuation, AttenuationAsset, Echo, ObjectSound, PITCH, SoundAsset, VOLUME},
     tools::{Outcome, all_or_nothing, find, folder, needs_editing, shown},
@@ -35,12 +40,21 @@ pub struct ChangeSounds {
     /// of five steps, a little higher or lower each time. Objects and scripts play it like any other sound.
     #[serde(default)]
     cues: Vec<CueChange>,
+    /// Synths to make or change. A synth is a sound of the assets that is computed while it plays, such as an
+    /// engine that gets higher with its speed, without a file.
+    #[serde(default)]
+    synths: Vec<SynthChange>,
+    /// Music to make or change. It has sections such as calm and fight, each with a loop for every layer, and goes
+    /// from one to another on the beat.
+    #[serde(default)]
+    music: Vec<MusicChange>,
     /// Sounds of the assets to change. What can be set: name, volume (0 to 4, 1 is as loud as the file),
     /// pitch (0.1 to 4, 2 is twice as fast), repeats, streams (read from the disk while it plays, for
     /// music and other long ones), plays_in_pause, group (the name of one of the Mixer: see change_mixer),
     /// priority (1 to 10, those with more stay when a group is full), and attenuation (a name or null),
     /// for when a script plays it in a place. The volume and pitch of a cue are in its output, and it
-    /// repeats with a loop, so it has only name, group, priority, plays_in_pause and attenuation.
+    /// repeats with a loop, so it has only name, group, priority, plays_in_pause and attenuation. Synths and
+    /// music have the same.
     #[serde(default)]
     sounds: Vec<Changed>,
     /// Objects that play a sound, or stop doing so. What can be set: sound (the name of one), volume, pitch,
@@ -102,7 +116,7 @@ struct CueChange {
     /// another); mix (all together; value is the volume); vary (volume in decibels, and pitch as a part, such as 0.08, both up and
     /// down); fade (in, hold, out, in seconds; with hold 0 it ends by itself); cut (low, high, in hertz); attenuation
     /// (attenuation: a name); doppler (amount); parameter (name, choices: words or an empty list for a number,
-    /// value: the number, or the place of a choice); comment (size: two numbers). What a script changes with
+    /// value: the number, or the place of a choice, limits: two numbers or null); comment (size: two numbers). What a script changes with
     /// set is a parameter.
     nodes: Vec<JsonObject>,
 }
@@ -229,7 +243,7 @@ fn kinds() -> HashMap<String, CueKind> {
     .collect()
 }
 
-fn read_node(document: &Document, mut set: JsonObject) -> Result<CueNode, String> {
+pub fn read_node(document: &Document, mut set: JsonObject) -> Result<CueNode, String> {
     let kinds = kinds();
     let kind = set.remove("kind");
     let name = kind.as_ref().and_then(Value::as_str).unwrap_or("nothing");
@@ -261,6 +275,9 @@ fn read_node(document: &Document, mut set: JsonObject) -> Result<CueNode, String
     names.retain(|name| *name != "kind");
     let mut names: Vec<_> = names.into_iter().map(String::as_str).collect();
     names.extend(["id", "at", "inputs", "by", "label"]);
+    if name == "parameter" {
+        names.push("limits");
+    }
     with(&usual, set, &names).map_err(|error| format!("A node of the kind {name}: {error}"))
 }
 
@@ -283,8 +300,8 @@ fn change_cue(editor: &mut Editor, change: CueChange) -> Result<(), String> {
         }
     };
     let mut new = (**editor.document.sound(id).ok_or("It is gone.")?).clone();
-    if new.cue.is_none() {
-        return Err("This is a sound with a file, so it has no nodes.".into());
+    if !new.is_cue() {
+        return Err(format!("This is a {}, not a Sound Cue.", new.kind()));
     }
     (new.name, new.cue) = (change.name, Some(cue));
     editor.sound_act_quietly(SoundAct::Change(new.into()))?;
@@ -393,6 +410,14 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
         let name = change.name.clone();
         change_cue(editor, change).map_err(|error| format!("{name}: {error}"))?;
     }
+    for change in given.synths {
+        let name = change.name.clone();
+        change_synth(editor, change).map_err(|error| format!("{name}: {error}"))?;
+    }
+    for change in given.music {
+        let name = change.name.clone();
+        change_music(editor, change).map_err(|error| format!("{name}: {error}"))?;
+    }
     for mut change in given.sounds {
         let id = find_sound(&editor.document, &change.name)?;
         let known: SoundAsset = (**editor.document.sound(id).ok_or("It is gone.")?).clone();
@@ -413,10 +438,10 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
             "plays_in_pause",
             "attenuation",
         ];
-        let names = match known.cue.is_some() {
-            // The rest is in its nodes.
-            true => &["group", "priority", "plays_in_pause", "attenuation"][..],
-            false => &names[..],
+        let names = match known.has_file() {
+            true => &names[..],
+            // The rest is in its nodes, or in its sections.
+            false => &["group", "priority", "plays_in_pause", "attenuation"][..],
         };
         let mut new = with(&known, change.set, names)?;
         is_within("volume", new.volume, VOLUME)?;
@@ -463,8 +488,18 @@ pub fn shown_sounds(document: &Document) -> Value {
             value.remove("id");
             value.remove("folder");
         }
-        if let Some(cue) = &sound.cue {
-            value["cue"] = shown_cue(document, cue);
+        if let Some(music) = &sound.music {
+            value["music"] = shown_music(document, music);
+        }
+        match &sound.cue {
+            Some(cue) if cue.is_synth() => {
+                value["synth"] = shown_synth(document, cue);
+                value.as_object_mut().map(|value| value.remove("cue"));
+            }
+            Some(cue) => value["cue"] = shown_cue(document, cue),
+            None => {}
+        }
+        if !sound.has_file() {
             for name in ["volume", "pitch", "repeats", "streams"] {
                 value.as_object_mut().map(|value| value.remove(name));
             }
@@ -502,10 +537,19 @@ pub fn shown_object_sound(document: &Document, object: &Object) -> Option<Value>
 /// The sounds that scripts started, for try_game. Each with how often, and when first.
 pub fn shown_orders(document: &Document, orders: &[(f32, Order)]) -> Value {
     let mut all: Vec<(String, f32, usize)> = Vec::new();
+    // Which sound has which number.
+    let mut playing: HashMap<u32, u32> = HashMap::new();
+    let sound_of = |playing: &HashMap<u32, u32>, number: u32| {
+        let object = document.objects.get(number.wrapping_sub(OWN) as usize);
+        let own = object.and_then(|object| object.sound.as_ref()?.sound);
+        playing.get(&number).copied().or(own).unwrap_or(0)
+    };
+    let name = |sound: u32| document.sound(sound).map_or("", |sound| &sound.name);
     for (time, order) in orders {
         let text = match *order {
-            Order::Play(_, sound, at) => {
-                let sound = document.sound(sound).map_or("", |sound| &sound.name);
+            Order::Play(number, sound, at) => {
+                playing.insert(number, sound);
+                let sound = name(sound);
                 match at {
                     At::Everywhere => sound.to_string(),
                     At::Place(_) => format!("{sound} in a place"),
@@ -522,6 +566,22 @@ pub fn shown_orders(document: &Document, orders: &[(f32, Order)]) -> Value {
             Order::Group(id, ..) => {
                 let name = group_name(document, Some(id));
                 format!("the volume of the group {name}")
+            }
+            Order::Hit(number, hit) => {
+                let sound = sound_of(&playing, number);
+                let Some(hit) = hit_name(document, sound, hit) else {
+                    continue;
+                };
+                format!("{hit} of {}", name(sound))
+            }
+            Order::Set(number, parameter, cues::Value::Word(section))
+                if parameter == word(SECTION) =>
+            {
+                let sound = sound_of(&playing, number);
+                let Some(section) = section_name(document, sound, section) else {
+                    continue;
+                };
+                format!("the section {section} of {}", name(sound))
             }
             _ => continue,
         };

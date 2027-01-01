@@ -44,7 +44,7 @@ struct Parked {
     materials: Vec<u32>,
     /// The code files with a tab.
     codes: Vec<u32>,
-    /// The Sound Cues with a tab.
+    /// The Sound Cues, synths and music with a tab.
     cues: Vec<u32>,
     /// Nothing if it was never looked at.
     seen: Option<(Camera, f32, View)>,
@@ -474,7 +474,7 @@ impl Editor {
         self.scene_item(ui, "Delete Scene…", "", several, SceneAct::AskDelete(place));
     }
 
-    /// The tabs of all scenes, a button for another one, and the tabs of open materials, code files and Sound Cues.
+    /// The tabs of all scenes, a button for another one, and the tabs of open materials, code files, Sound Cues, synths and music.
     pub fn document_tabs(&mut self, ui: &mut Ui) {
         bar(ui, 26.0, STRIP, 0.0, |ui| {
             ui.style_mut().always_scroll_the_only_direction = true;

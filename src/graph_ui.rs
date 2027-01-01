@@ -2647,7 +2647,19 @@ mod tests {
         }
         draw(&mut editor, &context, vec![button(end, false)]);
         draw(&mut editor, &context, Vec::new());
-        assert_eq!(node(&editor).place, [-184.0, 32.0], "it lands on the grid");
+        // Where that is depends on the zoom, and so on the size of the window.
+        let moved = (end - start) / view.zoom;
+        let landed = node(&editor).place;
+        for (at, wanted) in landed
+            .into_iter()
+            .zip([place[0] + moved.x, place[1] + moved.y])
+        {
+            assert_eq!(snapped(at), at, "it lands on the grid");
+            assert!(
+                (at - wanted).abs() < STEP / 2.0 + 0.01,
+                "{at} near {wanted}"
+            );
+        }
         editor.run_now(Command::Undo);
         assert_eq!(node(&editor).place, place);
     }

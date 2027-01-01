@@ -793,7 +793,7 @@ impl Editor {
         self.materials.shown.is_some() && !self.full_window
     }
 
-    /// True if a material, code or a Sound Cue is where the viewport is.
+    /// True if a material, code, a Sound Cue, a synth or music is where the viewport is.
     pub fn is_tab_open(&self) -> bool {
         let other = self.codes.shown.is_some() || self.cues.shown.is_some();
         self.is_material_open() || other && !self.full_window

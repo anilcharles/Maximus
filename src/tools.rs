@@ -114,7 +114,8 @@ Sounds are in the assets, most of them as files. change_sounds imports them, let
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
 is only a place that a sound comes from, such as a stream. With around, a sound plays again and again around the \
 camera, such as birds. change_characters gives a character footsteps, and set_keys lets sounds play at times of a clip. A Sound Cue is a sound that plays others by rules: one \
-of several by chance, a little different each time, or what fits the ground. Scripts play sounds by their name, and try_game tells \
+of several by chance, a little different each time, or what fits the ground. A synth is a sound that is computed while it plays, \
+such as an engine that gets higher with its speed, and music has sections and layers that change on the beat. Scripts play sounds by their name, and try_game tells \
 which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
 a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.
 
@@ -329,7 +330,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeSounds,
         change_sounds,
-        "Imports sounds, makes Sound Cues, which play others by rules, changes them and how they get quieter with the distance, lets objects play them, \
+        "Imports sounds, makes Sound Cues, which play others by rules, synths, which compute a sound, and music that changes on the beat, changes them and how they get quieter with the distance, lets objects play them, \
          and deletes them, in this order. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
     ),
@@ -581,21 +582,21 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "get_code",
-        "Read code files",
+        "Read scripts",
         Reads,
         GetCode,
         get_code,
-        "Gives the Rust code files of the project: the settings of each script, the objects that have \
+        "Gives the Rust scripts of the project: the settings of each script, the objects that have \
          it, whether everything compiles, and the code of the files that are named. \
          what_scripts_can_use gives all that code can call."
     ),
     tool!(
         "change_code",
-        "Write a code file",
+        "Write a script",
         Changes,
         ChangeCode,
         change_code,
-        "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
+        "Writes a Rust script, renames it or deletes it, and compiles. The answer has the \
          problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
@@ -604,7 +605,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeScripts,
         change_scripts,
-        "Gives the script of a code file to objects, with values for its settings, or takes it \
+        "Gives a script to objects, with values for its settings, or takes it \
          from them."
     ),
     tool!(
@@ -1712,7 +1713,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images, models, HDRIs, code files, reusable objects, sounds and attenuations.
+    /// Materials, images, models, HDRIs, scripts, reusable objects, sounds and attenuations.
     Assets,
 }
 
@@ -1735,7 +1736,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and code files such as door.rs.
+    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and scripts such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }

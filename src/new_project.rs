@@ -581,11 +581,7 @@ mod tests {
             draw(&mut editor, &context, Vec::new());
         }
         let chosen = |editor: &Editor| editor.new_project.as_ref().unwrap().template;
-        for (pressed, then) in [
-            (Key::ArrowUp, 0),
-            (Key::ArrowDown, 2),
-            (Key::ArrowDown, 2),
-        ] {
+        for (pressed, then) in [(Key::ArrowUp, 0), (Key::ArrowDown, 2), (Key::ArrowDown, 2)] {
             draw(&mut editor, &context, vec![key(pressed)]);
             assert_eq!(chosen(&editor), then, "{pressed:?}");
         }

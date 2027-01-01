@@ -2269,8 +2269,8 @@ impl Sound {
         self.change(4, 0.0, seconds);
     }
 
-    /// Changes a parameter of a Sound Cue: a number, or one of its choices. A Switch looks at it when it
-    /// starts, and a Blend all the time.
+    /// Changes a parameter of a Sound Cue, a Synth or Music: a number, or one of its choices. A Switch looks at it
+    /// when it starts, and everything else all the time.
     ///
     /// ```
     /// me.sound("Steps").set("Ground", "Grass");
@@ -2295,6 +2295,43 @@ impl Sound {
         self
     }
 
+    /// Starts a Trigger of a Synth, or plays a short hit of Music on its next beat.
+    ///
+    /// ```
+    /// self.music.hit("Discovery");
+    /// ```
+    pub fn hit(self, name: &str) -> Self {
+        unsafe { host::hit_sound(self.0, name.as_ptr(), name.len() as u32) };
+        self
+    }
+
+    /// Lets Music go to another section. It waits for the beat that the section has in the Details.
+    ///
+    /// ```
+    /// self.music.section("Fight");
+    /// ```
+    pub fn section(self, name: &str) -> Self {
+        self.set("Section", name)
+    }
+
+    /// If Music is in this section now.
+    pub fn is_in(self, name: &str) -> bool {
+        unsafe { host::is_in_section(self.0, name.as_ptr(), name.len() as u32) != 0 }
+    }
+
+    /// How many beats of Music were heard, such as 8.5 in the middle of the ninth. Other sounds have no beat.
+    ///
+    /// ```
+    /// let beat = self.music.beat().floor();
+    /// if beat != self.beat {
+    ///     self.beat = beat;
+    ///     // Something that happens on every beat.
+    /// }
+    /// ```
+    pub fn beat(self) -> f32 {
+        unsafe { host::beat(self.0) }
+    }
+
     /// False once it is over.
     pub fn is_playing(self) -> bool {
         unsafe { host::is_sounding(self.0) != 0 }
@@ -2306,7 +2343,7 @@ impl Sound {
     }
 }
 
-/// What a parameter of a Sound Cue can be.
+/// What a parameter of a sound can be.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SoundValue<'a> {
     Number(f32),
@@ -2441,6 +2478,9 @@ mod host {
             text_length: u32,
             value: f32,
         );
+        pub fn hit_sound(sound: u32, name: *const u8, length: u32);
+        pub fn beat(sound: u32) -> f32;
+        pub fn is_in_section(sound: u32, name: *const u8, length: u32) -> u32;
         pub fn change_group(name: *const u8, length: u32, volume: f32, seconds: f32);
         pub fn go_on(name: *const u8, length: u32, what: u32);
         pub fn remember(name: *const u8, length: u32, value: *const u8, value_length: u32);
