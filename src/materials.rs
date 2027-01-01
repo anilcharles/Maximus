@@ -173,6 +173,8 @@ pub struct Graphs {
     pub traits: bool,
     /// Some are see-through.
     pub see_through: bool,
+    /// Light gets into some materials, also into those without nodes.
+    pub scatters: bool,
 }
 
 impl Graphs {
@@ -203,7 +205,7 @@ impl Graphs {
             }
         }
         format!(
-            "const HAS_GLASS = {};\n{}\n{}
+            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -226,9 +228,20 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.traits || self.see_through,
             self.see_through,
             include_str!("shaders/graph.wgsl"),
             self.code,
+        )
+    }
+
+    /// The same for following light. What no material needs is left out, because the processor may
+    /// take too long to get a larger shader ready.
+    pub fn path_code(&self) -> String {
+        format!(
+            "const HAS_SCATTER = {};\n{}",
+            self.scatters,
+            self.shader_code()
         )
     }
 }

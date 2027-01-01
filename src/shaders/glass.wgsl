@@ -309,6 +309,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         place.uv, place.uv_x, place.uv_y, place.x, place.y, in.position, flat, -direction,
         frame.jitter.z, image_lies(flat, place)));
     surface = graph_surface(surface, made, place);
+    if material.graph == 0u {
+        // Never happens, but shaders have to use everything that is bound to them.
+        surface = add_images(surface, material, place, mat2x2f(place.uv_x, place.uv_y));
+    }
     // Nothing bends around its edge.
     surface.normal = normalize(surface.normal
         + surface.view * max(0.0, 0.01 - dot(surface.normal, surface.view)));

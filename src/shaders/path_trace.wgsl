@@ -174,7 +174,7 @@ fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
 
 // How likely `bounce` is to pick a direction.
 fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
-    if hit.surface.special {
+    if HAS_TRAITS && hit.surface.special {
         return special_density(hit, direction);
     }
     let surface = hit.surface;
@@ -194,7 +194,7 @@ fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
 
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
 fn bounce(hit: Hit) -> Bounce {
-    if hit.surface.special {
+    if HAS_TRAITS && hit.surface.special {
         return special_bounce(hit);
     }
     let surface = hit.surface;
@@ -540,7 +540,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             matte += found * share;
             break;
         }
-        if hit.surface.scatter > 0.0 {
+        if HAS_SCATTER && hit.surface.scatter > 0.0 {
             // Light is mirrored here, but the rest of it went in somewhere around.
             if !hit.only_matte && random() < 0.25 {
                 hit.only_glossy = true;

@@ -3452,6 +3452,105 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_looks_alike_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let graph = |blend, two_sided, settings: &[(&str, Value)]| {
+            let mut graph = Graph::default();
+            (graph.blend, graph.two_sided) = (blend, two_sided);
+            for (name, value) in settings {
+                graph.set(1, name, value.clone()).unwrap();
+            }
+            graph
+        };
+        let (number, color) = (Value::Number, Value::Color);
+        let smooth = || ("roughness", number(0.05));
+        let clear = || ("opacity", number(0.0));
+        let red = || ("base_color", color([0.6, 0.05, 0.03]));
+        let bends = || ("refraction", number(1.5));
+        let glows = || ("emissive_color", color([0.05, 0.25, 0.4]));
+        use Blend::{Additive, Translucent};
+        let graphs = [
+            ("air", graph(Translucent, false, &[smooth(), clear()])),
+            (
+                "half",
+                graph(
+                    Translucent,
+                    false,
+                    &[red(), ("opacity", number(0.5)), ("roughness", number(0.6))],
+                ),
+            ),
+            (
+                "glass",
+                graph(Translucent, false, &[smooth(), clear(), bends()]),
+            ),
+            (
+                "green glass",
+                graph(
+                    Translucent,
+                    false,
+                    &[
+                        smooth(),
+                        clear(),
+                        bends(),
+                        ("transmittance", color([0.2, 0.9, 0.4])),
+                    ],
+                ),
+            ),
+            (
+                "rough glass",
+                graph(
+                    Translucent,
+                    false,
+                    &[("roughness", number(0.5)), clear(), bends()],
+                ),
+            ),
+            (
+                "added",
+                graph(
+                    Additive,
+                    false,
+                    &[
+                        glows(),
+                        ("base_color", color([0.0; 3])),
+                        ("opacity", number(1.0)),
+                    ],
+                ),
+            ),
+            (
+                "bubble",
+                graph(
+                    Translucent,
+                    true,
+                    &[red(), ("opacity", number(0.4)), ("roughness", number(0.6))],
+                ),
+            ),
+        ];
+        let samples = if gpu.is_software() { 128 } else { 1024 };
+        let [realtime, _, traced, restir] = shaded_balls(&gpu, &graphs, samples);
+        save_for_a_look(&realtime, "glass-realtime");
+        save_for_a_look(&traced, "glass-traced");
+        save_for_a_look(&restir, "glass-restir");
+        let of = |picture| balls(picture, graphs.len());
+        let all = of(&realtime).into_iter().zip(of(&traced)).zip(of(&restir));
+        let mut wrong = Vec::new();
+        for ((name, _), ((found, expected), restir)) in graphs.iter().zip(all) {
+            println!(
+                "{name}: {found:.1} in realtime, {expected:.1} path traced, {restir:.1} ReSTIR"
+            );
+            if (found - expected).abs().max_element() > 14.0
+                || (restir - expected).abs().max_element() > 5.0
+            {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// A box around everything that glows gives the same light as a sky of that color.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
@@ -4918,6 +5017,56 @@ mod tests {
         save_for_a_look(&far, "traced-far");
         let difference = near.difference(&far);
         println!("far from the middle of the world: {difference}");
+        assert!(difference < 1.0, "{difference}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn low_light_shows_no_triangles_when_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let traced = |rings: u32| {
+            let mut document = Document::default();
+            document
+                .objects
+                .retain(|object| object.shape != Shape::Cube);
+            let mut ball = Object::new(Shape::Sphere);
+            ball.position = Vec3::Y * 5.0;
+            document.objects.push(ball);
+            let mut scene = Library::new().scene(&document, Moves::Game);
+            let ball = crate::mesh::sphere(32);
+            let mut balls = scene
+                .meshes
+                .iter_mut()
+                .filter(|mesh| mesh.indices == ball.indices)
+                .peekable();
+            assert!(balls.peek().is_some());
+            for mesh in balls {
+                *mesh = Arc::new(crate::mesh::sphere(rings));
+            }
+            let sun = (scene.sky)(0.0).sun_direction;
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            // Straight at where the light ends, and too close to see the outline.
+            let side = sun.any_orthonormal_vector();
+            let middle = Vec3::Y * 5.0;
+            let camera = Camera::new(middle + side * 3.0, middle).with_slope(0.15);
+            let frame = Frame {
+                camera,
+                settings: Settings::parse("none+sun").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+            reference
+                .draw(&gpu, &mut renderer, &canvas.view, &frame, 64)
+                .unwrap();
+            canvas.read(&gpu).unwrap()
+        };
+        let coarse = traced(12);
+        let fine = traced(128);
+        save_for_a_look(&coarse, "ball-coarse");
+        save_for_a_look(&fine, "ball-fine");
+        let difference = coarse.difference(&fine);
+        println!("triangles in low light: {difference}");
         assert!(difference < 1.0, "{difference}");
     }
 

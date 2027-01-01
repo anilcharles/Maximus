@@ -50,7 +50,7 @@ use crate::{
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
-    walk::{USUAL_SPEED, Walk},
+    walk::{USUAL_SCROLLING, USUAL_SPEED, Walk},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -442,6 +442,10 @@ impl Viewport {
     }
 }
 
+/// How close the view comes to the point that it turns around before that point moves along, for small
+/// and for large things, in meters.
+const NEAREST: [f32; 2] = [0.2, 1.0];
+
 pub struct Editor {
     pub document: Document,
     /// The document as it is in its file.
@@ -480,6 +484,8 @@ pub struct Editor {
     pub view: View,
     /// From the camera to the point it turns around.
     pub distance: f32,
+    /// Coming closer moves the point to turn around along once it is this close.
+    nearest: f32,
     /// How the view moves with the keys and the mouse wheel.
     pub walk: Walk,
     pub pilot: Pilot,
@@ -510,6 +516,8 @@ pub struct Editor {
     pub waits_to_play: Option<bool>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
+    /// The speeds of the camera are open below their button. The view still moves then.
+    pub shows_speeds: bool,
     /// If the view moved since then. Without that, it was only a click.
     pub flew: bool,
     /// Playing without the editor around it.
@@ -636,7 +644,8 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
-            walk: Walk::new(preferences.camera_speed),
+            nearest: NEAREST[0],
+            walk: Walk::new(preferences.camera_speed, preferences.scroll_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
             pinned: Vec::new(),
@@ -658,6 +667,7 @@ impl Editor {
             grabbed: false,
             waits_to_play: None,
             flying: false,
+            shows_speeds: false,
             flew: false,
             full_window: false,
             camera_before_play: None,
@@ -774,6 +784,8 @@ impl Editor {
         known.frame_rate = self.show_frame_rate;
         known.no_vsync = !self.vsync;
         known.camera_speed = (self.walk.speed != USUAL_SPEED).then_some(self.walk.speed);
+        known.scroll_speed =
+            (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);
         known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
@@ -2012,10 +2024,62 @@ impl Editor {
         self.camera.position += (up * moved.y - right * moved.x) * size;
     }
 
+    /// Goes closer, or further away for factors below 1. Close to the point that the view turns
+    /// around, that point moves along, so that there is always a way forward.
     pub fn zoom(&mut self, factor: f32) {
-        let center = self.camera.position + self.camera.forward() * self.distance;
-        self.distance = (self.distance / factor).clamp(0.2, 200_000.0);
-        self.camera.position = center - self.camera.forward() * self.distance;
+        let nearest = self.nearest.min(self.distance).max(NEAREST[0]);
+        let wanted = (self.distance / factor).min(200_000.0);
+        self.camera.position += self.camera.forward() * (self.distance - wanted);
+        self.distance = wanted.max(nearest);
+    }
+
+    /// Goes closer or further away over the next frames, by the logarithm of the factor, and by how
+    /// fast scrolling is.
+    pub fn zoom_softly(&mut self, amount: f32) {
+        let amount = amount * self.walk.scrolling;
+        if amount > 0.0 && !self.walk.is_zooming() {
+            self.find_way();
+        }
+        self.walk.zoom(amount);
+    }
+
+    /// Before the view comes closer: looks for what is in the middle of it, so that the steps are
+    /// large far away from that and small close to it.
+    fn find_way(&mut self) {
+        let [near, far] = NEAREST;
+        self.nearest = (self.distance * 0.1).clamp(near, far);
+        let center = self.looks_at();
+        let mut selected =
+            (self.selected.iter()).filter_map(|&index| self.document.objects.get(index));
+        // What was focused on can have a hole in the middle.
+        let is_focused = selected.any(|object| {
+            let middle = self.shown_transform(object).w_axis.truncate();
+            let size = self.size_of(object);
+            // The view is inside of what is larger, such as a wood.
+            size < self.distance * 2.0 && middle.distance(center) < size
+        });
+        if is_focused || self.example.is_some() {
+            return;
+        }
+        // Going through all plants of a large wood would take too long.
+        let hit = self.hit_along(self.camera.forward(), |object| {
+            is_solid(object) && object.shape != Shape::Generator
+        });
+        match hit.filter(|(_, far)| far.is_finite()) {
+            // Something a bit further away can be the back of what was looked at.
+            Some((_, far)) if !(self.distance..self.distance * 1.5).contains(&far) => {
+                // Plants that are closer were left out, so not all of the way at once.
+                let most = (self.distance * 10.0).max(self.walk.speed);
+                self.distance = far.min(most).clamp(near, 200_000.0);
+                self.nearest = (self.distance * 0.1).clamp(near, NEAREST[1]);
+            }
+            Some(_) => {}
+            None => {
+                // Towards the sky, it goes on at least as fast as with the keys.
+                self.distance = self.distance.max(self.walk.speed);
+                self.nearest = (self.distance * 0.1).max(self.walk.speed);
+            }
+        }
     }
 
     /// The object at a point in the window that is closest to the camera.

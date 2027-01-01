@@ -526,6 +526,7 @@ impl Scene {
                 material.two_sided,
             )
         });
+        self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
     }
 

@@ -1874,6 +1874,9 @@ struct ViewSettings {
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
     camera_speed: Option<f32>,
+    /// How much the mouse wheel, two fingers on a trackpad and pinching move the person's view, from
+    /// 0.1 to 10. 1 is usual, and 2 twice as much.
+    scroll_speed: Option<f32>,
     /// Whether every picture waits for the screen, which limits the frame rate. On by default.
     vsync: Option<bool>,
 }
@@ -2106,6 +2109,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
             "camera_speed": shown(&editor.walk.speed),
+            "scroll_speed": shown(&editor.walk.scrolling),
         },
     });
     if let Err(note) = editable {
@@ -3166,6 +3170,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     if (given.camera_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
         return Err("`camera_speed` has to be more than 0.".into());
     }
+    if (given.scroll_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
+        return Err("`scroll_speed` has to be more than 0.".into());
+    }
     editor.settings = settings.unwrap_or(editor.settings);
     editor.path_settings = paths;
     if let Some(mode) = mode {
@@ -3181,6 +3188,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     editor.show_frame_rate = given.show_frame_rate.unwrap_or(editor.show_frame_rate);
     if let Some(speed) = given.camera_speed {
         editor.walk.set_speed(speed);
+    }
+    if let Some(speed) = given.scroll_speed {
+        editor.walk.set_scrolling(speed);
     }
     editor.vsync = given.vsync.unwrap_or(editor.vsync);
     Ok(Outcome::Done(

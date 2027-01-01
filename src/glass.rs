@@ -221,7 +221,7 @@ fn draw_object(pass: &mut wgpu::RenderPass, scene: &Scene, data: &SceneData, ind
     let mesh = &data.meshes[scene.objects[index].mesh];
     let (indices, _) = mesh.lods[0].clone();
     let instance = index as u32;
-    pass.draw_indexed(indices, 0, instance..instance + 1);
+    pass.draw_indexed(indices, mesh.vertices.start as i32, instance..instance + 1);
 }
 
 impl Glass {
