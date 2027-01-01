@@ -20,7 +20,7 @@ fn view_position(pixel: vec2i) -> vec3f {
     let inside = clamp(pixel, vec2i(0), vec2i(frame.size.xy) - 1);
     let distance = view_distance(textureLoad(depth_texture, inside, 0));
     let place = (vec2f(inside) + 0.5) * frame.size.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
-    return vec3f(place * frame.slopes.xy * distance, -distance);
+    return vec3f(picture_slope(place) * distance, -distance);
 }
 
 @compute @workgroup_size(8, 8)

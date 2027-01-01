@@ -35,6 +35,7 @@ use crate::{
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
     mcp::AiTools,
+    measure::Measured,
     memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     mixer_ui::{MixerAct, MixerView},
@@ -194,6 +195,8 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    /// How far points are from each other: see measure.rs.
+    Measure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -435,7 +438,7 @@ impl Viewport {
 
     /// The part of a line that is in front of the camera.
     pub fn line(&self, from: Vec3, to: Vec3) -> Option<[Pos2; 2]> {
-        let depth = |point: Vec3| (point - self.camera.position).dot(self.camera.forward());
+        let depth = |point: Vec3| (point - self.camera.position).dot(self.camera.film());
         let (a, b, near) = (depth(from), depth(to), 2.0 * NEAR);
         let cut = || from.lerp(to, (near - a) / (b - a));
         let (from, to) = match (a > near, b > near) {
@@ -449,15 +452,14 @@ impl Viewport {
 
     /// The direction from the camera to a point in the window.
     pub fn ray(&self, point: Pos2) -> Vec3 {
-        let slopes = self.camera.slopes(self.aspect());
-        let [right, up] = self.camera.sides();
         let place = (point - self.rect.center()) / (self.rect.size() / 2.0);
-        self.camera.forward() + right * place.x * slopes.x - up * place.y * slopes.y
+        self.camera
+            .ray(glam::vec2(place.x, -place.y), self.aspect())
     }
 
     /// How large one point of the window is, at the depth of `place`.
     pub fn point_size(&self, place: Vec3) -> f32 {
-        let depth = (place - self.camera.position).dot(self.camera.forward());
+        let depth = (place - self.camera.position).dot(self.camera.film());
         2.0 * self.camera.slopes(1.0).y * depth.max(NEAR) / self.rect.height()
     }
 }
@@ -518,6 +520,8 @@ pub struct Editor {
     pub pictures: Pictures,
     pub viewport: Viewport,
     pub tool: Tool,
+    /// What `Tool::Measure` shows.
+    pub measured: Option<Measured>,
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
@@ -687,6 +691,7 @@ impl Editor {
                 camera,
             },
             tool: Tool::Move,
+            measured: None,
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
@@ -2342,7 +2347,7 @@ impl Editor {
     /// The selected objects as they are seen, if the tool has handles for them. While one is
     /// modelled, something that stands in for the selected points.
     fn handled(&self) -> impl Iterator<Item = Object> {
-        let on = self.tool != Tool::Select && self.can_edit();
+        let on = !matches!(self.tool, Tool::Select | Tool::Measure) && self.can_edit();
         let is_mesh = self.editing.is_some();
         let points = self.stand_in().filter(|_| on);
         let held = self
@@ -2518,6 +2523,8 @@ impl Editor {
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
+                } else if self.tool == Tool::Measure && self.measured.take().is_some() {
+                    // The next click starts again.
                 } else if self.select_box.take().is_some() {
                     // The box is gone, and everything is still selected.
                 } else if self.timeline.is_dragging() {
@@ -2552,6 +2559,7 @@ impl Editor {
                     }
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
+                    Key::T if self.editing.is_none() => self.tool = Tool::Measure,
                     Key::H => self.commands.push(Command::HideSelected),
                     Key::K => self.commands.push(Command::Animate(Action::AddKeys)),
                     _ if self.previewed_clip().is_some() => {
@@ -2693,7 +2701,7 @@ impl Drag {
             (moved.dot(along) / along.length_sq().max(200.0), length)
         };
         match self.tool {
-            Tool::Select => {}
+            Tool::Select | Tool::Measure => {}
             Tool::Move => {
                 let mut offset = match axis {
                     Some(index) => {

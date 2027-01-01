@@ -68,6 +68,9 @@ impl Filmback {
 impl Object {
     /// The width of a camera's picture for each unit of its height.
     pub fn aspect(&self) -> f32 {
+        if self.panorama {
+            return 2.0;
+        }
         let [width, height] = self.filmback.size();
         width / height
     }
@@ -89,6 +92,15 @@ impl Object {
         Camera::turned(self.position, self.turn())
             .with_slope(height / 2.0 / self.focal_length)
             .with_lens(self.focal_length / self.f_stop / 1000.0, self.focus)
+            .with_straight_lines(self.straight)
+    }
+
+    /// The same for its finished picture, which can show everything around it.
+    pub fn as_picture(&self) -> Camera {
+        match self.panorama {
+            true => self.as_camera().with_lens(0.0, 0.0).with_panorama(true),
+            false => self.as_camera(),
+        }
     }
 
     /// Puts an object where a camera is, looking the same way.

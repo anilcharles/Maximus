@@ -19,7 +19,7 @@ what the path tracer shows and bounced light follows edits, also with demand-dri
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
-checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
+checks that simpler meshes cast no shadows on themselves. One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side. One checks that virtualized geometry draws
 the same picture, two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card.
@@ -78,6 +78,9 @@ Do these by hand:
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Choose Color: the colors from before should be back. Import a `.hdr` file
    and drag it from Assets into the scene, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
+   Show it again, set Set By to Place and Time, and choose Physical for the sky. Drag Time: the sun rises in the east and sets when
+   the text below says. Choose Sydney, then Other, change the latitude, and turn North. Turn the sun with its handle: the text says so, and
+   the button puts it back. Undo it all.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
@@ -119,11 +122,13 @@ Do these by hand:
    the floor and comes back. Do it once with Path Traced too.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
-   save. Undo what it did, then turn it off: the tool should lose its connection.
+   save. Let it put the sun where it is in a city at an hour. Undo what it did, then turn it off: the tool should lose its connection.
 16. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
-   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
-   folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Check Straight Verticals and look up at something tall:
+   its edges stay upright, in the preview, in Realtime, Path Traced and the picture. Choose 360° and render: everything around is in it.
+   Press T and click two corners, drag from one point to another, and press Esc: the lengths are right.
+   Choose another folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
 17. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and

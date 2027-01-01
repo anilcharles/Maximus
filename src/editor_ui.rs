@@ -64,11 +64,16 @@ pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "Shift "
 };
 
-const TOOLS: [(Icon, &str, Tool); 4] = [
+const TOOLS: [(Icon, &str, Tool); 5] = [
     (icons::SELECT, "Select  Q", Tool::Select),
     (icons::MOVE, "Move  W", Tool::Move),
     (icons::ROTATE, "Rotate  E", Tool::Rotate),
     (icons::SCALE, "Scale  R", Tool::Scale),
+    (
+        icons::MEASURE,
+        "Measure  T: click two points, or drag from one to the other",
+        Tool::Measure,
+    ),
 ];
 
 const BELOW: [(&str, Below); 4] = [
@@ -901,6 +906,7 @@ impl Editor {
             self.paint_sun(&ui.painter_at(rect));
             self.paint_sounds(&ui.painter_at(rect));
             self.paint_selection(ui);
+            self.paint_measured(ui, &response);
         }
         self.viewport_menu(ui, &response);
         self.paint_pilot(ui);
@@ -1002,6 +1008,10 @@ impl Editor {
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
         if self.model_with_mouse(ui, response) {
             return;
+        }
+        if self.tool == Tool::Measure && self.editing.is_none() {
+            self.measure_with_mouse(ui, response);
+            return self.drop_on_scene(ui, response);
         }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()

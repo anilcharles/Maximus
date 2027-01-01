@@ -175,7 +175,7 @@ pub struct View {
     pub position: Vec3,
     /// From the world to the camera.
     pub view: Mat4,
-    /// How far the edges of the picture are from its center at a distance of 1.
+    /// How far the edges of the picture are at most from where the film faces, at a distance of 1.
     pub slopes: [f32; 2],
     pub time: f32,
 }
