@@ -1935,6 +1935,9 @@ mod tests {
             let made = test.editor.sound_act_now(SoundAct::NewCue(vec![inside]));
             assert_eq!(made, Ok(Some(inside + 1)));
         }
+        let before = test.editor.document.clone();
+        (test.editor.sound_act_now(SoundAct::NewCue(vec![10]))).unwrap_err();
+        assert!(test.editor.document == before);
         let made = test.editor.sound_act_now(SoundAct::NewCue(vec![1]));
         let more = made.unwrap();
         // The innermost one would make the outermost too deep.

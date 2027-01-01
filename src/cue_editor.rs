@@ -427,6 +427,10 @@ impl Editor {
         let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
         let new = SoundAsset::of_cue(name, Cue::of_sounds(sounds), folder);
         let id = self.add_sound(new);
+        if let Err(error) = self.document.check_cue(id) {
+            self.document.sounds.retain(|sound| sound.id != id);
+            return Err(format!("This cue can't be made: {error}."));
+        }
         if !self.materials.quiet {
             self.choose(Asset::Sound(id));
             // Nothing else says that it was made.

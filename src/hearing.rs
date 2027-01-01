@@ -600,7 +600,7 @@ impl Hearing {
         self.time = around.time;
         // What goes on in a pause has no other time.
         let in_pause = match paused {
-            true => (around.clock - self.clock).clamp(0.0, 0.25),
+            true => (around.clock - self.clock).clamp(0.0, 1.5),
             false => passed,
         };
         self.clock = around.clock;
