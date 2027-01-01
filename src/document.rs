@@ -962,26 +962,10 @@ impl Document {
         let lighting = Lighting::from_sky(&(scene.sky)(0.0));
         objects.extend(lighting.objects());
         Self {
-            version: VERSION,
-            engine: None,
             name: String::new(),
-            others: Vec::new(),
-            place: 0,
-            view: None,
             world: lighting.world(),
             objects,
-            clips: Vec::new(),
-            materials: Vec::new(),
-            images: Vec::new(),
-            files: Vec::new(),
-            sounds: Vec::new(),
-            attenuations: Vec::new(),
-            mixer: Arc::new(Mixer::starter()),
-            scripts: Vec::new(),
-            rules_off: Vec::new(),
-            reusables: Vec::new(),
-            object_folders: Vec::new(),
-            asset_folders: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -1325,10 +1309,19 @@ impl Document {
         let same = |(a, b): (&Arc<MaterialAsset>, &Arc<MaterialAsset>)| {
             Arc::ptr_eq(a, b) || a.looks_like(b)
         };
+        // A generator finds the surface that it places things on by its name.
+        let has_generator = self
+            .objects
+            .iter()
+            .any(|object| object.generation.is_some());
         // Folders only sort, and scripts and sounds wait for the game, so none draws anything else.
+        // Nor does a name, and with it each letter that is typed would make the whole scene again.
         let object = |(a, b): (&Object, &Object)| {
             a == b || {
                 let mut a = a.clone();
+                if !has_generator {
+                    a.name.clone_from(&b.name);
+                }
                 a.folder.clone_from(&b.folder);
                 a.scripts.clone_from(&b.scripts);
                 a.sound.clone_from(&b.sound);
@@ -1573,6 +1566,8 @@ impl Library {
                 path.display()
             ));
         }
+        // To put back what the others have, if this one is refused.
+        let before = self.meshes.clone();
         self.meshes.extend(model.meshes.iter().cloned());
         let too_large = |meshes: &[Arc<Mesh>]| {
             let bytes = meshes.iter().map(|mesh| mesh.bytes());
@@ -1586,7 +1581,7 @@ impl Library {
             }
         }
         if too_large(&self.meshes) {
-            self.meshes.truncate(first_mesh);
+            self.meshes = before;
             return Err(format!(
                 "{} has too much detail for this graphics card",
                 path.display()
@@ -2402,7 +2397,17 @@ fn files_of<'a>(documents: &[&'a Document]) -> Files<'a> {
 /// The vertices that are furthest away in many directions. Enough to draw a line around them all.
 pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3> {
     const DIRECTIONS: usize = 400;
+    /// How many vertices are left out together. Those that follow each other are mostly close.
+    const GROUP: usize = 64;
     let vertices: Vec<_> = vertices.map(|vertex| Vec3::from(vertex.position)).collect();
+    // Each with the middle and half of the size of the box around it.
+    let groups: Vec<_> = (vertices.chunks(GROUP))
+        .map(|group| {
+            let low = group.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+            let high = group.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+            (group, (low + high) * 0.5, (high - low) * 0.5)
+        })
+        .collect();
     let mut points: Vec<Vec3> = Vec::new();
     for index in 0..DIRECTIONS {
         // Spread evenly over a ball.
@@ -2410,8 +2415,27 @@ pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3>
         let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
         let side = (1.0 - y * y).sqrt();
         let direction = vec3(side * cos, y, side * sin);
-        let far = |a: &&Vec3, b: &&Vec3| a.dot(direction).total_cmp(&b.dot(direction));
-        if let Some(&point) = vertices.iter().max_by(far)
+        // What was found for other directions is a good start: most groups can't reach further.
+        let known = points.iter().map(|point| point.dot(direction));
+        let mut reached = known.fold(f32::NEG_INFINITY, f32::max);
+        let mut furthest: Option<(f32, Vec3)> = None;
+        for (group, middle, half) in &groups {
+            let (along, size) = (middle.dot(direction), half.dot(direction.abs()));
+            // A little more, because the sums are rounded.
+            let slack = (middle.abs().dot(direction.abs()) + size) * 1e-5;
+            if along + size + slack < reached {
+                continue;
+            }
+            for &point in *group {
+                let far = point.dot(direction);
+                // Of those that are equally far, the last one.
+                if furthest.is_none_or(|(most, _)| far.total_cmp(&most).is_ge()) {
+                    furthest = Some((far, point));
+                }
+            }
+            reached = furthest.map_or(reached, |(most, _)| most.max(reached));
+        }
+        if let Some((_, point)) = furthest
             && !points.contains(&point)
         {
             points.push(point);
@@ -2623,6 +2647,68 @@ mod tests {
         assert_eq!(library.load_all(&document).len(), 1);
         assert_eq!(library.scene(&document, Moves::Game).objects.len(), 3);
         assert_eq!(library.corners(object)[1], Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_model_that_is_refused_leaves_the_others_as_they_are() {
+        let [first, second] = ["first-model", "refused-model"]
+            .map(|name| crate::model::tests::write_square(name, [0, 1, 2, 0, 2, 3]));
+        let mut library = Library::new();
+        library.import(&first).unwrap();
+        // As if the first one had simpler versions to draw far away.
+        let detailed = Arc::new(mesh::sphere(24).with_lods());
+        assert!(!detailed.lods.is_empty());
+        library.meshes.push(detailed);
+        let before = library.meshes.clone();
+        library.largest_buffer = 100;
+        assert!(library.import(&second).is_err());
+        assert_eq!(library.meshes.len(), before.len());
+        let mut all = library.meshes.iter().zip(&before);
+        assert!(all.all(|(now, before)| Arc::ptr_eq(now, before)));
+    }
+
+    #[test]
+    fn another_name_does_not_make_the_scene_again() {
+        let before = Document::default();
+        let mut document = before.clone();
+        document.objects[0].name = "Floor".into();
+        assert!(document != before && document.looks_like(&before));
+        document.objects[0].glow = 1.0;
+        assert!(!document.looks_like(&before));
+        // A generator could place its things on another object now.
+        let mut before = before;
+        before.objects.push(Object::new(Shape::Generator));
+        before.objects.last_mut().unwrap().generation = Some(Default::default());
+        let mut document = before.clone();
+        document.objects[0].name = "Floor".into();
+        assert!(!document.looks_like(&before));
+    }
+
+    #[test]
+    fn the_points_furthest_out_are_the_same_as_without_groups() {
+        let plain = |vertices: &[Vertex]| {
+            let mut points: Vec<Vec3> = Vec::new();
+            for index in 0..400 {
+                let y = 1.0 - 2.0 * (index as f32 + 0.5) / 400.0;
+                let (sin, cos) = (index as f32 * 2.399_963).sin_cos();
+                let side = (1.0 - y * y).sqrt();
+                let direction = vec3(side * cos, y, side * sin);
+                let all = vertices.iter().map(|vertex| Vec3::from(vertex.position));
+                let far = all.max_by(|a, b| a.dot(direction).total_cmp(&b.dot(direction)));
+                points.extend(far.filter(|point| !points.contains(point)));
+            }
+            points
+        };
+        assert!(outer_points([].iter()).is_empty());
+        for mesh in [mesh::cube(), mesh::sphere(24), mesh::torus(12, 0.3)] {
+            for (size, aside) in [(1.0, 0.0), (0.01, 900.0)] {
+                let mut vertices = mesh.vertices.clone();
+                for vertex in &mut vertices {
+                    vertex.position = (Vec3::from(vertex.position) * size + aside).into();
+                }
+                assert_eq!(outer_points(vertices.iter()), plain(&vertices));
+            }
+        }
     }
 
     #[test]
