@@ -106,6 +106,7 @@ impl Physics {
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
+                && object.attached.is_none()
                 && !object.hidden
                 && !matches!(
                     object.shape,
@@ -154,7 +155,8 @@ impl Physics {
             falling.push(None);
             // A script can find, move and touch everything that has a place in the list.
             let is_scripted = index < count;
-            let is_missing = object.hidden || object.body == Body::None;
+            let is_missing =
+                object.hidden || object.body == Body::None || object.attached.is_some();
             if is_missing && !is_scripted {
                 continue;
             }
@@ -165,8 +167,11 @@ impl Physics {
                 continue;
             }
             // A terrain never falls. It only moves with keys and scripts.
-            let moves =
-                object.body == Body::Moving && object.shape != Shape::Terrain && collider.is_some();
+            let is_held = is_scripted && library.hold(document, object).is_some();
+            let moves = object.body == Body::Moving
+                && !is_held
+                && object.shape != Shape::Terrain
+                && collider.is_some();
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
             let pushes = animated.is_some() || object.motion().is_some();
@@ -198,7 +203,7 @@ impl Physics {
                     // Without a body nothing is stopped, but scripts hear of it.
                     let kinds = ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED;
                     collider = (collider.user_data(index as u128 + 1))
-                        .sensor(object.body == Body::None)
+                        .sensor(object.body == Body::None || is_held)
                         .active_collision_types(kinds);
                 }
                 (world.colliders).insert_with_parent(collider, handle, &mut world.bodies);
@@ -239,6 +244,29 @@ impl Physics {
             number: STARTS.fetch_add(1, Ordering::Relaxed),
             surfaces,
         })
+    }
+
+    /// Something is in a hand now, or no longer, and then it is solid again and falls if it should.
+    /// While it is held, it goes through others, but scripts hear whom it touches.
+    pub fn hold(&mut self, index: usize, is_held: bool, body: Body) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        if is_held {
+            self.take_over(index);
+        }
+        let falls = body == Body::Moving && !is_held;
+        let own = &mut self.world.bodies[handle];
+        own.set_body_type(
+            match falls {
+                true => RigidBodyType::Dynamic,
+                false => RigidBodyType::KinematicPositionBased,
+            },
+            true,
+        );
+        for collider in own.colliders().to_vec() {
+            self.world.colliders[collider].set_sensor(is_held || body == Body::None);
+        }
     }
 
     /// Goes on until `time`, in seconds since the start.
@@ -558,6 +586,11 @@ impl Physics {
         }
     }
 
+    pub fn is_hidden(&self, index: usize) -> bool {
+        let handle = self.handle(index);
+        handle.is_some_and(|handle| !self.world.bodies[handle].is_enabled())
+    }
+
     pub fn remove(&mut self, index: usize) {
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
@@ -723,7 +756,7 @@ impl Physics {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
         for motion in objects.chain(lights) {
-            let Some(Motion::Placed(placed)) = motion else {
+            let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
             let (Some((position, turn)), Some(falling)) = (

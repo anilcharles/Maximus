@@ -17,6 +17,7 @@ use winit::window::Window;
 
 use crate::{
     animation::{Moves, nearest_angles},
+    attached,
     camera::{Camera, NEAR},
     cameras::Pilot,
     code_editor::{CodeAct, CodeTabs},
@@ -546,6 +547,8 @@ pub struct Editor {
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
+    /// Where everything was that characters hold.
+    held_places: attached::Known,
     /// How long characters have been moving in the viewport, if they do while nothing plays.
     pub character_time: Option<f32>,
     pub show_grid: bool,
@@ -702,6 +705,7 @@ impl Editor {
             full_window: false,
             camera_before_play: None,
             time: 0.0,
+            held_places: attached::Known::default(),
             character_time: None,
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
@@ -951,6 +955,8 @@ impl Editor {
         }
         self.check_editing();
         self.follow_pilot();
+        self.document
+            .follow_bones(&self.library, &self.last, &mut self.held_places);
         self.changed |= self.library.displaced.hurry(busy);
         let busy = busy || self.is_steering() || self.flying && self.piloted().is_some();
         self.changed |= !self.document.looks_like(&self.sent) || self.moves() != self.sent_moves;

@@ -44,7 +44,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     (
         "manylights",
-        "shadows for every lamp, with one ray for each pixel",
+        "Many Lights: shadows for every lamp, with one ray for each pixel",
     ),
     (
         "impostors",

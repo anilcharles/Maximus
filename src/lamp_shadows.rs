@@ -180,6 +180,7 @@ mod tests {
             position: vec3(x, 1.0, 0.0),
             color: Vec3::splat(strength),
             range: 10.0,
+            size: 0.0,
             motion: None,
             keys: None,
         }
