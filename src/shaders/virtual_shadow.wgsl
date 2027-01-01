@@ -42,6 +42,7 @@ struct PageCutoutVertex {
     @location(1) @interpolate(flat) material: u32,
     @location(2) position: vec3f,
     @location(3) normal: vec3f,
+    @location(4) @interpolate(flat) object: u32,
     @builtin(clip_distances) inside: array<f32, 4>,
 }
 
@@ -62,6 +63,7 @@ fn vs_page_cutout(
     out.uv = image_place(*object, uvs[vertex], position, normal);
     out.material = (*object).material;
     out.position = world;
+    out.object = pair.x;
     out.normal = transform_normal((*object).model, normal);
     return out;
 }
