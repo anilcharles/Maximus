@@ -2,9 +2,6 @@
 // probe_choice.wgsl.
 
 // Must match probes.rs and probes.wgsl.
-const PROBE_COUNT = vec3i(16, 8, 16);
-const PROBES_PER_LEVEL = 2048u;
-const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
 const PROBE_COLUMNS = 128u;
 const LIGHT_TILE = 8u;
 const DISTANCE_TILE = 16u;
@@ -22,13 +19,6 @@ struct Ray {
 // xyz: what the probe knows. w: how much of it is noise, the variance of its brightness.
 @group(0) @binding(3) var<storage, read_write> known: array<vec4f>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba16float, write>;
-
-fn probe_cell(probe: u32) -> vec4i {
-    let level = probe / PROBES_PER_LEVEL;
-    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
-    let first = vec3i(frame.probe_levels[level].xyz);
-    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
-}
 
 // How many times a probe was lit where it is now.
 fn times_lit(probe: u32) -> i32 {

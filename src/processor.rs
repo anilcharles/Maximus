@@ -3,6 +3,7 @@
 //! It runs the same shaders as a graphics card, so the picture is the same. On Windows, WARP does
 //! that, which comes with the system but needs a newer shader compiler. Elsewhere it is lavapipe, a
 //! part of Mesa, which Linux has as a package: https://docs.mesa3d.org/drivers/llvmpipe.html
+//! Graphics cards without Vulkan need that compiler too, for ray queries: see gpu.rs.
 //! `get-cpu-renderer.sh` fetches lavapipe for a Mac and the shader compiler for Windows.
 
 use std::error::Error;
@@ -10,7 +11,7 @@ use std::error::Error;
 #[cfg(unix)]
 pub use lavapipe::{adapter, request_device};
 #[cfg(windows)]
-pub use warp::{adapter, request_device};
+pub use warp::{adapter, request_device, shader_compiler};
 
 /// True if the processor can follow light here.
 pub fn is_there() -> bool {
@@ -68,15 +69,19 @@ mod warp {
     use super::{Adapter, Error};
     use crate::install;
 
+    /// The shader compiler that comes with Maximus, if it is there.
+    pub fn shader_compiler() -> Option<wgpu::Dx12Compiler> {
+        let file = install::beside("cpu-renderer", "dxcompiler.dll")?;
+        let dxc_path = file.to_string_lossy().into_owned();
+        Some(wgpu::Dx12Compiler::DynamicDxc { dxc_path })
+    }
+
     pub fn adapter() -> Result<Adapter, Box<dyn Error>> {
-        let compiler = install::beside("cpu-renderer", "dxcompiler.dll")
-            .ok_or("Microsoft's shader compiler is not installed")?;
+        let compiler = shader_compiler().ok_or("Microsoft's shader compiler is not installed")?;
         let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         wanted.backends = wgpu::Backends::DX12;
         // The one that comes with Windows knows no ray queries.
-        wanted.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
-            dxc_path: compiler.to_string_lossy().into_owned(),
-        };
+        wanted.backend_options.dx12.shader_compiler = compiler;
         let instance = wgpu::Instance::new(wanted);
         let found = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
             .into_iter()

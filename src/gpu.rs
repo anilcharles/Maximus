@@ -199,12 +199,35 @@ impl Gpu {
     }
 
     pub fn instance() -> wgpu::Instance {
-        #[allow(unused_mut, reason = "only a Mac changes it")]
+        #[allow(unused_mut, reason = "Linux changes nothing")]
         let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         // Vulkan is only there for the processor. Some Macs have it for the graphics card too, which
         // would be slower.
         #[cfg(target_os = "macos")]
         wanted.backends.remove(wgpu::Backends::VULKAN);
+        // For graphics cards without Vulkan. The compiler that comes with Windows knows no ray queries.
+        #[cfg(windows)]
+        if let Some(compiler) = processor::shader_compiler()
+            && std::env::var_os("WGPU_DX12_COMPILER").is_none()
+        {
+            // It can't be used with old graphics cards, and not if Windows blocks the file.
+            let cards = |options: &wgpu::BackendOptions| {
+                let found = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::DX12,
+                    backend_options: options.clone(),
+                    ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+                });
+                let found = pollster::block_on(found.enumerate_adapters(wgpu::Backends::DX12));
+                let is_real =
+                    |card: &&wgpu::Adapter| card.get_info().device_type != wgpu::DeviceType::Cpu;
+                (found.iter().filter(is_real).count(), found.len())
+            };
+            let mut newer = wanted.backend_options.clone();
+            newer.dx12.shader_compiler = compiler;
+            if cards(&newer) >= cards(&wanted.backend_options) {
+                wanted.backend_options = newer;
+            }
+        }
         wgpu::Instance::new(wanted)
     }
 

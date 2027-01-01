@@ -22,17 +22,25 @@ pub const MOST_NODES: usize = 200;
 pub const MOST_INPUTS: usize = 16;
 /// How deep cues can be in each other.
 pub const MOST_DEEP: usize = 8;
+/// The limits of the times and numbers of nodes.
 pub const SECONDS: [f32; 2] = [0.0, 600.0];
+/// How often a Loop plays. 0 is without an end.
 pub const TIMES: [u32; 2] = [0, 1000];
 /// In decibels, up and down.
 pub const VARY_VOLUME: [f32; 2] = [0.0, 24.0];
 /// A part of the pitch, up and down.
 pub const VARY_PITCH: [f32; 2] = [0.0, 0.9];
+/// In hertz.
 pub const TONES: [f32; 2] = [20.0, 20_000.0];
+/// How strong it is, where 1 is as in reality.
 pub const DOPPLER: [f32; 2] = [0.0, 5.0];
 /// The numbers that a parameter can have.
 pub const VALUE: [f32; 2] = [-100_000.0, 100_000.0];
 
+const PLAYS_ITSELF: &str = "A node can't play itself.";
+const NO_BY: &str = "It doesn't look at a parameter.";
+
+/// A graph of nodes. Their sounds go from the files to the output, and never in a circle.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Cue {
     pub nodes: Vec<CueNode>,
@@ -270,6 +278,7 @@ pub enum Takes {
     Lines(&'static [Line]),
 }
 
+/// What the palette says about a kind of node, and the group that it is listed in.
 pub struct KindFacts {
     pub name: &'static str,
     pub group: &'static str,
@@ -691,31 +700,77 @@ impl Cue {
         false
     }
 
+    /// If some node gets something from itself, also through others.
+    fn has_circle(&self) -> bool {
+        let mut users: HashMap<u32, Vec<u32>> = HashMap::new();
+        // How many of its inputs each node still waits for.
+        let mut waits: HashMap<u32, usize> = HashMap::new();
+        for node in &self.nodes {
+            for from in node.inputs.iter().filter_map(|input| input.from) {
+                users.entry(from).or_default().push(node.id);
+                *waits.entry(node.id).or_default() += 1;
+            }
+        }
+        let ids = self.nodes.iter().map(|node| node.id);
+        let mut ready: Vec<_> = ids.filter(|id| !waits.contains_key(id)).collect();
+        while let Some(id) = ready.pop() {
+            for user in users.remove(&id).unwrap_or_default() {
+                if let Some(left) = waits.get_mut(&user) {
+                    *left -= 1;
+                    if *left == 0 {
+                        ready.push(user);
+                    }
+                }
+            }
+        }
+        // Those in a circle wait for each other.
+        waits.values().any(|left| *left > 0)
+    }
+
+    /// Says why what a node gives can't go to an input, if it can't.
+    fn check_heard(&self, from: u32) -> Result<(), String> {
+        let node = self.node(from).ok_or("There is no such node.")?;
+        let is_number = matches!(node.kind, CueKind::Parameter { .. }) && self.is_synth();
+        if !node.kind.is_heard() && !is_number {
+            return Err("This can't be heard, so it doesn't fit here.".into());
+        }
+        Ok(())
+    }
+
+    /// The same for a line of a synth's node, which may take less than a sound.
+    fn check_line(&self, to: u32, input: usize, from: u32) -> Result<(), String> {
+        let node = self.node(to).ok_or("There is no such node.")?;
+        let Takes::Lines(lines) = node.kind.takes() else {
+            return Ok(());
+        };
+        match lines.get(input).map(|line| (line.name, &line.takes)) {
+            Some((name, synth::Takes::Fixed)) => Err(format!("{name} is only a number.")),
+            Some((_, synth::Takes::Start)) if self.is_sound(from) => {
+                Err("A Trigger or another number fits here, and no sound.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The same for what a node looks at.
+    fn check_by(&self, from: u32) -> Result<(), String> {
+        let node = self.node(from);
+        if !node.is_some_and(|node| matches!(node.kind, CueKind::Parameter { .. })) {
+            return Err("Only a Parameter fits here.".into());
+        }
+        Ok(())
+    }
+
     /// Connects the sound of a node to an input of another, or takes the wire away.
     pub fn connect(&mut self, to: u32, input: usize, from: Option<u32>) -> Result<(), String> {
         if let Some(from) = from {
-            let node = self.node(from).ok_or("There is no such node.")?;
-            let is_number = matches!(node.kind, CueKind::Parameter { .. }) && self.is_synth();
-            if !node.kind.is_heard() && !is_number {
-                return Err("This can't be heard, so it doesn't fit here.".into());
-            }
+            self.check_heard(from)?;
+            self.check_line(to, input, from)?;
             if self.needs(from, to) {
-                return Err("A node can't play itself.".into());
+                return Err(PLAYS_ITSELF.into());
             }
         }
-        let sound = from.is_some_and(|from| self.is_sound(from));
         let node = self.node_mut(to).ok_or("There is no such node.")?;
-        if let (Takes::Lines(lines), Some(_)) = (node.kind.takes(), from)
-            && let Some(line) = lines.get(input)
-        {
-            match line.takes {
-                synth::Takes::Fixed => return Err(format!("{} is only a number.", line.name)),
-                synth::Takes::Start if sound => {
-                    return Err("A Trigger or another number fits here, and no sound.".into());
-                }
-                _ => {}
-            }
-        }
         let input = node.inputs.get_mut(input).ok_or("It has no such input.")?;
         input.from = from;
         Ok(())
@@ -723,16 +778,10 @@ impl Cue {
 
     /// The same for the parameter that a node looks at.
     pub fn connect_by(&mut self, to: u32, from: Option<u32>) -> Result<(), String> {
-        let is_right = |id| {
-            self.node(id)
-                .is_some_and(|node| matches!(node.kind, CueKind::Parameter { .. }))
-        };
-        if !from.is_none_or(is_right) {
-            return Err("Only a Parameter fits here.".into());
-        }
+        from.map_or(Ok(()), |from| self.check_by(from))?;
         let node = self.node_mut(to).ok_or("There is no such node.")?;
         if !node.kind.has_by() {
-            return Err("It doesn't look at a parameter.".into());
+            return Err(NO_BY.into());
         }
         node.by = from;
         self.fill_switches();
@@ -974,21 +1023,30 @@ impl Cue {
                 return Err("a node has the wrong number of inputs, or no place".into());
             }
             let [low, high] = node.kind.input_value().map_or(VALUE, |(_, limits)| limits);
-            let mut mine = self.clone();
             for (index, input) in node.inputs.iter().enumerate() {
                 if !(low..=high).contains(&input.value) {
                     return Err("a number is too large or too small".into());
                 }
-                mine.connect(node.id, index, input.from)?;
+                if let Some(from) = input.from {
+                    self.check_heard(from)?;
+                    self.check_line(node.id, index, from)?;
+                }
             }
-            if node.by.is_some() {
-                mine.connect_by(node.id, node.by)?;
+            if let Some(by) = node.by {
+                self.check_by(by)?;
+                if !node.kind.has_by() {
+                    return Err(NO_BY.into());
+                }
             }
             if let CueKind::Parameter { name, .. } = &node.kind
                 && !names.insert(word(name))
             {
                 return Err(format!("two parameters are called {name}"));
             }
+        }
+        // Only once for all: a cue is checked in every frame in which somebody drags something in it.
+        if self.has_circle() {
+            return Err(PLAYS_ITSELF.into());
         }
         Ok(())
     }
@@ -1201,8 +1259,9 @@ impl Document {
     /// The same, also for the cues that it is in.
     pub fn check_cues_with(&self, sound: u32) -> Result<(), String> {
         self.check_cue(sound)?;
+        let mut depths = HashMap::new();
         for known in self.sounds.iter().filter(|known| known.cue.is_some()) {
-            let depth = self.cue_depth(known.id, &mut Vec::new(), &mut HashMap::new());
+            let depth = self.cue_depth(known.id, &mut Vec::new(), &mut depths);
             if depth.is_none_or(|depth| depth > MOST_DEEP) {
                 let name = &known.name;
                 return Err(format!("{name} would have too many cues inside each other"));
@@ -1226,6 +1285,14 @@ mod tests {
         cue.connect(random, 0, Some(again)).unwrap_err();
         cue.connect(again, 0, Some(again)).unwrap_err();
         cue.connect(again, 0, Some(OUTPUT)).unwrap_err();
+        // A file can have what `connect` refuses.
+        let mut broken = cue.clone();
+        broken.node_mut(random).unwrap().inputs[0].from = Some(again);
+        assert_eq!(broken.check().unwrap_err(), PLAYS_ITSELF);
+        broken.node_mut(random).unwrap().inputs[0].from = Some(OUTPUT);
+        broken.check().unwrap_err();
+        broken.node_mut(random).unwrap().inputs[0].from = Some(99);
+        broken.check().unwrap_err();
         // A parameter is no sound, and a sound no parameter.
         let value = CueKind::all().pop().unwrap();
         let value = cue.add(value, [0.0; 2]).unwrap();
@@ -1324,5 +1391,25 @@ mod tests {
         assert_eq!(ground.value(&said(Value::Word(word("GRASS ")))), 1.0);
         assert_eq!(ground.value(&said(Value::Word(word("Lava")))), 0.0);
         assert_eq!(ground.value(&said(Value::Number(1.0))), 1.0);
+    }
+
+    #[test]
+    fn only_numbers_start_something_in_a_synth() {
+        let mut cue = Cue::first_synth();
+        let wave = cue.nodes[1].id;
+        let mut add = |kind| cue.add(CueKind::Synth(kind), [0.0; 2]).unwrap();
+        let envelope = add(SynthKind::Envelope);
+        let name = "Bang".into();
+        let trigger = add(SynthKind::Trigger { name });
+        let lines = SynthKind::Envelope.lines();
+        let is_start = |line: &Line| line.takes == synth::Takes::Start;
+        let start = lines.iter().position(is_start).unwrap();
+        cue.connect(envelope, start, Some(wave)).unwrap_err();
+        cue.check().unwrap();
+        cue.connect(envelope, start, Some(trigger)).unwrap();
+        cue.check().unwrap();
+        // As it could be in a file that was made by hand.
+        cue.node_mut(envelope).unwrap().inputs[start].from = Some(wave);
+        cue.check().unwrap_err();
     }
 }

@@ -2357,36 +2357,26 @@ fn folders_of(document: &Document) -> Value {
         (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     let assets = document.asset_folders.iter().map(|folder| {
-        let materials = (document.materials.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let images = (document.images.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let code = (document.scripts.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.file());
-        let reusables = (document.reusables.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let files = (document.files.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = (document.sounds.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let attenuations = (document.attenuations.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let sounds = sounds.chain(attenuations);
-        let named = (materials
-            .chain(images)
-            .chain(files)
-            .chain(reusables)
-            .chain(sounds))
-        .map(String::from);
-        let inside: Vec<_> = named.chain(code).take(PAGE).collect();
-        (folder.clone(), json!(inside))
+        let named = |own: &Option<String>, name: &str| {
+            (own.as_ref() == Some(folder)).then(|| name.to_string())
+        };
+        let materials = document.materials.iter();
+        let materials = materials.filter_map(|known| named(&known.folder, &known.name));
+        let images = document.images.iter();
+        let images = images.filter_map(|known| named(&known.folder, &known.name));
+        let files = document.files.iter();
+        let files = files.filter_map(|known| named(&known.folder, &known.name));
+        let reusables = document.reusables.iter();
+        let reusables = reusables.filter_map(|known| named(&known.folder, &known.name));
+        let sounds = document.sounds.iter();
+        let sounds = sounds.filter_map(|known| named(&known.folder, &known.name));
+        let attenuations = document.attenuations.iter();
+        let attenuations = attenuations.filter_map(|known| named(&known.folder, &known.name));
+        let code = document.scripts.iter();
+        let code = code.filter_map(|known| named(&known.folder, &known.file()));
+        let inside = materials.chain(images).chain(files).chain(reusables);
+        let inside = inside.chain(sounds).chain(attenuations).chain(code);
+        (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     json!({
         "objects": objects.collect::<JsonObject>(),
@@ -3701,7 +3691,8 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     ))
 }
 
-fn scene_names(editor: &Editor) -> Vec<&str> {
+/// The names of the scenes in the order of their tabs.
+pub fn scene_names(editor: &Editor) -> Vec<&str> {
     let places = 0..editor.scenes.count();
     places
         .filter_map(|place| editor.scene_name(place))

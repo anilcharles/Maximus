@@ -15,7 +15,7 @@ use crate::{
     bus::Number,
     cue_player::chance,
     cues::{Cue, CueKind, OUTPUT, Value, Values},
-    made::{BLOCK, Engine},
+    made::{BLOCK, Engine, toward},
     synth::{Keeps, LONGEST_DELAY, Shape, SynthKind, Takes, hit_word, map_range},
 };
 
@@ -396,7 +396,7 @@ fn smooth_edge(way: f32, step: f32) -> f32 {
 }
 
 /// Between four frames of a file, where `way` is the part of the way from the second to the third.
-pub fn between([a, b, c, d]: [Frame; 4], way: f32) -> Frame {
+fn between([a, b, c, d]: [Frame; 4], way: f32) -> Frame {
     let slope = |a: f32, b: f32, c: f32, d: f32| {
         let one = 0.5 * (c - a);
         let two = a - 2.5 * b + 2.0 * c - 0.5 * d;
@@ -407,6 +407,17 @@ pub fn between([a, b, c, d]: [Frame; 4], way: f32) -> Frame {
         slope(a.left, b.left, c.left, d.left),
         slope(a.right, b.right, c.right, d.right),
     )
+}
+
+/// What is heard at a place of a file, which is silent before its start and after its end. `way` is the part of
+/// the way to the next frame.
+pub fn heard_at(frames: &[Frame], place: usize, way: f32) -> Frame {
+    let frame = |by: usize| {
+        let frame = (place + by).checked_sub(1);
+        let frame = frame.and_then(|place| frames.get(place));
+        frame.copied().unwrap_or(Frame::ZERO)
+    };
+    between([0, 1, 2, 3].map(frame), way)
 }
 
 /// Never louder than a file can be, and without the noise of cutting it off.
@@ -509,18 +520,15 @@ impl Work {
                         continue;
                     }
                     let place = memory.way as usize;
-                    let near = [-1, 0, 1, 2].map(|by| {
-                        let place = place as isize + by;
-                        match repeats {
-                            true => frames[place.rem_euclid(length as isize) as usize],
-                            false => {
-                                let frame = usize::try_from(place).ok();
-                                let frame = frame.and_then(|place| frames.get(place));
-                                frame.copied().unwrap_or(Frame::ZERO)
-                            }
+                    let way = memory.way.fract() as f32;
+                    let sound = match repeats {
+                        true => {
+                            let near = [length - 1, 0, 1, 2];
+                            between(near.map(|by| frames[(place + by) % length]), way)
                         }
-                    });
-                    *out = between(near, memory.way.fract() as f32) * reads.number(1, index);
+                        false => heard_at(frames, place, way),
+                    };
+                    *out = sound * reads.number(1, index);
                     let pitch = reads.number(2, index).clamp(0.0, 16.0);
                     memory.way += f64::from(pitch) * f64::from(clip.rate) * f64::from(step);
                 }
@@ -639,10 +647,15 @@ impl Work {
                     let echo = reads.number(2, index).clamp(0.0, 0.95);
                     let sound = reads.sound(0, index) + heard * echo;
                     let is_fine = sound.left.is_finite() && sound.right.is_finite();
-                    *out = if is_fine { sound } else { Frame::ZERO };
+                    let loud = sound.left.abs().max(sound.right.abs());
+                    // Echoes of echoes get so small that they are slow to compute.
+                    *out = match is_fine && loud > 1e-15 {
+                        true => sound,
+                        false => Frame::ZERO,
+                    };
                     memory.line[memory.head] = *out;
                     memory.head = (memory.head + 1) % length;
-                    most = most.max(out.left.abs()).max(out.right.abs());
+                    most = most.max(loud);
                 }
                 match most < 1e-3 {
                     true => memory.quiet += out.len() as f32 * step,
@@ -722,10 +735,7 @@ impl Engine for SynthEngine {
         for (ramp, number) in self.ramps.iter_mut().zip(&self.live.numbers) {
             let goal = number.get();
             ramp[0] = ramp[1];
-            ramp[1] += (goal - ramp[1]) * way;
-            if (ramp[1] - goal).abs() <= 1e-5 * goal.abs() {
-                ramp[1] = goal;
-            }
+            ramp[1] = toward(ramp[1], goal, way);
         }
         let mut over = [false; MOST];
         for (place, node) in self.nodes.iter_mut().enumerate() {
@@ -1115,5 +1125,31 @@ mod tests {
         cue.check().unwrap();
         cue.add(CueKind::Mix, [0.0; 2]).unwrap();
         cue.check().unwrap_err();
+    }
+
+    #[test]
+    fn what_gets_silent_ends_at_nothing() {
+        // Numbers that are nearly nothing are slow to compute.
+        let mut cue = Cue::new_synth();
+        let wave = wave(&mut cue, 440.0);
+        let lines = [(0, Err(wave)), (2, Ok(0.0)), (4, Ok(0.01))];
+        let short = add(&mut cue, SynthKind::Envelope, &lines);
+        let lines = [(0, Err(short)), (1, Ok(0.001)), (2, Ok(0.5))];
+        let delay = add(&mut cue, SynthKind::Delay, &lines);
+        put(&mut cue, OUTPUT, &[(0, Err(delay))]);
+        let values = Values::new();
+        let (plan, mut engine) = Plan::new(&cue, &values, &Clips::new(), RATE, 1, 0.0);
+        put(&mut cue, OUTPUT, &[(1, Ok(0.0))]);
+        plan.tell(&cue, &values);
+        for _ in 0..1000 {
+            engine.render(&mut [Frame::ZERO; BLOCK], RATE);
+        }
+        let all = engine.nodes.iter().flat_map(|node| &node.memory.line);
+        let all = all.flat_map(|frame| [frame.left, frame.right]);
+        assert!(
+            all.chain(engine.ramps.concat())
+                .all(|one| !one.is_subnormal())
+        );
+        assert!(engine.ramps.contains(&[0.0; 2]));
     }
 }

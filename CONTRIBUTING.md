@@ -23,6 +23,7 @@ Everything else works without it.
 
 The processor can follow light in Path Traced instead of the graphics card. `./get-cpu-renderer.sh` puts what that needs into
 `target/cpu-renderer`: [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html) for a Mac, and Microsoft's shader compiler for Windows.
+On Windows, graphics cards without Vulkan need it too, for bounced light and Path Traced.
 On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference --device cpu` draws with it too.
 
 Binaural sound and sounds that come back from walls need [Steam Audio](https://valvesoftware.github.io/steam-audio).
@@ -51,6 +52,9 @@ python3 docs/templates/pictures.py           # needs pip install bpy
 `src/script_api.rs`, `src/player_script.rs` and the code of the templates are no part of the engine, so `cargo fmt` skips them:
 `rustfmt --edition 2024 src/script_api.rs src/player_script.rs docs/templates/scripts/*/*.rs`.
 
+On Windows, a command line doesn't wait for a release build, because that opens no black window. To read what
+`--bench` and the like say, use `cargo run --release -- --bench`, or `start /wait maximus --bench`.
+
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 ## Code
@@ -66,6 +70,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/templates.rs` | What a new project can start from, and writing its files |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
+| `src/windows_start.rs`, `build.rs` | What only Windows needs: text for who starts it from a command line, the size of the window, and the program's icon |
 | `src/app_icon.rs` | The icon of Maximus in the Dock or the taskbar |
 | `src/icons.rs` | The editor's icons |
 | `src/preferences.rs` | What the editor remembers: recent projects and settings |
@@ -89,6 +94,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
 | `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
 | `src/graph_ui.rs` | The nodes in the Material Editor |
+| `src/graph_canvas.rs` | What every panel with nodes needs: where it looks, the background, wires and comments |
 | `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
 | `src/material_tools.rs` | What AI tools can do with materials |
 | `src/procedural.rs` | Procedural generation: rules that place things on surfaces |
@@ -296,7 +302,8 @@ When the format of saved scenes changes in a way that older versions can't read,
 [src/document.rs](src/document.rs). The update window then says so, and originals are kept.
 
 The Mac app isn't notarized by Apple, which needs a paid developer account. So macOS blocks it the
-first time, until **System Settings > Privacy & Security > Open Anyway**.
+first time, until **System Settings > Privacy & Security > Open Anyway**. The program for Windows isn't signed
+either, so Windows may warn about it, until **More info > Run anyway**.
 
 ### Checks on the release pull request
 
