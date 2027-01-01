@@ -17,6 +17,7 @@ mod cameras;
 mod character_tools;
 mod character_ui;
 mod characters;
+mod cloth;
 mod code_editor;
 mod code_ui;
 mod cue_editor;

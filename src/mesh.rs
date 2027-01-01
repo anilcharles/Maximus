@@ -26,6 +26,8 @@ pub struct Mesh {
     /// What each vertex is before its bones move it. Empty if it has none. `vertices` are where the
     /// bones hold them when nothing plays.
     pub skin: Vec<SkinVertex>,
+    /// What the file calls its material, to tell the parts of a model apart. Can be empty.
+    pub name: String,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
     /// The color of its material has holes, such as the space between needles.
@@ -320,6 +322,7 @@ impl Mesh {
             indices: self.indices.clone(),
             skin: Vec::new(),
             lods: Vec::new(),
+            name: self.name.clone(),
             ..*self
         }
     }

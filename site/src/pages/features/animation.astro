@@ -18,6 +18,7 @@ import { CONTROLS } from '../../engine';
     <Shot half src={timeline} opens={editor} alt="The timeline with the keys of a crate and a barrel" />
   </section>
   <section class="wrap aside"><h2>Characters that walk and run.</h2><p>Import a character with a skeleton and press Make It the Player. It stands, walks, runs and jumps with its own animations, and goes softly from one to the next. Add more from separate files, such as those of Mixamo. Its steps are heard when its feet land. Attach a sword to its hand or a bag to its back, and it goes along.</p></section>
+  <section class="wrap aside"><h2>Cloaks and hair that swing.</h2><p>A cloak trails behind a runner, and hair falls back into place. The wind moves both. You choose which parts swing, and how stiff they are.</p></section>
   <Details title={'What can be animated'} items={[
     ['Location, rotation and scale', 'Of shapes, models and lamps. Cameras move and turn, and the sun turns.'],
     ['Color and roughness', 'Of shapes: metal that gets dull, a wall that turns red. Models keep their own materials.'],
@@ -41,6 +42,13 @@ import { CONTROLS } from '../../engine';
     ['Two at once', 'The upper body swings a sword while the legs run on.'],
     ['Footsteps', 'A sound each time a foot lands, which can fit the ground.'],
     ['Hold and wear', 'Attach things to any bone, such as a hand or the back.'],
+  ]} />
+  <Details title={'Cloaks and hair'} items={[
+    ['Cloth', 'A cloak, a skirt or a scarf hangs from its top edge, swings and falls over the body instead of through it.'],
+    ['Hair', 'Strips of hair each swing from their own top and go back to how you styled them.'],
+    ['Ready at once', 'Parts whose material is called Cloak, Skirt or Hair swing as soon as you add the character. Choose others yourself.'],
+    ['Stiffness and damping', 'From thin silk to thick leather, and how soon it comes to rest.'],
+    ['Wind', 'The wind of the scene moves them, as much as you like.'],
   ]} />
   {CONTROLS.filter(({ title }) => title === 'Animation').map(({ keys }) => <Details title="Keys of the timeline" items={keys as [string, string][]} />)}
 </Feature>
