@@ -422,7 +422,7 @@ mod tests {
         test.editor
             .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 498.0, 2.999));
         let steps = turns(&mut test, 60);
-        assert!(steps[0] > 30.0, "{steps:?}");
+        assert!(steps[2] > 30.0, "{steps:?}");
         assert!(steps[52] < 0.3, "{steps:?}");
         assert!(steps.iter().all(|step| *step > 0.02), "{steps:?}");
         // What is focused on counts, also where the ground is seen through its hole.
@@ -434,6 +434,13 @@ mod tests {
             .look_from(Vec3::new(3.0, 43.0, 3.0), Vec3::new(3.0, 40.0, 2.999));
         let steps = turns(&mut test, 3);
         assert!(steps[0] < 0.4, "{steps:?}");
+        // But not something large that the view is inside of.
+        let index = test.editor.selected[0];
+        test.editor.document.objects[index].scale = Vec3::splat(900.0);
+        test.editor
+            .look_from(Vec3::new(3.0, 500.0, 3.0), Vec3::new(3.0, 499.0, 2.999));
+        let steps = turns(&mut test, 60);
+        assert!(test.editor.camera.position.y < 2.0, "{steps:?}");
     }
 
     #[test]

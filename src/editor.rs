@@ -2047,7 +2047,9 @@ impl Editor {
         // What was focused on can have a hole in the middle.
         let is_focused = selected.any(|object| {
             let middle = self.shown_transform(object).w_axis.truncate();
-            object.shape != Shape::Terrain && middle.distance(center) < self.size_of(object)
+            let size = self.size_of(object);
+            // The view is inside of what is larger, such as a wood.
+            size < self.distance * 2.0 && middle.distance(center) < size
         });
         if is_focused || self.example.is_some() {
             return;
@@ -2057,8 +2059,11 @@ impl Editor {
             is_solid(object) && object.shape != Shape::Generator
         });
         match hit.filter(|(_, far)| far.is_finite()) {
-            Some((_, far)) if !(self.distance * 0.5..self.distance * 1.5).contains(&far) => {
-                self.distance = far.clamp(near, 200_000.0);
+            // Something a bit further away can be the back of what was looked at.
+            Some((_, far)) if !(self.distance..self.distance * 1.5).contains(&far) => {
+                // Plants that are closer were left out, so not all of the way at once.
+                let most = (self.distance * 10.0).max(self.walk.speed);
+                self.distance = far.min(most).clamp(near, 200_000.0);
                 self.nearest = (self.distance * 0.1).clamp(near, NEAREST[1]);
             }
             Some(_) => {}
