@@ -458,6 +458,26 @@ worlds with far more to draw. It only helps the camera's picture, not shadows, a
 it. On the M1 Max it saves 0.1 ms in `stress` and costs up to 0.4 ms elsewhere, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render tab,
 or with `--with high+occlusion`.
 
+### Cloth and hair
+
+Parts of a character can swing: a cloak, a skirt or hair. `src/cloth.rs` moves up to 1,400 points for each piece of cloth and
+1,600 for each part of hair on the processor, 480 times a second whatever the frame rate is. The graphics card then bends the mesh with
+them as it does with bones (`src/skinning.rs`), so shadows, motion blur and path tracing follow. The wind of the
+World tab moves them too, also without the technique `wind`, which is for plants.
+
+| Part | From |
+| --- | --- |
+| Many small steps with one round of corrections each | "Small Steps in Physics Simulation" (Macklin et al., 2019), with the springs of "XPBD" (Macklin et al., 2016) |
+| No point gets further from where the cloth is held than the cloth is long | "Long Range Attachments" (Kim et al., 2012), which Unreal's cloth has too |
+| Hair goes back to its style | "Real-time Hair Simulation with Efficient Hair Style Preservation" (Han and Harada, 2012) |
+| The body is a rounded stick for each bone | Found from the mesh, so nobody has to place them |
+
+Hair is strips with images instead of single strands, because those cost many times as much to draw. Vertex Block Descent (Chen et
+al., 2024) is better for stiff things that lie in piles, which a cloak isn't. Left out: cloth that touches itself or other
+objects, painted weights, and cloth without a skeleton, such as flags. Further away than 50 m it follows the bones only.
+A cloak of 1,200 points takes 2 ms for each picture at 60 frames per second on one core of a server, and the parts of a character share
+several cores. **The speed on the M1 Max is not measured yet.**
+
 ### Fog and clouds
 
 The usual fog hides distant things in the color of the sky. With `volumetrics`, light shines through it: the air
@@ -512,13 +532,17 @@ and the size of an object's box. **World Position Offset** is missing too: wind 
 ### Shading models
 
 **Shading Model** of a material says how light and its surface act on each other, as in Unreal Engine: Default Lit, Unlit,
-Subsurface, Two Sided Foliage, Clear Coat or Cloth. Each makes other inputs of the Material node count, and the rest
+Subsurface, Two Sided Foliage, Clear Coat, Cloth or Hair. Each makes other inputs of the Material node count, and the rest
 are dimmed. Realtime and path tracing use the same formulas in `src/shaders/common.wgsl`, and a test compares a ball of
 each in both (`every_shading_looks_alike_in_realtime_and_path_traced`).
 
 - **Clear Coat** is a clear layer with its own roughness on top. It mirrors 4% of the light from straight ahead and more at the
   edges, and what is below gets the rest.
 - **Cloth** adds soft fibers with the distribution of "Production Friendly Microfacet Sheen BRDF" (Estevez and Kulla, 2017).
+- **Hair** is for strips with an image of strands that run from its top to its bottom. What each strand mirrors, lets through
+  and mirrors inside follows "Light Scattering from Human Hair Fibers" (Marschner et al., 2003), in the short form of
+  "Physically Based Hair Shading in Unreal" (Karis, 2016). **Backlit** is how much light shines through, and **Scatter** how
+  much gets around among many strands. Path tracing follows that light itself, so it adds less of Scatter.
 - **Anisotropy** stretches what is mirrored along the image on the surface, or across it below 0, as on brushed metal.
   Light from all around isn't stretched in realtime.
 - **Ambient Occlusion** darkens light from all around: the sky's and what bounces. Lamps and the sun stay as they are. Path

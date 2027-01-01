@@ -172,8 +172,48 @@ fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
     return found;
 }
 
+// How likely `hair_bounce` is to pick a direction: half of them anywhere, and the others where strands mirror
+// light to, which is a band around them.
+fn hair_density(hit: Hit, direction: vec3f) -> f32 {
+    let surface = hit.surface;
+    if hit.only_matte {
+        return 1.0 / (4.0 * PI);
+    }
+    let sum = dot(surface.along, direction) + dot(surface.along, surface.view);
+    let lobes = hair_lobes(surface, 0.0);
+    let bands = hair_spread(sum, lobes[0]) + hair_spread(sum, lobes[1]) + hair_spread(sum, lobes[2]);
+    return 0.5 / (4.0 * PI) + 0.5 * bands / 3.0 / (2.0 * PI);
+}
+
+fn hair_bounce(hit: Hit) -> Bounce {
+    let surface = hit.surface;
+    var out: Bounce;
+    let pick = random();
+    out.glossy = !hit.only_matte && pick < 0.5;
+    var up = 1.0 - 2.0 * random();
+    if out.glossy {
+        let lobe = hair_lobes(surface, 0.0)[min(u32(pick * 6.0), 2u)];
+        // From the normal distribution, after Box and Muller.
+        let u = random2();
+        let away = sqrt(-2.0 * log(1.0 - u.x)) * cos(2.0 * PI * u.y);
+        up = lobe.x + lobe.y * away - dot(surface.along, surface.view);
+        if abs(up) >= 1.0 {
+            return out;
+        }
+    }
+    let angle = random() * 2.0 * PI;
+    let out_by = sqrt(max(1.0 - up * up, 0.0));
+    out.direction = basis(surface.along) * vec3f(out_by * cos(angle), out_by * sin(angle), up);
+    out.density = hair_density(hit, out.direction);
+    out.weight = reflected(hit, out.direction) / out.density;
+    return out;
+}
+
 // How likely `bounce` is to pick a direction.
 fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
+    if HAS_HAIR && hit.surface.hair {
+        return hair_density(hit, direction);
+    }
     if HAS_TRAITS && hit.surface.special {
         return special_density(hit, direction);
     }
@@ -198,6 +238,9 @@ fn plain_density(hit: Hit, direction: vec3f) -> f32 {
 
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
 fn bounce(hit: Hit) -> Bounce {
+    if HAS_HAIR && hit.surface.hair {
+        return hair_bounce(hit);
+    }
     if HAS_TRAITS && hit.surface.special {
         return special_bounce(hit);
     }
@@ -552,13 +595,19 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 carried *= weight * factor;
             }
         }
+        if HAS_HAIR && hit.surface.hair {
+            // Paths find the light that shines through several strands by themselves. Without this it would
+            // count twice, and fair hair would send on more light than it gets.
+            let color = hit.surface.color;
+            hit.surface.messy *= 1.0 - 0.75 * hit.surface.backlit * sqrt(saturate(max(color.r, max(color.g, color.b))));
+        }
         // What the material itself says of how much light from all around gets here.
         let open = 1.0 - hit.surface.occluded;
         if i < KEPT {
             steps[i].position = hit.surface.position;
             steps[i].normal = hit.surface.normal;
             steps[i].color = hit.surface.color;
-            steps[i].is_rough = hit.surface.roughness > 0.3 && hit.surface.translucent == 0.0;
+            steps[i].is_rough = hit.surface.roughness > 0.3 && !lets_through(hit.surface);
             steps[i].carried = carried;
             steps[i].light = light;
         }
