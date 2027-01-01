@@ -203,6 +203,12 @@ Do these by hand:
    while Again and Again is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
    some with C, and undo it all. Give the cue to an object, and change the parameter in a script with `set`. Try to delete a
    sound that the cue plays: it says why not.
+   In Sounds, choose New and then New Synth, and double click it. Press Play: a tone is heard, and the waveform and the frequencies
+   move. Add a Parameter and a Map Range, connect them to the pitch, and drag the parameter in the Preview: the tone follows at once
+   and without a click. Put a Filter in between while it plays. Add a Trigger and an Envelope, and press Start in the Preview.
+   Choose New Music, add a section and a layer, and drag loops of the same tempo into the grid. Play, and press the play button of
+   the other section: it goes there at the next bar, and nothing is off the beat. Let a layer get louder with a parameter and drag
+   it. Add a short hit and start it. Let a script do all of this with `set`, `section` and `hit`, and undo every change.
    In the Animation tab, select an object and add a sound at two times with the loudspeaker button. Drag one, choose another sound
    for it and preview the clip: each is heard when the line passes it, also in the game. Give a character with a walk Footsteps
    and press Preview: it is heard when a foot lands, and not while it jumps in the game. Use a cue with a Ground parameter, and walk

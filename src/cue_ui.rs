@@ -1,4 +1,4 @@
-//! What is around the nodes of a Sound Cue: the preview with its parameters, the details, the
+//! What is around the nodes of a Sound Cue or a synth: the preview with its parameters, the details, the
 //! palette, and how cues look in the assets.
 
 use egui::{
@@ -19,6 +19,7 @@ use crate::{
     sound_editor::SoundAct,
     sound_ui::{bar_row, check_row, length_text, paint_wave},
     sounds::SoundAsset,
+    synth::SynthKind,
     widgets::*,
 };
 
@@ -31,12 +32,12 @@ impl Editor {
     /// The tabs of the cues that are open.
     pub fn cue_tabs(&mut self, ui: &mut Ui) {
         for id in self.cues.open.clone() {
-            let Some(name) = self.document.sound(id).map(|sound| sound.name.clone()) else {
+            let Some(sound) = self.document.sound(id).cloned() else {
                 continue;
             };
             let mut close = false;
             let is_shown = self.cues.shown == Some(id);
-            let tab = document_tab(ui, &name, is_shown, Some((icons::CUE, &mut close)));
+            let tab = document_tab(ui, &sound.name, is_shown, Some((sound.icon(), &mut close)));
             if close || tab.middle_clicked() {
                 self.sound_act(SoundAct::CloseCue(id));
             } else if tab.clicked() {
@@ -48,6 +49,9 @@ impl Editor {
     /// Everything between the toolbar and the status bar while a cue is open.
     pub fn cue_workspace(&mut self, ui: &mut Ui) {
         self.follow_cue_preview();
+        if self.shown_music().is_some() {
+            return self.music_workspace(ui);
+        }
         let panel = |margin: Margin| Frame::new().fill(PANEL).outer_margin(margin);
         let none = Margin::ZERO;
         let editable = self.can_edit();
@@ -101,7 +105,7 @@ impl Editor {
             let within = self.document.sounds_within(id).into_iter();
             let is_file = |id: &u32| {
                 let sound = self.document.sound(*id);
-                sound.is_some_and(|sound| sound.cue.is_none())
+                sound.is_some_and(|sound| sound.has_file())
             };
             sounds = within.filter(is_file).take(1).collect();
         }
@@ -115,35 +119,45 @@ impl Editor {
         }
     }
 
+    /// Returns true after a click.
+    fn cue_picture(&mut self, ui: &mut Ui, id: u32) -> bool {
+        let size = vec2(ui.available_width(), 84.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let line = egui::Stroke::new(1.0, LINE);
+        let kind = egui::StrokeKind::Inside;
+        ui.painter().rect(rect, 3.0, FIELD, line, kind);
+        self.cue_wave(ui, rect.shrink2(vec2(2.0, 8.0)), id);
+        let hint = match self.hearing.previews(id) {
+            true => "Stop  Enter",
+            false => "Listen to it  Enter",
+        };
+        response.on_hover_text(hint).clicked()
+    }
+
     fn cue_preview(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         tabs(ui, &["Preview"], 0);
         let Some((id, cue)) = self.shown_cue() else {
             return;
         };
+        let cue = cue.clone();
+        let is_synth = cue.is_synth();
         let by_distance =
             (cue.nodes.iter()).any(|node| node.kind == CueKind::Blend && node.by.is_none());
-        let parameters = self.document.cue_parameters(id).into_iter().cloned();
-        let parameters: Vec<_> = parameters.collect();
+        let parameters = self.document.cue_parameters(id);
         let plays = self.hearing.previews(id);
         Frame::new()
             .inner_margin(Margin::symmetric(10, 10))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let size = vec2(ui.available_width(), 84.0);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                let line = egui::Stroke::new(1.0, LINE);
-                let kind = egui::StrokeKind::Inside;
-                ui.painter().rect(rect, 3.0, FIELD, line, kind);
-                self.cue_wave(ui, rect.shrink2(vec2(2.0, 8.0)), id);
-                let hint = if plays {
-                    "Stop  Enter"
-                } else {
-                    "Listen to it  Enter"
+                let is_clicked = match is_synth {
+                    true => self.synth_pictures(ui, id, &cue),
+                    false => self.cue_picture(ui, id),
                 };
-                if response.on_hover_text(hint).clicked() {
+                if is_clicked {
                     self.listen_to_cue();
                 }
+                let length = self.sound_length(id);
                 ui.horizontal(|ui| {
                     let (icon, text) = match plays {
                         true => (icons::STOP, "Stop"),
@@ -155,12 +169,15 @@ impl Editor {
                     let on = self.cues.again;
                     let button = egui::Button::new("Again and Again").selected(on);
                     let hint = "Starts it again each time it is over";
-                    if ui.add(button).on_hover_text(hint).clicked() {
+                    // Many synths never are.
+                    if (!is_synth || length.is_some())
+                        && ui.add(button).on_hover_text(hint).clicked()
+                    {
                         self.cues.again = !on;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let time = self.hearing.preview_time().filter(|_| plays);
-                        let text = match (time, self.sound_length(id)) {
+                        let text = match (time, length) {
                             (Some(time), _) => format!("{time:.2} s"),
                             (None, Some(length)) => length_text(length),
                             (None, None) => "Endless".into(),
@@ -171,6 +188,7 @@ impl Editor {
                 for parameter in &parameters {
                     self.cue_try(ui, parameter);
                 }
+                self.hit_rows(ui, id, NAMES);
                 if by_distance {
                     let mut far = self.hearing.try_distance;
                     wide_property(ui, "Distance", NAMES, false, |ui| {
@@ -183,13 +201,23 @@ impl Editor {
     }
 
     /// A parameter that the preview plays with. It changes nothing in the cue.
-    fn cue_try(&mut self, ui: &mut Ui, parameter: &CueKind) {
-        let CueKind::Parameter { name, choices, .. } = parameter else {
+    pub fn cue_try(&mut self, ui: &mut Ui, parameter: &CueKind) {
+        let CueKind::Parameter {
+            name,
+            choices,
+            limits,
+            ..
+        } = parameter
+        else {
             return;
         };
         let mut value = parameter.value(&self.hearing.try_values);
         let before = value;
         wide_property(ui, name, NAMES, false, |ui| {
+            if let Some([low, high]) = limits.filter(|_| choices.is_empty()) {
+                value_bar(ui, &mut value, low..=high, false, "", None);
+                return;
+            }
             if choices.is_empty() {
                 let field = egui::DragValue::new(&mut value).speed(0.1);
                 number_field(ui, None, 90.0, field);
@@ -231,17 +259,7 @@ impl Editor {
         let cue = cue.clone();
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             match self.cues.nodes[..] {
-                [] => {
-                    let name = self.document.sound(id).map(|sound| sound.name.clone());
-                    let name = name.unwrap_or_default();
-                    let field = Id::unique(("cue name", id));
-                    let name = asset_name(ui, icons::CUE, &name, "Sound Cue", field, rename);
-                    if let (Some(name), Some(known)) = (name, self.document.sound(id)) {
-                        let mut new = (**known).clone();
-                        new.name = name;
-                        self.sound_act(SoundAct::Change(new.into()));
-                    }
-                }
+                [] => self.sound_name_row(ui, id, rename),
                 [node] => {
                     if let Some(node) = cue.node(node) {
                         self.cue_node_details(ui, &cue, node, rename);
@@ -252,12 +270,27 @@ impl Editor {
                     &format!("{} selected.", count(self.cues.nodes.len(), "node")),
                 ),
             }
-            self.cue_settings(ui, id, "Sound Cue");
+            let kind = self.document.sound(id).map_or("", |sound| sound.kind());
+            self.cue_settings(ui, id, kind);
         });
     }
 
+    /// The name of a cue, a synth or music.
+    pub fn sound_name_row(&mut self, ui: &mut Ui, id: u32, rename: bool) {
+        let Some(known) = self.document.sound(id).cloned() else {
+            return;
+        };
+        let field = Id::unique(("cue name", id));
+        let name = asset_name(ui, known.icon(), &known.name, known.kind(), field, rename);
+        if let Some(name) = name {
+            let mut new = (*known).clone();
+            new.name = name;
+            self.sound_act(SoundAct::Change(new.into()));
+        }
+    }
+
     /// What a cue has like any other sound.
-    fn cue_settings(&mut self, ui: &mut Ui, id: u32, title: &str) {
+    pub fn cue_settings(&mut self, ui: &mut Ui, id: u32, title: &str) {
         let Some(known) = self.document.sound(id).cloned() else {
             return;
         };
@@ -312,9 +345,13 @@ impl Editor {
         }
         section_named(ui, "cue node", facts.name, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(soft(format!("{}.", facts.about)));
+            let sources = self.synth_sources(cue, node);
+            ui.label(soft(format!("{}.{sources}", facts.about)));
+            if let Some(sound) = node.kind.sound() {
+                self.cue_sound_row(ui, id, sound);
+            }
             match &node.kind {
-                CueKind::Sound { sound } => self.cue_sound_row(ui, id, *sound),
+                CueKind::Synth(kind) => self.synth_rows(ui, node, kind, NAMES),
                 CueKind::Attenuation { attenuation } => {
                     self.cue_attenuation_row(ui, id, *attenuation);
                 }
@@ -345,9 +382,13 @@ impl Editor {
     }
 
     /// A number of a node, as a bar if it has limits that a bar can show.
-    fn field_row(&mut self, ui: &mut Ui, node: &CueNode, field: Field, name: &str, hint: &str) {
+    pub fn field_row(&mut self, ui: &mut Ui, node: &CueNode, field: Field, name: &str, hint: &str) {
         let Some(facts) = facts_of(node, field) else {
             return;
+        };
+        let line = match field {
+            Field::Input(place) => node.kind.line(place).map(|line| line.usual),
+            _ => None,
         };
         let fresh = CueKind::all().into_iter();
         let mut fresh = fresh.chain([Cue::default().nodes.swap_remove(0).kind]);
@@ -356,6 +397,9 @@ impl Editor {
             Field::Number(place) => Some(kind.number(place)),
             _ => None,
         });
+        // What a parameter is at first is up to its maker.
+        let is_parameter = matches!(node.kind, CueKind::Parameter { .. });
+        let usual = line.or(usual.filter(|_| !is_parameter));
         let mut value = facts.value;
         let id = node.id;
         let reset = wide_property(
@@ -401,22 +445,33 @@ impl Editor {
 
     /// Chooses what a Sound node plays.
     fn cue_sound_row(&mut self, ui: &mut Ui, node: u32, chosen: Option<u32>) {
+        /// The groups of the menu.
+        const KINDS: [(&str, &str); 4] = [
+            ("Sound Cue", "Sound Cues"),
+            ("Synth", "Synths"),
+            ("Music", "Music"),
+            ("Sound", "Sounds"),
+        ];
         let shown = self.cues.shown.unwrap_or(0);
+        let is_synth = self.shown_cue().is_some_and(|(_, cue)| cue.is_synth());
         let known = chosen.and_then(|id| self.document.sound(id)).cloned();
         let mut new = None;
         wide_property(ui, "Sound", NAMES, false, |ui| {
             let text = known.as_ref().map_or("Choose…", |known| &known.name);
             Popup::menu(&wide_drop(ui, text)).show(|ui| {
                 tall_menu(ui, |ui| {
-                    for is_cue in [true, false] {
+                    for (kind, title) in KINDS {
                         let sounds = self.document.sounds.iter();
-                        let sounds = sounds.filter(|sound| sound.cue.is_some() == is_cue);
-                        let sounds = sounds.filter(|sound| self.can_be_in(sound.id, shown));
+                        let sounds = sounds.filter(|sound| sound.kind() == kind);
+                        let sounds = sounds.filter(|sound| {
+                            // A synth computes its sound itself, and only takes files.
+                            self.can_be_in(sound.id, shown) && (sound.has_file() || !is_synth)
+                        });
                         let sounds: Vec<_> = sounds.collect();
                         if sounds.is_empty() {
                             continue;
                         }
-                        menu_title(ui, if is_cue { "Sound Cues" } else { "Sounds" });
+                        menu_title(ui, title);
                         for sound in sounds {
                             if menu_item(ui, &sound.name, "", chosen == Some(sound.id), true) {
                                 new = Some(sound.id);
@@ -428,8 +483,9 @@ impl Editor {
         });
         if let Some(new) = new {
             self.edit_cue(|cue| {
-                if let Some(node) = cue.node_mut(node) {
-                    node.kind = CueKind::Sound { sound: Some(new) };
+                let node = cue.node_mut(node);
+                if let Some(sound) = node.and_then(|node| node.kind.sound_mut()) {
+                    *sound = Some(new);
                 }
                 Ok(())
             });
@@ -440,8 +496,8 @@ impl Editor {
             ));
             return;
         };
-        if known.cue.is_some() {
-            if ui.button("Open Sound Cue").clicked() {
+        if !known.has_file() {
+            if ui.button(format!("Open {}", known.kind())).clicked() {
                 self.sound_act(SoundAct::OpenCue(known.id));
             }
             return;
@@ -452,7 +508,7 @@ impl Editor {
         wide_property(ui, "Length", NAMES, false, |ui| {
             ui.label(soft(length));
         });
-        if known.repeats {
+        if known.repeats && !is_synth {
             ui.label(soft(
                 "It repeats, so it only ends when the cue is stopped or a Fade ends it.",
             ));
@@ -574,11 +630,13 @@ impl Editor {
             name,
             choices,
             value,
+            limits,
         } = &node.kind
         else {
             return;
         };
         let (id, chosen) = (node.id, *value as usize);
+        let is_synth = self.shown_cue().is_some_and(|(_, cue)| cue.is_synth());
         if !choices.is_empty() {
             let text = choices.get(chosen).map_or("", String::as_str);
             let mut new = chosen;
@@ -620,8 +678,13 @@ impl Editor {
                 self.edit_cue(|cue| rename_choice(cue, id, place, new.trim()));
             }
         }
+        if choices.is_empty() {
+            self.limit_rows(ui, id, *limits);
+        }
         let can = choices.len() < MOST_INPUTS;
-        ui.add_enabled_ui(can, |ui| {
+        // A synth only knows numbers.
+        if !is_synth {
+            ui.add_enabled_ui(can, |ui| {
             let hint = "With choices, it is one of some words, such as Stone or Grass. Without any, it \
                         is a number";
             if ui.button("Add Choice").on_hover_text(hint).clicked() {
@@ -631,11 +694,46 @@ impl Editor {
                 });
             }
         });
+        }
         let example = match choices.get(1).or(choices.first()) {
             Some(choice) => format!("sound.set({name:?}, {choice:?})"),
             None => format!("sound.set({name:?}, 1.0)"),
         };
         ui.label(soft(format!("A script changes it with {example}.")));
+    }
+
+    /// The lowest and the highest number that a parameter can be.
+    fn limit_rows(&mut self, ui: &mut Ui, id: u32, limits: Option<[f32; 2]>) {
+        let was_on = limits.is_some();
+        let mut on = was_on;
+        let hint = "It stays between two numbers, and has a bar";
+        check_row(ui, "Limits", NAMES, &mut on, was_on, hint);
+        let mut new = on.then(|| limits.unwrap_or([0.0, 1.0]));
+        if let Some(sides) = &mut new {
+            for (name, side) in ["Lowest", "Highest"].into_iter().zip(0..) {
+                wide_property(ui, name, NAMES, false, |ui| {
+                    let other = sides[1 - side];
+                    let range = match side {
+                        0 => VALUE[0]..=other,
+                        _ => other..=VALUE[1],
+                    };
+                    let drag = egui::DragValue::new(&mut sides[side]);
+                    number_field(ui, None, 90.0, drag.speed(0.1).range(range));
+                });
+            }
+        }
+        if new != limits && new.is_none_or(|[low, high]| low < high) {
+            self.edit_cue(|cue| {
+                let kind = cue.node_mut(id).map(|node| &mut node.kind);
+                if let Some(CueKind::Parameter { limits, value, .. }) = kind {
+                    *limits = new;
+                    if let Some([low, high]) = new {
+                        *value = value.clamp(low, high);
+                    }
+                }
+                Ok(())
+            });
+        }
     }
 
     fn cue_toolbar(&mut self, ui: &mut Ui) {
@@ -736,7 +834,13 @@ impl Editor {
                     (Some(note), []) => (note.text.clone(), BRIGHT),
                     (None, []) => {
                         let nodes = self.shown_cue().map_or(0, |(_, cue)| cue.nodes.len());
-                        (count(nodes, "node"), SOFT)
+                        let id = self.cues.shown.unwrap_or(0);
+                        let own = self.document.cue_parameters(id).len();
+                        let text = match own {
+                            0 => count(nodes, "node"),
+                            _ => format!("{}, {}", count(nodes, "node"), count(own, "parameter")),
+                        };
+                        (text, SOFT)
                     }
                 };
                 let label = egui::Label::new(egui::RichText::new(&text).color(color)).truncate();
@@ -747,6 +851,17 @@ impl Editor {
 
     /// What can be added, with its names. A cue in a cue is a Sound too.
     pub fn cue_palette(&self) -> Vec<(&'static str, CueKind)> {
+        if self.shown_cue().is_some_and(|(_, cue)| cue.is_synth()) {
+            let own = SynthKind::all().into_iter().map(CueKind::Synth);
+            let parameter = CueKind::Parameter {
+                name: "Value".into(),
+                choices: Vec::new(),
+                value: 0.0,
+                limits: Some([0.0, 1.0]),
+            };
+            let all = own.chain([parameter]);
+            return all.map(|kind| (kind.facts().name, kind)).collect();
+        }
         let mut all: Vec<_> = (CueKind::all().into_iter())
             .map(|kind| (kind.facts().name, kind))
             .collect();
@@ -798,7 +913,7 @@ impl Editor {
                     painter.galley(place + vec2(8.0, 3.0), text, BRIGHT);
                 }
                 let about = match *name {
-                    "Sound Cue" => "Another Sound Cue of the assets",
+                    "Sound Cue" => "Another Sound Cue, a synth or music of the assets",
                     _ => facts.about,
                 };
                 row.on_hover_text(format!(
@@ -818,14 +933,14 @@ impl Editor {
         };
         let mut new = (*known).clone();
         let field = Id::unique(("sound name", id));
-        let name = asset_name(ui, icons::CUE, &new.name, "Sound Cue", field, rename);
+        let name = asset_name(ui, known.icon(), &new.name, known.kind(), field, rename);
         if let Some(name) = name {
             new.name = name;
         }
         let plays = self.hearing.previews(id);
-        section(ui, "Sound Cue", |ui| {
+        section(ui, known.kind(), |ui| {
             let width = ui.available_width();
-            if wide_button(ui, icons::CUE, "Open", false, width).clicked() {
+            if wide_button(ui, known.icon(), "Open", false, width).clicked() {
                 self.sound_act(SoundAct::OpenCue(id));
             }
             ui.add_space(4.0);
@@ -850,8 +965,20 @@ impl Editor {
         let parameters = self.document.cue_parameters(id).into_iter();
         let parameters: Vec<_> = parameters
             .filter_map(|parameter| match parameter {
-                CueKind::Parameter { name, choices, .. } => Some(match choices.is_empty() {
-                    true => format!("{name}, a number"),
+                CueKind::Parameter {
+                    name,
+                    choices,
+                    limits,
+                    ..
+                } => Some(match choices.is_empty() {
+                    true => match limits {
+                        Some([low, high]) => format!(
+                            "{name}, a number from {} to {}",
+                            short_number(low.into()),
+                            short_number(high.into())
+                        ),
+                        None => format!("{name}, a number"),
+                    },
                     false => format!("{name}: {}", choices.join(", ")),
                 }),
                 _ => None,
@@ -892,6 +1019,12 @@ fn rename_node(cue: &mut Cue, id: u32, name: &str) -> Result<(), String> {
             return Err("A parameter needs a name.".into());
         }
         CueKind::Parameter { name: known, .. } => *known = name.into(),
+        CueKind::Synth(SynthKind::Trigger { name: known }) => {
+            if name.is_empty() {
+                return Err("A trigger needs a name.".into());
+            }
+            *known = name.into();
+        }
         _ => node.label = name.into(),
     }
     Ok(())
