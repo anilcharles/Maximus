@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     document::Document,
     material_editor::free_name,
+    music::LEVEL,
     sounds::{Attenuation, PITCH, VOLUME},
+    synth::{self, Line, SynthKind},
 };
 
 /// The id of the node with what is heard. It is always there.
@@ -127,11 +129,16 @@ pub enum CueKind {
         choices: Vec<String>,
         /// What it is until a script says something else. The place of one of the choices, if it has any.
         value: f32,
+        /// How low and how high scripts can set it. Without this, it can be any number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<[f32; 2]>,
     },
     /// A frame around other nodes, with its text in the label.
     Comment {
         size: [f32; 2],
     },
+    /// Computes a sound. Only synths have these, and nothing else but parameters and comments.
+    Synth(SynthKind),
 }
 
 /// A number of a kind of node, in the order in which they are shown.
@@ -254,11 +261,13 @@ const OF_PARAMETER: &[Number] = &[Number {
 }];
 
 /// How many sounds a kind of node takes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Takes {
     Nothing,
     One,
     Many,
+    /// As many as a node of a synth has lines.
+    Lines(&'static [Line]),
 }
 
 pub struct KindFacts {
@@ -299,6 +308,7 @@ impl CueKind {
                 name: "Value".into(),
                 choices: Vec::new(),
                 value: 0.0,
+                limits: None,
             },
         ]
     }
@@ -374,6 +384,7 @@ impl CueKind {
                 "A number or a word that scripts change while it plays",
             ),
             Self::Comment { .. } => ("Comment", "", "A frame with a text around other nodes"),
+            Self::Synth(kind) => return kind.facts(),
         };
         KindFacts { name, group, about }
     }
@@ -386,8 +397,33 @@ impl CueKind {
             | Self::Switch
             | Self::Blend
             | Self::Series
-            | Self::Mix => Takes::Many,
+            | Self::Mix
+            | Self::Synth(SynthKind::Mix) => Takes::Many,
+            Self::Synth(kind) => Takes::Lines(kind.lines()),
             _ => Takes::One,
+        }
+    }
+
+    /// What one of the inputs of a node of a synth is.
+    pub fn line(&self, input: usize) -> Option<&'static Line> {
+        match self.takes() {
+            Takes::Lines(lines) => lines.get(input),
+            _ => None,
+        }
+    }
+
+    /// The sound of the assets that it plays, if it is for one.
+    pub fn sound(&self) -> Option<Option<u32>> {
+        match self {
+            Self::Sound { sound } | Self::Synth(SynthKind::Sound { sound, .. }) => Some(*sound),
+            _ => None,
+        }
+    }
+
+    pub fn sound_mut(&mut self) -> Option<&mut Option<u32>> {
+        match self {
+            Self::Sound { sound } | Self::Synth(SynthKind::Sound { sound, .. }) => Some(sound),
+            _ => None,
         }
     }
 
@@ -410,7 +446,10 @@ impl CueKind {
     pub fn is_heard(&self) -> bool {
         !matches!(
             self,
-            Self::Output { .. } | Self::Parameter { .. } | Self::Comment { .. }
+            Self::Output { .. }
+                | Self::Parameter { .. }
+                | Self::Comment { .. }
+                | Self::Synth(SynthKind::Output)
         )
     }
 
@@ -493,7 +532,14 @@ impl CueKind {
                 name,
                 choices,
                 value,
+                limits,
             } => {
+                let fits = |[low, high]: &[f32; 2]| {
+                    low < high && [low, high].iter().all(|side| within(**side, VALUE))
+                };
+                if !limits.iter().all(fits) {
+                    return Err("the lowest value of a parameter should be below its highest");
+                }
                 let different: HashSet<_> = choices.iter().map(|name| word(name)).collect();
                 if name.trim().is_empty() || choices.iter().any(|name| name.trim().is_empty()) {
                     return Err("a parameter needs a name, and so does each of its choices");
@@ -517,11 +563,14 @@ impl CueKind {
 impl CueNode {
     pub fn new(id: u32, kind: CueKind, at: [f32; 2]) -> Self {
         let inputs = match kind.takes() {
-            Takes::Nothing => 0,
+            Takes::Nothing | Takes::Lines(_) => 0,
             Takes::One => 1,
             Takes::Many => 2,
         };
-        let mut inputs = vec![CueInput::EMPTY; inputs];
+        let mut inputs = match &kind {
+            CueKind::Synth(kind) => kind.new_inputs(),
+            _ => vec![CueInput::EMPTY; inputs],
+        };
         if kind == CueKind::Blend {
             (inputs[0].value, inputs[1].value) = (0.0, 20.0);
         }
@@ -600,10 +649,12 @@ impl Cue {
                 name,
                 choices,
                 value,
+                limits,
             } => CueKind::Parameter {
                 name: self.free_parameter(&name),
                 choices,
                 value,
+                limits,
             },
             kind => kind,
         };
@@ -644,14 +695,27 @@ impl Cue {
     pub fn connect(&mut self, to: u32, input: usize, from: Option<u32>) -> Result<(), String> {
         if let Some(from) = from {
             let node = self.node(from).ok_or("There is no such node.")?;
-            if !node.kind.is_heard() {
+            let is_number = matches!(node.kind, CueKind::Parameter { .. }) && self.is_synth();
+            if !node.kind.is_heard() && !is_number {
                 return Err("This can't be heard, so it doesn't fit here.".into());
             }
             if self.needs(from, to) {
                 return Err("A node can't play itself.".into());
             }
         }
+        let sound = from.is_some_and(|from| self.is_sound(from));
         let node = self.node_mut(to).ok_or("There is no such node.")?;
+        if let (Takes::Lines(lines), Some(_)) = (node.kind.takes(), from)
+            && let Some(line) = lines.get(input)
+        {
+            match line.takes {
+                synth::Takes::Fixed => return Err(format!("{} is only a number.", line.name)),
+                synth::Takes::Start if sound => {
+                    return Err("A Trigger or another number fits here, and no sound.".into());
+                }
+                _ => {}
+            }
+        }
         let input = node.inputs.get_mut(input).ok_or("It has no such input.")?;
         input.from = from;
         Ok(())
@@ -690,6 +754,32 @@ impl Cue {
                 node.inputs.resize(count, CueInput::EMPTY);
             }
         }
+    }
+
+    /// The input of a node that fits best for a wire from another. Nothing if all are taken.
+    pub fn best_input(&self, from: u32, to: u32) -> Option<usize> {
+        let node = self.node(to)?;
+        let Takes::Lines(lines) = node.kind.takes() else {
+            return node.inputs.iter().position(|input| input.from.is_none());
+        };
+        let given = self.node(from).map(|node| &node.kind);
+        let order: &[_] = match given {
+            _ if self.is_sound(from) => &[synth::Takes::Sound, synth::Takes::Number],
+            Some(CueKind::Synth(SynthKind::Trigger { .. })) => &[
+                synth::Takes::Start,
+                synth::Takes::Number,
+                synth::Takes::Sound,
+            ],
+            _ => &[
+                synth::Takes::Number,
+                synth::Takes::Sound,
+                synth::Takes::Start,
+            ],
+        };
+        order.iter().find_map(|takes| {
+            let mut free = lines.iter().zip(&node.inputs);
+            free.position(|(line, input)| line.takes == *takes && input.from.is_none())
+        })
     }
 
     /// The first input of a node without a wire. One that takes many gets a new one.
@@ -816,6 +906,9 @@ impl Cue {
         let letter = || char::from(b'A' + input.min(25) as u8).to_string();
         match (&node.kind, by) {
             (kind, _) if kind.takes() == Takes::One => "Sound".into(),
+            (kind, _) if kind.line(input).is_some() => {
+                kind.line(input).map_or("", |line| line.name).into()
+            }
             (CueKind::Switch, Some(CueKind::Parameter { choices, .. })) if !choices.is_empty() => {
                 choices.get(input).cloned().unwrap_or_else(letter)
             }
@@ -826,10 +919,9 @@ impl Cue {
 
     /// The sounds and attenuations that it uses.
     pub fn sounds(&self) -> impl Iterator<Item = u32> {
-        self.nodes.iter().filter_map(|node| match node.kind {
-            CueKind::Sound { sound } => sound,
-            _ => None,
-        })
+        self.nodes
+            .iter()
+            .filter_map(|node| node.kind.sound().flatten())
     }
 
     pub fn attenuations(&self) -> impl Iterator<Item = u32> {
@@ -842,10 +934,16 @@ impl Cue {
     /// Says what is wrong with it, if it can't be used.
     pub fn check(&self) -> Result<(), String> {
         let ids: HashSet<_> = self.nodes.iter().map(|node| node.id).collect();
-        let outputs = self.nodes.iter();
-        let outputs = outputs.filter(|node| matches!(node.kind, CueKind::Output { .. }));
-        let is_output = |node: &CueNode| matches!(node.kind, CueKind::Output { .. });
-        if outputs.count() != 1 || !self.node(OUTPUT).is_some_and(is_output) {
+
+        let is_output = |node: &CueNode| {
+            matches!(
+                node.kind,
+                CueKind::Output { .. } | CueKind::Synth(SynthKind::Output)
+            )
+        };
+        if self.nodes.iter().filter(|node| is_output(node)).count() != 1
+            || !self.node(OUTPUT).is_some_and(is_output)
+        {
             return Err("it needs one output".into());
         }
         if ids.len() != self.nodes.len() || ids.contains(&0) || ids.len() > MOST_NODES {
@@ -854,11 +952,23 @@ impl Cue {
         let mut names = HashSet::new();
         for node in &self.nodes {
             node.kind.check()?;
+            if node.kind.synth().is_some() != self.is_synth()
+                && !matches!(
+                    node.kind,
+                    CueKind::Parameter { .. } | CueKind::Comment { .. }
+                )
+            {
+                return Err("the nodes of a synth and of a sound cue don't fit together".into());
+            }
+            if let CueKind::Synth(kind) = &node.kind {
+                synth::check(kind, &node.inputs)?;
+            }
             let count = node.inputs.len();
             let fits = match node.kind.takes() {
                 Takes::Nothing => count == 0,
                 Takes::One => count == 1,
                 Takes::Many => (1..=MOST_INPUTS).contains(&count),
+                Takes::Lines(lines) => count == lines.len(),
             };
             if !fits || !node.at.iter().all(|place| place.is_finite()) {
                 return Err("a node has the wrong number of inputs, or no place".into());
@@ -924,12 +1034,16 @@ impl CueKind {
             name,
             choices,
             value: usual,
+            limits,
         } = self
         else {
             return 0.0;
         };
         match values.get(&word(name)) {
-            Some(Value::Number(number)) => *number,
+            Some(Value::Number(number)) => match limits {
+                Some([low, high]) => number.clamp(*low, high.max(*low)),
+                None => *number,
+            },
             Some(Value::Word(said)) => {
                 let place = choices.iter().position(|known| word(known) == *said);
                 place.map_or(*usual, |place| place as f32)
@@ -945,17 +1059,18 @@ impl Document {
         if !node.label.is_empty() {
             return node.label.clone();
         }
-        let sound = match &node.kind {
-            CueKind::Sound { sound } => sound.and_then(|id| self.sound(id)),
-            CueKind::Parameter { name, .. } => return name.clone(),
-            _ => None,
-        };
+        if let CueKind::Parameter { name, .. } | CueKind::Synth(SynthKind::Trigger { name }) =
+            &node.kind
+        {
+            return name.clone();
+        }
+        let sound = node.kind.sound().flatten().and_then(|id| self.sound(id));
         sound.map_or_else(|| node.kind.facts().name.into(), |sound| sound.name.clone())
     }
 
-    /// The parameters of a cue and of those in it.
-    pub fn cue_parameters(&self, sound: u32) -> Vec<&CueKind> {
-        let mut found: Vec<&CueKind> = Vec::new();
+    /// The parameters of a sound and of those in it.
+    pub fn cue_parameters(&self, sound: u32) -> Vec<CueKind> {
+        let mut found: Vec<CueKind> = Vec::new();
         let mut names = HashSet::new();
         for id in self.sounds_within(sound) {
             let cue = self.sound(id).and_then(|sound| sound.cue.as_ref());
@@ -963,11 +1078,42 @@ impl Document {
                 if let CueKind::Parameter { name, .. } = &node.kind
                     && names.insert(word(name))
                 {
-                    found.push(&node.kind);
+                    found.push(node.kind.clone());
+                }
+            }
+            let music = self.sound(id).and_then(|sound| sound.music.as_ref());
+            for known in music.into_iter().flat_map(|music| &music.parameters) {
+                if names.insert(word(&known.name)) {
+                    found.push(CueKind::Parameter {
+                        name: known.name.clone(),
+                        choices: Vec::new(),
+                        value: known.value,
+                        limits: Some(LEVEL),
+                    });
                 }
             }
         }
         found
+    }
+
+    /// What scripts can hit in a sound: the triggers of synths and the short hits of music.
+    pub fn hits_of(&self, sound: u32) -> Vec<String> {
+        let sounds = self.sounds_within(sound).into_iter();
+        let sounds = sounds.filter_map(|id| self.sound(id));
+        let names = sounds.flat_map(|sound| {
+            let cue = sound.cue.iter().flat_map(Cue::triggers);
+            let music = sound.music.iter().flat_map(|music| &music.hits);
+            cue.chain(music.map(|hit| hit.name.as_str()))
+        });
+        names.map(Into::into).collect()
+    }
+
+    /// The names of the sections of music.
+    pub fn sections_of(&self, sound: u32) -> Vec<String> {
+        let sounds = self.sounds_within(sound).into_iter();
+        let music = sounds.filter_map(|id| self.sound(id)?.music.as_ref());
+        let sections = music.flat_map(|music| &music.sections);
+        sections.map(|section| section.name.clone()).collect()
     }
 
     /// A sound and all that are played by it.
@@ -975,8 +1121,8 @@ impl Document {
         let mut all = vec![sound];
         let mut next = 0;
         while let Some(id) = all.get(next) {
-            let cue = self.sound(*id).and_then(|sound| sound.cue.as_ref());
-            let inside: Vec<_> = cue.into_iter().flat_map(|cue| cue.sounds()).collect();
+            let inside = self.sound(*id).into_iter().flat_map(|sound| sound.inside());
+            let inside: Vec<_> = inside.collect();
             for id in inside {
                 if !all.contains(&id) {
                     all.push(id);
@@ -995,12 +1141,12 @@ impl Document {
         all.filter_map(|id| self.attenuation(id).map(|known| &known.settings))
     }
 
-    /// The names of the cues that play a sound.
+    /// The names of the cues, the synths and the music that play a sound.
     pub fn cues_with(&self, sound: u32) -> impl Iterator<Item = &str> {
-        let sounds = self.sounds.iter().filter(move |known| {
-            let cue = known.cue.as_ref();
-            cue.is_some_and(|cue| cue.sounds().any(|id| id == sound))
-        });
+        let sounds = self
+            .sounds
+            .iter()
+            .filter(move |known| known.inside().any(|id| id == sound));
         sounds.map(|known| known.name.as_str())
     }
 
@@ -1035,6 +1181,13 @@ impl Document {
         let Some(known) = self.sound(sound) else {
             return Ok(());
         };
+        let has_file = |id: u32| self.sound(id).is_none_or(|sound| sound.has_file());
+        if known.is_computed() && !known.inside().all(has_file) {
+            return Err("synths and music can only play files".into());
+        }
+        if let Some(music) = &known.music {
+            return music.check();
+        }
         let Some(cue) = &known.cue else {
             return Ok(());
         };
@@ -1164,6 +1317,7 @@ mod tests {
             name: "Ground".into(),
             choices: vec!["Stone".into(), "Grass".into()],
             value: 0.0,
+            limits: None,
         };
         let said = |value| Values::from([(word("ground"), value)]);
         assert_eq!(ground.value(&Values::new()), 0.0);

@@ -750,6 +750,7 @@ mod tests {
             name: "Horn".into(),
             file,
             cue: None,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,

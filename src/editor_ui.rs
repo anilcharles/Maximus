@@ -269,7 +269,9 @@ impl Editor {
         let selected = editable
             && match self.materials.shown {
                 _ if self.codes.shown.is_some() => false,
-                _ if self.cues.shown.is_some() => !self.cues.nodes.is_empty(),
+                _ if self.cues.shown.is_some() => {
+                    !self.cues.nodes.is_empty() || self.cues.part.is_some()
+                }
                 Some(_) => !self.materials.nodes.is_empty(),
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
@@ -1979,9 +1981,9 @@ impl Editor {
                         if ui.button("Import Sound…").clicked() {
                             self.sound_act(SoundAct::Import(Vec::new()));
                         }
-                        if ui.button("New Sound Cue").clicked() {
-                            self.sound_act(SoundAct::NewCue(Vec::new()));
-                        }
+                        Popup::menu(&drop_button(ui, "New")).show(|ui| {
+                            self.new_sound_items(ui, editable);
+                        });
                     } else {
                         Popup::menu(&drop_button(ui, "Import")).show(|ui| {
                             self.import_items(ui, editable);
@@ -2186,12 +2188,23 @@ impl Editor {
         let command = Command::Material(Act::NewFunction);
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
-        let command = Command::Sound(SoundAct::NewCue(Vec::new()));
-        self.item(ui, "New Sound Cue", "", editable, command);
-        let command = Command::Sound(SoundAct::NewAttenuation(Vec::new()));
-        self.item(ui, "New Sound Attenuation", "", editable, command);
+        self.new_sound_items(ui, editable);
         menu_line(ui);
         self.import_items(ui, editable);
+    }
+
+    fn new_sound_items(&mut self, ui: &mut Ui, editable: bool) {
+        for (name, act) in [
+            ("New Sound Cue", SoundAct::NewCue(Vec::new())),
+            ("New Synth", SoundAct::NewSynth),
+            ("New Music", SoundAct::NewMusic),
+            (
+                "New Sound Attenuation",
+                SoundAct::NewAttenuation(Vec::new()),
+            ),
+        ] {
+            self.item(ui, name, "", editable, Command::Sound(act));
+        }
     }
 
     /// Everything that can be brought into the assets.
