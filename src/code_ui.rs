@@ -76,6 +76,10 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
                 "let on_floor = me.walk(vec3(1.0, -2.0, 0.0));\n",
             ),
             (
+                "Walk to a place, around walls",
+                "if let Some(next) = me.way_to(vec3(5.0, 0.0, 5.0)) {\n    let way = (next - me.position()).with_y(0.0).normalize();\n    me.walk(way * 3.0 - Vec3::Y * 2.0);\n}\n",
+            ),
+            (
                 "Push it, if physics moves it",
                 "me.push(vec3(0.0, 5.0, 0.0));\n",
             ),

@@ -24,6 +24,7 @@ use crate::{
     music::SECTION,
     music_player::{Place, is_in},
     physics::{Physics, STEP},
+    routes::Route,
     scripts::{Built, Described},
     synth::hit_word,
 };
@@ -1625,6 +1626,23 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             write(&mut caller, out, &push.to_array())
         },
     )?;
+    linker.func_wrap(
+        M,
+        "way",
+        |mut caller: Of, object: u32, x: f32, y: f32, z: f32, out: u32| {
+            let host = caller.data_mut();
+            let own = host.object(object);
+            let physics = host.physics.as_mut().zip(own);
+            let route = physics.map_or(Route::None, |(physics, own)| {
+                physics.way(own, vec3(x, y, z))
+            });
+            match route {
+                Route::Next(next) => write(&mut caller, out, &next.to_array()).map(|()| 1),
+                Route::Looking => Ok(2),
+                Route::None => Ok(0_u32),
+            }
+        },
+    )?;
     linker.func_wrap(M, "nearby", |mut caller: Of, object: u32, far: f32| {
         let found = caller.data_mut().find_nearby(object, far);
         // So that a loop without an end stops as soon as any other.
@@ -2820,6 +2838,47 @@ impl Game for Rules {
         let mut test = Test::of(document);
         test.play(0.1);
         assert_eq!(test.said(), ["B C", "B C D", "", "5"]);
+    }
+
+    #[test]
+    fn enemies_go_around_walls_and_through_doors_that_open() {
+        let someone = "use maximus::*;
+script! { pub struct Someone { hits: i32 = 0, } }
+impl Script for Someone {
+    fn update(&mut self, _me: Object, _dt: f32) {
+        if time() > 6.0 { if let Some(gate) = Object::find(\"Gate\") { gate.set_position(vec3(0.0, 9.0, -4.0)); } }
+    }
+    fn hurt(&mut self, _me: Object, _damage: f32, _by: Object) { self.hits += 1; show(self.hits); }
+}";
+        let wall = |name, at, size| Object {
+            scale: size,
+            ..object(name, Body::Fixed, at)
+        };
+        // It sees the player over the wall, because its eyes are higher.
+        let low = wall("Wall", vec3(0.0, 0.4, -4.0), vec3(10.0, 0.8, 0.5));
+        let (document, _) = with_wolf(someone, vec![low]);
+        let mut test = Test::of(document);
+        test.play(1.5);
+        assert!(test.at(2).x.abs() > 1.0, "{}", test.at(2));
+        test.play(6.0);
+        assert!(test.game().shown().parse::<i32>().unwrap_or(0) > 0);
+
+        // Nobody gets through a closed room until its gate goes up.
+        let size = vec3(8.0, 0.8, 0.5);
+        let room = vec![
+            wall("Back", vec3(0.0, 0.4, 4.0), size),
+            wall("Left", vec3(-4.0, 0.4, 0.0), vec3(0.5, 0.8, 8.0)),
+            wall("Right", vec3(4.0, 0.4, 0.0), vec3(0.5, 0.8, 8.0)),
+            wall("Gate", vec3(0.0, 0.4, -4.0), size),
+        ];
+        let (document, _) = with_wolf(someone, room);
+        let mut test = Test::of(document);
+        test.play(5.9);
+        assert_eq!(test.game().shown(), "");
+        assert!(test.at(2).z < -4.0, "{}", test.at(2));
+        test.play(10.0);
+        assert_eq!(test.game().take_error(), None);
+        assert!(test.game().shown().parse::<i32>().unwrap_or(0) > 0);
     }
 
     #[test]

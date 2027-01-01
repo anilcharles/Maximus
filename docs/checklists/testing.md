@@ -166,6 +166,7 @@ Do these by hand:
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
    Choose Game > Add Player and Game > Add Ready-Made Object > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
+   Put a long, low wall between them: it goes around. Close a ring of walls around the player: it gets in only after a script moves one away.
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a

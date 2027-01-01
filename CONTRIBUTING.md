@@ -128,6 +128,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
 | `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
+| `src/routes.rs` | Ways around walls for enemies and everyone else who walks |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
 | `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
