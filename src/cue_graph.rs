@@ -1697,6 +1697,7 @@ mod tests {
                 name: "Ground".into(),
                 choices: vec!["Stone".into(), "Grass".into()],
                 value: 0.0,
+                limits: None,
             };
             cue.add(ground, [0.0, 240.0]);
             cue.add(CueKind::Switch, [240.0, 240.0]);
@@ -1964,6 +1965,7 @@ mod tests {
                     name,
                     choices,
                     value,
+                    limits: None,
                 },
                 [0.0; 2],
             );

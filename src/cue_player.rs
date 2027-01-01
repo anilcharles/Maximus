@@ -197,7 +197,7 @@ fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
         CueKind::Sound { sound } => {
             let sound = sound?;
             let known = around.document.sound(sound)?;
-            if known.cue.is_some() {
+            if known.is_cue() {
                 if deep >= MOST_DEEP {
                     return None;
                 }
@@ -288,7 +288,7 @@ fn start(place: (u32, u32), deep: usize, around: &mut Around) -> Option<Run> {
         CueKind::Cut { .. } | CueKind::Attenuation { .. } | CueKind::Doppler { .. } => {
             through(Change::NONE, begin(around, first?.1))
         }
-        CueKind::Parameter { .. } | CueKind::Comment { .. } => None,
+        CueKind::Parameter { .. } | CueKind::Comment { .. } | CueKind::Synth(_) => None,
     };
     Some(Run { place, act: act? })
 }
@@ -502,7 +502,11 @@ fn length_of(
         return None;
     }
     let all = match &known.cue {
-        None => of_file(sound),
+        None => match &known.music {
+            Some(music) => music.lasts()?,
+            None => of_file(sound),
+        },
+        Some(synth) if synth.is_synth() => synth.lasts(of_file)?,
         Some(_) if deep > MOST_DEEP => 0.0,
         Some(cue) => node_length(document, (sound, cue), OUTPUT, deep, of_file, lengths)?,
     };
@@ -808,6 +812,7 @@ mod tests {
             name: "Speed".into(),
             choices: Vec::new(),
             value: 10.0,
+            limits: None,
         };
         let speed = test.cue().add(speed, [0.0; 2]).unwrap();
         test.cue().connect_by(node, Some(speed)).unwrap();
@@ -884,6 +889,7 @@ mod tests {
             name: "Ground".into(),
             choices: vec!["Stone".into(), "Grass".into()],
             value: 0.0,
+            limits: None,
         };
         let ground = cue.add(ground, [0.0; 2]);
         let switch = cue.add(CueKind::Switch, [0.0; 2]).unwrap();

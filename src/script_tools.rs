@@ -211,7 +211,9 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
                 unheard.follow(game.document(), order, here);
                 ahead.sounds.push((here, order));
             }
-            game.hear(&unheard.over(here));
+            let over = unheard.over(here);
+            let music = unheard.beats(game.document(), here);
+            game.hear(&over, music);
         }
         now += STEP;
         ahead.time = time - began;

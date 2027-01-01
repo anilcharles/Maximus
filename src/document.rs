@@ -53,7 +53,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -1023,7 +1023,7 @@ impl Document {
         for asset in &mut self.files {
             change(&mut Arc::make_mut(asset).file);
         }
-        for sound in (self.sounds.iter_mut()).filter(|sound| sound.cue.is_none()) {
+        for sound in (self.sounds.iter_mut()).filter(|sound| sound.has_file()) {
             change(&mut Arc::make_mut(sound).file);
         }
         for other in &mut self.others {

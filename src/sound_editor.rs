@@ -140,7 +140,7 @@ impl Editor {
                 let others = others.filter(|known| known.id != new.id);
                 let others: Vec<_> = others.map(|known| known.name.as_str()).collect();
                 new.name = free_name(&new.name, &others);
-                let (id, is_cue) = (new.id, new.cue.is_some());
+                let (id, is_cue) = (new.id, !new.has_file());
                 let known = std::mem::replace(self.document.sound_mut(id)?, new);
                 if is_cue && let Err(error) = self.document.check_cues_with(id) {
                     let text = format!("{} can't be like this: {error}.", known.name);
@@ -297,6 +297,7 @@ impl Editor {
             name: image_name(&path),
             file: path,
             cue: None,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,

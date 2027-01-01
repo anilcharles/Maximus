@@ -123,8 +123,7 @@ impl Editor {
         };
         let by_distance =
             (cue.nodes.iter()).any(|node| node.kind == CueKind::Blend && node.by.is_none());
-        let parameters = self.document.cue_parameters(id).into_iter().cloned();
-        let parameters: Vec<_> = parameters.collect();
+        let parameters = self.document.cue_parameters(id);
         let plays = self.hearing.previews(id);
         Frame::new()
             .inner_margin(Margin::symmetric(10, 10))
@@ -574,6 +573,7 @@ impl Editor {
             name,
             choices,
             value,
+            ..
         } = &node.kind
         else {
             return;
