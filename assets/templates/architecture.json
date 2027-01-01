@@ -1,0 +1,5527 @@
+{
+ "version": 17,
+ "name": "House",
+ "view": {
+  "from": [
+   -1.2,
+   1.4,
+   3.3
+  ],
+  "to": [
+   -4.0,
+   0.85,
+   -2.3
+  ]
+ },
+ "world": {
+  "fog": 0.0,
+  "exposure": 1.9,
+  "film_tone": true,
+  "bloom": 0.1
+ },
+ "objects": [
+  {
+   "name": "Floor",
+   "shape": "cube",
+   "position": [
+    0.0,
+    -0.1,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 1,
+   "scale": [
+    12,
+    0.2,
+    7.5
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Ceiling",
+   "shape": "cube",
+   "position": [
+    0.0,
+    2.85,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    12,
+    0.1,
+    7.5
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Roof",
+   "shape": "cube",
+   "position": [
+    0.0,
+    3.075,
+    0.2
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 3,
+   "scale": [
+    13.8,
+    0.35,
+    9.4
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "West Wall",
+   "shape": "cube",
+   "position": [
+    -6.15,
+    1.35,
+    -0.075
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    0.3,
+    3.1,
+    7.95
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "East Wall",
+   "shape": "cube",
+   "position": [
+    6.15,
+    1.35,
+    -0.075
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    0.3,
+    3.1,
+    7.95
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "North Wall Left",
+   "shape": "cube",
+   "position": [
+    -3.65,
+    1.35,
+    -3.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    4.7,
+    3.1,
+    0.3
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "North Wall Right",
+   "shape": "cube",
+   "position": [
+    3.95,
+    1.35,
+    -3.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    4.1,
+    3.1,
+    0.3
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "North Wall Below",
+   "shape": "cube",
+   "position": [
+    0.3,
+    0.425,
+    -3.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    3.2,
+    1.25,
+    0.3
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "North Wall Above",
+   "shape": "cube",
+   "position": [
+    0.3,
+    2.6,
+    -3.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    3.2,
+    0.6,
+    0.3
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "North Window",
+   "shape": "cube",
+   "position": [
+    0.3,
+    1.675,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    3.2,
+    1.25,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Window Frame",
+   "shape": "cube",
+   "position": [
+    -1.27,
+    1.675,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    1.25,
+    0.08
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Window Frame",
+   "shape": "cube",
+   "position": [
+    0.3,
+    1.675,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    1.25,
+    0.08
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Window Frame",
+   "shape": "cube",
+   "position": [
+    1.87,
+    1.675,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    1.25,
+    0.08
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Window Frame",
+   "shape": "cube",
+   "position": [
+    0.3,
+    1.08,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    3.2,
+    0.06,
+    0.08
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Window Frame",
+   "shape": "cube",
+   "position": [
+    0.3,
+    2.27,
+    -3.95
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    3.2,
+    0.06,
+    0.08
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    -5.97,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Pane",
+   "shape": "cube",
+   "position": [
+    -4.97,
+    1.39,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    1.94,
+    2.66,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    -4.0,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Pane",
+   "shape": "cube",
+   "position": [
+    -3.0,
+    1.39,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    1.94,
+    2.66,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    -2.0,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Pane",
+   "shape": "cube",
+   "position": [
+    -1.0,
+    1.39,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    1.94,
+    2.66,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    0.0,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    2.0,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Pane",
+   "shape": "cube",
+   "position": [
+    3.0,
+    1.39,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    1.94,
+    2.66,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    4.0,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Pane",
+   "shape": "cube",
+   "position": [
+    5.0,
+    1.39,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 16,
+   "scale": [
+    1.94,
+    2.66,
+    0.02
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Post",
+   "shape": "cube",
+   "position": [
+    5.97,
+    1.4,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    2.8,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Top",
+   "shape": "cube",
+   "position": [
+    0.0,
+    2.76,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    12,
+    0.08,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Bottom",
+   "shape": "cube",
+   "position": [
+    -3.0,
+    0.03,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    6,
+    0.06,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Glass Front Bottom",
+   "shape": "cube",
+   "position": [
+    4.0,
+    0.03,
+    3.78
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    4,
+    0.06,
+    0.12
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Base Board",
+   "shape": "cube",
+   "position": [
+    -1.7,
+    0.04,
+    -3.742
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    8.6,
+    0.08,
+    0.015
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Panel",
+   "shape": "cube",
+   "position": [
+    -5.984,
+    1.4,
+    -0.022
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.029,
+    2.8,
+    7.445
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.678
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.558
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.438
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.318
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.198
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -3.078
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.958
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.838
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.718
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.598
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.478
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.358
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.238
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -2.118
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.998
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.878
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.758
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.638
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.518
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.398
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.278
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.158
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -1.038
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.918
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.798
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.678
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.558
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.438
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.318
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.198
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    -0.078
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.042
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.162
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.282
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.402
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.522
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.643
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.762
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    0.882
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.002
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.122
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.242
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.362
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.482
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.602
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.722
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.842
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    1.962
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.082
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.202
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.322
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.442
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.562
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.682
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.802
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    2.922
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.042
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.162
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.282
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.402
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.522
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Wall Slat",
+   "shape": "cube",
+   "position": [
+    -5.95,
+    1.4,
+    3.642
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.04,
+    2.8,
+    0.085
+   ],
+   "folder": "Building"
+  },
+  {
+   "name": "Rug",
+   "shape": "cube",
+   "position": [
+    -3.45,
+    0.009,
+    -0.5
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 10,
+   "scale": [
+    3.5,
+    0.018,
+    3.6
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Sofa",
+   "shape": "model",
+   "position": [
+    -3.5,
+    0,
+    -2.75
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/sofa.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Pillows",
+   "shape": "model",
+   "position": [
+    -4.1,
+    0.43,
+    -2.72
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/pillows.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Coffee Table",
+   "shape": "model",
+   "position": [
+    -3.5,
+    0.018,
+    -1.1
+   ],
+   "rotation": [
+    0.0,
+    90,
+    0.0
+   ],
+   "model": "files/coffee-table.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Bowl",
+   "shape": "model",
+   "position": [
+    -3.25,
+    0.408,
+    -1.12
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/bowl.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Plant Small",
+   "shape": "model",
+   "position": [
+    -3.8,
+    0.408,
+    -1.05
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/plant-small.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Armchair",
+   "shape": "model",
+   "position": [
+    -5.05,
+    0.018,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    65,
+    0.0
+   ],
+   "model": "files/armchair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Lounge Chair",
+   "shape": "model",
+   "position": [
+    -1.75,
+    0.018,
+    -0.35
+   ],
+   "rotation": [
+    0.0,
+    -118,
+    0.0
+   ],
+   "model": "files/lounge-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Plant Tall",
+   "shape": "model",
+   "position": [
+    -5.4,
+    0,
+    3.0
+   ],
+   "rotation": [
+    0.0,
+    30,
+    0.0
+   ],
+   "model": "files/plant-tall.glb",
+   "scale": [
+    1.35,
+    1.35,
+    1.35
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Plant in the Corner",
+   "shape": "model",
+   "position": [
+    -5.4,
+    0,
+    -3.15
+   ],
+   "rotation": [
+    0.0,
+    100,
+    0.0
+   ],
+   "model": "files/plant-tall.glb",
+   "scale": [
+    1.3,
+    1.3,
+    1.3
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Plant by the Sofa",
+   "shape": "model",
+   "position": [
+    -1.65,
+    0,
+    -3.25
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/plant-wide.glb",
+   "scale": [
+    1.15,
+    1.15,
+    1.15
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Shelf",
+   "shape": "model",
+   "position": [
+    -5.72,
+    0,
+    1.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/shelf.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Vase",
+   "shape": "model",
+   "position": [
+    -5.72,
+    1.56,
+    1.5
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/vase.glb",
+   "scale": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Painting Frame",
+   "shape": "cube",
+   "position": [
+    -3.5,
+    1.8,
+    -3.73
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    1.8,
+    1.1,
+    0.04
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Painting",
+   "shape": "cube",
+   "position": [
+    -3.5,
+    1.8,
+    -3.708
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 12,
+   "scale": [
+    1.74,
+    1.04,
+    0.015
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Painting Orange",
+   "shape": "cube",
+   "position": [
+    -3.86,
+    1.6,
+    -3.699
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 13,
+   "scale": [
+    1.02,
+    0.64,
+    0.004
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Painting Blue",
+   "shape": "cube",
+   "position": [
+    -2.89,
+    1.8,
+    -3.699
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 14,
+   "scale": [
+    0.52,
+    1.04,
+    0.004
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Painting Sun",
+   "shape": "sphere",
+   "position": [
+    -3.55,
+    2.08,
+    -3.7
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 13,
+   "scale": [
+    0.14,
+    0.14,
+    0.004
+   ],
+   "folder": "Living Room"
+  },
+  {
+   "name": "Sideboard",
+   "shape": "model",
+   "position": [
+    0.3,
+    0,
+    -3.46
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/sideboard.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Plant",
+   "shape": "model",
+   "position": [
+    -0.5,
+    0.68,
+    -3.45
+   ],
+   "rotation": [
+    0.0,
+    40,
+    0.0
+   ],
+   "model": "files/plant-small.glb",
+   "scale": [
+    1.4,
+    1.4,
+    1.4
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Vase",
+   "shape": "model",
+   "position": [
+    1.1,
+    0.68,
+    -3.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/vase.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Bowl",
+   "shape": "model",
+   "position": [
+    0.35,
+    0.68,
+    -3.4
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/bowl.glb",
+   "scale": [
+    1.3,
+    1.3,
+    1.3
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Top",
+   "shape": "cube",
+   "position": [
+    1.05,
+    0.735,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    2.2,
+    0.05,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Leg",
+   "shape": "cube",
+   "position": [
+    0.23,
+    0.355,
+    0.08
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.71,
+    0.06
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Leg",
+   "shape": "cube",
+   "position": [
+    0.23,
+    0.355,
+    0.82
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.71,
+    0.06
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Foot",
+   "shape": "cube",
+   "position": [
+    0.23,
+    0.025,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.05,
+    0.68
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Leg",
+   "shape": "cube",
+   "position": [
+    1.87,
+    0.355,
+    0.08
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.71,
+    0.06
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Leg",
+   "shape": "cube",
+   "position": [
+    1.87,
+    0.355,
+    0.82
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.71,
+    0.06
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Foot",
+   "shape": "cube",
+   "position": [
+    1.87,
+    0.025,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.06,
+    0.05,
+    0.68
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    0.4,
+    0,
+    -0.28
+   ],
+   "rotation": [
+    0.0,
+    0,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    0.4,
+    0,
+    1.18
+   ],
+   "rotation": [
+    0.0,
+    180,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    1.05,
+    0,
+    -0.28
+   ],
+   "rotation": [
+    0.0,
+    0,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    1.05,
+    0,
+    1.18
+   ],
+   "rotation": [
+    0.0,
+    180,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    1.7,
+    0,
+    -0.28
+   ],
+   "rotation": [
+    0.0,
+    0,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Chair",
+   "shape": "model",
+   "position": [
+    1.7,
+    0,
+    1.18
+   ],
+   "rotation": [
+    0.0,
+    180,
+    0.0
+   ],
+   "model": "files/dining-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Vase",
+   "shape": "model",
+   "position": [
+    1.05,
+    0.76,
+    0.42
+   ],
+   "rotation": [
+    0.0,
+    20,
+    0.0
+   ],
+   "model": "files/vase.glb",
+   "scale": [
+    0.75,
+    0.75,
+    0.75
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Table Bowl",
+   "shape": "model",
+   "position": [
+    0.6,
+    0.76,
+    0.5
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/bowl.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Pendant Lamp",
+   "shape": "model",
+   "position": [
+    0.55,
+    2.8,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/pendant-lamp.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Light",
+   "shape": "lamp",
+   "position": [
+    0.55,
+    1.8,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.6,
+   "reach": 6.0,
+   "folder": "Light",
+   "scale": [
+    0.05,
+    0.05,
+    0.05
+   ]
+  },
+  {
+   "name": "Pendant Lamp",
+   "shape": "model",
+   "position": [
+    1.55,
+    2.8,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/pendant-lamp.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Dining"
+  },
+  {
+   "name": "Dining Light",
+   "shape": "lamp",
+   "position": [
+    1.55,
+    1.8,
+    0.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.6,
+   "reach": 6.0,
+   "folder": "Light",
+   "scale": [
+    0.05,
+    0.05,
+    0.05
+   ]
+  },
+  {
+   "name": "Counter",
+   "shape": "cube",
+   "position": [
+    4.025,
+    0.49,
+    -3.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 11,
+   "scale": [
+    2.65,
+    0.78,
+    0.6
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Counter Foot",
+   "shape": "cube",
+   "position": [
+    4.025,
+    0.05,
+    -3.485
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    2.65,
+    0.1,
+    0.53
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Counter Top",
+   "shape": "cube",
+   "position": [
+    4.005,
+    0.9,
+    -3.435
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 5,
+   "scale": [
+    2.69,
+    0.04,
+    0.63
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Splashback",
+   "shape": "cube",
+   "position": [
+    4.005,
+    1.21,
+    -3.74
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 5,
+   "scale": [
+    2.69,
+    0.58,
+    0.02
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Upper Cabinets",
+   "shape": "cube",
+   "position": [
+    4.025,
+    1.925,
+    -3.575
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    2.65,
+    0.85,
+    0.35
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    3.363,
+    0.49,
+    -3.154
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.78,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    3.363,
+    1.925,
+    -3.404
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.85,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    4.025,
+    0.49,
+    -3.154
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.78,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    4.025,
+    1.925,
+    -3.404
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.85,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    4.688,
+    0.49,
+    -3.154
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.78,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    4.688,
+    1.925,
+    -3.404
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.006,
+    0.85,
+    0.012
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Handle",
+   "shape": "cube",
+   "position": [
+    3.031,
+    0.807,
+    -3.135
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.2,
+    0.015,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Handle",
+   "shape": "cube",
+   "position": [
+    3.694,
+    0.807,
+    -3.135
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.2,
+    0.015,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Handle",
+   "shape": "cube",
+   "position": [
+    4.356,
+    0.807,
+    -3.135
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.2,
+    0.015,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Handle",
+   "shape": "cube",
+   "position": [
+    5.019,
+    0.807,
+    -3.135
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.2,
+    0.015,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Light",
+   "shape": "cube",
+   "position": [
+    4.025,
+    1.495,
+    -3.485
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "scale": [
+    2.45,
+    0.01,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Kitchen Light",
+   "shape": "lamp",
+   "position": [
+    4.0,
+    1.46,
+    -3.4
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 0.8,
+   "reach": 3.0,
+   "folder": "Light",
+   "scale": [
+    0.012,
+    0.012,
+    0.012
+   ]
+  },
+  {
+   "name": "Hob",
+   "shape": "cube",
+   "position": [
+    4.65,
+    0.923,
+    -3.45
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 9,
+   "scale": [
+    0.7,
+    0.006,
+    0.46
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Tap",
+   "shape": "post",
+   "position": [
+    3.35,
+    0.92,
+    -3.62
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 8,
+   "scale": [
+    0.03,
+    0.3,
+    0.03
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Tap Spout",
+   "shape": "cube",
+   "position": [
+    3.35,
+    1.212,
+    -3.51
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 8,
+   "scale": [
+    0.03,
+    0.025,
+    0.22
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Sink",
+   "shape": "cube",
+   "position": [
+    3.35,
+    0.919,
+    -3.415
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 8,
+   "scale": [
+    0.5,
+    0.009,
+    0.33
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Tall Cabinets",
+   "shape": "cube",
+   "position": [
+    5.675,
+    1.225,
+    -2.175
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 4,
+   "scale": [
+    0.65,
+    2.25,
+    3.15
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Tall Cabinets Foot",
+   "shape": "cube",
+   "position": [
+    5.71,
+    0.05,
+    -2.175
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.58,
+    0.1,
+    3.15
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Tall Cabinets Top",
+   "shape": "cube",
+   "position": [
+    5.675,
+    2.575,
+    -2.175
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    0.65,
+    0.45,
+    3.15
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Upper Cabinets Top",
+   "shape": "cube",
+   "position": [
+    4.025,
+    2.575,
+    -3.575
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 2,
+   "scale": [
+    2.65,
+    0.45,
+    0.35
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    5.347,
+    1.225,
+    -3.0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.01,
+    2.25,
+    0.006
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    5.347,
+    1.225,
+    -2.2
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.01,
+    2.25,
+    0.006
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Cabinet Gap",
+   "shape": "cube",
+   "position": [
+    5.347,
+    1.225,
+    -1.4
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.01,
+    2.25,
+    0.006
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Oven",
+   "shape": "cube",
+   "position": [
+    5.341,
+    1.275,
+    -1.8
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 9,
+   "scale": [
+    0.022,
+    0.55,
+    0.7
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Oven Handle",
+   "shape": "cube",
+   "position": [
+    5.3,
+    1.48,
+    -1.8
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 8,
+   "scale": [
+    0.02,
+    0.02,
+    0.6
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Island",
+   "shape": "cube",
+   "position": [
+    4.15,
+    0.49,
+    -0.7
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 11,
+   "scale": [
+    0.8,
+    0.78,
+    2.4
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Island Foot",
+   "shape": "cube",
+   "position": [
+    4.15,
+    0.05,
+    -0.7
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.66,
+    0.1,
+    2.26
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Island Top",
+   "shape": "cube",
+   "position": [
+    4.05,
+    0.905,
+    -0.7
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 5,
+   "scale": [
+    1.1,
+    0.05,
+    2.5
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Island Side",
+   "shape": "cube",
+   "position": [
+    4.05,
+    0.465,
+    0.525
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 5,
+   "scale": [
+    1.1,
+    0.93,
+    0.05
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Island Side",
+   "shape": "cube",
+   "position": [
+    4.05,
+    0.465,
+    -1.925
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 5,
+   "scale": [
+    1.1,
+    0.93,
+    0.05
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Bar Stool",
+   "shape": "model",
+   "position": [
+    3.25,
+    0,
+    -1.4
+   ],
+   "rotation": [
+    0.0,
+    90,
+    0.0
+   ],
+   "model": "files/bar-stool.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Bar Stool",
+   "shape": "model",
+   "position": [
+    3.25,
+    0,
+    -0.7
+   ],
+   "rotation": [
+    0.0,
+    90,
+    0.0
+   ],
+   "model": "files/bar-stool.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Bar Stool",
+   "shape": "model",
+   "position": [
+    3.25,
+    0,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    90,
+    0.0
+   ],
+   "model": "files/bar-stool.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Fruit Bowl",
+   "shape": "model",
+   "position": [
+    4.1,
+    0.93,
+    -0.3
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/bowl.glb",
+   "scale": [
+    1.5,
+    1.5,
+    1.5
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Orange",
+   "shape": "sphere",
+   "position": [
+    4.16,
+    1.0,
+    -0.28
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    0.8,
+    0.24,
+    0.02
+   ],
+   "roughness": 0.5,
+   "scale": [
+    0.042,
+    0.042,
+    0.042
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Orange",
+   "shape": "sphere",
+   "position": [
+    4.05,
+    1.0,
+    -0.25
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    0.8,
+    0.24,
+    0.02
+   ],
+   "roughness": 0.5,
+   "scale": [
+    0.042,
+    0.042,
+    0.042
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Orange",
+   "shape": "sphere",
+   "position": [
+    4.1,
+    1.0,
+    -0.36
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    0.8,
+    0.24,
+    0.02
+   ],
+   "roughness": 0.5,
+   "scale": [
+    0.042,
+    0.042,
+    0.042
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Herbs",
+   "shape": "model",
+   "position": [
+    4.05,
+    0.93,
+    -1.4
+   ],
+   "rotation": [
+    0.0,
+    80,
+    0.0
+   ],
+   "model": "files/plant-small.glb",
+   "scale": [
+    1.3,
+    1.3,
+    1.3
+   ],
+   "folder": "Kitchen"
+  },
+  {
+   "name": "Terrace",
+   "shape": "cube",
+   "position": [
+    0.0,
+    -0.14,
+    5.72
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 3,
+   "scale": [
+    13.8,
+    0.22,
+    3.76
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Lawn",
+   "shape": "plane",
+   "position": [
+    0,
+    -0.26,
+    0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 6,
+   "scale": [
+    60,
+    1,
+    60
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Roof Post",
+   "shape": "cube",
+   "position": [
+    -6.53,
+    1.435,
+    4.72
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.14,
+    2.93,
+    0.14
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Roof Post",
+   "shape": "cube",
+   "position": [
+    6.47,
+    1.435,
+    4.72
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "scale": [
+    0.14,
+    2.93,
+    0.14
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Garden Chair",
+   "shape": "model",
+   "position": [
+    -4.4,
+    -0.03,
+    5.6
+   ],
+   "rotation": [
+    0.0,
+    20,
+    0.0
+   ],
+   "model": "files/lounge-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Garden Chair",
+   "shape": "model",
+   "position": [
+    -2.9,
+    -0.03,
+    5.6
+   ],
+   "rotation": [
+    0.0,
+    -20,
+    0.0
+   ],
+   "model": "files/lounge-chair.glb",
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Garden Table",
+   "shape": "model",
+   "position": [
+    -3.65,
+    -0.03,
+    6.2
+   ],
+   "rotation": [
+    0.0,
+    90,
+    0.0
+   ],
+   "model": "files/coffee-table.glb",
+   "scale": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Plant Wide",
+   "shape": "model",
+   "position": [
+    4.9,
+    -0.03,
+    5.2
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/plant-wide.glb",
+   "scale": [
+    1.5,
+    1.5,
+    1.5
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Plant Tall",
+   "shape": "model",
+   "position": [
+    -6.2,
+    -0.03,
+    5.0
+   ],
+   "rotation": [
+    0.0,
+    70,
+    0.0
+   ],
+   "model": "files/plant-tall.glb",
+   "scale": [
+    1.2,
+    1.2,
+    1.2
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Terrace Lamp",
+   "shape": "model",
+   "position": [
+    -6.2,
+    1.5,
+    3.92
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model": "files/wall-lamp.glb",
+   "scale": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "folder": "Terrace"
+  },
+  {
+   "name": "Sun",
+   "shape": "sun",
+   "position": [
+    -3,
+    3,
+    0
+   ],
+   "rotation": [
+    -27,
+    32,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.86,
+    0.68
+   ],
+   "power": 1.0,
+   "folder": "Light"
+  },
+  {
+   "name": "Sky",
+   "shape": "sky",
+   "position": [
+    0,
+    0,
+    0
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "folder": "Light",
+   "sky": {
+    "source": "hdri",
+    "file": "files/meadow.hdr",
+    "turn": 0.0,
+    "strength": 10.0,
+    "background": true
+   }
+  },
+  {
+   "name": "Downlight Ring",
+   "shape": "post",
+   "position": [
+    -4.9,
+    2.788,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "folder": "Light",
+   "scale": [
+    0.11,
+    0.014,
+    0.11
+   ]
+  },
+  {
+   "name": "Downlight Glow",
+   "shape": "post",
+   "position": [
+    -4.9,
+    2.786,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "folder": "Light",
+   "scale": [
+    0.085,
+    0.014,
+    0.085
+   ]
+  },
+  {
+   "name": "Living Light",
+   "shape": "lamp",
+   "position": [
+    -4.9,
+    2.75,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.3,
+   "reach": 5.0,
+   "folder": "Light",
+   "scale": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  {
+   "name": "Downlight Ring",
+   "shape": "post",
+   "position": [
+    -3.5,
+    2.788,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "folder": "Light",
+   "scale": [
+    0.11,
+    0.014,
+    0.11
+   ]
+  },
+  {
+   "name": "Downlight Glow",
+   "shape": "post",
+   "position": [
+    -3.5,
+    2.786,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "folder": "Light",
+   "scale": [
+    0.085,
+    0.014,
+    0.085
+   ]
+  },
+  {
+   "name": "Living Light",
+   "shape": "lamp",
+   "position": [
+    -3.5,
+    2.75,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.3,
+   "reach": 5.0,
+   "folder": "Light",
+   "scale": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  {
+   "name": "Downlight Ring",
+   "shape": "post",
+   "position": [
+    -2.1,
+    2.788,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "folder": "Light",
+   "scale": [
+    0.11,
+    0.014,
+    0.11
+   ]
+  },
+  {
+   "name": "Downlight Glow",
+   "shape": "post",
+   "position": [
+    -2.1,
+    2.786,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "folder": "Light",
+   "scale": [
+    0.085,
+    0.014,
+    0.085
+   ]
+  },
+  {
+   "name": "Living Light",
+   "shape": "lamp",
+   "position": [
+    -2.1,
+    2.75,
+    -2.9
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.3,
+   "reach": 5.0,
+   "folder": "Light",
+   "scale": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  {
+   "name": "Downlight Ring",
+   "shape": "post",
+   "position": [
+    -4.9,
+    2.788,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "folder": "Light",
+   "scale": [
+    0.11,
+    0.014,
+    0.11
+   ]
+  },
+  {
+   "name": "Downlight Glow",
+   "shape": "post",
+   "position": [
+    -4.9,
+    2.786,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "folder": "Light",
+   "scale": [
+    0.085,
+    0.014,
+    0.085
+   ]
+  },
+  {
+   "name": "Living Light",
+   "shape": "lamp",
+   "position": [
+    -4.9,
+    2.75,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.3,
+   "reach": 5.0,
+   "folder": "Light",
+   "scale": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  {
+   "name": "Downlight Ring",
+   "shape": "post",
+   "position": [
+    -2.1,
+    2.788,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 7,
+   "folder": "Light",
+   "scale": [
+    0.11,
+    0.014,
+    0.11
+   ]
+  },
+  {
+   "name": "Downlight Glow",
+   "shape": "post",
+   "position": [
+    -2.1,
+    2.786,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "material": 15,
+   "folder": "Light",
+   "scale": [
+    0.085,
+    0.014,
+    0.085
+   ]
+  },
+  {
+   "name": "Living Light",
+   "shape": "lamp",
+   "position": [
+    -2.1,
+    2.75,
+    0.6
+   ],
+   "rotation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "color": [
+    1.0,
+    0.72,
+    0.42
+   ],
+   "power": 1.3,
+   "reach": 5.0,
+   "folder": "Light",
+   "scale": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  {
+   "name": "Living Room",
+   "shape": "camera",
+   "position": [
+    -1.2,
+    1.4,
+    3.3
+   ],
+   "rotation": [
+    -5.02,
+    26.57,
+    0.0
+   ],
+   "focal_length": 20,
+   "f_stop": 8.0,
+   "body": "none",
+   "folder": "Cameras"
+  },
+  {
+   "name": "Dining",
+   "shape": "camera",
+   "position": [
+    -1.6,
+    1.5,
+    2.7
+   ],
+   "rotation": [
+    -5.09,
+    -39.94,
+    0.0
+   ],
+   "focal_length": 24,
+   "f_stop": 8.0,
+   "body": "none",
+   "folder": "Cameras"
+  },
+  {
+   "name": "Kitchen",
+   "shape": "camera",
+   "position": [
+    1.2,
+    1.5,
+    1.9
+   ],
+   "rotation": [
+    -4.54,
+    -40.71,
+    0.0
+   ],
+   "focal_length": 26,
+   "f_stop": 8.0,
+   "body": "none",
+   "folder": "Cameras"
+  },
+  {
+   "name": "Terrace",
+   "shape": "camera",
+   "position": [
+    -8.2,
+    1.7,
+    12.2
+   ],
+   "rotation": [
+    -1.78,
+    -37.41,
+    0.0
+   ],
+   "focal_length": 28,
+   "f_stop": 8.0,
+   "body": "none",
+   "folder": "Cameras"
+  },
+  {
+   "name": "Visitor",
+   "shape": "cube",
+   "position": [
+    5.5,
+    0.91,
+    1.6
+   ],
+   "rotation": [
+    0.0,
+    76,
+    0.0
+   ],
+   "body": "moving",
+   "mass": 70.0,
+   "hidden": false,
+   "color": [
+    0.3,
+    0.3,
+    0.3
+   ],
+   "scripts": [
+    {
+     "script": 1
+    }
+   ],
+   "scale": [
+    0.45,
+    1.8,
+    0.45
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "id": 1,
+   "name": "Oak Floor",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 1,
+         "read_as": "Color",
+         "size": 2.0,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 2,
+         "read_as": "Normal",
+         "size": 2.0,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 3,
+         "read_as": "Linear",
+         "size": 2.0,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 2,
+   "name": "Plaster",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 4,
+         "read_as": "Color",
+         "size": 2.5,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 5,
+         "read_as": "Normal",
+         "size": 2.5,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 6,
+         "read_as": "Linear",
+         "size": 2.5,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 3,
+   "name": "Concrete",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 7,
+         "read_as": "Color",
+         "size": 3.0,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 8,
+         "read_as": "Normal",
+         "size": 3.0,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 9,
+         "read_as": "Linear",
+         "size": 3.0,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 4,
+   "name": "Walnut",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 10,
+         "read_as": "Color",
+         "size": 1.4,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 11,
+         "read_as": "Normal",
+         "size": 1.4,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 12,
+         "read_as": "Linear",
+         "size": 1.4,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 5,
+   "name": "Marble",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 13,
+         "read_as": "Color",
+         "size": 1.6,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 14,
+         "read_as": "Normal",
+         "size": 1.6,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 15,
+         "read_as": "Linear",
+         "size": 1.6,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 6,
+   "name": "Lawn",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 16,
+         "read_as": "Color",
+         "size": 2.2,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 17,
+         "read_as": "Normal",
+         "size": 2.2,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 18,
+         "read_as": "Linear",
+         "size": 2.2,
+         "vary": false
+        }
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 7,
+   "name": "Black Steel",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.018,
+          0.018,
+          0.02
+         ],
+         "roughness": 0.38,
+         "metallic": 0.6
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 8,
+   "name": "Chrome",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.62,
+          0.62,
+          0.62
+         ],
+         "roughness": 0.16,
+         "metallic": 1.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 9,
+   "name": "Black Glass",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.008,
+          0.008,
+          0.01
+         ],
+         "roughness": 0.06,
+         "metallic": 0.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 10,
+   "name": "Terracotta Rug",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "metallic": 0.0
+        }
+       },
+       {
+        "id": 2,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 7,
+         "read_as": "Color",
+         "size": 0.9,
+         "vary": false
+        }
+       },
+       {
+        "id": 3,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 8,
+         "read_as": "Normal",
+         "size": 0.9,
+         "vary": false
+        }
+       },
+       {
+        "id": 4,
+        "kind": "WorldAlignedTexture",
+        "settings": {
+         "image": 9,
+         "read_as": "Linear",
+         "size": 0.9,
+         "vary": false
+        }
+       },
+       {
+        "id": 5,
+        "kind": "Constant3Vector",
+        "settings": {
+         "value": [
+          0.5,
+          0.11,
+          0.045
+         ]
+        }
+       },
+       {
+        "id": 6,
+        "kind": "Multiply",
+        "settings": {}
+       }
+      ],
+      "wires": [
+       {
+        "from": 2,
+        "output": "rgb",
+        "to": 6,
+        "input": "a"
+       },
+       {
+        "from": 5,
+        "output": "out",
+        "to": 6,
+        "input": "b"
+       },
+       {
+        "from": 6,
+        "output": "out",
+        "to": 1,
+        "input": "base_color"
+       },
+       {
+        "from": 3,
+        "output": "rgb",
+        "to": 1,
+        "input": "normal"
+       },
+       {
+        "from": 4,
+        "output": "r",
+        "to": 1,
+        "input": "roughness"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": 11,
+   "name": "Sage Green",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.13,
+          0.19,
+          0.13
+         ],
+         "roughness": 0.55,
+         "metallic": 0.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 12,
+   "name": "Canvas Cream",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.72,
+          0.62,
+          0.48
+         ],
+         "roughness": 0.9,
+         "metallic": 0.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 13,
+   "name": "Canvas Orange",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.62,
+          0.2,
+          0.05
+         ],
+         "roughness": 0.9,
+         "metallic": 0.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 14,
+   "name": "Canvas Blue",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.03,
+          0.1,
+          0.17
+         ],
+         "roughness": 0.9,
+         "metallic": 0.0
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 15,
+   "name": "Warm Light",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.8,
+          0.7,
+          0.55
+         ],
+         "roughness": 0.6,
+         "metallic": 0.0,
+         "emissive_color": [
+          5.0,
+          3.2,
+          1.7
+         ]
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  },
+  {
+   "id": 16,
+   "name": "Window Glass",
+   "folder": "Materials",
+   "source": {
+    "nodes": {
+     "graph": {
+      "blend": "Translucent",
+      "nodes": [
+       {
+        "id": 1,
+        "kind": "Material",
+        "settings": {
+         "base_color": [
+          0.9,
+          0.95,
+          0.95
+         ],
+         "roughness": 0.02,
+         "opacity": 0.04
+        }
+       }
+      ],
+      "wires": []
+     }
+    }
+   }
+  }
+ ],
+ "images": [
+  {
+   "id": 1,
+   "name": "oak-floor-color",
+   "file": "files/oak-floor-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 2,
+   "name": "oak-floor-normal",
+   "file": "files/oak-floor-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 3,
+   "name": "oak-floor-roughness",
+   "file": "files/oak-floor-roughness.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 4,
+   "name": "plaster-color",
+   "file": "files/plaster-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 5,
+   "name": "plaster-normal",
+   "file": "files/plaster-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 6,
+   "name": "plaster-roughness",
+   "file": "files/plaster-roughness.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 7,
+   "name": "concrete-color",
+   "file": "files/concrete-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 8,
+   "name": "concrete-normal",
+   "file": "files/concrete-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 9,
+   "name": "concrete-roughness",
+   "file": "files/concrete-roughness.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 10,
+   "name": "walnut-color",
+   "file": "files/walnut-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 11,
+   "name": "walnut-normal",
+   "file": "files/walnut-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 12,
+   "name": "walnut-roughness",
+   "file": "files/walnut-roughness.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 13,
+   "name": "marble-color",
+   "file": "files/marble-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 14,
+   "name": "marble-normal",
+   "file": "files/marble-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 15,
+   "name": "marble-roughness",
+   "file": "files/marble-roughness.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 16,
+   "name": "grass-color",
+   "file": "files/grass-color.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 17,
+   "name": "grass-normal",
+   "file": "files/grass-normal.jpg",
+   "folder": "Surfaces"
+  },
+  {
+   "id": 18,
+   "name": "grass-roughness",
+   "file": "files/grass-roughness.jpg",
+   "folder": "Surfaces"
+  }
+ ],
+ "files": [
+  {
+   "id": 1,
+   "kind": "model",
+   "name": "sofa.glb",
+   "file": "files/sofa.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 2,
+   "kind": "model",
+   "name": "pillows.glb",
+   "file": "files/pillows.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 3,
+   "kind": "model",
+   "name": "coffee-table.glb",
+   "file": "files/coffee-table.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 4,
+   "kind": "model",
+   "name": "bowl.glb",
+   "file": "files/bowl.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 5,
+   "kind": "model",
+   "name": "plant-small.glb",
+   "file": "files/plant-small.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 6,
+   "kind": "model",
+   "name": "armchair.glb",
+   "file": "files/armchair.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 7,
+   "kind": "model",
+   "name": "lounge-chair.glb",
+   "file": "files/lounge-chair.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 8,
+   "kind": "model",
+   "name": "plant-tall.glb",
+   "file": "files/plant-tall.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 9,
+   "kind": "model",
+   "name": "plant-wide.glb",
+   "file": "files/plant-wide.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 10,
+   "kind": "model",
+   "name": "shelf.glb",
+   "file": "files/shelf.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 11,
+   "kind": "model",
+   "name": "vase.glb",
+   "file": "files/vase.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 12,
+   "kind": "model",
+   "name": "sideboard.glb",
+   "file": "files/sideboard.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 13,
+   "kind": "model",
+   "name": "dining-chair.glb",
+   "file": "files/dining-chair.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 14,
+   "kind": "model",
+   "name": "pendant-lamp.glb",
+   "file": "files/pendant-lamp.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 15,
+   "kind": "model",
+   "name": "bar-stool.glb",
+   "file": "files/bar-stool.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 16,
+   "kind": "model",
+   "name": "wall-lamp.glb",
+   "file": "files/wall-lamp.glb",
+   "folder": "Models"
+  },
+  {
+   "id": 17,
+   "kind": "hdri",
+   "name": "meadow.hdr",
+   "file": "files/meadow.hdr",
+   "folder": "Models"
+  }
+ ],
+ "scripts": [
+  {
+   "id": 1,
+   "name": "visitor",
+   "code": "use maximus::*;\n\nscript! {\n    /// Walks through the building at the height of a person's eyes: W A S D or the arrow keys, and the mouse to\n    /// look around. Shift walks faster.\n    pub struct Visitor {\n        /// Meters per second.\n        pub speed: f32 = 1.6,\n        /// Meters per second while Shift is held.\n        pub fast: f32 = 3.5,\n        /// How high the eyes are above the floor, in meters.\n        pub eyes: f32 = 1.65,\n        moving: Vec3 = Vec3::ZERO,\n        fall: f32 = 0.0,\n    }\n}\n\nimpl Script for Visitor {\n    fn start(&mut self, me: Object) {\n        // The middle of the visitor is half as high as they are tall.\n        camera::follow(me, 0.0, self.eyes - me.scale().y * 0.5);\n        show(\"W A S D to walk, the mouse to look around, L for the lamps\");\n    }\n\n    fn update(&mut self, me: Object, dt: f32) {\n        let ahead = camera::forward().with_y(0.0).normalize();\n        let right = camera::right();\n        let mut way = Vec3::ZERO;\n        if key(Key::W) || key(Key::Up) {\n            way += ahead;\n        }\n        if key(Key::S) || key(Key::Down) {\n            way -= ahead;\n        }\n        if key(Key::D) || key(Key::Right) {\n            way += right;\n        }\n        if key(Key::A) || key(Key::Left) {\n            way -= right;\n        }\n        if way != Vec3::ZERO && time() > 4.0 {\n            show(\"\");\n        }\n        let speed = if key(Key::Shift) {\n            self.fast\n        } else {\n            self.speed\n        };\n        // Slow to start and to stop, as in a film.\n        self.moving = self\n            .moving\n            .lerp(way.normalize() * speed, (6.0 * dt).min(1.0));\n        let stands = me.walk(self.moving.with_y(self.fall));\n        self.fall = if stands { -2.0 } else { self.fall - 9.8 * dt };\n    }\n}\n",
+   "folder": "Scripts"
+  },
+  {
+   "id": 2,
+   "name": "lamps",
+   "code": "use maximus::*;\n\ngame! {\n    /// Switches all lamps of the building with L. It runs by itself, without an object.\n    pub struct Lamps {\n        /// How strong each lamp is when it is on.\n        strong: Vec<(Object, f32)> = Vec::new(),\n        are_off: bool = false,\n    }\n}\n\n/// The objects with these names are lamps.\nconst NAMES: [&str; 3] = [\"Dining Light\", \"Kitchen Light\", \"Living Light\"];\n\nimpl Game for Lamps {\n    fn start(&mut self) {\n        let lamps = NAMES.iter().flat_map(|name| Object::find_all(name));\n        self.strong = lamps.map(|lamp| (lamp, lamp.glow())).collect();\n    }\n\n    fn update(&mut self, _dt: f32) {\n        if key_pressed(Key::L) {\n            self.are_off = !self.are_off;\n            for (lamp, strong) in &self.strong {\n                lamp.set_glow(if self.are_off { 0.0 } else { *strong });\n            }\n        }\n    }\n}\n",
+   "folder": "Scripts"
+  }
+ ],
+ "reusables": [],
+ "object_folders": [
+  "Building",
+  "Living Room",
+  "Dining",
+  "Kitchen",
+  "Terrace",
+  "Light",
+  "Cameras"
+ ],
+ "asset_folders": [
+  "Scripts",
+  "Materials",
+  "Models",
+  "Surfaces"
+ ]
+}

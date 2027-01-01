@@ -1333,7 +1333,12 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             if host.following.is_none_or(|known| known.object != index) {
                 // Behind it, and a little from above.
                 let turn = (host.physics.as_ref()).and_then(|physics| physics.place_now(index));
-                let ahead = turn.map_or(Vec3::NEG_Z, |(_, turn)| turn * Vec3::NEG_Z);
+                // Characters in files look the other way than everything else.
+                let front = match host.characters.get(index).is_some() {
+                    true => Vec3::Z,
+                    false => Vec3::NEG_Z,
+                };
+                let ahead = turn.map_or(front, |(_, turn)| turn * front);
                 let ahead = ahead.with_y(0.0).normalize_or(Vec3::NEG_Z);
                 let down = if distance > 0.0 { 0.25 } else { 0.0 };
                 let from = host.camera.position;
@@ -2790,5 +2795,209 @@ impl Script for Pilot {
     #[ignore = "takes long"]
     fn a_game_with_many_levels_can_be_played_to_its_end() {
         play_outposts(6);
+    }
+
+    /// A template of the New Project window, with its models.
+    fn template(name: &str) -> (Document, Library) {
+        let file = format!("assets/templates/{name}.json");
+        let mut document = Document::open(std::path::Path::new(&file)).unwrap();
+        // Nothing here looks at the surfaces, and reading them takes long.
+        document.images.clear();
+        let mut library = Library::new();
+        let problems = library.load_with_steps(&document, &[]);
+        assert_eq!(problems, Vec::<String>::new());
+        (document, library)
+    }
+
+    fn named(document: &Document, name: &str) -> usize {
+        let mut objects = document.objects.iter();
+        objects.position(|object| object.name == name).unwrap()
+    }
+
+    /// Adds the rules of a test, which can move the player and look at what happens.
+    fn with_rules(mut document: Document, update: &str) -> Document {
+        let rules = format!(
+            "use maximus::*;
+game! {{ pub struct Tester {{ step: i32 = 0, left: f32 = 0.0, }} }}
+impl Game for Tester {{
+    fn update(&mut self, dt: f32) {{
+        self.left -= dt;
+        let player = Object::find(\"Player\").unwrap();
+        {update}
+    }}
+}}"
+        );
+        document.add_script("tester", Some(&rules));
+        document
+    }
+
+    #[test]
+    fn a_visitor_walks_through_the_house() {
+        let (document, library) = template("architecture");
+        let visitor = named(&document, "Visitor");
+        let mut test = Test::with(document, &library);
+        let start = test.play(1.0).at(visitor);
+        assert!((start.y - 0.9).abs() < 0.05, "{start}");
+        test.press(KeyCode::KeyW, true);
+        let end = test.play(3.0).at(visitor);
+        assert_eq!(test.game().take_error(), None);
+        assert!(start.distance(end) > 0.5, "{start} {end}");
+        assert!((end.y - 0.9).abs() < 0.3, "{end}");
+        assert_eq!(test.said(), Vec::<String>::new());
+    }
+
+    /// One test, because reading the models takes the longest.
+    #[test]
+    fn the_third_person_template_can_be_played() {
+        let (document, library) = template("third-person");
+        reaches_the_end(document.clone(), &library);
+        rides_the_platform(document.clone(), &library);
+        is_seen_and_hurt(document, &library);
+    }
+
+    fn reaches_the_end(document: Document, library: &Library) {
+        let places = "
+        if self.left > 0.0 { return; }
+        let places = [
+            (vec3(0.0, 1.0, 2.4), 1.0, \"start\"), (vec3(0.0, 1.0, -24.0), 1.0, \"canal\"),
+            (vec3(-7.4, 2.8, -40.2), 0.5, \"deck\"), (vec3(-7.4, 2.8, -41.0), 0.5, \"card\"),
+            (vec3(0.0, 1.0, -42.4), 2.0, \"door\"), (vec3(0.0, 1.0, -47.0), 1.0, \"end\"),
+        ];
+        let Some((place, wait, name)) = places.get(self.step as usize) else { return; };
+        if self.step > 0 { log(format!(\"{} {}\", places[self.step as usize - 1].2, recall::<i32>(\"key card\"))); }
+        player.set_position(*place);
+        log(name);
+        self.step += 1;
+        self.left = *wait;";
+        let door = named(&document, "Steel Door");
+        let mut test = Test::with(with_rules(document, places), library);
+        let shut = test.play(0.5).at(door);
+        // The camera starts behind the player, who looks at the level.
+        let physics = test.physics.take().unwrap();
+        assert!(test.game().camera(&physics, 0.5).forward().z < -0.9);
+        test.physics = Some(physics);
+        let mut shown = Vec::new();
+        let mut open: f32 = 0.0;
+        for tick in 1..60 {
+            test.play(0.5 + tick as f32 * 0.1);
+            assert_eq!(test.game().take_error(), None);
+            open = open.max(test.at(door).y - shut.y);
+            let now = test.game().shown().to_string();
+            if shown.last() != Some(&now) {
+                shown.push(now);
+            }
+        }
+        let said = test.said().join(", ");
+        assert!(said.contains("card 1"), "{said}");
+        assert!(open > 2.0, "{open}");
+        let all = shown.join("\n");
+        for text in ["Checkpoint", "You have the key card.", "You made it in"] {
+            assert!(all.contains(text), "{text}: {all}");
+        }
+        // After some seconds it starts again.
+        test.play(14.0);
+        assert!(test.game().restarts());
+    }
+
+    fn rides_the_platform(document: Document, library: &Library) {
+        let (player, platform) = (named(&document, "Player"), named(&document, "Platform"));
+        let start =
+            "if self.step == 0 { self.step = 1; player.set_position(vec3(0.0, 1.05, -17.4)); }";
+        let mut test = Test::with(with_rules(document, start), library);
+        let mut farthest: f32 = 0.0;
+        for tick in 1..50 {
+            test.play(tick as f32 * 0.1);
+            let (rides, moves) = (test.at(player), test.at(platform));
+            assert!(rides.distance(moves) < 1.5, "{rides} {moves}");
+            farthest = farthest.min(rides.z);
+        }
+        assert!(farthest < -21.0, "{farthest}");
+    }
+
+    fn is_seen_and_hurt(document: Document, library: &Library) {
+        let (player, guard) = (named(&document, "Player"), named(&document, "Guard"));
+        let start =
+            "if self.step == 0 { self.step = 1; player.set_position(vec3(-1.0, 1.0, -7.0)); }
+            log(format!(\"{}\", recall::<f32>(\"health\") as i32));";
+        let mut test = Test::with(with_rules(document.clone(), start), library);
+        test.play(5.0);
+        assert_eq!(test.game().take_error(), None);
+        assert!(test.said().iter().any(|health| health == "80"));
+        let apart = test.at(player).distance(test.at(guard));
+        assert!(apart < 3.0 || test.at(player).z > 3.0, "{apart}");
+
+        let steam = start.replace("-1.0, 1.0, -7.0", "0.0, 1.0, -31.1");
+        let mut test = Test::with(with_rules(document, &steam), library);
+        test.play(1.0);
+        let low = test
+            .said()
+            .iter()
+            .map(|health| health.parse::<i32>().unwrap())
+            .min();
+        assert!(low < Some(75), "{low:?}");
+    }
+
+    #[test]
+    fn the_first_person_template_can_be_played() {
+        let (document, library) = template("first-person");
+        drones_come_and_are_shot(document.clone(), &library);
+        barrels_explode(document, &library);
+    }
+
+    fn drones_come_and_are_shot(document: Document, library: &Library) {
+        let tester = "
+        let Some(drone) = Object::find(\"Drone\") else { return; };
+        if self.step == 0 { self.step = 1; log(\"comes\"); }
+        if time() > 12.0 && self.left <= 0.0 {
+            self.left = 0.2;
+            shoot(\"Bullet\", player, drone.position() + vec3(0.0, 3.0, 0.0), vec3(0.0, -1.0, 0.0));
+        }";
+        let mut test = Test::with(with_rules(document, tester), library);
+        test.play(1.0);
+        assert!(
+            test.game().shown().contains("Ammo 12 / 48"),
+            "{}",
+            test.game().shown()
+        );
+        test.press(KeyCode::KeyE, true);
+        test.play(1.5);
+        test.press(KeyCode::KeyE, false);
+        test.play(3.0);
+        let shown = test.game().shown().to_string();
+        assert!(
+            !shown.contains("Ammo 12") && !shown.contains("Ammo 0"),
+            "{shown}"
+        );
+        test.press(KeyCode::KeyR, true);
+        test.play(4.5);
+        assert!(
+            test.game().shown().contains("Ammo 12 / 4"),
+            "{}",
+            test.game().shown()
+        );
+        test.play(20.0);
+        assert_eq!(test.game().take_error(), None);
+        let shown = test.game().shown().to_string();
+        assert!(!shown.contains("Points 0"), "{shown}");
+        assert_eq!(test.said(), ["comes"]);
+    }
+
+    /// Each sets off the one beside it.
+    fn barrels_explode(document: Document, library: &Library) {
+        let shoots = "if self.step == 0 && time() > 0.5 {
+            self.step = 1;
+            shoot(\"Bullet\", player, vec3(2.1, 3.0, -5.7), vec3(0.0, -1.0, 0.0));
+        }";
+        let count = |document: &Document| {
+            let objects = document.objects.iter();
+            objects
+                .filter(|object| object.name == "Barrel" && !object.hidden)
+                .count()
+        };
+        let before = count(&document);
+        let mut test = Test::with(with_rules(document, shoots), library);
+        test.play(2.0);
+        assert_eq!(test.game().take_error(), None);
+        assert_eq!(count(test.game().document()), before - 2);
     }
 }

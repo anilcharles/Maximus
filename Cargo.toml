@@ -81,3 +81,7 @@ symphonia-bundle-flac = { opt-level = 3 }
 symphonia-codec-pcm = { opt-level = 3 }
 symphonia-format-ogg = { opt-level = 3 }
 symphonia-format-riff = { opt-level = 3 }
+# And the photos on models, which tests open too.
+image = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+zune-core = { opt-level = 3 }

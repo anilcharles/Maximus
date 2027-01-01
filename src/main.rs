@@ -129,6 +129,7 @@ mod streaming;
 mod subsurface;
 mod surfaces;
 mod technique_ui;
+mod templates;
 mod terrain;
 mod texture_cache;
 mod timeline;

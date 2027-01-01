@@ -50,7 +50,7 @@ jobs:
       - name: The header files for sound
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo fmt --check
-      - run: rustfmt --edition 2024 --check src/script_api.rs src/player_script.rs
+      - run: rustfmt --edition 2024 --check src/script_api.rs src/player_script.rs docs/templates/scripts/*/*.rs
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: ./get-denoiser.sh
       - run: ./get-steam-audio.sh
