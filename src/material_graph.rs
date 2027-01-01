@@ -3957,7 +3957,13 @@ impl<'a> Builder<'a> {
                     ["scale", "output_min", "output_max"].map(|id| self.slot(node, id).code);
                 // It decides how long the loop is, so it is part of the code.
                 let levels = node.get("levels").number().round().clamp(1.0, 8.0) as u32;
-                let noise = format!("graph_noise({} * {scale}, {levels}u)", code(0));
+                let noise = match code(0) {
+                    "p.position" => format!(
+                        "graph_seen_noise(p.position * {scale}, {levels}u, graph_pixel_step(p) * abs({scale}))"
+                    ),
+                    // How fast anything else changes isn't known.
+                    place => format!("graph_noise({place} * {scale}, {levels}u)"),
+                };
                 let noise = match node.choice("function") {
                     0 => noise,
                     kind => format!(

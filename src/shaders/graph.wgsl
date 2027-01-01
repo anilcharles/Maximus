@@ -422,11 +422,32 @@ fn graph_corner(place: vec3i) -> f32 {
 
 // Value noise from 0 to 1, with `levels` of detail.
 fn graph_noise(place: vec3f, levels: u32) -> f32 {
+    return graph_seen_noise(place, levels, 0.0);
+}
+
+// How far apart the places of neighbouring pixels are, in meters, in the direction where they are closer.
+fn graph_pixel_step(p: GraphPlace) -> f32 {
+    return sqrt(min(dot(p.x, p.x), dot(p.y, p.y)));
+}
+
+// `graph_noise` where neighbouring pixels are `step` apart. Levels that are finer than that would only
+// flicker, so their average takes their place.
+fn graph_seen_noise(place: vec3f, levels: u32, step: f32) -> f32 {
     var p = place;
     var sum = 0.0;
     var size = 0.5;
     var total = 0.0;
+    var wide = step;
     for (var i = 0u; i < levels; i++) {
+        // From one place for every two pixels on.
+        let seen = saturate(2.0 - 2.0 * wide);
+        if seen <= 0.0 {
+            // All finer ones are left out too.
+            sum += size * 0.5;
+            total += size;
+            size *= 0.5;
+            continue;
+        }
         let corner = vec3i(floor(p));
         let f = fract(p);
         let s = f * f * (3.0 - 2.0 * f);
@@ -438,7 +459,8 @@ fn graph_noise(place: vec3f, levels: u32) -> f32 {
                 graph_corner(corner + vec3i(0, 1, z)), graph_corner(corner + vec3i(1, 1, z)), s.x);
             ends[z] = mix(near, far, s.y);
         }
-        sum += size * mix(ends[0], ends[1], s.z);
+        sum += size * mix(0.5, mix(ends[0], ends[1], s.z), seen);
+        wide *= 2.0;
         total += size;
         size *= 0.5;
         p = p * 2.0 + 17.0;
