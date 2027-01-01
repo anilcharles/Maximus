@@ -431,7 +431,7 @@ size of a pixel, an idea from [Nanite Foliage](https://dev.epicgames.com/documen
   hide others. Those seen from the side are left out by chance, so that a leaf covers as much as its triangles would.
 - One voxel is drawn as one point. Every graphics card can do that, also the M1, which
   has no 64-bit atomics.
-- A plant changes to voxels once its triangles are smaller than a pixel. The camera and each part of the sun's shadow
+- A plant changes to voxels once its triangles are at most two pixels long, as the shape of longer ones can be seen. The camera and each part of the sun's shadow
   decide that for themselves.
 
 Trunks, images that repeat every meter, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep

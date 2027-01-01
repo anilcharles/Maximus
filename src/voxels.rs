@@ -34,11 +34,12 @@ use crate::{
 /// The camera and the parts of the sun's shadow. Must match `VOXEL_VIEWS` in voxels.wgsl.
 const VIEWS: usize = 1 + CASCADES;
 /// How many voxels are drawn together. Must match voxels.wgsl.
-const CHUNK: u32 = 128;
+#[cfg(test)]
+const CHUNK: u32 = 32;
 /// The most chunks in each view. If more are wanted, every plant gets fewer. Must match voxels.wgsl.
-const MOST_CHUNKS: u32 = 1 << 18;
+const MOST_CHUNKS: u32 = 1 << 20;
 /// How many voxels a mesh has at least and at most, at 16 bytes each.
-const FEWEST: usize = CHUNK as usize;
+const FEWEST: usize = 128;
 const MOST: usize = 1 << 18;
 /// How many voxels are made for each triangle.
 const PER_TRIANGLE: usize = 2;
@@ -106,8 +107,9 @@ struct Voxels {
     low: Vec3,
     size: Vec3,
     area: f32,
-    /// How many triangles it was made from.
-    triangles: usize,
+    /// How long the edges are that can be seen from the farthest away: the longest of each triangle, where
+    /// large triangles count for more.
+    edge: f32,
 }
 
 /// The colors of an image.
@@ -178,10 +180,14 @@ impl Voxels {
         let triangles = mesh.indices.as_chunks::<3>().0;
         let corner = |number: u32| Vec3::from(mesh.vertices[number as usize].position);
         let across = |[a, b, c]: [u32; 3]| (corner(b) - corner(a)).cross(corner(c) - corner(a));
-        let mut all = 0.0;
+        let (mut all, mut edges) = (0.0, 0.0);
         let ends: Vec<f64> = (triangles.iter())
             .map(|triangle| {
-                all += f64::from(across(*triangle).length()) / 2.0;
+                let area = f64::from(across(*triangle).length()) / 2.0;
+                let [a, b, c] = triangle.map(corner);
+                let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+                all += area;
+                edges += area * f64::from(longest);
                 all
             })
             .collect();
@@ -238,7 +244,7 @@ impl Voxels {
                 low,
                 size,
                 area: 0.0,
-                triangles: 0,
+                edge: 0.0,
             };
         }
         let solid = sample(PROBES).len().max(1) as f32 / PROBES as f32;
@@ -252,15 +258,15 @@ impl Voxels {
             low,
             size,
             area,
-            triangles: triangles.len(),
+            edge: (edges / all) as f32,
         }
     }
 
-    /// The smallest pixels that they are enough for. Its triangles are then smaller than a pixel too:
-    /// larger ones have shapes that can be seen, and are cheaper to draw as they are.
+    /// The smallest pixels that they are drawn for. There are enough voxels then, and its triangles are at
+    /// most two pixels long: blades of grass that are longer have shapes that can be seen.
     fn finest(&self) -> f32 {
         let enough = self.list.len() as f32 / PER_PIXEL;
-        (self.area / enough.min(self.triangles as f32).max(1.0)).sqrt()
+        (self.area / enough.max(1.0)).sqrt().max(self.edge / 2.0)
     }
 }
 
@@ -348,8 +354,9 @@ pub struct VoxelTrees {
     object_count: u32,
 }
 
-/// Four numbers for the draw of each view. The second is how many chunks it has.
-const EMPTY: [[u32; 4]; VIEWS] = [[CHUNK, 0, 0, 0]; VIEWS];
+/// Four numbers for the draw of each view. The first is how many voxels all of its chunks have. Graphics
+/// cards draw many small instances slowly, so this is a single one.
+const EMPTY: [[u32; 4]; VIEWS] = [[0, 1, 0, 0]; VIEWS];
 /// What follows them: how many chunks each view wanted in the last frame, and wants in this one.
 const WANTED: [[u32; VIEWS]; 2] = [[0; VIEWS]; 2];
 
@@ -441,11 +448,14 @@ impl VoxelTrees {
                     },
                 };
                 self.news = None;
-                let place = self.known.iter().position(|known| known.subject == subject);
-                if let Some(place) = place {
-                    self.known[place].voxels = Some(Arc::new(voxels));
-                    self.lists = None;
-                    changed = true;
+                let voxels = Arc::new(voxels);
+                // Two images of a scene can be the same one, and then this is there twice.
+                for known in &mut self.known {
+                    if known.subject == subject {
+                        known.voxels = Some(voxels.clone());
+                        self.lists = None;
+                        changed = true;
+                    }
                 }
             }
             let Some(next) = self.known.iter().find(|known| known.voxels.is_none()) else {
@@ -614,7 +624,7 @@ impl VoxelTrees {
         encoder.copy_buffer_to_buffer(&self.draws, 0, &readback, 0, readback.size());
         gpu.queue.submit([encoder.finish()]);
         let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
-        std::array::from_fn(|view| numbers[view * 4 + 1])
+        std::array::from_fn(|view| numbers[view * 4] / CHUNK)
     }
 }
 
@@ -695,10 +705,10 @@ mod tests {
         let voxels = voxels(plate());
         assert!((voxels.area - 4.0).abs() < 0.01, "{}", voxels.area);
         assert!(voxels.list.len() >= FEWEST);
-        // Each triangle is then as large as a pixel.
-        let all = voxels.finest().powi(2) * voxels.triangles as f32;
-        assert!((all - 4.0).abs() < 0.01);
-        assert!(voxels.list.len() as f32 >= voxels.triangles as f32 * PER_PIXEL);
+        // Its squares are 5 cm wide, and two pixels cover the longest edge.
+        let edge = 0.05 * 2.0f32.sqrt();
+        assert!((voxels.finest() - edge / 2.0).abs() < 1e-4);
+        assert!(voxels.finest().powi(2) * voxels.list.len() as f32 >= 4.0 * PER_PIXEL);
     }
 
     #[test]

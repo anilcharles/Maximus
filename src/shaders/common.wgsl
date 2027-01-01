@@ -333,7 +333,7 @@ fn voxel_pixel(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 
     return max(away, 0.0) * 2.0 * frame.slopes.y / frame.size.y;
 }
 
-// True if a view draws an object as voxels: where its triangles are smaller than a pixel.
+// True if a view draws an object as voxels: where its triangles are hardly longer than a pixel.
 // Lamps never do.
 fn is_voxels(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> bool {
     return uses(USE_VOXELTREES) && stand_in.voxels != 0u && view < FIRST_LAMP_VIEW
