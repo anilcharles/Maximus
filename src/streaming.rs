@@ -22,7 +22,7 @@ const POOL: u64 = if cfg!(test) { 8 << 20 } else { 256 << 20 };
 const SMALL: u64 = 32 << 10;
 /// How much is sent in each frame, in bytes. A single mesh can be more.
 const EACH_FRAME: u64 = 8 << 20;
-/// A mesh only has to go for one that is this many times more urgent, or the two could take turns.
+/// How much more exact than needed a mesh comes, so that small steps of the camera change nothing.
 const MORE_URGENT: f32 = 1.25;
 
 /// The buffers with every mesh.
@@ -109,6 +109,7 @@ impl Pool {
         Some(start..start + length)
     }
 
+    #[cfg(test)]
     fn room(&self) -> u64 {
         let taken: usize = self.taken.iter().map(ExactSizeIterator::len).sum();
         self.all.len() as u64 - taken as u64
@@ -492,32 +493,38 @@ impl Streaming {
         self.is_edited = true;
     }
 
-    /// Whether something with this size would fit in place of `number`, gaps aside, if others became
-    /// as simple as they can be, and if these were gone.
-    fn could_fit(
-        &self,
-        size: [u64; 2],
-        number: usize,
-        meshes: &[MeshRange],
-        wanted: &[usize],
-        goes: impl Fn(usize) -> bool,
-    ) -> bool {
-        let mut room = [&self.vertices, &self.indices].map(Pool::room);
-        for (other, streamed) in self.meshes.iter().enumerate() {
-            if streamed.places.is_none() {
-                continue;
+    /// From which version on each mesh should be there. If not everything that the camera could tell
+    /// fits, all of it gets a little simpler, rather than some of it a lot. Returns by how much too.
+    fn goals(&self, urgent: &[f32]) -> (Vec<usize>, f32) {
+        let pools = [&self.vertices, &self.indices].map(|pool| pool.all.len() as u64);
+        let sum = |goal: &dyn Fn(usize) -> usize| {
+            let mut sum = [0; 2];
+            for (number, streamed) in self.meshes.iter().enumerate() {
+                let goal = goal(number);
+                if goal < streamed.simplest() {
+                    sum = [0, 1].map(|part: usize| sum[part] + streamed.sizes[goal][part]);
+                }
             }
-            let held = meshes[streamed.mesh].finest;
-            let kept = match other == number || goes(other) || wanted[other] == streamed.simplest()
-            {
-                true => [0; 2],
-                false => streamed.sizes[wanted[other].max(held)],
-            };
-            for part in 0..2 {
-                room[part] += streamed.sizes[held][part] - kept[part];
+            sum
+        };
+        let all = sum(&|_| 0);
+        // With gaps in between, a pool can't be filled to the last place.
+        let room = match all[0] <= pools[0] && all[1] <= pools[1] {
+            true => pools,
+            false => pools.map(|pool| pool / 10 * 9),
+        };
+        let mut exact = 1.0;
+        loop {
+            // A little more than needed, or the next step of the camera could need something new again.
+            let goal =
+                |number: usize| self.meshes[number].needed(urgent[number] * exact * MORE_URGENT);
+            let sum = sum(&goal);
+            if sum[0] <= room[0] && sum[1] <= room[1] || exact < 1e-9 {
+                return ((0..self.meshes.len()).map(goal).collect(), exact);
             }
+            // In steps, so that it stays the same while the camera moves a little.
+            exact /= MORE_URGENT;
         }
-        room[0] >= size[0] && room[1] >= size[1]
     }
 
     pub fn update(
@@ -563,64 +570,50 @@ impl Streaming {
         urgent: &[f32],
         all: bool,
     ) -> (Vec<usize>, bool) {
+        let (goals, exact) = self.goals(urgent);
         let mut order: Vec<_> = (0..self.meshes.len()).collect();
         order.sort_by(|a, b| urgent[*b].total_cmp(&urgent[*a]));
-        // A little more than needed, or the next step of the camera could need something new again.
-        let wanted: Vec<_> = (self.meshes.iter().zip(urgent))
-            .map(|(streamed, urgent)| streamed.needed(urgent * MORE_URGENT))
+        // What has more than it should only shrinks once others need the room. The least urgent is last.
+        let mut too_fine: Vec<_> = (order.iter().copied())
+            .filter(|number| meshes[self.meshes[*number].mesh].finest < goals[*number])
             .collect();
-        // The ones that can go first are at the end.
-        let mut can_go: Vec<_> = (order.iter().copied())
-            .filter(|number| self.meshes[*number].places.is_some())
-            .collect();
-        let mut too_fine: Vec<_> = (can_go.iter().copied())
-            .filter(|number| meshes[self.meshes[*number].mesh].finest < wanted[*number])
-            .collect();
-        let missing: Vec<_> = (order.iter().copied())
-            .filter(|number| {
-                let streamed = &self.meshes[*number];
-                streamed.needed(urgent[*number]) < meshes[streamed.mesh].finest
-            })
-            .collect();
+        let missing = order.into_iter().filter(|number| {
+            let streamed = &self.meshes[*number];
+            streamed.needed(urgent[*number] * exact) < meshes[streamed.mesh].finest
+        });
+        let missing: Vec<_> = missing.collect();
         let mut changed = Vec::new();
         let mut is_complete = true;
         let mut sent = 0;
-        'missing: for number in missing {
-            let less_urgent = |gone: usize| urgent[gone] * MORE_URGENT < urgent[number];
-            // Without room for the right version, a simpler one is better than the simplest.
-            for finest in wanted[number]..meshes[self.meshes[number].mesh].finest {
-                let size = self.meshes[number].sizes[finest];
-                if !self.could_fit(size, number, meshes, &wanted, less_urgent) {
-                    continue;
+        for number in missing {
+            let sizes = self.meshes[number].sizes.clone();
+            let goal = goals[number];
+            if !all && sent > 0 && sent + bytes(sizes[goal]) > EACH_FRAME {
+                is_complete = false;
+                break;
+            }
+            let has_place = loop {
+                if self.place(number, goal, meshes) {
+                    break true;
                 }
-                if !all && sent > 0 && sent + bytes(size) > EACH_FRAME {
-                    is_complete = false;
-                    break 'missing;
-                }
-                let found = loop {
-                    if self.place(number, finest, meshes) {
-                        break true;
-                    }
-                    if let Some(other) = too_fine.pop() {
-                        // It may have gone already.
-                        if self.meshes[other].places.is_some() {
-                            self.place(other, wanted[other], meshes);
-                            sent += bytes(self.meshes[other].sizes[wanted[other]]);
-                            changed.push(other);
-                        }
-                    } else if let Some(gone) = can_go.pop_if(|gone| less_urgent(*gone)) {
-                        self.place(gone, self.meshes[gone].simplest(), meshes);
-                        changed.push(gone);
-                    } else {
-                        break false;
-                    }
+                let Some(other) = too_fine.pop() else {
+                    break false;
                 };
-                // Otherwise the gaps are too small for it, but maybe not for a simpler one.
-                if found {
-                    sent += bytes(size);
-                    changed.push(number);
-                    break;
+                self.place(other, goals[other], meshes);
+                if goals[other] < self.meshes[other].simplest() {
+                    sent += bytes(self.meshes[other].sizes[goals[other]]);
                 }
+                changed.push(other);
+            };
+            // All gaps can be too small for it, but maybe not for a simpler version.
+            let held = meshes[self.meshes[number].mesh].finest;
+            let found = match has_place {
+                true => Some(goal),
+                false => (goal + 1..held).find(|finest| self.place(number, *finest, meshes)),
+            };
+            if let Some(finest) = found {
+                sent += bytes(sizes[finest]);
+                changed.push(number);
             }
         }
         changed.sort_unstable();
@@ -838,14 +831,34 @@ mod tests {
                 );
                 assert_eq!(pool.room(), pool.all.len() as u64 - taken as u64);
             }
-            // The one that needs it most always looks right.
-            let most = (0..40)
-                .max_by(|a, b| urgent[*a].total_cmp(&urgent[*b]))
-                .unwrap();
-            let needed = streaming.meshes[most].needed(urgent[most]);
-            assert!(meshes[most].finest <= needed);
+            // All are about as exact as the others, except where the gaps are too small.
+            let (_, exact) = streaming.goals(&urgent);
+            let fits = (streaming.meshes.iter().zip(&meshes).zip(&urgent))
+                .filter(|((streamed, mesh), urgent)| {
+                    mesh.finest <= streamed.needed(**urgent * exact)
+                })
+                .count();
+            assert!(fits >= 38, "{fits}");
         }
         assert!(coarser > 1000, "{coarser}");
+    }
+
+    #[test]
+    fn too_little_room_settles_while_the_camera_stands_still() {
+        let random = &mut crate::random::Random::new(8);
+        for room in 1..8 {
+            let (mut streaming, mut meshes) = streaming(60, room);
+            for _ in 0..10 {
+                let urgent: Vec<_> = (0..60)
+                    .map(|_| 200.0f32.powf(random.between(-0.5, 1.0)))
+                    .collect();
+                let frames = (0..200)
+                    .position(|_| streaming.choose(&mut meshes, &urgent, false).1)
+                    .expect("it settles");
+                let (again, _) = streaming.choose(&mut meshes, &urgent, false);
+                assert!(frames < 20 && again.len() <= 2, "{frames}, {}", again.len());
+            }
+        }
     }
 
     #[test]

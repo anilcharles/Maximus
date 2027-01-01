@@ -692,6 +692,10 @@ impl Renderer {
         }
         shared.visibility.meshes_moved(&self.queue, &shared.data);
         self.known_shadows = None;
+        if let Some(plan) = &mut self.planned_shadows {
+            // This frame is planned already, so the next one draws all of it.
+            plan.fresh = [false; shadows::CASCADES];
+        }
         if let Some(shadows) = &mut shared.virtual_shadows {
             shadows.outdate_all();
         }
