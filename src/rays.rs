@@ -270,7 +270,10 @@ impl World {
         let materials = scene.materials_at(time);
         for (index, object) in scene.objects.iter().enumerate() {
             // A material that starts to glow changes the object, too.
-            let is_changed = self.changed.get(object.mesh).is_some_and(|changed| *changed);
+            let is_changed = self
+                .changed
+                .get(object.mesh)
+                .is_some_and(|changed| *changed);
             if only_moving
                 && !is_changed
                 && object.motion.is_none()

@@ -765,7 +765,11 @@ impl Renderer {
         // A detailed world makes bounced light slower and takes gigabytes in a large scene. But two
         // pictures can take turns, and only one of them may need it.
         let is_too_fine = known_world.is_some_and(|known| known > detail);
-        self.shared.too_fine = if is_too_fine { self.shared.too_fine + 1 } else { 0 };
+        self.shared.too_fine = if is_too_fine {
+            self.shared.too_fine + 1
+        } else {
+            0
+        };
         let is_wrong = known_world.is_none_or(|known| known < detail);
         if (bounces || many_lights) && (is_wrong || self.shared.too_fine > TOO_FINE) {
             self.shared.too_fine = 0;
