@@ -759,7 +759,11 @@ impl Renderer {
         let known = self.targets.settings;
         let [bounces, many_lights] =
             ["gi", "manylights"].map(|name| settings.has(name) && self.can_bounce_light());
-        let many_lights = many_lights && settings.has("lights");
+        let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
+        // Without lamps, it would only make the world for rays more detailed: at a lake in the mountains,
+        // bounced light then took 50 ms longer, and gigabytes more.
+        let mut settings = settings;
+        settings.switch("manylights", many_lights);
         // Shadows have to fit what casts them, but bounced light doesn't.
         let detail = match many_lights {
             true => Detail::Everything,
@@ -4430,6 +4434,35 @@ mod tests {
         assert!(with(&|look| look.vignette = 1.0) < plain);
         assert!((with(&|look| look.temperature = 0.3) - plain).abs() < 5.0);
         assert!((with(&|look| look.grain = 1.0) - plain).abs() < 3.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn many_lights_needs_lamps() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let canvas = Canvas::new(&gpu, SIZE);
+        for name in ["night", "outdoor"] {
+            let mut scene = crate::scenes::by_name(name).unwrap();
+            if name == "outdoor" {
+                scene.lights.clear();
+            }
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let settings = Settings::parse("none+sun+lights+gi+manylights").unwrap();
+            let frame = Frame {
+                settings,
+                ..frame(&renderer, 0.0)
+            };
+            for _ in 0..2 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            let has_lamps = name == "night";
+            let detail = renderer.shared.world.as_ref().unwrap().detail();
+            assert_eq!(detail == Detail::Everything, has_lamps, "{name}");
+            assert_eq!(renderer.targets.many_lights.is_some(), has_lamps, "{name}");
+        }
     }
 
     #[test]
