@@ -7,6 +7,7 @@ use egui::{Frame, Margin, Popup, ScrollArea, Ui};
 
 use crate::{
     characters::{Animator, SPEEDS, STARTS},
+    code_editor::CodeAct,
     document::Object,
     editor::{Command, Editor, Level, Play},
     icons,
@@ -115,7 +116,7 @@ impl Editor {
     }
 
     /// The inspector's section for what a character plays. Nothing for other objects.
-    pub fn character_section(&mut self, ui: &mut Ui, object: &mut Object) {
+    pub fn character_section(&mut self, ui: &mut Ui, index: usize, object: &mut Object) {
         let Some(cast) = self.library.cast(object) else {
             return;
         };
@@ -195,7 +196,13 @@ impl Editor {
             }
             Frame::new()
                 .inner_margin(Margin::symmetric(0, 4))
-                .show(ui, |ui| self.character_buttons(ui, !cast.clips.is_empty()));
+                .show(ui, |ui| {
+                    self.character_buttons(ui, !cast.clips.is_empty());
+                    if cast.rig.bends && !self.document.is_player(object) {
+                        ui.add_space(4.0);
+                        self.player_button(ui, index);
+                    }
+                });
         });
         if object.animator.as_ref() != Some(&animator)
             && (object.animator.is_some() || animator != usual)
@@ -216,8 +223,21 @@ impl Editor {
         }
     }
 
+    fn player_button(&mut self, ui: &mut Ui, index: usize) {
+        let width = ui.available_width() - 12.0;
+        let button = wide_button(ui, icons::PILOT, "Make It the Player", false, width);
+        let button = button.on_hover_text(
+            "In the game, W A S D moves it, Shift runs and Space jumps, and the camera follows. It \
+             uses its animations with idle, walk, run and jump in their names",
+        );
+        if button.clicked() {
+            self.commands
+                .push(Command::Code(CodeAct::MakePlayer(index)));
+        }
+    }
+
     fn character_buttons(&mut self, ui: &mut Ui, has_animations: bool) {
-        let width = (ui.available_width() - 6.0) / 2.0;
+        let width = (ui.available_width() - 18.0) / 2.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let follows = self.previewed_clip().is_some();

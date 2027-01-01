@@ -87,6 +87,10 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
 | `src/animation.rs` | Clips, keys, and the values between them |
+| `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
+| `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
+| `src/character_ui.rs` | How they look in the inspector |
+| `src/character_tools.rs` | What AI tools can do with them |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
@@ -104,6 +108,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/mesh_ui.rs` | How modelling looks |
 | `src/model.rs` | Reading glTF models and their textures |
 | `src/model/fbx.rs` | Reading FBX models |
+| `src/model/bones.rs` | Finding the skeletons and animations in those files |
 | `src/read_files.rs` | Models, images and HDRIs that stay in memory for when a scene opens again |
 | `src/texture_cache.rs` | Compressed textures from earlier starts |
 | `src/random.rs` | Repeatable random numbers |

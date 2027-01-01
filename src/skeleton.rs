@@ -422,6 +422,9 @@ fn own_name((index, bone): (usize, &Bone)) -> (&str, usize) {
     (&bone.name, index)
 }
 
+/// An animation of a mix, and the value that it is for.
+type MixPart = (Arc<Clip>, f32);
+
 /// What a layer shows.
 #[derive(Clone, Debug)]
 enum Source {
@@ -429,7 +432,7 @@ enum Source {
     /// Several that fit together, such as a walk and a run, each for a value such as a speed. All are
     /// at the same part of their length, so that the feet stay together.
     Mix {
-        clips: Vec<(Arc<Clip>, f32)>,
+        clips: Vec<MixPart>,
         value: f32,
     },
 }
@@ -458,9 +461,7 @@ impl Source {
         match (self, other) {
             (Self::One(a), Self::One(b)) => Arc::ptr_eq(a, b),
             (Self::Mix { clips: a, .. }, Self::Mix { clips: b, .. }) => {
-                let same = |((a, at), (b, bt)): (&(Arc<Clip>, f32), &(Arc<Clip>, f32))| {
-                    Arc::ptr_eq(a, b) && at == bt
-                };
+                let same = |((a, at), (b, bt)): (&MixPart, &MixPart)| Arc::ptr_eq(a, b) && at == bt;
                 a.len() == b.len() && a.iter().zip(b).all(same)
             }
             _ => false,
@@ -629,7 +630,7 @@ impl Playing {
     }
 
     /// Lets a mix take over. Each animation is for a value, and those on both sides of `value` show.
-    pub fn mix(&mut self, time: f32, mut clips: Vec<(Arc<Clip>, f32)>, value: f32, manner: Manner) {
+    pub fn mix(&mut self, time: f32, mut clips: Vec<MixPart>, value: f32, manner: Manner) {
         clips.retain(|(_, at)| at.is_finite());
         clips.sort_by(|a, b| a.1.total_cmp(&b.1));
         if !clips.is_empty() && value.is_finite() {

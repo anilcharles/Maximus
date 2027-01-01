@@ -2154,6 +2154,9 @@ impl Editor {
             let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
+            if let Some(bent) = self.library.bent(object, self.shown_time()) {
+                return Some((index, bent.hit(from, along)?));
+            }
             hit_box(from, along, self.library.corners(object))?;
             Some((index, self.library.hit(object, from, along)?))
         });
@@ -2189,10 +2192,14 @@ impl Editor {
     /// camera.
     pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
         let transform = self.shown_transform(object);
-        let points = self.library.outer_points(object).iter();
-        let points: Option<Vec<_>> = points
-            .map(|&point| self.viewport.project(transform.transform_point3(point)))
-            .collect();
+        let seen = |point| self.viewport.project(transform.transform_point3(point));
+        let points: Option<Vec<_>> = match self.library.bent(object, self.shown_time()) {
+            Some(bent) => bent.points().map(seen).collect(),
+            None => {
+                let points = self.library.outer_points(object).iter();
+                points.copied().map(seen).collect()
+            }
+        };
         Some(around(points?))
     }
 

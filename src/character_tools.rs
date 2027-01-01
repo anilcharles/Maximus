@@ -237,6 +237,29 @@ mod tests {
     }
 
     #[test]
+    fn a_character_is_found_where_it_is_seen() {
+        let mut library = crate::document::Library::new();
+        let file = crate::model::tests::write_pillar("found");
+        let mut object = library.import(&file).unwrap().0.remove(0);
+        remove_dir_all(file.parent().unwrap()).unwrap();
+        let hits = |object: &Object, time, x| {
+            let bent = library.bent(object, time).unwrap();
+            bent.hit(glam::vec3(x, 1.0, 5.0), glam::Vec3::NEG_Z)
+                .is_some()
+        };
+        assert!(hits(&object, 0.9, 0.0) && !hits(&object, 0.9, -0.9));
+        object.animator.as_mut().unwrap().clip = "Lean".into();
+        assert!(hits(&object, 0.9, -0.9) && !hits(&object, 0.0, -0.9));
+        assert!(
+            library
+                .bent(&object, 0.9)
+                .unwrap()
+                .points()
+                .any(|point| point.x < -0.9)
+        );
+    }
+
+    #[test]
     fn scenes_from_before_there_were_characters_still_open() {
         let text = serde_json::to_string(&Document::default()).unwrap();
         assert!(!text.contains("animator"));

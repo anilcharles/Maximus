@@ -227,7 +227,7 @@ pub fn named(animations: Vec<Animation>, path: &Path) -> Vec<Arc<Animation>> {
         let name = animation.name.rsplit('|').next().unwrap_or_default().trim();
         // What programs write if nobody gave it a name.
         let is_nothing = name.is_empty()
-            || name.eq_ignore_ascii_case("mixamo.com")
+            || ["mixamo.com", "scene"].contains(&&*name.to_ascii_lowercase())
             || name.to_ascii_lowercase().starts_with("take 0");
         if is_nothing {
             file.to_string()

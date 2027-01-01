@@ -223,7 +223,7 @@ impl Mesh {
         if self.keeps_edge {
             options |= meshopt::SimplifyOptions::LockBorder;
         }
-        let bent = self.bent();
+        let ways = self.ways_of_bones();
         let mut count = self.indices.len();
         while gets_simpler(self.lods.len(), count / 3) {
             let mut error = 0.0;
@@ -231,8 +231,8 @@ impl Mesh {
             let indices = meshopt::simplify_with_attributes_and_locks(
                 &self.indices,
                 &adapter,
-                bytemuck::cast_slice(&bent),
-                if bent.is_empty() { &[] } else { &[1.0; 3] },
+                bytemuck::cast_slice(&ways),
+                if ways.is_empty() { &[] } else { &[1.0; 3] },
                 size_of::<Vec3>(),
                 &vec![false; self.vertices.len()],
                 count / 6 * 3,
@@ -251,7 +251,7 @@ impl Mesh {
 
     /// How far each vertex goes if every bone moves another way, against the size of the mesh. An arm
     /// that is straight now needs its elbow once it bends, so simpler versions have to keep this too.
-    fn bent(&self) -> Vec<Vec3> {
+    fn ways_of_bones(&self) -> Vec<Vec3> {
         const WAY: f32 = 0.15;
         let random = &mut Random::new(1);
         let joints = self.skin.iter().flat_map(|vertex| vertex.joints).max();
@@ -311,6 +311,21 @@ impl Mesh {
         let corners = &self.vertices[index * piece..(index + 1) * piece];
         let distance = |v: &Vertex| center.distance(v.position.into());
         corners.iter().map(distance).fold(0.0, f32::max)
+    }
+
+    /// Without simpler versions, and with every vertex where its bones move it.
+    pub fn bent(&self, joints: &[Mat4]) -> Self {
+        let mut bent = Self {
+            lods: Vec::new(),
+            skin: Vec::new(),
+            ..self.clone()
+        }
+        .without_lods();
+        for (vertex, skin) in bent.vertices.iter_mut().zip(&self.skin) {
+            let (position, normal) = skin.moved(joints);
+            (vertex.position, vertex.normal) = (position.into(), normal.into());
+        }
+        bent
     }
 
     /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage

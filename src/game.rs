@@ -1334,9 +1334,9 @@ impl Script for Test {{
         let mut document = Document::default();
         document.objects.truncate(1);
         let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
-        object.scripts = std::mem::take(&mut document.objects[player].scripts);
-        object.body = Body::Moving;
         document.objects[player] = object;
+        document.make_player(player).unwrap();
+        assert!(document.is_player(&document.objects[player]) && document.scripts.len() == 1);
         let mut test = Test::with(document, &library);
         test.play(1.0);
         let time = test.game().time();

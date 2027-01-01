@@ -836,6 +836,8 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   them from behind as if they were as thin as a leaf.
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
+- Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
+  streaming and displacement by a material leave them out. How many a scene can have was not measured.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

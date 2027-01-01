@@ -542,7 +542,7 @@ const TOOLS: &[Tool] = &[
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
-         camera that follows it. Its code is a file of the scene, player.rs, that can be changed."
+         camera that follows it, or makes an imported character that player. Its code is a file of the scene, player.rs, that can be changed."
     ),
     tool!(
         "try_game",
@@ -3549,7 +3549,7 @@ pub mod tests {
         Command::Code(CodeAct::New(_) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",

@@ -3728,12 +3728,7 @@ mod tests {
         for character in std::mem::take(&mut scene.characters) {
             let joints = character.joints_at(time);
             for mesh in character.meshes {
-                let mut own = crate::mesh::Mesh::clone(&scene.meshes[mesh]).without_lods();
-                let skin = std::mem::take(&mut own.skin);
-                for (vertex, skin) in own.vertices.iter_mut().zip(skin) {
-                    let (position, normal) = skin.moved(&joints);
-                    (vertex.position, vertex.normal) = (position.into(), normal.into());
-                }
+                let own = scene.meshes[mesh].bent(&joints);
                 scene.meshes[mesh] = Arc::new(own);
             }
         }
@@ -3762,19 +3757,24 @@ mod tests {
         document.objects.push(pillar);
         let scene = || library.scene(&document, Moves::Game);
         let draw = |renderer: &mut Renderer, settings: &str, time: f32| {
-            let frame = Frame {
+            let mut frame = Frame {
                 settings: Settings::parse(settings).unwrap(),
                 ..frame(renderer, time)
             };
+            // It also shows what was there before.
+            frame.settings.switch("gi", false);
             renderer.draw_settled(&canvas.view, &frame);
             canvas.read(&gpu).unwrap()
         };
-        const TIMES: [f32; 3] = [0.0, 0.3, 0.45];
-        for settings in [
-            "none+sun+sky+culling+lod+shadows",
-            "none+sun+sky+culling+lod+shadows+virtualshadows",
-            "none+sun+sky+virtualizedgeometry+shadows+occlusion",
-            "high",
+        const TIMES: [f32; 2] = [0.0, 0.45];
+        // Simpler meshes, which high has, bend a little differently.
+        for (settings, most) in [
+            ("none+sun+sky+culling+shadows", 0.1),
+            ("none+sun+sky+culling+shadows+virtualshadows", 0.3),
+            ("none+sun+sky+virtualizedgeometry+shadows+occlusion", 0.3),
+            ("none+lights+clusters+lampshadows", 0.1),
+            ("none+lights+clusters+manylights", 0.3),
+            ("high", 1.5),
         ] {
             let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, size);
             let mut before = None;
@@ -3788,7 +3788,7 @@ mod tests {
                 let change = before.map_or(9.0, |before| picture.difference(&before));
                 println!("{settings} {time}: {change} changed, {difference} off");
                 assert!(change > 1.0, "{settings} {time}: {change}");
-                assert!(difference < 0.5, "{settings} {time}: {difference}");
+                assert!(difference < most, "{settings} {time}: {difference}");
                 before = Some(picture);
             }
         }

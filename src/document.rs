@@ -1267,6 +1267,36 @@ struct Picture {
     read: Option<ReadImage>,
 }
 
+/// A character as it is seen at a moment.
+pub struct Bent<'a> {
+    meshes: Vec<&'a Mesh>,
+    joints: Vec<Mat4>,
+    reach: (Vec3, f32),
+}
+
+impl Bent<'_> {
+    /// Some of its points, enough to draw a line around it.
+    pub fn points(&self) -> impl Iterator<Item = Vec3> {
+        const MOST: usize = 4000;
+        let count: usize = self.meshes.iter().map(|mesh| mesh.skin.len()).sum();
+        let vertices = self.meshes.iter().flat_map(|mesh| &mesh.skin);
+        let some = vertices.step_by(count.div_ceil(MOST).max(1));
+        some.map(|vertex| vertex.moved(&self.joints).0)
+    }
+
+    /// Like `Library::hit`.
+    pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
+        let (center, radius) = self.reach;
+        let near = along.dot(center - from) / along.length_squared();
+        if (from + along * near).distance(center) > radius {
+            return None;
+        }
+        let meshes = self.meshes.iter();
+        let hits = meshes.filter_map(|mesh| mesh.bent(&self.joints).hit(from, along));
+        hits.min_by(f32::total_cmp)
+    }
+}
+
 /// A file with animations for the models of other files.
 struct LoadedAnimations {
     path: PathBuf,
@@ -1741,6 +1771,24 @@ impl Library {
         let meshes = self.look(object).meshes.iter();
         let hits = meshes.filter_map(|(mesh, _)| self.meshes[*mesh].hit(from, along));
         hits.min_by(f32::total_cmp)
+    }
+
+    /// The meshes of a character as its animation bends them, before its own transform. Nothing for
+    /// objects that don't bend.
+    pub fn bent(&self, object: &Object, time: f32) -> Option<Bent<'_>> {
+        let animator = object.animator.as_ref()?;
+        let cast = self.cast(object)?;
+        let joints = cast
+            .rig
+            .joints(&cast.playing(animator, 0.0).pose(time, &cast.rig));
+        let meshes = self.look(object).meshes.iter();
+        let meshes = meshes.map(|(mesh, _)| &*self.meshes[*mesh]).collect();
+        let reach = cast.reach;
+        Some(Bent {
+            meshes,
+            joints,
+            reach,
+        })
     }
 
     /// Shapes with materials, only to look at those, in even light. `images` are the ids of those

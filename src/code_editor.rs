@@ -42,6 +42,8 @@ pub enum CodeAct {
     Attach(Vec<usize>, u32),
     /// Adds a figure that walks, with a camera that follows.
     AddPlayer,
+    /// Makes this object what the keys move, with the same code.
+    MakePlayer(usize),
     /// Downloads what Rust needs for code files.
     SetUp,
     /// Compiles again, after something outside of Maximus changed.
@@ -98,21 +100,36 @@ impl Document {
     /// The ready-made player and its code, which is added only once. Its feet are at `floor`.
     /// Returns its place in the list.
     pub fn add_player(&mut self, floor: Vec3) -> Result<usize, String> {
-        let known = self.scripts.iter().find(|script| script.code == PLAYER);
-        let known = known.map(|script| script.id);
-        let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
         let mut player = Object::new(Shape::Cube);
         player.name = "Player".into();
         player.mesh = Some(SharedSolid::new(figure()));
-        player.body = Body::Moving;
-        player.mass = 70.0;
         player.color = [0.12, 0.3, 0.52];
         player.roughness = 0.5;
         player.position = floor + Vec3::Y * HALF_FIGURE;
         self.add(vec![player]);
         let index = self.objects.len() - 1;
-        self.attach(&[index], script)?;
+        self.make_player(index)?;
         Ok(index)
+    }
+
+    /// Lets the keys move an object, such as a character from a file.
+    pub fn make_player(&mut self, index: usize) -> Result<(), String> {
+        let object = self.objects.get_mut(index).ok_or("No such object.")?;
+        object.body = Body::Moving;
+        object.mass = 70.0;
+        let known = self.scripts.iter().find(|script| script.code == PLAYER);
+        let known = known.map(|script| script.id);
+        let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
+        self.attach(&[index], script)
+    }
+
+    /// Whether an object has the code that lets the keys move it.
+    pub fn is_player(&self, object: &Object) -> bool {
+        let mut scripts = object.scripts.iter();
+        scripts.any(|own| {
+            let script = self.script(own.script);
+            script.is_some_and(|script| script.code == PLAYER)
+        })
     }
 }
 
@@ -243,6 +260,7 @@ impl Editor {
                 self.show_viewport();
                 self.run_now(Command::Select(Some(index)));
             }
+            CodeAct::MakePlayer(index) => self.document.make_player(index)?,
             CodeAct::SetUp => {
                 self.say(Level::Info, "Downloading what Rust needs for code files");
                 self.builds.set_up();
