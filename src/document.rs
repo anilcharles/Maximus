@@ -47,12 +47,12 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
 /// larger, and more inputs the Material node.
-const WITH_LARGE_NODES: u32 = 11;
+const WITH_LARGE_NODES: u32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -2594,7 +2594,7 @@ mod tests {
             file: folder.join("textures").join("bricks.png"),
         }));
         let mut changed = everything(7);
-        changed.masked = false;
+        changed.blend = crate::material_graph::Blend::Opaque;
         for (id, source) in [
             (
                 3,

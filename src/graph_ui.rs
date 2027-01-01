@@ -409,6 +409,7 @@ fn limits_of(node: &Node, id: &'static str) -> Option<[f32; 2]> {
         (_, "red" | "green" | "blue") => [0.0, 1.0],
         (_, "fraction" | "hardness" | "shift") => [0.0, 1.0],
         (Kind::Material, "anisotropy") => [-1.0, 1.0],
+        (Kind::Material, "refraction") => [1.0, 2.5],
         (Kind::Material, _) | (_, "alpha" | "height_a" | "height_b" | "sharpness") => [0.0, 1.0],
         (_, "base_reflect") => [0.0, 1.0],
         _ => return None,
@@ -429,6 +430,7 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
     }
     match id {
         "anisotropy" => [-1.0, 1.0],
+        "refraction" => [1.0, 4.0],
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
         "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
@@ -2410,7 +2412,7 @@ mod tests {
         }
         draw(&mut editor, &context, vec![button(end, false)]);
         draw(&mut editor, &context, Vec::new());
-        assert_eq!(node(&editor).place, [-192.0, 24.0], "it lands on the grid");
+        assert_eq!(node(&editor).place, [-184.0, 32.0], "it lands on the grid");
         editor.run_now(Command::Undo);
         assert_eq!(node(&editor).place, place);
     }

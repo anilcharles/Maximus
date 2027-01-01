@@ -31,6 +31,7 @@ mod folders;
 mod foliage;
 mod game;
 mod gfx;
+mod glass;
 mod gpu;
 mod graph_ui;
 mod icons;

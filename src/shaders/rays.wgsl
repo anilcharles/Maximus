@@ -17,6 +17,7 @@
 // Must match the masks in rays.rs.
 const EVERYTHING = 0xffu;
 const NOT_GLOWING = 1u;
+const GLASS = 4u;
 
 
 struct Hit {
@@ -37,6 +38,14 @@ struct Hit {
     only_matte: bool,
     // Without the rest, which went in somewhere else.
     only_glossy: bool,
+    // What is behind it can be seen. Then these are as in `GraphResult`.
+    see_through: bool,
+    opacity: f32,
+    bends: f32,
+    passes: vec3f,
+    adds: bool,
+    // It has an inside.
+    is_solid: bool,
 }
 
 fn load_vertex(index: u32, offset: u32) -> vec3f {
@@ -144,6 +153,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).distance = found.t;
     (*hit).emission = material.emission;
     (*hit).inside = side < 0.0 && mesh.z == 0u;
+    (*hit).is_solid = mesh.z == 0u;
     (*hit).surface.position = pa * (1.0 - w.x - w.y) + pb * w.x + pc * w.y;
     (*hit).surface.normal = normalize(transform_normal(object.model, normal)) * side;
     (*hit).round_normal = (*hit).surface.normal;
@@ -175,6 +185,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.fuzz = 0.0;
     (*hit).glow = vec3f(0.0);
     (*hit).only_glossy = false;
+    (*hit).see_through = object.batch == SEE_THROUGH;
     if material.graph != 0u || any(material.images != vec2u(0u)) {
         let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
         let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
@@ -188,6 +199,13 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             (*hit).surface = graph_surface((*hit).surface, made, place);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));
+            // Like a sheet, both sides of it are outside.
+            (*hit).inside = (*hit).inside && !made.two_sided;
+            (*hit).is_solid = (*hit).is_solid && !made.two_sided;
+            (*hit).opacity = saturate(made.opacity);
+            (*hit).bends = clamp(made.bends, 1.0, 4.0);
+            (*hit).passes = saturate(made.passes);
+            (*hit).adds = made.adds;
             return true;
         }
         // Many samples of the largest images look better than smaller ones.
@@ -206,6 +224,47 @@ fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
         }
     }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// How much of what is mirrored at a right angle, and at others, a see-through surface mirrors.
+fn glass_mirrors(hit: Hit) -> vec3f {
+    let surface = hit.surface;
+    if hit.emission > 0.0 {
+        return vec3f(0.0);
+    }
+    let n_v = saturate(dot(surface.normal, surface.view));
+    return max(fresnel(surface, n_v), vec3f(coat_fresnel(surface, n_v)));
+}
+
+// What light keeps that goes straight through it.
+fn passes_glass(hit: Hit) -> vec3f {
+    if hit.adds || hit.inside {
+        return vec3f(1.0);
+    }
+    return (1.0 - hit.opacity) * (1.0 - glass_mirrors(hit)) * hit.passes;
+}
+
+// Only what follows light to the end asks for what see-through things take from it. Everything else
+// takes them for air.
+const MOST_PANES = 16u;
+
+fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
+    var kept = vec3f(1.0);
+    if !HAS_GLASS {
+        return kept;
+    }
+    var start = origin;
+    var left = distance;
+    for (var i = 0u; i < MOST_PANES; i++) {
+        var hit: Hit;
+        if !trace(start, direction, GLASS, &hit) || hit.distance >= left {
+            break;
+        }
+        kept *= passes_glass(hit);
+        start = leave(hit, direction);
+        left -= hit.distance;
+    }
+    return kept;
 }
 
 // If light can leave a surface in a direction. Only thin things let it through.
@@ -260,8 +319,11 @@ fn matte_share(hit: Hit, light: vec3f) -> vec3f {
     return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
-// Where the light came from that `sunlight` or `lamplight` found last.
+// Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and from where to where
+// nothing solid is in its way. What is see-through may still take something from it: see `glass_between`.
 var<private> found_direction: vec3f;
+var<private> found_origin: vec3f;
+var<private> found_distance: f32;
 
 fn sunlight(hit: Hit) -> vec3f {
     // Anywhere on the sun's disc.
@@ -276,6 +338,8 @@ fn sunlight(hit: Hit) -> vec3f {
         || blocked(leave_round(hit, direction, rise), direction, 1.0e5) {
         return vec3f(0.0);
     }
+    found_origin = leave_round(hit, direction, rise);
+    found_distance = 1.0e5;
     return light;
 }
 
@@ -312,5 +376,7 @@ fn lamplight(hit: Hit) -> vec3f {
     if !can_see(hit, found_direction, rise) || blocked(origin, to_light / away, away) {
         return vec3f(0.0);
     }
+    found_origin = origin;
+    found_distance = away;
     return chosen * sum / chosen_weight;
 }

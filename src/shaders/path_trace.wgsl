@@ -240,6 +240,90 @@ fn limited(light: vec3f, bounces: u32) -> vec3f {
     return light;
 }
 
+// How far away the see-through surface is that the camera sees first, or 0 if it sees none. For the
+// denoiser it is a mirror that shows all the light of the path, so that the picture behind it, which
+// the denoiser doesn't know, stays as it is.
+var<private> seen_pane: f32 = 0.0;
+
+// What is between a surface and where it is seen from.
+struct Seen {
+    found: bool,
+    // What light keeps on the way, and what is added to it.
+    kept: vec3f,
+    added: vec3f,
+    distance: f32,
+}
+
+// Goes on through what is see-through, until something else is found. A see-through surface is found too,
+// as often as it mirrors light or has a color of its own. `direction` is where the path goes in the end.
+fn look(origin: vec3f, direction: ptr<function, vec3f>, mask: u32, no_mirrors: bool,
+    hit: ptr<function, Hit>) -> Seen {
+    var seen = Seen(false, vec3f(1.0), vec3f(0.0), 0.0);
+    var start = origin;
+    for (var i = 0u; i < MOST_PANES * 2u; i++) {
+        if !trace(start, *direction, mask, hit) {
+            return seen;
+        }
+        seen.distance += (*hit).distance;
+        if !HAS_GLASS || !(*hit).see_through {
+            break;
+        }
+        let surface = (*hit).surface;
+        if i == 0u && mask == EVERYTHING {
+            seen_pane = -(frame.view * vec4f(surface.position, 1.0)).z;
+        }
+        var mirrors = vec3f(0.0);
+        if !(*hit).inside {
+            seen.added += seen.kept * (*hit).glow * (*hit).opacity;
+            mirrors = glass_mirrors(*hit);
+            let own = (*hit).opacity;
+            let most = max(mirrors.r, max(mirrors.g, mirrors.b));
+            var mirror_chance = (1.0 - own) * clamp(most, 0.2, 0.9);
+            if no_mirrors || most <= 0.0 {
+                mirror_chance = 0.0;
+            }
+            let pick = random();
+            // With light that is added, nothing is taken from what is behind.
+            let own_chance = select(own, 0.5 * own, (*hit).adds);
+            if pick < own_chance {
+                seen.kept *= own / own_chance;
+                (*hit).glow = vec3f(0.0);
+                break;
+            }
+            if pick < own_chance + mirror_chance {
+                seen.kept *= (1.0 - own) / mirror_chance;
+                (*hit).only_glossy = true;
+                (*hit).glow = vec3f(0.0);
+                break;
+            }
+            seen.kept *= passes_glass(*hit) / (1.0 - own_chance - mirror_chance);
+        }
+        // Rough glass sends light a little to all sides.
+        var normal = surface.normal;
+        if (*hit).bends > 1.001 && surface.roughness > 0.05 {
+            let axes = basis(normal);
+            let view = vec3f((surface.view * axes).xy, max(dot(normal, surface.view), 1e-4));
+            normal = axes * visible_normal(view, vec2f(ggx_alpha(surface.roughness)), random2());
+        }
+        var next = *direction;
+        // A sheet without an inside doesn't bend what is behind it.
+        if (*hit).is_solid {
+            next = bent(*direction, normal, (*hit).bends, (*hit).inside);
+            if all(next == vec3f(0.0)) {
+                next = reflect(*direction, normal);
+            }
+        }
+        *direction = next;
+        start = leave(*hit, next);
+        if i + 1u == MOST_PANES * 2u {
+            seen.kept = vec3f(0.0);
+        }
+    }
+    seen.found = true;
+    (*hit).distance = seen.distance;
+    return seen;
+}
+
 // The light of the last path, for the denoiser.
 struct Parts {
     matte: vec3f,
@@ -351,6 +435,8 @@ fn skylight(hit: Hit) -> vec3f {
         || blocked(leave(hit, direction), direction, 1.0e5) {
         return vec3f(0.0);
     }
+    found_origin = leave(hit, direction);
+    found_distance = 1.0e5;
     return light / (sky_density(direction) + bounce_density(hit, direction));
 }
 
@@ -385,9 +471,17 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     for (var i = 0u; ; i++) {
         // Objects that glow by themselves are only seen by the camera. Their lamps are counted by
         // `lamplight`.
-        if !trace(origin, direction, select(NOT_GLOWING, EVERYTHING, i == 0u), &hit) {
+        let mask = select(NOT_GLOWING | GLASS, EVERYTHING, i == 0u);
+        let way = look(origin, &direction, mask, diffuse > 0u && part.paths.caustics == 0u, &hit);
+        if any(way.added > vec3f(0.0)) {
+            let found = limited(carried * way.added, max(i, 1u) - 1u);
+            light += found;
+            matte += found * share;
+        }
+        carried *= way.kept;
+        if !way.found {
             if i == 0u {
-                let seen = background(direction);
+                let seen = background(direction) * carried + light;
                 parts.color = saturate(seen);
                 share_nothing();
                 return seen;
@@ -426,9 +520,9 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             parts.normal = hit.surface.normal;
             if hit.emission > 0.0 {
                 share_nothing();
-                return fog(hit.surface.color * hit.emission, start_direction, hit.distance);
+                return fog(light + carried * hit.surface.color * hit.emission, start_direction, hit.distance);
             }
-            light += hit.glow;
+            light += carried * hit.glow;
         }
         hit.only_matte = diffuse > 0u && part.paths.caustics == 0u;
         let blur = part.paths.filter_glossy;
@@ -469,24 +563,21 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             steps[i].light = light;
         }
         count++;
-        if uses(USE_SUN) {
-            let found = limited(carried * sunlight(hit), i);
-            light += found;
-            if i == 0u && any(found > vec3f(0.0)) {
-                share = matte_share(hit, found_direction);
+        // In a loop, because all of what one of them needs is in the shader only once then.
+        for (var source = 0u; source < 3u; source++) {
+            var found = vec3f(0.0);
+            if source == 0u && uses(USE_SUN) {
+                found = sunlight(hit);
+            } else if source == 1u && uses(USE_LIGHTS) {
+                found = lamplight(hit);
+            } else if source == 2u && sky_is_picked() {
+                found = skylight(hit) * open;
             }
-            matte += found * share;
-        }
-        if uses(USE_LIGHTS) {
-            let found = limited(carried * lamplight(hit), i);
-            light += found;
-            if i == 0u && any(found > vec3f(0.0)) {
-                share = matte_share(hit, found_direction);
+            if all(found == vec3f(0.0)) {
+                continue;
             }
-            matte += found * share;
-        }
-        if sky_is_picked() {
-            let found = limited(carried * skylight(hit) * open, i);
+            found *= glass_between(found_origin, found_direction, found_distance);
+            found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
                 share = matte_share(hit, found_direction);
@@ -589,6 +680,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let direction = normalize(camera_direction(uv));
     grid_place = pixel / part.block;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
+    if seen_pane > 0.0 {
+        // The denoiser adds the fog in front of it once more.
+        let all = fog(vec3f(1.0), direction, seen_pane);
+        let nothing = fog(vec3f(0.0), direction, seen_pane);
+        parts.matte = vec3f(0.0);
+        parts.glossy = max(sum.rgb - nothing, vec3f(0.0)) / max(all - nothing, vec3f(1e-3));
+        parts.distance = seen_pane;
+    }
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;
     textureStore(matte_output, place, vec4f(min(parts.matte, vec3f(6e4)), parts.distance));

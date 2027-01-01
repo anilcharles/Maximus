@@ -279,6 +279,9 @@ pub const KINDS: [Info; 57] = [
             takes("anisotropy", "Anisotropy", ONE),
             takes("emissive_color", "Emissive Color", THREE),
             takes("opacity_mask", "Opacity Mask", ONE),
+            takes("opacity", "Opacity", ONE),
+            takes("refraction", "Refraction", ONE),
+            takes("transmittance", "Transmittance", THREE),
             knows("normal", "Normal", 3, Free::Flat),
             takes("ambient_occlusion", "Ambient Occlusion", ONE),
             takes("subsurface_color", "Subsurface Color", THREE),
@@ -299,6 +302,9 @@ pub const KINDS: [Info; 57] = [
             setting("anisotropy", "Anisotropy", Usual::Number(0.0)),
             setting("emissive_color", "Emissive Color", Usual::Color([0.0; 3])),
             setting("opacity_mask", "Opacity Mask", Usual::Number(1.0)),
+            setting("opacity", "Opacity", Usual::Number(0.3)),
+            setting("refraction", "Refraction", Usual::Number(1.0)),
+            setting("transmittance", "Transmittance", Usual::Color([1.0; 3])),
             setting("ambient_occlusion", "Ambient Occlusion", Usual::Number(1.0)),
             setting(
                 "subsurface_color",
@@ -1264,6 +1270,72 @@ pub struct Wire {
     pub input: String,
 }
 
+/// How a surface and what is behind it are put together.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, JsonSchema)]
+pub enum Blend {
+    /// Nothing behind it is seen.
+    #[default]
+    Opaque,
+    /// There is nothing where the Opacity Mask is less than the clip value.
+    Masked,
+    /// Lets through what its Opacity leaves, as glass does.
+    Translucent,
+    /// Adds its light to what is behind it, as fire and holograms do.
+    Additive,
+}
+
+impl Blend {
+    pub const ALL: [Self; 4] = [
+        Self::Opaque,
+        Self::Masked,
+        Self::Translucent,
+        Self::Additive,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "Opaque",
+            Self::Masked => "Masked",
+            Self::Translucent => "Translucent",
+            Self::Additive => "Additive",
+        }
+    }
+
+    /// What it is for, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Opaque => "solid things",
+            Self::Masked => "with holes",
+            Self::Translucent => "glass, plastic",
+            Self::Additive => "fire, holograms",
+        }
+    }
+
+    /// What is behind it can be seen.
+    pub fn is_see_through(self) -> bool {
+        matches!(self, Self::Translucent | Self::Additive)
+    }
+}
+
+impl<'de> Deserialize<'de> for Blend {
+    /// Older files only say whether it is masked.
+    fn deserialize<D: serde::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Known {
+            Masked(bool),
+            Name(String),
+        }
+        match Known::deserialize(source)? {
+            Known::Masked(false) => Ok(Self::Opaque),
+            Known::Masked(true) => Ok(Self::Masked),
+            Known::Name(name) => (Self::ALL.into_iter())
+                .find(|blend| blend.name() == name)
+                .ok_or_else(|| serde::de::Error::custom(format!("no blend mode {name:?}"))),
+        }
+    }
+}
+
 /// How light and a surface act on each other.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize, JsonSchema)]
 pub enum Shading {
@@ -1366,9 +1438,13 @@ impl Default for Displacement {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Graph {
-    /// There is nothing where the opacity mask is less than `clip`.
-    pub masked: bool,
+    #[serde(alias = "masked")]
+    pub blend: Blend,
+    /// With `Blend::Masked`, there is nothing where the opacity mask is less than this.
     pub clip: f32,
+    /// The back of it is seen too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_sided: bool,
     #[serde(skip_serializing_if = "Shading::is_usual")]
     pub shading: Shading,
     /// How much of the light shines through to the other side, and how far it gets inside, in
@@ -1391,8 +1467,9 @@ impl Default for Graph {
     /// Only the node that everything has to reach.
     fn default() -> Self {
         Self {
-            masked: false,
+            blend: Blend::default(),
             clip: 0.333,
+            two_sided: false,
             shading: Shading::default(),
             translucent: 0.0,
             subsurface: 0.0,
@@ -1681,8 +1758,8 @@ impl Graph {
     pub fn differs_only_in_layout(&self, other: &Self) -> bool {
         let look = |graph: &Self| {
             (
-                (graph.masked, graph.clip, graph.shading),
-                (graph.translucent, graph.subsurface),
+                (graph.blend, graph.clip, graph.shading),
+                (graph.translucent, graph.subsurface, graph.two_sided),
                 graph.displacement,
             )
         };
@@ -1707,7 +1784,7 @@ impl Graph {
             (
                 slots.collect::<Vec<_>>(),
                 parameters.collect::<Vec<_>>(),
-                (graph.masked, graph.clip, graph.shading),
+                (graph.blend, graph.clip, graph.shading),
                 (graph.translucent, graph.subsurface, graph.displacement),
                 graph.displacing().map(|graph| {
                     let nodes = graph.nodes.into_iter();
@@ -1862,6 +1939,11 @@ impl Graph {
     /// Why an input of the Material node changes nothing, because of how the material is set.
     pub fn why_idle(&self, input: &str) -> Option<String> {
         use Shading::{ClearCoat, Cloth, Foliage, Subsurface, Unlit};
+        let blends = |known: &[Blend]| {
+            let names: Vec<_> = known.iter().map(|blend| blend.name()).collect();
+            let text = format!("Blend Mode is {}", names.join(" or "));
+            (!known.contains(&self.blend)).then_some(text)
+        };
         let only = |known: &[Shading]| {
             let names: Vec<_> = known.iter().map(|shading| shading.name()).collect();
             let text = format!("Shading Model is {}", names.join(" or "));
@@ -1869,8 +1951,12 @@ impl Graph {
         };
         let lit = || (self.shading == Unlit).then(|| "Shading Model isn't Unlit".into());
         match input {
-            "opacity_mask" => (!self.masked).then(|| "Blend Mode is Masked".into()),
-            "subsurface_color" | "subsurface" => only(&[Subsurface, Foliage]),
+            "opacity_mask" => blends(&[Blend::Masked]),
+            "opacity" => blends(&[Blend::Translucent, Blend::Additive]),
+            "refraction" | "transmittance" => blends(&[Blend::Translucent]),
+            "subsurface_color" | "subsurface" => {
+                only(&[Subsurface, Foliage]).or_else(|| blends(&[Blend::Opaque, Blend::Masked]))
+            }
             "clear_coat" | "clear_coat_roughness" => only(&[ClearCoat]),
             "fuzz_color" | "cloth" => only(&[Cloth]),
             "emissive_color" | "displacement" => None,
@@ -1881,6 +1967,7 @@ impl Graph {
     /// How much light shines through, and how far it gets inside in millimeters, as it counts.
     pub fn inside(&self) -> (f32, f32) {
         match self.shading {
+            _ if self.blend.is_see_through() => (0.0, 0.0),
             Shading::Foliage => (self.translucent, 0.0),
             Shading::Subsurface => (0.0, self.subsurface),
             _ => (0.0, 0.0),
@@ -2073,7 +2160,8 @@ impl Graph {
                 "This graph has too many values for one material.".into(),
             );
         }
-        let masked = self.masked && shown.is_none();
+        let masked = self.blend == Blend::Masked && shown.is_none();
+        let see_through = self.blend.is_see_through() && shown.is_none();
         let is_right = !builder.problems.iter().any(|problem| problem.is_error);
         let code = if is_right {
             builder.code(&results, masked, shown.is_none() && self.has_traits())
@@ -2084,9 +2172,13 @@ impl Graph {
             code,
             slots: builder.slots,
             masked,
-            glows: self.wire_to(main.id, "emissive_color").is_some()
-                || main.get("emissive_color").color() != [0.0; 3],
-            traits: shown.is_none() && self.has_traits(),
+            // What is see-through is drawn later, so the G-buffer doesn't need this for it.
+            glows: !see_through
+                && (self.wire_to(main.id, "emissive_color").is_some()
+                    || main.get("emissive_color").color() != [0.0; 3]),
+            traits: !see_through && shown.is_none() && self.has_traits(),
+            see_through,
+            two_sided: self.two_sided,
             changes: builder.changes,
             used: builder.used,
             problems: builder.problems,
@@ -2167,6 +2259,10 @@ pub struct Compiled {
     pub code: String,
     pub slots: Vec<Slot>,
     pub masked: bool,
+    /// What is behind it can be seen.
+    pub see_through: bool,
+    /// The back of it is seen too.
+    pub two_sided: bool,
     /// It has an emissive color.
     pub glows: bool,
     /// It has something that only few materials have, such as clear varnish: see `pack_traits` in
@@ -2712,6 +2808,12 @@ impl<'a> Builder<'a> {
         if traits {
             out += "out.special = true;\n";
         }
+        if self.graph.two_sided {
+            out += "out.two_sided = true;\n";
+        }
+        if self.graph.blend == Blend::Additive {
+            out += "out.adds = true;\n";
+        }
         for (field, id) in [
             ("color", "base_color"),
             ("metallic", "metallic"),
@@ -2723,6 +2825,9 @@ impl<'a> Builder<'a> {
             ("occlusion", "ambient_occlusion"),
             ("tint", "subsurface_color"),
             ("inner", "subsurface"),
+            ("opacity", "opacity"),
+            ("bends", "refraction"),
+            ("passes", "transmittance"),
             ("coat", "clear_coat"),
             ("coat_roughness", "clear_coat_roughness"),
             ("tint", "fuzz_color"),
@@ -2752,7 +2857,7 @@ pub mod tests {
     /// A graph with every kind of node, which all count.
     pub fn everything(image: u32) -> Graph {
         let mut graph = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         };
         let mut add = |kind| graph.add(kind, [0.0; 2]).unwrap();
@@ -2951,7 +3056,7 @@ pub mod tests {
                 let known = lines.map(|line| line.replace(|c: char| c.is_ascii_digit(), ""));
                 known.collect::<Vec<_>>()
             };
-            graph.masked = true;
+            graph.blend = Blend::Masked;
             let plain = given(&graph);
             let noise = graph.add(Kind::Noise, [0.0; 2]).unwrap();
             for input in inputs

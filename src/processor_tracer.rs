@@ -430,7 +430,7 @@ mod tests {
     use crate::{
         animation::Moves,
         document::{Document, Library, Object, Shape},
-        material_graph::{Graph, Shading},
+        material_graph::{Blend, Graph, Shading},
         materials::Source,
         picture::{self, Canvas},
         processor, scenes,
@@ -540,25 +540,35 @@ mod tests {
 
     /// The more a shader can do, the longer the processor takes to get it ready, and Windows gives up
     /// on what takes too long.
-    #[test]
-    #[ignore = "needs a graphics card, or a program that stands in for one"]
-    fn the_processor_draws_every_shading_model() {
+    fn draws(shadings: &[Shading], with_glass: bool) {
         if !processor::is_there() {
             return;
         }
         let gpu = gpu();
         let mut document = Document::default();
-        for (index, shading) in Shading::ALL.into_iter().enumerate() {
+        for (index, shading) in shadings.iter().enumerate() {
             let mut graph = Graph::default();
-            graph.shade(shading);
+            graph.shade(*shading);
             let source = Source::Nodes { graph, draft: None };
             let mut ball = Object::new(Shape::Sphere);
             ball.position = Vec3::new(index as f32 - 3.0, 2.0, 0.0);
             ball.material = Some(document.add_material(shading.name(), source));
             document.objects.push(ball);
         }
+        if with_glass {
+            let graph = Graph {
+                blend: Blend::Translucent,
+                ..Graph::default()
+            };
+            let source = Source::Nodes { graph, draft: None };
+            let mut pane = Object::new(Shape::Cube);
+            pane.scale = Vec3::new(8.0, 4.0, 0.1);
+            pane.position = Vec3::new(0.0, 2.0, 1.0);
+            pane.material = Some(document.add_material("Glass", source));
+            document.objects.push(pane);
+        }
         let mut scene = Library::new().scene(&document, Moves::Game);
-        assert!(scene.graphs.traits && scene.graphs.scatters);
+        assert_eq!(scene.graphs.see_through, with_glass);
         let frame = Frame {
             camera: (scene.path)(0.0),
             time: 0.0,
@@ -571,6 +581,30 @@ mod tests {
         let brightness = canvas.read(&gpu).unwrap().brightness();
         assert!(brightness > 5.0, "{brightness}");
         drop(processor.end());
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_processor_draws_every_shading_model() {
+        draws(&Shading::ALL, false);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_processor_draws_glass() {
+        draws(&[Shading::DefaultLit], true);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_processor_draws_glass_and_varnish() {
+        draws(&[Shading::DefaultLit, Shading::ClearCoat], true);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_processor_draws_glass_and_wax() {
+        draws(&[Shading::DefaultLit, Shading::Subsurface], true);
     }
 
     #[test]

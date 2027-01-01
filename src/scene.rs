@@ -66,6 +66,10 @@ pub struct Material {
     pub dull: f32,
     /// How far light gets inside of it, in meters, as in skin. Then nothing shines through.
     pub scatter: f32,
+    /// What is behind it can be seen. Then it is drawn last, and light that bounces goes through it.
+    pub see_through: bool,
+    /// The back of it is seen too, whatever its mesh says.
+    pub two_sided: bool,
     pub images: Images,
     /// Which of `Scene::graphs` it has, counted from 1, and where its settings start. 0 is none.
     /// With one, only `Images::cutoff` counts, which is 1 if the graph cuts parts out.
@@ -84,6 +88,8 @@ impl Material {
             translucent: 0.0,
             dull: 0.0,
             scatter: 0.0,
+            see_through: false,
+            two_sided: false,
             images: Images::NONE,
             graph: 0,
             parameters: 0,
@@ -417,7 +423,7 @@ pub struct Scene {
     /// The materials that are different at other times, each only once.
     pub changing_materials: Vec<(usize, MaterialKeys)>,
     /// In order of mesh, so that all objects with one mesh are drawn together. Those with parts
-    /// cut out come last.
+    /// cut out come last. After all of them come those that are see-through, in any order.
     pub objects: Vec<Object>,
     pub characters: Vec<Character>,
     /// Boxes that put their material on what is inside. They have no meaningful mesh.
@@ -556,10 +562,23 @@ impl Scene {
     /// Call once everything has been added.
     pub fn finish(mut self) -> Self {
         let materials = &self.materials;
-        self.objects
-            .sort_by_key(|object| (object.mesh, materials[object.material].is_cut_out()));
+        self.objects.sort_by_key(|object| {
+            let material = &materials[object.material];
+            (
+                material.see_through,
+                object.mesh,
+                material.is_cut_out(),
+                material.two_sided,
+            )
+        });
         self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
+    }
+
+    /// How many objects are not see-through. They come first.
+    pub fn solid_count(&self) -> usize {
+        self.objects
+            .partition_point(|object| !self.materials[object.material].see_through)
     }
 
     pub fn triangles(&self) -> usize {

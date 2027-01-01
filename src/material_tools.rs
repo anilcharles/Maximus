@@ -11,7 +11,7 @@ use crate::{
     editor::Editor,
     material_editor::{Act, Edit, is_image},
     material_graph::{
-        Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Shading, Value as Setting,
+        Blend, Displacement, Graph, KINDS, Kind, Node, Pin, READINGS, Shading, Value as Setting,
     },
     materials::Source,
     tools::{
@@ -53,8 +53,11 @@ pub struct ChangeMaterial {
     material: String,
     /// What it should be called.
     name: Option<String>,
-    /// Has holes where its opacity mask is less than the clip value.
-    masked: Option<bool>,
+    /// How it and what is behind it are put together. Masked has holes where its Opacity Mask is less
+    /// than the clip value. Translucent and Additive let through what their Opacity leaves.
+    blend: Option<Blend>,
+    /// Its back is seen too, as of a sheet of paper.
+    two_sided: Option<bool>,
     /// From which value of the opacity mask on there is something. 0.333 is usual.
     clip: Option<f32>,
     /// How light acts on it. Some inputs of the Material node only count for one of them:
@@ -352,7 +355,8 @@ fn describe(document: &Document, graph: &Graph, answer: &mut Value) {
     });
     answer["nodes"] = nodes.collect();
     answer["wires"] = shown(&graph.wires);
-    answer["masked"] = graph.masked.into();
+    answer["blend"] = json!(graph.blend);
+    answer["two_sided"] = graph.two_sided.into();
     answer["clip"] = shown(&graph.clip);
     answer["shading"] = json!(graph.shading);
     answer["translucent"] = shown(&graph.translucent);
@@ -435,7 +439,7 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         };
         acts.push(Act::SetValue(id, name, value));
     }
-    let blend = given.masked.is_some() || given.clip.is_some();
+    let blend = given.blend.is_some() || given.clip.is_some();
     let inside = given.translucent.is_some() || given.subsurface.is_some();
     if let Some(name) = &given.name {
         is_free(&editor.document, id, name)?;
@@ -445,6 +449,7 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         && !blend
         && !inside
         && given.shading.is_none()
+        && given.two_sided.is_none()
         && given.displacement.is_none()
     {
         return Err("Say what to change.".into());
@@ -453,19 +458,27 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         for act in acts {
             editor.act_quietly(act)?;
         }
-        if blend || inside || given.shading.is_some() || given.displacement.is_some() {
+        if blend
+            || inside
+            || given.two_sided.is_some()
+            || given.shading.is_some()
+            || given.displacement.is_some()
+        {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
-            let graph = material
-                .draft()
-                .ok_or("Only its parent can be masked, shaded another way or displaced.")?;
+            let graph = material.draft().ok_or(
+                "Only its parent can be blended or shaded another way, be two-sided or displaced.",
+            )?;
             let known = graph.displacement;
-            let masked = given.masked.unwrap_or(graph.masked);
+            let blending = given.blend.unwrap_or(graph.blend);
             let clip = given.clip.unwrap_or(graph.clip);
             let translucent = given.translucent.unwrap_or(graph.translucent);
             let subsurface = given.subsurface.unwrap_or(graph.subsurface);
             if blend {
-                editor.act_quietly(Act::Edit(id, Edit::Blend(masked, clip)))?;
+                editor.act_quietly(Act::Edit(id, Edit::Blend(blending, clip)))?;
+            }
+            if let Some(two_sided) = given.two_sided {
+                editor.act_quietly(Act::Edit(id, Edit::TwoSided(two_sided)))?;
             }
             if inside {
                 editor.act_quietly(Act::Edit(id, Edit::Inside(translucent, subsurface)))?;

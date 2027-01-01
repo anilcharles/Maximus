@@ -236,7 +236,7 @@ pub struct Inputs<'a> {
     /// Those of the G-buffer, unless they read images in tiles.
     pub pipelines: Option<&'a [wgpu::RenderPipeline; 3]>,
     /// Without the one that asks for tiles.
-    pub formats: &'a [Format],
+    pub formats: Vec<Format>,
     pub depth_format: Format,
     pub frame_buffer: &'a wgpu::Buffer,
     pub visibility: &'a Visibility,

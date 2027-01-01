@@ -17,7 +17,8 @@ use crate::{
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{
-        Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Shading, Value,
+        Blend, Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Shading,
+        Value,
     },
     material_preview::{PREVIEW, ball},
     materials::Source,
@@ -335,19 +336,16 @@ impl Editor {
         section(ui, "Material", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             wide_property(ui, "Blend Mode", NAMES, false, |ui| {
-                let blends = [
-                    (false, "Opaque", "solid things"),
-                    (true, "Masked", "with holes"),
-                ];
-                Popup::menu(&drop_button(ui, blends[usize::from(graph.masked)].1)).show(|ui| {
-                    for (masked, name, about) in blends {
-                        if menu_item(ui, name, about, masked == graph.masked, true) {
-                            edits.push(Edit::Blend(masked, graph.clip));
+                Popup::menu(&drop_button(ui, graph.blend.name())).show(|ui| {
+                    for blend in Blend::ALL {
+                        let on = blend == graph.blend;
+                        if menu_item(ui, blend.name(), blend.about(), on, true) {
+                            edits.push(Edit::Blend(blend, graph.clip));
                         }
                     }
                 });
             });
-            if graph.masked {
+            if graph.blend == Blend::Masked {
                 let usual = Graph::default().clip;
                 let mut clip = graph.clip;
                 let reset = wide_property(ui, "Clip Value", NAMES, clip != usual, |ui| {
@@ -357,8 +355,19 @@ impl Editor {
                     clip = usual;
                 }
                 if clip != graph.clip {
-                    edits.push(Edit::Blend(true, clip));
+                    edits.push(Edit::Blend(Blend::Masked, clip));
                 }
+            }
+            let mut two_sided = graph.two_sided;
+            let hint = "Also seen from behind, such as a leaf, a curtain or a sheet of glass";
+            let reset = wide_property(ui, "Two Sided", NAMES, two_sided, |ui| {
+                check(ui, &mut two_sided, "").on_hover_text(hint);
+            });
+            if reset {
+                two_sided = false;
+            }
+            if two_sided != graph.two_sided {
+                edits.push(Edit::TwoSided(two_sided));
             }
             wide_property(ui, "Shading Model", NAMES, false, |ui| {
                 Popup::menu(&drop_button(ui, graph.shading.name())).show(|ui| {

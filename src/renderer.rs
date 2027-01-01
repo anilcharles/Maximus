@@ -16,6 +16,7 @@ use crate::{
     exposure::{self, Exposure, Meter},
     film,
     gfx::{self, view},
+    glass::{self, Glass},
     gpu::Gpu,
     impostors::{self, Impostors},
     lamp_shadows::{self, FACES, LampShadows},
@@ -192,6 +193,7 @@ struct Targets {
     subsurface: Option<Subsurface>,
     /// The same as for `decals`.
     water: Option<Water>,
+    glass: Option<Glass>,
     /// Only with occlusion culling.
     pyramid: Option<Pyramid>,
     /// Only with virtual shadow maps.
@@ -304,6 +306,8 @@ pub struct Renderer {
     particles: Option<Particles>,
     /// Made when it is first wanted.
     subsurface_pipeline: Option<wgpu::RenderPipeline>,
+    /// Made when something is see-through, for its material's nodes.
+    glass_pipelines: Option<glass::Pipelines>,
     /// Made when there is some water.
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
@@ -458,6 +462,7 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            glass_pipelines: None,
             water_pipeline: None,
             subsurface_pipeline: None,
             particles: None,
@@ -509,9 +514,13 @@ impl Renderer {
         if extra_changed || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
             self.decal_pipeline = None;
+            self.glass_pipelines = None;
             if edit == Edit::Kept {
                 edit = Edit::Replaced;
             }
+        }
+        if !glass::meshes(&old_scene).eq(glass::meshes(&self.scene)) {
+            self.targets.glass = None;
         }
         if extra_changed {
             [self.targets.glow, self.targets.traits] = extra.create(device, self.targets.size);
@@ -537,6 +546,7 @@ impl Renderer {
         if edit != Edit::Kept {
             self.targets.decals = None;
             self.targets.water = None;
+            self.targets.glass = None;
             if let Some(virtualized) = &mut shared.virtualized {
                 virtualized.objects_replaced();
             }
@@ -590,6 +600,8 @@ impl Renderer {
             return;
         }
         if tiles != known {
+            self.glass_pipelines = None;
+            self.targets.glass = None;
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
             if let Some(mut impostors) = shared.impostors.take() {
                 let inputs = self.impostor_inputs();
@@ -726,6 +738,7 @@ impl Renderer {
             // It may have been away as a `Side` while the images were replaced.
             self.targets.images = images;
             self.targets.decals = None;
+            self.targets.glass = None;
             self.targets.bind_many_lights(&self.device, &self.shared);
         }
         let known = self.targets.settings;
@@ -865,6 +878,20 @@ impl Renderer {
             let water = Water::new(device, pipeline.clone(), &self.water_inputs());
             self.targets.water = Some(water);
         }
+        // It may have been away as a `Side` too, when tiles came or went.
+        let tiles = self.shared.data.has_tiles();
+        if (self.targets.glass.as_ref()).is_some_and(|glass| glass.has_tiles != tiles) {
+            self.targets.glass = None;
+        }
+        if self.targets.glass.is_none() && self.scene.solid_count() < self.scene.objects.len() {
+            let (device, graphs) = (&self.device, &self.scene.graphs);
+            let pipelines = self.glass_pipelines.get_or_insert_with(|| {
+                let tiles = self.shared.data.virtual_textures.is_some();
+                glass::create_pipelines(device, graphs, &gbuffer_formats(graphs, tiles))
+            });
+            let glass = Glass::new(device, pipelines.clone(), &self.glass_inputs());
+            self.targets.glass = Some(glass);
+        }
     }
 
     fn water_inputs(&self) -> water::Inputs<'_> {
@@ -880,6 +907,29 @@ impl Renderer {
             environment_sampler: &shared.panorama.sampler,
             cloud_noise: &shared.cloud_noise,
             lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
+            depth: &targets.depth,
+            motion: &targets.gbuffer[2],
+        }
+    }
+
+    fn glass_inputs(&self) -> glass::Inputs<'_> {
+        let (shared, targets) = (&self.shared, &self.targets);
+        glass::Inputs {
+            scene: &self.scene,
+            data: &shared.data,
+            frame_buffer: &shared.frame_buffer,
+            views: shared.visibility.views(),
+            shadow_map: &shared.shadows.map,
+            shadow_sampler: &shared.shadows.sampler,
+            linear_sampler: &shared.linear_sampler,
+            environment: &shared.panorama.view,
+            environment_sampler: &shared.panorama.sampler,
+            cloud_noise: &shared.cloud_noise,
+            reflection_table: &shared.reflection_table,
+            clusters: &shared.clusters,
+            probes: (shared.probes.as_ref()).map_or(&shared.no_probes, |probes| &probes.textures),
+            fog: (targets.air.as_ref()).map_or(&shared.cloud_noise.texture, |air| air.fog()),
+            lit: &targets.hdr,
             depth: &targets.depth,
             motion: &targets.gbuffer[2],
         }
@@ -1091,10 +1141,11 @@ impl Renderer {
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
-                // Fog, water and particles look into the usual shadow map.
+                // Fog, water, glass and particles look into the usual shadow map.
                 let has_maps = self.targets.sun.is_none()
                     || self.targets.air.is_some()
                     || !self.scene.waters.is_empty()
+                    || self.targets.glass.is_some()
                     || !self.scene.emitters.is_empty();
                 Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
             },
@@ -1435,6 +1486,22 @@ impl Renderer {
             let lit = (self.targets.air.as_ref()).map_or(&self.targets.hdr, |air| &air.lit);
             subsurface.draw(encoder, lit, &mut profiler);
         }
+        let glass = self.targets.glass.as_ref();
+        let from = glass::View {
+            position: frame.camera.position,
+            view: uniform.view,
+            slopes: [uniform.slopes.x, uniform.slopes.y],
+            time: frame.time,
+        };
+        if let (Some(glass), Some(_)) = (glass, &self.targets.water) {
+            // Before there is fog.
+            let inputs = glass::Inputs {
+                lit: self.water_inputs().lit,
+                ..self.glass_inputs()
+            };
+            let place = glass::Place::BehindWater;
+            glass.draw(encoder, &inputs, &from, place, &mut profiler);
+        }
         if let Some(water) = &self.targets.water {
             water.draw(encoder, &self.water_inputs(), &mut profiler);
         }
@@ -1498,6 +1565,11 @@ impl Renderer {
                 ),
                 &mut profiler,
             );
+        }
+        // After everything that can be seen through it.
+        if let Some(glass) = glass {
+            let place = glass::Place::BeforeWater;
+            glass.draw(encoder, &self.glass_inputs(), &from, place, &mut profiler);
         }
         if let Some((upscaler, output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
@@ -1609,7 +1681,7 @@ impl Renderer {
             scene: &self.scene,
             data: &self.shared.data,
             pipelines: (!self.shared.data.has_tiles()).then_some(&self.gbuffer_pipelines),
-            formats: gbuffer_formats(&self.scene.graphs),
+            formats: gbuffer_formats(&self.scene.graphs, false),
             depth_format: DEPTH_FORMAT,
             frame_buffer: &self.shared.frame_buffer,
             visibility: &self.shared.visibility,
@@ -1725,6 +1797,9 @@ impl Renderer {
         let flat = self.flat && part == Part::Seen;
         if let Some(impostors) = self.shared.impostors.as_ref().filter(|_| flat) {
             impostors.draw(&mut pass);
+        }
+        if let Some(glass) = self.targets.glass.as_ref().filter(|_| from_behind) {
+            glass.draw_surfaces(&mut pass, &self.scene, &self.shared.data);
         }
         let virtualized = self.shared.virtualized.as_ref();
         if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
@@ -1993,6 +2068,7 @@ impl Targets {
             matte,
             subsurface: None,
             water: None,
+            glass: None,
             sun,
             has_history: false,
             nothing_known,
@@ -2256,21 +2332,14 @@ pub fn with_extra(graphs: &Graphs, source: &str) -> String {
     source.replace("@location(5) wanted", &format!("@location({last}) wanted"))
 }
 
-fn gbuffer_formats(graphs: &Graphs) -> &'static [Format] {
-    const ALL: [Format; 5] = {
-        let [color, normal, motion] = GBUFFER_FORMATS;
-        [color, normal, motion, HDR_FORMAT, TRAITS_FORMAT]
-    };
-    const WITH_TRAITS: [Format; 4] = {
-        let [color, normal, motion] = GBUFFER_FORMATS;
-        [color, normal, motion, TRAITS_FORMAT]
-    };
-    match (graphs.glow, graphs.traits) {
-        (true, true) => &ALL,
-        (true, false) => &ALL[..4],
-        (false, true) => &WITH_TRAITS,
-        (false, false) => &GBUFFER_FORMATS,
-    }
+fn gbuffer_formats(graphs: &Graphs, tiles: bool) -> Vec<Format> {
+    let extra = [
+        graphs.glow.then_some(HDR_FORMAT),
+        graphs.traits.then_some(TRAITS_FORMAT),
+        tiles.then_some(WANTED_FORMAT),
+    ];
+    let all = GBUFFER_FORMATS.into_iter();
+    all.chain(extra.into_iter().flatten()).collect()
 }
 
 fn gbuffer_pipelines_of(
@@ -2281,10 +2350,7 @@ fn gbuffer_pipelines_of(
     vertex: &str,
     buffers: &[Option<wgpu::VertexBufferLayout>],
 ) -> [wgpu::RenderPipeline; 3] {
-    let mut formats = gbuffer_formats(graphs).to_vec();
-    if tiles {
-        formats.push(WANTED_FORMAT);
-    }
+    let formats = gbuffer_formats(graphs, tiles);
     [
         (Some(wgpu::Face::Back), "fs_main"),
         (None, "fs_main"),
@@ -2452,7 +2518,7 @@ mod tests {
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
-        material_graph::{Graph, Kind, Shading, Value, tests::everything},
+        material_graph::{Blend, Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
         path_settings::{Method, PathSettings},
         picture::{self, Canvas, Picture},
@@ -2586,7 +2652,7 @@ mod tests {
         };
         let mut documents = edits();
         documents.push(with_graph(Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         }));
         let mut edited = new(&documents[0]);
@@ -2783,7 +2849,7 @@ mod tests {
         let mut documents = edits();
         // A material made of nodes needs other shaders for following rays.
         let mut graph = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..Graph::default()
         };
         let node = graph.add(Kind::VectorParameter, [0.0; 2]).unwrap();
@@ -3184,7 +3250,7 @@ mod tests {
         };
         // It cuts nothing out, but is drawn as if it could.
         let masked = Graph {
-            masked: true,
+            blend: Blend::Masked,
             ..graph.clone()
         };
         let [mut plain, mut nodes, mut masked] = [plain, with_graph(graph), with_graph(masked)]
@@ -3408,6 +3474,105 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_looks_alike_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let graph = |blend, two_sided, settings: &[(&str, Value)]| {
+            let mut graph = Graph::default();
+            (graph.blend, graph.two_sided) = (blend, two_sided);
+            for (name, value) in settings {
+                graph.set(1, name, value.clone()).unwrap();
+            }
+            graph
+        };
+        let (number, color) = (Value::Number, Value::Color);
+        let smooth = || ("roughness", number(0.05));
+        let clear = || ("opacity", number(0.0));
+        let red = || ("base_color", color([0.6, 0.05, 0.03]));
+        let bends = || ("refraction", number(1.5));
+        let glows = || ("emissive_color", color([0.05, 0.25, 0.4]));
+        use Blend::{Additive, Translucent};
+        let graphs = [
+            ("air", graph(Translucent, false, &[smooth(), clear()])),
+            (
+                "half",
+                graph(
+                    Translucent,
+                    false,
+                    &[red(), ("opacity", number(0.5)), ("roughness", number(0.6))],
+                ),
+            ),
+            (
+                "glass",
+                graph(Translucent, false, &[smooth(), clear(), bends()]),
+            ),
+            (
+                "green glass",
+                graph(
+                    Translucent,
+                    false,
+                    &[
+                        smooth(),
+                        clear(),
+                        bends(),
+                        ("transmittance", color([0.2, 0.9, 0.4])),
+                    ],
+                ),
+            ),
+            (
+                "rough glass",
+                graph(
+                    Translucent,
+                    false,
+                    &[("roughness", number(0.5)), clear(), bends()],
+                ),
+            ),
+            (
+                "added",
+                graph(
+                    Additive,
+                    false,
+                    &[
+                        glows(),
+                        ("base_color", color([0.0; 3])),
+                        ("opacity", number(1.0)),
+                    ],
+                ),
+            ),
+            (
+                "bubble",
+                graph(
+                    Translucent,
+                    true,
+                    &[red(), ("opacity", number(0.4)), ("roughness", number(0.6))],
+                ),
+            ),
+        ];
+        let samples = if gpu.is_software() { 128 } else { 1024 };
+        let [realtime, _, traced, restir] = shaded_balls(&gpu, &graphs, samples);
+        save_for_a_look(&realtime, "glass-realtime");
+        save_for_a_look(&traced, "glass-traced");
+        save_for_a_look(&restir, "glass-restir");
+        let of = |picture| balls(picture, graphs.len());
+        let all = of(&realtime).into_iter().zip(of(&traced)).zip(of(&restir));
+        let mut wrong = Vec::new();
+        for ((name, _), ((found, expected), restir)) in graphs.iter().zip(all) {
+            println!(
+                "{name}: {found:.1} in realtime, {expected:.1} path traced, {restir:.1} ReSTIR"
+            );
+            if (found - expected).abs().max_element() > 14.0
+                || (restir - expected).abs().max_element() > 5.0
+            {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// A box around everything that glows gives the same light as a sky of that color.
@@ -4684,7 +4849,7 @@ mod tests {
         graph.set(node, "image", Value::Number(1.0)).unwrap();
         graph.connect(node, "rgb", 1, "base_color").unwrap();
         graph.connect(node, "a", 1, "opacity_mask").unwrap();
-        graph.masked = true;
+        graph.blend = Blend::Masked;
         document.materials.push(Arc::new(MaterialAsset {
             id: 1,
             name: String::new(),
@@ -5301,6 +5466,121 @@ mod tests {
         picture(&mut renderer, tiles, 0.0);
         renderer.swap(&mut side);
         assert!(picture(&mut renderer, tiles, 5.0).difference(&expected) < 0.1);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_can_be_traced_after_another_picture_used_tiles() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let glass = Graph {
+            blend: Blend::Translucent,
+            ..Graph::default()
+        };
+        let scene = Library::new().scene(&with_graph(glass), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [plain, tiles] = ["none+sun", "none+sun+virtualtexturing"];
+        let frames = [plain, tiles].map(|settings| Frame {
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&renderer, 0.0)
+        });
+        let find_surfaces = |renderer: &mut Renderer| {
+            renderer.fit(frames[0].settings);
+            renderer.prepare(&frames[0]);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            renderer.draw_surfaces(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+        };
+        find_surfaces(&mut renderer);
+        let mut side = renderer.side(SIZE, frames[1].settings);
+        renderer.swap(&mut side);
+        renderer.draw(&canvas.view, &frames[1], None);
+        renderer.swap(&mut side);
+        find_surfaces(&mut renderer);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_is_seen_through_water() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // With an opacity of 1, it should look like something solid, in the same fog.
+        let draw = |height: f32, settings: &str, blend: Blend, hidden: bool| {
+            let mut graph = Graph {
+                blend,
+                ..Graph::default()
+            };
+            graph.set(1, "opacity", Value::Number(1.0)).unwrap();
+            let mut document = with_graph(graph);
+            document.world.fog = 0.05;
+            document.objects[1].position.y = height;
+            document.objects[1].hidden = hidden;
+            let mut water = Object::new(Shape::Water);
+            water.scale = Vec3::new(30.0, 1.0, 30.0);
+            water.position = Vec3::Y * 1.5;
+            document.objects.push(water);
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 5.0, 4.0), Vec3::Y);
+            for _ in 0..3 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        for settings in ["none+sun+sky", "none+sun+sky+volumetrics"] {
+            for height in [0.6, 2.5] {
+                let solid = draw(height, settings, Blend::Opaque, false);
+                let there = solid.difference(&draw(height, settings, Blend::Opaque, true));
+                let other = solid.difference(&draw(height, settings, Blend::Translucent, false));
+                println!("{settings}, {height}: {there} to nothing, {other} to solid");
+                assert!(there > 0.3 && other < there * 0.1, "{settings}, {height}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn rough_glass_shows_what_is_far_away() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // The wall grows with the distance, so it always looks the same.
+        let [near, far] = [20.0, 600.0].map(|distance| {
+            let mut graph = Graph {
+                blend: Blend::Translucent,
+                ..Graph::default()
+            };
+            graph.set(1, "roughness", Value::Number(0.4)).unwrap();
+            graph.set(1, "opacity", Value::Number(0.0)).unwrap();
+            graph.set(1, "refraction", Value::Number(1.5)).unwrap();
+            let mut document = with_graph(graph);
+            document.world.fog = 0.0;
+            document.objects[1].shape = Shape::Cube;
+            document.objects[1].scale = Vec3::new(1.0, 1.0, 0.1);
+            document.objects[1].position = Vec3::Y * 50.0;
+            let mut wall = Object::new(Shape::Cube);
+            wall.color = [0.8, 0.02, 0.02];
+            wall.scale = Vec3::new(distance * 4.0, distance * 4.0, 1.0);
+            wall.position = Vec3::new(0.0, 50.0, -distance);
+            document.objects.push(wall);
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = Frame {
+                settings: Settings::parse("none+sky").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            frame.camera = Camera::new(Vec3::new(0.0, 50.0, 2.0), Vec3::Y * 50.0);
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("rough-{distance}"));
+            picture
+        });
+        let difference = near.difference(&far);
+        println!("{difference}");
+        assert!(difference < 3.0);
     }
 
     /// Such a material needs another picture for its light, next to the one for what pixels ask for.
