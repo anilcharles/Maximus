@@ -14,6 +14,7 @@ use crate::{
     attached::{Hold, Place},
     cloth::{Kind, Loose},
     document::{Document, Library},
+    limbs::{Legs, Limbs},
     mesh::Mesh,
     skeleton::{self, Animation, Clip, Manner, Playing, Rig, SharedPlaying},
 };
@@ -36,6 +37,12 @@ pub struct Animator {
     /// What its animations say about the way over the ground doesn't count, because something else
     /// moves the object.
     pub in_place: bool,
+    /// Where its animations go, the object goes too, and stops at walls. Needs a script in the scene.
+    pub carries: bool,
+    /// Its feet stand on slopes and steps instead of in them.
+    pub stands: bool,
+    /// When it dies, its body falls and stays there.
+    pub collapses: bool,
     /// Other files with animations for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
@@ -55,6 +62,9 @@ impl Default for Animator {
             repeats: true,
             start: 0.0,
             in_place: true,
+            carries: false,
+            stands: true,
+            collapses: true,
             files: Vec::new(),
             steps: None,
             loose: Vec::new(),
@@ -63,6 +73,11 @@ impl Default for Animator {
 }
 
 impl Animator {
+    /// If its animations leave out the way over the ground, because something else moves the object.
+    pub fn leaves_out_way(&self) -> bool {
+        self.in_place || self.carries
+    }
+
     pub fn check(&self) -> Result<(), String> {
         if !SPEEDS.contains(&self.speed) || !STARTS.contains(&self.start) {
             return Err("has an impossible animation speed or start".into());
@@ -87,7 +102,9 @@ impl Animator {
                 }
             )*};
         }
-        take!(clip, speed, repeats, start, in_place, files, steps, loose);
+        take!(
+            clip, speed, repeats, start, in_place, carries, stands, collapses, files, steps, loose
+        );
     }
 }
 
@@ -101,6 +118,10 @@ pub struct Cast {
     pub reach: (Vec3, f32),
     /// The names of the parts that can swing. Each is there once.
     pub parts: Vec<String>,
+    /// What it stands on, if it has that.
+    pub legs: Option<Arc<Legs>>,
+    /// What falls when nothing holds it up. Empty if it can't.
+    pub limbs: Limbs,
 }
 
 impl Cast {
@@ -121,16 +142,24 @@ impl Cast {
         }
         let clips: Vec<_> = clips.into_iter().map(Arc::new).collect();
         let vertices = meshes.iter().flat_map(|mesh| &mesh.skin);
-        let reach = skeleton::reach(vertices, rig.joints.len());
+        let reach = skeleton::reach(vertices.clone(), rig.joints.len());
         let mut parts: Vec<String> = Vec::new();
         for mesh in meshes.iter().filter(|mesh| !mesh.skin.is_empty()) {
             if !parts.contains(&mesh.name) {
                 parts.push(mesh.name.clone());
             }
         }
+        let legs = Legs::new(rig).filter(|_| rig.bends);
+        let limbs = match rig.bends {
+            true => Limbs::new(rig, legs.as_ref(), vertices),
+            false => Limbs::default(),
+        };
+        let bounds = skeleton::bounds(rig, &clips, &reach);
         Self {
             parts,
-            reach: skeleton::bounds(rig, &clips, &reach),
+            reach: with_falls(rig, bounds, legs.as_ref(), &limbs),
+            legs: legs.map(Arc::new),
+            limbs,
             rig: rig.clone(),
             clips,
         }
@@ -179,6 +208,28 @@ impl Cast {
     }
 }
 
+/// The ball around a character, also when it stands on a slope or lies on the ground.
+fn with_falls(
+    rig: &Rig,
+    (middle, radius): (Vec3, f32),
+    legs: Option<&Legs>,
+    limbs: &Limbs,
+) -> (Vec3, f32) {
+    let radius = radius + legs.map_or(0.0, Legs::reach);
+    let Some(hips) = limbs.0.first() else {
+        return (middle, radius);
+    };
+    // It falls around its hips, which then lie between the ground and where they are now.
+    let hips = rig.places(&rig.rest())[hips.bone].w_axis.truncate();
+    let other = hips.with_y(hips.y / 2.0);
+    let far = other.distance(middle) + radius;
+    if other.is_finite() && far.is_finite() {
+        (other, far)
+    } else {
+        (middle, radius)
+    }
+}
+
 /// One of the objects that play animations.
 #[derive(Clone)]
 pub struct Actor {
@@ -201,11 +252,11 @@ impl Actor {
         rig.places(&self.read(|playing| playing.pose(time, rig)))
     }
 
-    fn change(&self, change: impl FnOnce(&mut Playing)) {
+    pub fn change(&self, change: impl FnOnce(&mut Playing)) {
         change(&mut self.playing.write().unwrap_or_else(PoisonError::into_inner));
     }
 
-    fn read<T>(&self, read: impl FnOnce(&Playing) -> T) -> T {
+    pub fn read<T>(&self, read: impl FnOnce(&Playing) -> T) -> T {
         read(&self.playing.read().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -322,6 +373,30 @@ impl Characters {
         };
         self.held.insert(object, hold);
         Ok(())
+    }
+
+    /// Those that move, in the same order every time.
+    pub fn all_moved(&self) -> Vec<usize> {
+        let moved = self.actors.keys().filter(|one| !self.still.contains(one));
+        let mut moved: Vec<_> = moved.copied().collect();
+        moved.sort_unstable();
+        moved
+    }
+
+    /// From now on, it is drawn as its bones are. Returns if it wasn't before.
+    pub fn wake(&mut self, object: usize) -> bool {
+        self.still.remove(&object)
+    }
+
+    /// A copy takes over the body of another one, as it is at this moment, and all that it holds.
+    pub fn take_body(&mut self, from: usize, to: usize) {
+        if let Some(actor) = self.actors.get(&from).cloned() {
+            self.actors.insert(to, actor);
+            self.still.remove(&to);
+        }
+        for hold in self.held.values_mut().filter(|hold| hold.owner == from) {
+            hold.owner = to;
+        }
     }
 
     pub fn put_back(&mut self, object: usize, hold: Hold) {

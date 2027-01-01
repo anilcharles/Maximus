@@ -40,6 +40,12 @@ pub struct ChangeCharacters {
     /// Leaves out the way that the animation itself goes over the ground. Usual, because a script or
     /// a clip moves the object.
     in_place: Option<bool>,
+    /// Lets the object go where its animations go, and stop at walls. Needs a script in the scene.
+    moves_object: Option<bool>,
+    /// Lets its feet stand on slopes and steps while a game with a script plays. On unless it is switched off.
+    feet_on_ground: Option<bool>,
+    /// Lets its body fall and stay there when it dies, instead of vanishing. On unless it is switched off.
+    collapses: Option<bool>,
     /// The name of the sound that plays each time one of its feet lands. Empty for none. If it is a Sound
     /// Cue, its parameter Ground gets the name of the material under the foot.
     footsteps: Option<String>,
@@ -175,6 +181,9 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
         animator.repeats = given.repeats.unwrap_or(animator.repeats);
         animator.start = given.start.unwrap_or(animator.start);
         animator.in_place = given.in_place.unwrap_or(animator.in_place);
+        animator.carries = given.moves_object.unwrap_or(animator.carries);
+        animator.stands = given.feet_on_ground.unwrap_or(animator.stands);
+        animator.collapses = given.collapses.unwrap_or(animator.collapses);
         if let Some(name) = &given.footsteps {
             let sound = (!name.is_empty()).then(|| find_sound(&editor.document, name));
             animator.steps = sound.transpose()?;
@@ -260,6 +269,9 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
         "repeats": animator.repeats,
         "start": shown(&animator.start),
         "in_place": animator.in_place,
+        "moves_object": animator.carries,
+        "feet_on_ground": animator.stands,
+        "collapses": animator.collapses,
         "files": file_names(&animator.files),
         "parts": cast.parts,
         "swinging": animator.loose.iter().map(shown).collect::<Vec<_>>(),

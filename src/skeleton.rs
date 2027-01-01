@@ -4,11 +4,13 @@
 //! What plays is a function of time alone, so the same moment always looks the same.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, RwLock},
 };
 
 use glam::{Mat4, Quat, Vec3};
+
+use crate::limbs::{Footing, Legs};
 
 /// Where a bone is, relative to the one that it hangs on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -183,6 +185,15 @@ impl Rig {
         })
     }
 
+    /// From its lowest to its highest bone when nothing plays.
+    fn height(&self) -> f32 {
+        let heights = self.places(&self.rest()).into_iter().map(|at| at.w_axis.y);
+        let ends = heights.fold([f32::INFINITY, f32::NEG_INFINITY], |[low, high], at| {
+            [low.min(at), high.max(at)]
+        });
+        (ends[1] - ends[0]).max(0.0)
+    }
+
     /// For each bone, if it is this one or hangs on it.
     fn below(&self, first: usize) -> Arc<[bool]> {
         let mut below = vec![false; self.bones.len()];
@@ -346,6 +357,8 @@ pub struct Clip {
     turns: Vec<Turn>,
     /// The bone that carries the character away, and how far over the ground from start to end.
     travel: Option<(usize, Vec3)>,
+    /// The same way in the space of the piece.
+    way: Vec3,
 }
 
 impl Clip {
@@ -371,14 +384,19 @@ impl Clip {
             turns: turns(animation, rig, &bones),
             bones,
             travel: None,
+            way: Vec3::ZERO,
         };
-        if in_place {
-            clip.travel = clip.find_travel(rig);
+        if in_place && let Some((bone, own, way)) = clip.find_travel(rig) {
+            clip.travel = Some((bone, own));
+            // In some animations, somebody who stands comes back a hair beside where they were.
+            if way.length() > rig.height() * 0.02 {
+                clip.way = way;
+            }
         }
         Some(clip)
     }
 
-    fn find_travel(&self, rig: &Rig) -> Option<(usize, Vec3)> {
+    fn find_travel(&self, rig: &Rig) -> Option<(usize, Vec3, Vec3)> {
         let [start, end] = [0.0, self.animation.length].map(|time| {
             let mut pose = rig.rest();
             self.apply(time, rig, &mut pose);
@@ -392,10 +410,9 @@ impl Clip {
         let parent = rig.bones[bone].parent;
         let parent = parent.map_or(rig.base, |parent| rig.places(&start)[parent]);
         let way = parent.transform_vector3(end[bone].position - start[bone].position);
-        let way = parent
-            .inverse()
-            .transform_vector3(Vec3::new(way.x, 0.0, way.z));
-        way.is_finite().then_some((bone, way))
+        let way = way.with_y(0.0);
+        let own = parent.inverse().transform_vector3(way);
+        own.is_finite().then_some((bone, own, way))
     }
 
     pub fn length(&self) -> f32 {
@@ -613,6 +630,15 @@ impl Layer {
         strength
     }
 
+    /// How far it goes over the ground in a second, in the space of the piece.
+    fn travel(&self, time: f32) -> Vec3 {
+        if self.has_ended(time) {
+            return Vec3::ZERO;
+        }
+        let (a, b, mix) = self.source.pair();
+        a.way.lerp(b.way, mix) * self.speed / self.source.length()
+    }
+
     fn apply(&self, time: f32, rig: &Rig, strength: f32, pose: &mut Pose) {
         if strength <= 0.0 {
             return;
@@ -640,6 +666,81 @@ impl Layer {
 /// More than these can't be told apart while they fade.
 const MOST_LAYERS: usize = 6;
 
+/// Something that the game decides in each step, and how it was in the last ones, for pictures from
+/// between them and for how things moved since the picture before.
+#[derive(Clone, Debug)]
+struct Steps<T> {
+    known: VecDeque<(f32, T)>,
+    /// Since when it is as it is now.
+    since: f32,
+}
+
+impl<T: Clone + PartialEq> Steps<T> {
+    /// How many steps are remembered. Path tracing can skip some pictures.
+    const MOST: usize = 16;
+
+    fn new(time: f32, value: T) -> Self {
+        Self {
+            known: VecDeque::from([(time, value)]),
+            since: time,
+        }
+    }
+
+    /// Times have to come in order.
+    fn add(&mut self, time: f32, value: T) {
+        if *self.last() != value {
+            self.since = time;
+        }
+        self.known.push_back((time, value));
+        if self.known.len() > Self::MOST {
+            self.known.pop_front();
+        }
+    }
+
+    fn last(&self) -> &T {
+        &self.known[self.known.len() - 1].1
+    }
+
+    fn at(&self, time: f32, mix: impl Fn(&T, &T, f32) -> T) -> T {
+        let next = self.known.partition_point(|(known, _)| *known <= time);
+        let Some((to, after)) = self.known.get(next) else {
+            return self.last().clone();
+        };
+        let Some((from, before)) = next.checked_sub(1).map(|last| &self.known[last]) else {
+            return after.clone();
+        };
+        mix(before, after, (time - from) / (to - from).max(1e-6))
+    }
+}
+
+/// Where a body lies that nothing holds up.
+#[derive(Clone, Debug)]
+struct Lying {
+    poses: Steps<Pose>,
+    /// Since when it gets up again.
+    up: Option<f32>,
+}
+
+/// How long it takes to get up, in seconds.
+const GETS_UP: f32 = 0.6;
+
+impl Lying {
+    /// How much it counts against the animations.
+    fn strength(&self, time: f32) -> f32 {
+        let part = self.up.map_or(0.0, |up| (time - up) / GETS_UP);
+        let part = part.clamp(0.0, 1.0);
+        1.0 - part * part * (3.0 - 2.0 * part)
+    }
+
+    fn pose(&self, time: f32) -> Pose {
+        let mixed = |a: &Pose, b: &Pose, part: f32| {
+            let places = a.iter().zip(b);
+            places.map(|(a, b)| a.mixed(b, part)).collect()
+        };
+        self.poses.at(time, mixed)
+    }
+}
+
 /// What a character plays: one animation or a mix, those before it that still fade out, and those that
 /// play once on top.
 #[derive(Clone, Default, Debug)]
@@ -648,6 +749,9 @@ pub struct Playing {
     on_top: Vec<Layer>,
     /// What somebody chose. Otherwise they play as they were made.
     speed: Option<f32>,
+    /// How its feet stand on uneven ground.
+    feet: Option<(Arc<Legs>, Steps<Footing>)>,
+    lying: Option<Lying>,
 }
 
 /// How an animation plays.
@@ -776,7 +880,82 @@ impl Playing {
         self.on_top.retain(|layer| !layer.has_ended(time));
     }
 
+    /// How it looks at a time, with everything that the ground does to it.
     pub fn pose(&self, time: f32, rig: &Rig) -> Pose {
+        let lies = self.lying.as_ref().map_or(0.0, |own| own.strength(time));
+        if let Some(lying) = self.lying.as_ref().filter(|_| lies >= 1.0) {
+            return lying.pose(time);
+        }
+        let mut pose = self.animated(time, rig);
+        if let Some((legs, steps)) = &self.feet {
+            legs.apply(rig, &steps.at(time, Footing::mixed), &mut pose);
+        }
+        if let Some(lying) = self.lying.as_ref().filter(|_| lies > 0.0) {
+            for (place, lies_at) in pose.iter_mut().zip(lying.pose(time)) {
+                *place = place.mixed(&lies_at, lies);
+            }
+        }
+        pose
+    }
+
+    /// How its feet stood after the last step.
+    pub fn footing(&self) -> Option<&Footing> {
+        self.feet.as_ref().map(|(_, steps)| steps.last())
+    }
+
+    /// From now on, its feet stand like this. Without that, as its animations have them.
+    pub fn stand(&mut self, time: f32, legs: &Arc<Legs>, footing: Option<Footing>) {
+        match (&mut self.feet, footing) {
+            (Some((_, steps)), Some(footing)) => steps.add(time, footing),
+            (feet, Some(footing)) => *feet = Some((legs.clone(), Steps::new(time, footing))),
+            (feet, None) => *feet = None,
+        }
+    }
+
+    /// From now on, it lies like this, whatever plays.
+    pub fn lie(&mut self, time: f32, pose: Pose) {
+        match &mut self.lying {
+            Some(lying) if lying.up.is_none() => lying.poses.add(time, pose),
+            lying => {
+                *lying = Some(Lying {
+                    poses: Steps::new(time, pose),
+                    up: None,
+                });
+            }
+        }
+    }
+
+    pub fn get_up(&mut self, time: f32) {
+        if let Some(lying) = &mut self.lying {
+            lying.up.get_or_insert(time);
+        }
+    }
+
+    /// How it lay after the last step.
+    pub fn last_lying(&self) -> Option<&Pose> {
+        self.lying.as_ref().map(|lying| lying.poses.last())
+    }
+
+    /// How far its animations go over the ground in a second, in the space of the piece. Nothing if none of
+    /// them goes anywhere.
+    pub fn travel(&self, time: f32) -> Option<Vec3> {
+        let mut way = Vec3::ZERO;
+        let base = self.base.iter().enumerate();
+        // There is nothing below the first.
+        let base = base.map(|(index, layer)| match index {
+            0 => (layer, 1.0),
+            _ => (layer, layer.strength(time, false)),
+        });
+        let on_top = self.on_top.iter().filter(|layer| layer.bones.is_none());
+        let on_top = on_top.map(|layer| (layer, layer.strength(time, true)));
+        for (layer, strength) in base.chain(on_top) {
+            way = way.lerp(layer.travel(time), strength);
+        }
+        (way != Vec3::ZERO).then_some(way)
+    }
+
+    /// How it looks as its animations alone have it.
+    pub fn animated(&self, time: f32, rig: &Rig) -> Pose {
         let mut pose = rig.rest();
         for (index, layer) in self.base.iter().enumerate() {
             // There is nothing below the first.
@@ -811,10 +990,17 @@ impl Playing {
     pub fn changed_after(&self, time: f32) -> bool {
         let mut layers = self.base.iter().chain(&self.on_top);
         layers.any(|layer| layer.since.max(layer.begins + layer.fade) > time)
+            || (self.feet.as_ref()).is_some_and(|(_, steps)| steps.since > time)
+            || self.lying.as_ref().is_some_and(|lying| {
+                lying.poses.since > time || lying.up.is_some_and(|up| up + GETS_UP > time)
+            })
     }
 
     /// If it looks different at another time.
     pub fn moves(&self) -> bool {
+        if self.lying.as_ref().is_some_and(|lying| lying.up.is_none()) {
+            return false;
+        }
         let moves = |layer: &Layer| layer.speed != 0.0 && layer.source.length() > 1e-3;
         self.base.iter().chain(&self.on_top).any(moves)
     }

@@ -1725,7 +1725,7 @@ impl Library {
         }
         let path = object.model.as_ref()?;
         let (in_place, files) = match &object.animator {
-            Some(animator) => (animator.in_place, animator.files.clone()),
+            Some(animator) => (animator.leaves_out_way(), animator.files.clone()),
             None => (true, Vec::new()),
         };
         let key = (path.clone(), object.piece, in_place, files);

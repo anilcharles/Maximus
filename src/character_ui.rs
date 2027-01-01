@@ -298,11 +298,37 @@ impl Editor {
             }
             if cast.rig.bends && !cast.clips.is_empty() {
                 let row = ui.scope(|ui| {
-                    flag(ui, "In Place", &mut animator.in_place, usual.in_place);
+                    flag(ui, "Moves Object", &mut animator.carries, usual.carries);
                 });
                 row.response.on_hover_text(
-                    "Leaves out the way that the animation itself goes over the ground, because a \
-                     script or a clip moves the object",
+                    "In a game with a script, the object goes where its animation goes, as fast as its \
+                     steps, and stops at walls. Also called root motion",
+                );
+                let row = ui.add_enabled_ui(!animator.carries, |ui| {
+                    flag(ui, "In Place", &mut animator.in_place, usual.in_place);
+                });
+                row.response
+                    .on_hover_text(
+                        "Leaves out the way that the animation itself goes over the ground, because a \
+                         script or a clip moves the object",
+                    )
+                    .on_disabled_hover_text("The object already goes where the animation goes");
+            }
+            if cast.legs.is_some() {
+                let row = ui.scope(|ui| {
+                    flag(ui, "Feet on Ground", &mut animator.stands, usual.stands);
+                });
+                row.response.on_hover_text(
+                    "In a game with a script, its feet stand on slopes and steps, and its knees bend \
+                     for that",
+                );
+            }
+            if !cast.limbs.is_empty() {
+                let row = ui.scope(|ui| {
+                    flag(ui, "Collapses", &mut animator.collapses, usual.collapses);
+                });
+                row.response.on_hover_text(
+                    "When it dies in the game, its body falls and stays there. Otherwise it vanishes",
                 );
             }
             if cast.rig.bends && !cast.clips.is_empty() {

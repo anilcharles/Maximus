@@ -1,7 +1,7 @@
 //! Objects that fall and collide while a scene plays, with the library Rapier.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     f32::consts::TAU,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -30,6 +30,8 @@ use crate::{
     animation::{Animated, Moves, Property},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
+    limbs::Limbs,
+    ragdoll::{LIMBS, Ragdoll},
     routes::{Route, Routes, Size},
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
@@ -51,6 +53,9 @@ const SMOOTHED: f32 = 0.01;
 const APART: u32 = 6;
 /// Whatever a script moves further in one step was put there. It didn't go through what is between.
 const JUMP: f32 = 1.0;
+
+/// How far what walks stays away from everything else.
+const GAP: f32 = 0.02;
 
 /// Something that falls, or that a script moves.
 struct Falling {
@@ -103,6 +108,19 @@ pub struct Physics {
     number: u64,
     surfaces: HashMap<RigidBodyHandle, SoundsLike>,
     routes: Routes,
+    /// The bodies that nothing holds up, by the object that they belong to.
+    lying: BTreeMap<usize, Ragdoll>,
+}
+
+/// Everything but what lies around.
+const STANDING: InteractionGroups = InteractionGroups::new(
+    Group::ALL,
+    Group::ALL.difference(LIMBS),
+    InteractionTestMode::And,
+);
+
+fn is_limb(collider: &Collider) -> bool {
+    collider.collision_groups().memberships == LIMBS
 }
 
 impl Physics {
@@ -247,6 +265,7 @@ impl Physics {
             number: STARTS.fetch_add(1, Ordering::Relaxed),
             surfaces,
             routes: Routes::default(),
+            lying: BTreeMap::new(),
         })
     }
 
@@ -297,6 +316,9 @@ impl Physics {
             self.world.bodies[pushing.handle].set_next_kinematic_position(next);
         }
         self.world.step();
+        for body in self.lying.values_mut() {
+            body.settle(&mut self.world);
+        }
         self.time += STEP;
         let took = start.elapsed();
         self.cost = match self.cost {
@@ -454,6 +476,10 @@ impl Physics {
     /// A short hit, in kilograms times meters per second: heavy things get slower than light ones. Does
     /// nothing to what can't fall.
     pub fn push(&mut self, index: usize, push: Vec3) {
+        if let Some(body) = self.lying.get(&index) {
+            body.push(&mut self.world, push);
+            return;
+        }
         if let Some(body) = self.falling_body(index) {
             body.apply_impulse(Vector::from_array(push.to_array()), true);
         }
@@ -478,7 +504,8 @@ impl Physics {
             self.world.bodies[handle].set_next_kinematic_position(to);
             return Some((false, is_new));
         };
-        let groups = collider.collision_groups();
+        let mut groups = collider.collision_groups();
+        groups.filter -= LIMBS;
         let (shape, mass) = (collider.shared_shape().clone(), 60.0);
         let own = collider
             .position_wrt_parent()
@@ -495,7 +522,7 @@ impl Physics {
             false => SharedShape::cuboid(half.x, half.y, half.z),
         };
         let walker = KinematicCharacterController {
-            offset: CharacterLength::Absolute(0.02),
+            offset: CharacterLength::Absolute(GAP),
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
                 min_width: CharacterLength::Absolute(0.2),
@@ -548,6 +575,116 @@ impl Physics {
             }
         }
         Some((moved.grounded, is_new))
+    }
+
+    /// How high the floor is that an object stands on: where its lowest point is, or would be if it stood.
+    pub fn floor_of(&self, index: usize) -> Option<f32> {
+        let (at, _) = self.place_now(index)?;
+        let body = &self.world.bodies[self.handle(index)?];
+        let collider = &self.world.colliders[*body.colliders().first()?];
+        let around = collider.shape().compute_local_aabb();
+        let own = collider.position_wrt_parent();
+        let middle = own.map_or(0.0, |own| own.translation.y) + around.center().y;
+        // What walks stays a little above the floor.
+        let gap = if body.is_kinematic() { GAP } else { 0.0 };
+        Some(at.y + middle - around.half_extents().y - gap)
+    }
+
+    /// How high the first thing is that a ray down hits, and which way it looks. Crowds and bodies don't
+    /// count, and neither does anything that the ray starts in.
+    pub fn ground(&self, from: Vec3, far: f32, without: usize) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(
+            Vector::from_array(from.to_array()),
+            Vector::new(0.0, -1.0, 0.0),
+        );
+        let mut groups = STANDING;
+        groups.filter -= Group::GROUP_2;
+        let mut filter = QueryFilter::default().exclude_sensors().groups(groups);
+        if let Some(own) = self.handle(without) {
+            filter = filter.exclude_rigid_body(own);
+        }
+        let queries = self.world.query_pipeline_with_filter(filter);
+        let (_, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
+        let normal = Vec3::from_array(hit.normal.to_array());
+        let is_inside = hit.time_of_impact <= 0.0;
+        (!is_inside && normal.is_finite()).then(|| (from.y - hit.time_of_impact, normal))
+    }
+
+    /// Nothing holds an object up any more: its limbs fall from where they are now, with the speed that they
+    /// had since `before`. Returns what `take_over` does.
+    pub fn collapse(
+        &mut self,
+        index: usize,
+        limbs: &Limbs,
+        [places, before]: [&[(Vec3, Quat)]; 2],
+        size: f32,
+    ) -> Option<bool> {
+        if self.lying.contains_key(&index) {
+            return Some(false);
+        }
+        let is_new = self.take_over(index)?;
+        self.set_solid(index, false);
+        let body = Ragdoll::new(&mut self.world, limbs, places, before, size);
+        self.lying.insert(index, body);
+        Some(is_new)
+    }
+
+    /// Takes the limbs away again, and the object is solid as before.
+    pub fn get_up(&mut self, index: usize) -> bool {
+        let Some(body) = self.lying.remove(&index) else {
+            return false;
+        };
+        body.remove(&mut self.world);
+        self.set_solid(index, true);
+        true
+    }
+
+    pub fn is_lying(&self, index: usize) -> bool {
+        self.lying.contains_key(&index)
+    }
+
+    /// Everything that lies or falls: where its limbs are, how low that is and if it came to rest.
+    pub fn all_lying(&self) -> Vec<(usize, Vec<(Vec3, Quat)>, f32, bool)> {
+        let all = self.lying.iter().map(|(&index, body)| {
+            let places = body.places(&self.world);
+            let lowest = body.lowest(&places);
+            (index, places, lowest, body.rests(&self.world))
+        });
+        all.collect()
+    }
+
+    /// Another object has the body from now on.
+    pub fn give_body(&mut self, from: usize, to: usize) {
+        if let Some(body) = self.lying.remove(&from) {
+            self.take_over(to);
+            self.set_solid(to, false);
+            self.lying.insert(to, body);
+        }
+    }
+
+    /// Lets an object go where its body lies. Call it after a step.
+    pub fn lay(&mut self, index: usize, position: Vec3) {
+        if let Some(handle) = self.handle(index) {
+            let body = &mut self.world.bodies[handle];
+            let to = Pose::from_parts(Vector::from_array(position.to_array()), *body.rotation());
+            body.set_position(to, false);
+            if body.is_kinematic() {
+                body.set_next_kinematic_position(to);
+            }
+        }
+    }
+
+    fn set_solid(&mut self, index: usize, is_solid: bool) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        let body = &mut self.world.bodies[handle];
+        if body.is_dynamic() {
+            body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        }
+        for collider in body.colliders().to_vec() {
+            self.world.colliders[collider].set_enabled(is_solid);
+        }
     }
 
     /// Where something that walks has to go next to get to a place without bumping into what stands
@@ -644,6 +781,9 @@ impl Physics {
             self.world.remove_body_with_colliders(handle, true);
             self.routes.forget(handle);
             self.surfaces.remove(&handle);
+            if let Some(body) = self.lying.remove(&index) {
+                body.remove(&mut self.world);
+            }
             self.falling[index] = None;
             self.pushing.retain(|pushing| pushing.handle != handle);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
@@ -705,7 +845,7 @@ impl Physics {
             Vector::from_array(from.to_array()),
             Vector::from_array(way.to_array()),
         );
-        let mut filter = QueryFilter::default().exclude_sensors();
+        let mut filter = QueryFilter::default().exclude_sensors().groups(STANDING);
         if let Some(own) = without.and_then(|index| self.handle(index)) {
             filter = filter.exclude_rigid_body(own);
         }
@@ -725,7 +865,8 @@ impl Physics {
     pub fn looks_of_solids(&self, without: Option<usize>) -> u64 {
         let mut looks = DefaultHasher::new();
         (self.number, without).hash(&mut looks);
-        for (handle, collider) in self.world.colliders.iter() {
+        let colliders = self.world.colliders.iter();
+        for (handle, collider) in colliders.filter(|(_, collider)| !is_limb(collider)) {
             let body = collider.parent().map(|body| &self.world.bodies[body]);
             let moves = body.is_some_and(|body| !body.is_fixed());
             let is_there = body.is_none_or(|body| body.is_enabled()) && !collider.is_sensor();
@@ -747,7 +888,7 @@ impl Physics {
             let colliders = body.colliders().iter();
             let colliders = colliders.map(|&collider| &self.world.colliders[collider]);
             let pieces = colliders
-                .filter(|collider| !collider.is_sensor())
+                .filter(|collider| !collider.is_sensor() && !is_limb(collider))
                 .map(|collider| Piece {
                     shape: collider.shared_shape().clone(),
                     pose: match body.is_fixed() {
@@ -837,6 +978,7 @@ pub fn advance(physics: &mut Option<Physics>, game: &mut Option<Game>, time: f32
         if let Some(physics) = physics {
             physics.end_step();
             physics.find_touched();
+            game.follow(physics);
         }
         game.touch(physics);
     }

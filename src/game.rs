@@ -4,7 +4,7 @@
 //! here: both must match. The scripts run in the steps of physics.rs, so they are the same on every
 //! computer. They change a copy of the document, which is gone when the game stops.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use glam::{Mat4, Quat, Vec3, vec3};
 use wasmi::{
@@ -18,7 +18,7 @@ use crate::{
     camera::Camera,
     characters::{Characters, Order},
     cues::{CueKind, Value as CueValue, word},
-    document::{Document, Library, Object, Shape, angles_of, turn_of},
+    document::{Body, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
@@ -38,6 +38,12 @@ const WAY_FUEL: u64 = 20_000;
 const MOST_MEMORY: usize = 256 << 20;
 /// How many copies there are at once. A script that makes them without end has to stop at some point.
 const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
+/// How many bodies of those who died lie around. The oldest goes when there are more.
+const MOST_DEAD: usize = 20;
+/// Only the feet of so many characters follow the ground, and only this close to the camera, in meters.
+/// Further away, nobody sees it.
+const MOST_STANDING: usize = 24;
+const STANDS_FROM: f32 = 40.0;
 /// Lines in the console for each step, and letters in each.
 const MOST_LINES: usize = 20;
 const MOST_LETTERS: usize = 2000;
@@ -193,6 +199,15 @@ struct Host {
     taken: Vec<usize>,
     /// The objects that were taken out of the game.
     removed: HashSet<usize>,
+    /// If those who walked last stood on something then, and who walked in this step.
+    on_floor: HashMap<usize, bool>,
+    walked: HashSet<usize>,
+    /// How fast those fall whose animations move them.
+    falls: HashMap<usize, f32>,
+    /// What those who collapsed looked like, and where they were as seen from their hips.
+    fallen: HashMap<usize, Vec3>,
+    /// The bodies of those who died, the oldest first.
+    dead: VecDeque<usize>,
     /// Places in the list whose copy is gone, for the next ones. Without that, a game in which
     /// something is shot all the time would get slower and slower.
     free: Vec<usize>,
@@ -270,6 +285,11 @@ impl Module {
             characters: Characters::default(),
             taken: Vec::new(),
             removed: HashSet::new(),
+            on_floor: HashMap::new(),
+            walked: HashSet::new(),
+            falls: HashMap::new(),
+            fallen: HashMap::new(),
+            dead: VecDeque::new(),
             free: Vec::new(),
             gone: Vec::new(),
             uses: HashMap::new(),
@@ -601,10 +621,20 @@ impl Game {
         };
         self.with(physics, |running| {
             running.store.set_fuel(fuel).map_err(|e| e.to_string())?;
-            running.call::<f32, ()>("maximus_step", STEP)
+            running.call::<f32, ()>("maximus_step", STEP)?;
+            running.store.data_mut().let_walk();
+            Ok(())
         });
         self.host_mut().time += STEP;
         self.host_mut().carry(physics);
+    }
+
+    /// Lets bodies lie where physics has them, and feet stand where the ground is. Call after each step of
+    /// physics.
+    pub fn follow(&mut self, physics: &mut Physics) {
+        let host = self.host_mut();
+        host.lie(physics);
+        host.stand(physics);
     }
 
     /// Call after each step of physics.
@@ -789,6 +819,9 @@ impl Host {
             }
             self.crowd.members.remove(&index);
             self.characters.remove(index);
+            self.on_floor.remove(&index);
+            self.falls.remove(&index);
+            self.fallen.remove(&index);
             if self.following.is_some_and(|known| known.object == index) {
                 self.following = None;
             }
@@ -1111,6 +1144,258 @@ impl Host {
         ));
     }
 
+    /// Lets an object walk for one step, and returns if it stands on something then. If its animation goes
+    /// somewhere, that counts, and not where the script wants to go.
+    fn walk(&mut self, index: usize, velocity: Vec3) -> bool {
+        let Some(physics) = &mut self.physics else {
+            return false;
+        };
+        if physics.is_lying(index) {
+            return true;
+        }
+        let object = &self.document.objects[index];
+        let carries = (object.animator.as_ref()).is_some_and(|animator| animator.carries);
+        let way = self.characters.moved(index).filter(|_| carries);
+        let way = way.and_then(|actor| actor.read(|playing| playing.travel(self.time)));
+        let velocity = match way {
+            Some(way) => {
+                let turn = physics
+                    .place_now(index)
+                    .map_or(object.turn(), |(_, turn)| turn);
+                let way = turn * (way * physics.scale(index));
+                way.with_y(velocity.y)
+            }
+            None => velocity,
+        };
+        let (on_floor, is_new) = physics.walk(index, velocity).unwrap_or_default();
+        self.changed |= is_new;
+        self.on_floor.insert(index, on_floor);
+        self.walked.insert(index);
+        on_floor
+    }
+
+    /// Moves those whose animations carry them and that no script lets walk.
+    fn let_walk(&mut self) {
+        let walked = std::mem::take(&mut self.walked);
+        for index in self.characters.all_moved() {
+            let object = &self.document.objects[index];
+            let carries = (object.animator.as_ref()).is_some_and(|animator| animator.carries);
+            let is_free = object.body != Body::None && self.characters.hold(index).is_none();
+            let is_there = !object.hidden && !self.removed.contains(&index);
+            if !carries || !is_free || !is_there || walked.contains(&index) {
+                continue;
+            }
+            let on_floor = self.on_floor.get(&index).copied().unwrap_or(false);
+            let fall = self.falls.get(&index).copied().unwrap_or(0.0);
+            // Enough to stay on stairs and slopes on the way down.
+            let fall = if on_floor { -2.0 } else { fall - 20.0 * STEP };
+            self.falls.insert(index, fall);
+            self.walk(index, Vec3::Y * fall);
+        }
+        self.walked.clear();
+    }
+
+    /// Lets an object fall as if nothing held it up. Returns false if it has no body for that.
+    fn collapse(&mut self, index: usize) -> bool {
+        let Some(mut physics) = self.physics.take() else {
+            return false;
+        };
+        let done = self.fall(index, &mut physics);
+        self.physics = Some(physics);
+        done
+    }
+
+    fn fall(&mut self, index: usize, physics: &mut Physics) -> bool {
+        if physics.is_lying(index) {
+            return true;
+        }
+        let object = self.transform_of(index, Some(physics));
+        let Some(actor) = self.characters.get(index) else {
+            return false;
+        };
+        let cast = actor.cast.clone();
+        if cast.limbs.is_empty() || self.characters.hold(index).is_some() {
+            return false;
+        }
+        let way = physics.velocity(index) * STEP;
+        let limbs_at = |object: Mat4, time: f32| -> Vec<_> {
+            let places = actor.places(time);
+            let limbs = cast.limbs.0.iter();
+            limbs
+                .map(|limb| bone_in_scene(object, places[limb.bone]))
+                .collect()
+        };
+        let places = limbs_at(object, self.time);
+        let before = limbs_at(Mat4::from_translation(-way) * object, self.time - STEP);
+        let is_sound = |(at, turn): &(Vec3, Quat)| at.is_finite() && turn.is_finite();
+        if !places.iter().chain(&before).all(is_sound) {
+            return false;
+        }
+        let scale = physics.scale(index).abs();
+        let size = (scale.x * scale.y * scale.z).cbrt();
+        let pose = actor.read(|playing| playing.pose(self.time, &cast.rig));
+        let Some(is_new) = physics.collapse(index, &cast.limbs, [&places, &before], size) else {
+            return false;
+        };
+        actor.change(|playing| playing.lie(self.time, pose));
+        let lowest = (physics.all_lying().iter())
+            .find(|body| body.0 == index)
+            .map_or(places[0].0.y, |body| body.2);
+        let position = object.w_axis.truncate();
+        self.fallen
+            .insert(index, position - places[0].0.with_y(lowest));
+        self.changed |= is_new | self.characters.wake(index);
+        true
+    }
+
+    fn get_up(&mut self, index: usize) -> bool {
+        let Some(physics) = &mut self.physics else {
+            return false;
+        };
+        self.fallen.remove(&index);
+        let did = physics.get_up(index);
+        if did && let Some(actor) = self.characters.get(index) {
+            actor.change(|playing| playing.get_up(self.time));
+        }
+        did
+    }
+
+    /// Something that dies leaves its body behind: an object that looks the same, has no script and keeps
+    /// what it holds.
+    fn leave_body(&mut self, index: usize) -> bool {
+        let object = &self.document.objects[index];
+        let collapses = (object.animator.as_ref()).is_none_or(|animator| animator.collapses);
+        let made = self.document.objects.len().saturating_sub(self.models.end);
+        let is_full = self.free.is_empty() && made >= MOST_OBJECTS;
+        if object.hidden || !collapses || is_full || !self.collapse(index) {
+            return false;
+        }
+        let Ok(body) = self.copy(index) else {
+            return false;
+        };
+        let body = (body & PLACE) as usize;
+        let object = &mut self.document.objects[body];
+        // Nobody should find it in place of someone who lives.
+        object.name = format!("{} (Body)", object.name);
+        object.scripts.clear();
+        object.sound = None;
+        self.characters.take_body(index, body);
+        if let Some(physics) = &mut self.physics {
+            physics.give_body(index, body);
+        }
+        if let Some(from) = self.fallen.remove(&index) {
+            self.fallen.insert(body, from);
+        }
+        if let Some(following) = &mut self.following
+            && following.object == index
+        {
+            following.object = body;
+        }
+        self.dead.push_back(body);
+        if self.dead.len() > MOST_DEAD
+            && let Some(oldest) = self.dead.pop_front()
+        {
+            self.remove(oldest);
+        }
+        true
+    }
+
+    /// Takes an object out of the game.
+    fn remove(&mut self, index: usize) {
+        self.hide(index, true);
+        self.removed.insert(index);
+        // The objects of the scene keep their places.
+        if index >= self.models.end {
+            self.gone.push(index);
+        }
+        if let Some(physics) = &mut self.physics {
+            physics.remove(index);
+        }
+    }
+
+    /// Takes over where the limbs of those are that lie.
+    fn lie(&mut self, physics: &mut Physics) {
+        for (index, places, lowest, rests) in physics.all_lying() {
+            let (Some(actor), Some(from)) = (self.characters.get(index), self.fallen.get(&index))
+            else {
+                continue;
+            };
+            let time = self.time;
+            let last = actor.read(|playing| playing.last_lying().cloned());
+            let Some(last) = last else { continue };
+            if rests {
+                // The same again, so that nothing moves between two pictures.
+                actor.change(|playing| playing.lie(time, last));
+                continue;
+            }
+            physics.lay(index, places[0].0.with_y(lowest) + *from);
+            let object = self.transform_of(index, Some(physics));
+            let cast = &actor.cast;
+            let pose = cast.limbs.pose(&cast.rig, object, &places, &last);
+            actor.change(|playing| playing.lie(time, pose));
+        }
+    }
+
+    /// Lets the feet of those close to the camera stand on what is under them.
+    fn stand(&mut self, physics: &Physics) {
+        let eye = self.camera.position;
+        let mut near = Vec::new();
+        for index in self.characters.all_moved() {
+            let object = &self.document.objects[index];
+            let stands = (object.animator.as_ref()).is_none_or(|animator| animator.stands);
+            let Some(actor) = self.characters.get(index).filter(|_| stands) else {
+                continue;
+            };
+            let Some(legs) = &actor.cast.legs else {
+                continue;
+            };
+            let is_there = !object.hidden && !self.removed.contains(&index);
+            let far = self.place_in(physics, index).0.distance(eye);
+            if is_there && !physics.is_lying(index) && far < STANDS_FROM {
+                near.push((far, index));
+            } else if actor.read(|playing| playing.footing().is_some()) {
+                actor.change(|playing| playing.stand(self.time, legs, None));
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (place, (_, index)) in near.into_iter().enumerate() {
+            let Some(actor) = self.characters.get(index) else {
+                continue;
+            };
+            let (Some(legs), Some(floor)) = (&actor.cast.legs, physics.floor_of(index)) else {
+                continue;
+            };
+            if place >= MOST_STANDING {
+                if actor.read(|playing| playing.footing().is_some()) {
+                    actor.change(|playing| playing.stand(self.time, legs, None));
+                }
+                continue;
+            }
+            let rig = &actor.cast.rig;
+            let (pose, before) = actor.read(|playing| {
+                let pose = playing.animated(self.time, rig);
+                (pose, playing.footing().cloned())
+            });
+            let footing = legs.stand(
+                rig,
+                &pose,
+                before.as_ref(),
+                self.transform_of(index, Some(physics)),
+                floor,
+                self.on_floor.get(&index).copied().unwrap_or(true),
+                STEP,
+                |from, far| physics.ground(from, far, index),
+            );
+            actor.change(|playing| playing.stand(self.time, legs, Some(footing)));
+        }
+    }
+
+    fn place_in(&self, physics: &Physics, index: usize) -> (Vec3, Quat) {
+        let object = &self.document.objects[index];
+        let place = physics.place_now(index);
+        place.unwrap_or_else(|| (object.position, object.turn()))
+    }
+
     /// What held something is gone. Then that isn't seen either.
     fn drop_from(&mut self, index: usize, physics: &mut Option<Physics>) {
         self.characters.detach(index);
@@ -1378,11 +1663,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let host = caller.data_mut();
             let velocity = vec3(x, y, z);
             let index = host.changeable(object).filter(|_| velocity.is_finite());
-            let walked = (index.zip(host.physics.as_mut()))
-                .and_then(|(index, physics)| physics.walk(index, velocity));
-            let (on_floor, is_new) = walked.unwrap_or_default();
-            host.changed |= is_new;
-            u32::from(on_floor)
+            u32::from(index.is_some_and(|index| host.walk(index, velocity)))
         },
     )?;
     linker.func_wrap(
@@ -1471,16 +1752,20 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
-            host.hide(index, true);
-            host.removed.insert(index);
-            // The objects of the scene keep their places.
-            if index >= host.models.end {
-                host.gone.push(index);
-            }
-            if let Some(physics) = &mut host.physics {
-                physics.remove(index);
-            }
+            host.remove(index);
         }
+    })?;
+    linker.func_wrap(M, "body", |mut caller: Of, object: u32, what: u32| {
+        let host = caller.data_mut();
+        let Some(index) = host.changeable(object) else {
+            return 0;
+        };
+        u32::from(match what {
+            0 => host.collapse(index),
+            1 => host.get_up(index),
+            2 => (host.physics.as_ref()).is_some_and(|physics| physics.is_lying(index)),
+            _ => host.leave_body(index),
+        })
     })?;
     linker.func_wrap(M, "copy", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
@@ -2113,6 +2398,223 @@ impl Script for Test {{
         let object = library.import(&file).unwrap().0.remove(0);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         (library, object)
+    }
+
+    /// Someone with arms, legs and a head, and a script that does this.
+    fn person(name: &str, start: &str, update: &str, others: Vec<Object>) -> (Library, Document) {
+        let file = crate::model::tests::write_person(name);
+        let mut library = Library::new();
+        let mut person = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        (person.name, person.position) = ("Hero".into(), Vec3::ZERO);
+        person.animator.get_or_insert_default().clip = "Idle".into();
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.push(person);
+        document.objects.extend(others);
+        let id = document.add_script("test", Some(&script(start, update, "")));
+        document.attach(&[1], id).unwrap();
+        (library, document)
+    }
+
+    /// Where a bone of the person is in the scene.
+    fn bone_at(test: &mut Test, object: usize, bone: &str) -> Vec3 {
+        let physics = test.physics.take();
+        let host = test.game().host();
+        let own = host.transform_of(object, physics.as_ref());
+        let at = host.characters.bone(object, bone, host.time).unwrap();
+        test.physics = physics;
+        (own * at).w_axis.truncate()
+    }
+
+    #[test]
+    fn feet_stand_on_slopes_and_steps() {
+        // Level ground changes nothing.
+        let (library, document) = person("level", "", "me.walk(vec3(0.0, -2.0, 0.0));", Vec::new());
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        let level = ["LeftFoot", "RightFoot", "Hips"].map(|bone| bone_at(&mut test, 1, bone).y);
+        assert!((level[0] - level[1]).abs() < 1e-3, "{level:?}");
+        assert!(
+            (level[0] - 0.09).abs() < 0.03 && (level[2] - 1.0).abs() < 0.03,
+            "{level:?}"
+        );
+
+        // One foot on a step, the other beside it.
+        let step = Object {
+            scale: vec3(2.0, 0.25, 4.0),
+            ..object("Step", Body::Fixed, vec3(1.03, 0.125, 0.0))
+        };
+        let (library, mut document) =
+            person("step", "", "me.walk(vec3(0.0, -2.0, 0.0));", vec![step]);
+        document.objects[1].position.y = 0.3;
+        let mut test = Test::with(document.clone(), &library);
+        test.play(1.5);
+        let [left, right, hips] =
+            ["LeftFoot", "RightFoot", "Hips"].map(|bone| bone_at(&mut test, 1, bone));
+        assert!((left.y - 0.34).abs() < 0.03, "{left}");
+        assert!((right.y - 0.09).abs() < 0.03, "{right}");
+        // The hips come down so far that the lower leg reaches the ground, and no leg gets longer.
+        assert!(hips.y < 1.05, "{hips}");
+        let [hip, knee] = ["RightUpLeg", "RightLeg"].map(|bone| bone_at(&mut test, 1, bone));
+        assert!((hip.distance(knee) - 0.42).abs() < 1e-3);
+        assert!((knee.distance(right) - 0.41).abs() < 1e-3);
+        // The knee of the higher foot bends to the front.
+        assert!(bone_at(&mut test, 1, "LeftLeg").z > 0.1);
+
+        // Switched off, they stay as the animation has them.
+        document.objects[1].animator.as_mut().unwrap().stands = false;
+        let mut test = Test::with(document, &library);
+        test.play(1.5);
+        let [left, right] = ["LeftFoot", "RightFoot"].map(|bone| bone_at(&mut test, 1, bone));
+        assert!((left.y - right.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_walk_carries_its_object_and_stops_at_walls() {
+        let wall = Object {
+            scale: vec3(4.0, 3.0, 0.5),
+            ..object("Wall", Body::Fixed, vec3(0.0, 1.5, 4.0))
+        };
+        let start = "me.play(\"Walk\", 0.0);";
+        let (library, mut document) = person("carried", start, "", vec![wall]);
+        document.objects[1].animator.as_mut().unwrap().carries = true;
+        let mut test = Test::with(document.clone(), &library);
+        test.play(2.0);
+        // 1.5 m in each second, and no step further than its feet go.
+        assert!((test.at(1).z - 3.0).abs() < 0.05, "{}", test.at(1));
+        assert!(test.at(1).y.abs() < 0.05);
+        test.play(4.0);
+        assert!(test.at(1).z < 3.75, "{}", test.at(1));
+        // Turned around, twice as fast and twice as large, it goes the other way.
+        document.objects[1].rotation.y = 180.0;
+        document.objects[1].scale = Vec3::splat(2.0);
+        let text = &mut std::sync::Arc::make_mut(&mut document.scripts[0]).code;
+        *text = text.replace(
+            start,
+            "me.set_animation_speed(2.0); me.play(\"Walk\", 0.0);",
+        );
+        let mut test = Test::with(document.clone(), &library);
+        test.play(1.0);
+        assert!((test.at(1).z + 6.0).abs() < 0.15, "{}", test.at(1));
+        // A script that walks says how it falls, but the animation where it goes.
+        let text = &mut std::sync::Arc::make_mut(&mut document.scripts[0]).code;
+        *text = text.replace(
+            "fn update(&mut self, me: Object, dt: f32) {",
+            "fn update(&mut self, me: Object, dt: f32) { me.walk(vec3(9.0, -2.0, 0.0));",
+        );
+        assert!(text.contains("vec3(9.0"));
+        let mut test = Test::with(document.clone(), &library);
+        test.play(1.0);
+        assert!(
+            test.at(1).x.abs() < 0.05 && test.at(1).z < -5.5,
+            "{}",
+            test.at(1)
+        );
+        // Without an animation that goes anywhere, the script decides.
+        document.objects[1].animator.as_mut().unwrap().carries = false;
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        assert!(test.at(1).x > 8.0);
+    }
+
+    #[test]
+    fn a_body_collapses_and_gets_up_again() {
+        let update = "
+            if self.count == 0 && time() > 0.2 {
+                self.count = 1;
+                log(me.collapse());
+                log(me.is_lying());
+            }
+            if self.count == 1 && time() > 4.0 {
+                self.count = 2;
+                me.stand_up();
+                log(me.is_lying());
+            }
+            me.walk(vec3(if time() < 0.2 { 2.0 } else { 0.0 }, -2.0, 0.0));";
+        let (library, document) = person("falls", "", update, Vec::new());
+        let mut test = Test::with(document, &library);
+        let bones = [
+            "Hips",
+            "Spine",
+            "Head",
+            "LeftForeArm",
+            "RightForeArm",
+            "LeftLeg",
+            "RightLeg",
+            "LeftFoot",
+            "RightFoot",
+        ];
+        let mut before = None;
+        for step in 1..=230 {
+            test.play(step as f32 / 60.0);
+            let now = bones.map(|bone| bone_at(&mut test, 1, bone));
+            for at in now {
+                assert!(at.is_finite() && at.y > -0.05, "{step}: {at}");
+            }
+            if let Some(before) = before {
+                let far = |(a, b): (&Vec3, &Vec3)| a.distance(*b);
+                let fastest = now.iter().zip(&before).map(far).fold(0.0, f32::max);
+                // Nothing jumps.
+                assert!(fastest < 0.3, "{step}: {fastest}");
+            }
+            before = Some(now);
+        }
+        let lies = before.unwrap();
+        assert!(lies.iter().all(|at| at.y < 0.45), "{lies:?}");
+        // It is as long as before: nothing came apart.
+        let [hips, spine] = [lies[0], lies[1]];
+        assert!((hips.distance(spine) - 0.1).abs() < 1e-3);
+        // At rest, nothing moves between two pictures.
+        let time = test.game().time();
+        let actor = test.game().characters().get(1).unwrap().clone();
+        assert!(!actor.read(|playing| playing.changed_after(time - 0.2) || playing.moves()));
+        test.play(5.5);
+        assert!(bone_at(&mut test, 1, "Head").y > 1.4);
+        assert_eq!(test.said(), ["true", "true", "false"]);
+    }
+
+    #[test]
+    fn who_dies_leaves_a_body_behind() {
+        let update = "if self.count == 0 && time() > 0.2 { self.count = 1; me.die(); }";
+        let (library, mut document) = person("dies", "", update, Vec::new());
+        document.objects.push(Object {
+            attached: Some(crate::attached::Attached {
+                to: "Hero".into(),
+                bone: "RightForeArm".into(),
+                position: Vec3::ZERO,
+                rotation: Vec3::ZERO,
+            }),
+            scale: Vec3::splat(0.1),
+            ..object("Sword", Body::Fixed, Vec3::ZERO)
+        });
+        let mut test = Test::with(document.clone(), &library);
+        test.play(3.0);
+        let host = test.game().host();
+        assert!(host.removed.contains(&1));
+        let body = host.document.objects.len() - 1;
+        assert_eq!(host.document.objects[body].name, "Hero (Body)");
+        assert!(host.document.objects[body].scripts.is_empty());
+        // It still holds what it had.
+        assert_eq!(host.characters.hold(2).map(|hold| hold.owner), Some(body));
+        assert!(!host.document.objects[2].hidden);
+        assert!(bone_at(&mut test, body, "Head").y < 0.5);
+        let physics = test.physics.as_ref().unwrap();
+        assert!(physics.is_lying(body) && !physics.is_lying(1));
+        // Nobody bumps into it.
+        let from = bone_at(&mut test, body, "Spine") + Vec3::Y * 2.0;
+        let hit = test
+            .physics
+            .as_ref()
+            .unwrap()
+            .ray(from, -Vec3::Y, 5.0, None);
+        assert_eq!(hit.unwrap().0, Some(0));
+
+        document.objects[1].animator.as_mut().unwrap().collapses = false;
+        let count = document.objects.len();
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        assert!(test.game().host().document.objects.len() == count);
     }
 
     #[test]

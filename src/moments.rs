@@ -11,6 +11,7 @@ use crate::{
     cues::{Value, word},
     document::{Body, Document, Library, Object},
     hearing::{Around, At, MOMENTS, Order},
+    limbs::is_foot,
 };
 
 /// How high a foot goes before it can land, and how low it has landed, as parts of the character.
@@ -84,17 +85,6 @@ impl Stance {
         let low = *lows.get(lows.len() / 2)?;
         Some(Self { feet, low, size })
     }
-}
-
-/// Going by the names that bones have in Mixamo, Blender and Unreal.
-fn is_foot(name: &str) -> bool {
-    let name = name.to_lowercase();
-    let is = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    let parts: Vec<_> = name.split(|letter: char| !letter.is_alphabetic()).collect();
-    is(&["foot", "hoof", "paw"])
-        && !is(&["toe", "ball", "roll", "pole", "target", "ctrl", "control"])
-        && !parts.contains(&"ik")
-        && !parts.contains(&"end")
 }
 
 /// How often a clip comes to a key after one time and until another.

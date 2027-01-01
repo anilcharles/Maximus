@@ -2111,9 +2111,26 @@ impl Object {
         self.hurt(-health, self);
     }
 
-    /// Tells the rules of the game that it died, and then takes it out.
+    /// Tells the rules of the game that it died, and then takes it out. The body of a character falls and
+    /// stays there, with what it holds, unless Collapses is off in the Inspector.
     pub fn die(self) {
         LATER.with_borrow_mut(|later| later.push(Later::Died(self)));
+    }
+
+    /// Lets a character fall as if nothing held it up. Its scripts go on, but it can't walk. `push`
+    /// pushes its body. False for everything that has no body with a skeleton.
+    pub fn collapse(self) -> bool {
+        unsafe { host::body(self.0, 0) != 0 }
+    }
+
+    /// Lets a character that collapsed get up again, where it lies.
+    pub fn stand_up(self) {
+        unsafe { host::body(self.0, 1) };
+    }
+
+    /// If it collapsed and didn't get up again.
+    pub fn is_lying(self) -> bool {
+        unsafe { host::body(self.0, 2) != 0 }
     }
 
     /// Other objects with a script, up to `far` meters away, the closest first.
@@ -2582,6 +2599,8 @@ mod host {
         -> u32;
         pub fn detach(object: u32);
         pub fn hide(object: u32, hidden: u32);
+        /// `what` is 0 to collapse, 1 to get up, 2 to ask if it lies and 3 to leave the body behind.
+        pub fn body(object: u32, what: u32) -> u32;
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
         /// `what` is 0 for an object of the scene, and 1 for a reusable one.
@@ -2838,6 +2857,7 @@ fn do_later() {
                         runs(script.object);
                         script.script.borrow_mut().__died(object);
                     }
+                    unsafe { host::body(object.0, 3) };
                     object.remove();
                 }
                 Later::Died(_) => {}
