@@ -151,9 +151,11 @@ Do these by hand:
      `magick in.png -fill '#1b1d1f' -opaque black -resize 246x162 out.png` for each
    - the other `docs/images`: frame 270 of `none+sun+lights+sky`, `high` and the reference, side by
      side, each 800 pixels wide
-   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
+   - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json
+     --size 3840x2160 --samples 8`, then `docs/denoise.py`. `site/src/assets/forest.jpg` is that picture, and this one is
      1600 pixels wide
-   - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
+   - `docs/images/valley.jpg`: run `docs/valley.py`, then `--reference --open target/valley/valley.json`,
+     1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
 22. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
