@@ -1,6 +1,6 @@
 //! The nodes of a Sound Cue and the wires between them, drawn and used like those of a material.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{
     Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, MouseWheelUnit, Order, Painter,
@@ -193,6 +193,33 @@ pub fn free_place(cue: &Cue, kind: &CueKind, view: Option<View>, room: Rect) -> 
     };
     let mut steps = steps;
     steps.find(is_free).unwrap_or(start).into()
+}
+
+/// Puts the nodes in columns, each to the left of those that it gives something to.
+pub fn arrange(cue: &mut Cue) {
+    let all: Vec<_> = wires(cue).map(|(from, to)| (from, to.node())).collect();
+    let mut columns: HashMap<u32, usize> = HashMap::new();
+    // No way is longer than there are nodes.
+    for _ in 0..cue.nodes.len() {
+        let mut has_changed = false;
+        for (from, to) in &all {
+            let least = columns.get(to).copied().unwrap_or(0) + 1;
+            let column = columns.entry(*from).or_insert(0);
+            if *column < least {
+                (*column, has_changed) = (least, true);
+            }
+        }
+        if !has_changed {
+            break;
+        }
+    }
+    let last = columns.values().copied().max().unwrap_or(0);
+    let mut ends = vec![0.0; last + 1];
+    for node in &mut cue.nodes {
+        let column = columns.get(&node.id).copied().unwrap_or(0);
+        node.at = [(last - column) as f32 * (WIDTH + 56.0), ends[column]];
+        ends[column] += ((size_of(node).y + 24.0) / STEP).ceil() * STEP;
+    }
 }
 
 pub fn group_color(group: &str) -> Color32 {
@@ -501,11 +528,12 @@ pub fn is_found(kind: &CueKind, wanted: &str) -> bool {
 /// The nodes that give something to these, or get something from them, also through others.
 fn related(cue: &Cue, nodes: &[u32]) -> HashSet<u32> {
     let all: Vec<_> = wires(cue).map(|(from, to)| (from, to.node())).collect();
-    let follow = |next: &dyn Fn(&(u32, u32)) -> (u32, u32)| {
+    let follow = |is_back: bool| {
         let mut known: HashSet<u32> = nodes.iter().copied().collect();
         let mut open = nodes.to_vec();
         while let Some(id) = open.pop() {
-            for (from, to) in all.iter().map(next) {
+            for &(from, to) in &all {
+                let (from, to) = if is_back { (to, from) } else { (from, to) };
                 if from == id && known.insert(to) {
                     open.push(to);
                 }
@@ -513,8 +541,7 @@ fn related(cue: &Cue, nodes: &[u32]) -> HashSet<u32> {
         }
         known
     };
-    let before = follow(&|(from, to)| (*to, *from));
-    before.union(&follow(&|wire| *wire)).copied().collect()
+    follow(true).union(&follow(false)).copied().collect()
 }
 
 /// A kind of node in a list, with the color of its group.
@@ -1638,5 +1665,241 @@ impl NodeLook<'_> {
                 written(facts.words(facts.value));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use egui::Modifiers;
+
+    use super::*;
+    use crate::{cues::CueInput, sound_editor::SoundAct, sounds::SoundAsset};
+
+    struct Test {
+        editor: Editor,
+        context: egui::Context,
+        modifiers: Modifiers,
+    }
+
+    impl Test {
+        /// A cue with two sounds and a parameter that isn't connected, open in its tab.
+        fn new() -> Self {
+            let mut editor = Editor::new(None, None);
+            for (id, name) in [(1, "One"), (2, "Two")] {
+                let mut sound = SoundAsset::of_cue(name.into(), Cue::default(), None);
+                (sound.id, sound.cue, sound.file) = (id, None, "nowhere.ogg".into());
+                editor.document.sounds.push(Arc::new(sound));
+            }
+            let mut cue = Cue::of_sounds(&[1, 2]);
+            let ground = CueKind::Parameter {
+                name: "Ground".into(),
+                choices: vec!["Stone".into(), "Grass".into()],
+                value: 0.0,
+            };
+            cue.add(ground, [0.0, 240.0]);
+            cue.add(CueKind::Switch, [240.0, 240.0]);
+            let mut sound = SoundAsset::of_cue("Steps".into(), cue, None);
+            sound.id = 3;
+            editor.document.sounds.push(Arc::new(sound));
+            editor.run_now(Command::Sound(SoundAct::OpenCue(3)));
+            editor.keep_step();
+            let context = egui::Context::default();
+            apply_style(&context);
+            let mut test = Self {
+                editor,
+                context,
+                modifiers: Modifiers::NONE,
+            };
+            for _ in 0..3 {
+                test.draw(Vec::new());
+            }
+            assert!(test.editor.cues.shown == Some(3) && test.editor.is_tab_open());
+            test
+        }
+
+        fn draw(&mut self, mut events: Vec<Event>) {
+            events.insert(0, Event::ModifiersChanged(self.modifiers));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 860.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = self.context.run_ui(input, |ui| {
+                self.editor.show(ui);
+            });
+            output.textures_delta.clear();
+            self.editor.run_commands();
+            let is_down = self.context.input(|input| input.pointer.any_down());
+            self.editor.finish_frame(is_down);
+        }
+
+        fn cue(&self) -> &Cue {
+            self.editor.shown_cue().expect("it is open").1
+        }
+
+        fn node(&self, id: u32) -> &CueNode {
+            self.cue().node(id).expect("it is there")
+        }
+
+        fn button(&self, pos: Pos2, pressed: bool) -> Event {
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: self.modifiers,
+            }
+        }
+
+        fn in_window(&self, place: Pos2) -> Pos2 {
+            self.editor.cues.views[&3].to_window(self.editor.graph_rect, place)
+        }
+
+        /// Between two places of the graph.
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            let [from, to] = [from, to].map(|place| self.in_window(place));
+            self.draw(vec![Event::PointerMoved(from), self.button(from, true)]);
+            for step in 1..=8 {
+                let at = from + (to - from) * step as f32 / 8.0;
+                self.draw(vec![Event::PointerMoved(at)]);
+            }
+            self.draw(vec![self.button(to, false)]);
+            self.draw(Vec::new());
+        }
+
+        fn pin(&self, pin: Pin) -> Pos2 {
+            place_of(self.node(pin.node()), pin).expect("it is there")
+        }
+
+        fn field(&self, id: u32, field: Field) -> Rect {
+            let fields = fields_of(self.node(id));
+            let mut fields = fields.into_iter();
+            fields.find(|(known, _)| *known == field).unwrap().1
+        }
+    }
+
+    // The ids that `Test::new` gives.
+    const ONE: u32 = 2;
+    const RANDOM: u32 = 4;
+    const GROUND: u32 = 5;
+    const SWITCH: u32 = 6;
+
+    #[test]
+    fn nodes_and_wires_are_dragged() {
+        let mut test = Test::new();
+        let before = test.cue().clone();
+        // A node lands on the grid, and one step of undo takes it back.
+        let title = Pos2::from(test.node(ONE).at) + vec2(60.0, 10.0);
+        test.drag(title, title + vec2(-50.0, 30.0));
+        assert_eq!(test.node(ONE).at, [-48.0, 32.0]);
+        test.editor.run_now(Command::Undo);
+        assert!(*test.cue() == before);
+
+        let pins = [Pin::Output(GROUND), Pin::By(SWITCH)].map(|pin| test.pin(pin));
+        test.drag(pins[0], pins[1]);
+        assert_eq!(test.node(SWITCH).by, Some(GROUND));
+        // From an input to the sound that it should get.
+        let pins = [Pin::Input(SWITCH, 1), Pin::Output(ONE)].map(|pin| test.pin(pin));
+        test.drag(pins[0], pins[1]);
+        assert_eq!(test.node(SWITCH).inputs[1].from, Some(ONE));
+        // On the node itself, it goes to a free input, or to a new one.
+        let middle = rect_of(test.node(RANDOM)).center_top() + vec2(0.0, 10.0);
+        let from = test.pin(Pin::Output(SWITCH));
+        test.drag(from, middle);
+        assert_eq!(test.node(RANDOM).inputs.len(), 3);
+        assert_eq!(test.node(RANDOM).inputs[2].from, Some(SWITCH));
+        // That would be a circle.
+        let middle = rect_of(test.node(SWITCH)).center_top() + vec2(0.0, 10.0);
+        let from = test.pin(Pin::Output(RANDOM));
+        test.drag(from, middle);
+        assert!(test.editor.cues.note.as_ref().unwrap().is_error);
+        assert_eq!(test.node(SWITCH).inputs[0].from, None);
+        // With Ctrl, a wire comes off its input.
+        test.modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        let from = test.pin(Pin::Input(RANDOM, 2));
+        test.drag(from, from + vec2(-30.0, 90.0));
+        assert_eq!(test.node(RANDOM).inputs[2].from, None);
+    }
+
+    #[test]
+    fn values_are_dragged_in_the_node() {
+        let mut test = Test::new();
+        let bar = test.field(OUTPUT, Field::Number(0));
+        test.drag(bar.center(), bar.center() - vec2(200.0, 0.0));
+        assert_eq!(test.node(OUTPUT).kind.number(0), 0.0);
+        let bar = test.field(RANDOM, Field::Input(1));
+        let zoomless = bar.center() - vec2(FIELD_SIZE.x / 2.0, 0.0);
+        test.drag(bar.center(), zoomless);
+        let weight = test.node(RANDOM).inputs[1].value;
+        assert!((weight - 0.5).abs() < 0.02, "{weight}");
+        let check = test.field(RANDOM, Field::NoRepeat).right_center() - vec2(6.0, 0.0);
+        test.drag(check, check);
+        assert_eq!(test.node(RANDOM).kind, CueKind::Random { no_repeat: false });
+    }
+
+    #[test]
+    fn nodes_are_copied_deleted_and_commented() {
+        let mut test = Test::new();
+        let count = test.cue().nodes.len();
+        test.editor.cues.nodes = vec![ONE, RANDOM, OUTPUT];
+        let text = test.editor.copy_cue_nodes().unwrap();
+        assert!(test.editor.cue_shortcut(&Event::Paste(text)));
+        assert_eq!(test.cue().nodes.len(), count + 2);
+        let new = test.editor.cues.nodes.clone();
+        assert_eq!(test.node(new[1]).inputs[0].from, Some(new[0]));
+        test.editor.run_now(Command::Delete);
+        assert_eq!(test.cue().nodes.len(), count);
+        // The output stays.
+        test.editor.cues.nodes = vec![OUTPUT];
+        test.editor.run_now(Command::Delete);
+        assert_eq!(test.cue().nodes.len(), count);
+        // A comment takes along what is in it.
+        test.editor.cues.nodes = vec![ONE, 3];
+        test.editor.comment_cue_nodes();
+        test.editor.cues.rename = false;
+        let comment = rect_of(test.cue().nodes.last().unwrap());
+        let title = comment.min + vec2(20.0, 10.0);
+        let before = test.node(3).at;
+        test.drag(title, title + vec2(-16.0, 0.0));
+        assert_eq!(test.node(3).at, [before[0] - 16.0, before[1]]);
+        test.editor.run_now(Command::Sound(SoundAct::CloseCue(3)));
+        assert!(!test.editor.is_tab_open());
+    }
+
+    #[test]
+    fn a_cue_and_its_sounds_are_not_deleted_while_used() {
+        let mut test = Test::new();
+        let delete = |id| Command::Sound(SoundAct::Delete(id));
+        test.editor.run_now(delete(1));
+        assert!(test.editor.alert.take().unwrap().contains("Steps plays it"));
+        // A cue can't be in itself, also through another.
+        let made = test.editor.sound_act_now(SoundAct::NewCue(vec![3]));
+        let outer = made.unwrap().unwrap();
+        assert!(!test.editor.can_be_in(outer, 3) && test.editor.can_be_in(3, outer));
+        test.editor.edit_cue(|cue| {
+            cue.add(CueKind::Sound { sound: Some(outer) }, [0.0; 2]);
+            Ok(())
+        });
+        assert!(test.editor.cues.note.take().unwrap().is_error);
+        test.editor.run_now(delete(outer));
+        test.editor.run_now(delete(3));
+        assert!(test.editor.document.sounds.len() == 2 && !test.editor.is_tab_open());
+    }
+
+    #[test]
+    fn a_new_input_is_added_beside_free_ones() {
+        let mut cue = Cue::default();
+        let blend = cue.add(CueKind::Blend, [0.0; 2]).unwrap();
+        add_input(&mut cue, blend).unwrap();
+        let inputs = &cue.node(blend).unwrap().inputs;
+        let new = CueInput {
+            from: None,
+            value: 40.0,
+        };
+        assert_eq!(
+            inputs.as_slice()[1..],
+            [CueInput { value: 20.0, ..new }, new]
+        );
     }
 }

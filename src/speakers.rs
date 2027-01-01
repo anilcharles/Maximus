@@ -1013,6 +1013,28 @@ pub mod tests {
     }
 
     #[test]
+    fn low_and_high_tones_are_cut_also_without_a_place() {
+        let file = write_tone("cut.wav", 1.0);
+        for cut in [[8000.0, CLEAR], [0.0, 60.0]] {
+            let mut speakers = Speakers::<Recorder>::default();
+            let mut sound = Heard {
+                place: None,
+                cut,
+                ..at(&file, 0.0)
+            };
+            speakers.settle(&[sound], Echo::NONE);
+            let [left, _] = speakers.listen();
+            assert!(left < 0.05, "{left}");
+            // It is changed while it plays.
+            sound.cut = [20.0, CLEAR];
+            speakers.update(&[sound], Echo::NONE);
+            let [left, _] = speakers.listen();
+            assert!((left - 0.5).abs() < 0.05, "{left}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     fn a_place_echoes_after_a_sound_is_over() {
         let file = write_tone("echo.wav", 0.15);
         let mut left = [0.0; 2];

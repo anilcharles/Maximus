@@ -1535,6 +1535,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        cues::Cue,
         document::{Body, Library},
         physics,
         scripts::{API, AttachedScript, Value, tests::built},
@@ -2515,6 +2516,8 @@ impl Script for Horn {
         me.start_sound();
         group("Music").volume(0.5);
         group("Musik").volume(0.5);
+        let steps = sound("Steps").set("ground", "GRASS").set("Speed", 2.5);
+        steps.set("Ground", "Lava").set("Moon", 1.0);
     }
     fn update(&mut self, me: Object, _dt: f32) {
         if time() > 0.5 {
@@ -2546,6 +2549,17 @@ impl Script for Horn {
             attenuation: None,
             folder: None,
         }));
+        let parameter = |name: &str, choices: &[&str]| CueKind::Parameter {
+            name: name.into(),
+            choices: choices.iter().map(|name| name.to_string()).collect(),
+            value: 0.0,
+        };
+        let mut cue = Cue::of_sounds(&[7]);
+        cue.add(parameter("Ground", &["Stone", "Grass"]), [0.0; 2]);
+        cue.add(parameter("Speed", &[]), [0.0; 2]);
+        let mut steps = SoundAsset::of_cue("Steps".into(), cue, None);
+        steps.id = 8;
+        document.sounds.push(Arc::new(steps));
         let id = document.add_script("test", Some(code));
         document.attach(&[1], id).unwrap();
         let mut test = Test::of(document);
@@ -2561,9 +2575,18 @@ impl Script for Horn {
             SoundOrder::Play(3, 7, At::Place(vec3(1.0, 2.0, 3.0))),
             SoundOrder::Start(own),
             SoundOrder::Group(1, 0.5, 0.0),
+            SoundOrder::Play(4, 8, At::Everywhere),
+            SoundOrder::Set(4, word("Ground"), CueValue::Word(word("Grass"))),
+            SoundOrder::Set(4, word("Speed"), CueValue::Number(2.5)),
         ];
         assert_eq!(orders, expected);
         let said = test.said();
+        for wrong in [
+            "Ground of the sound Steps can't be Lava",
+            "no parameter called Moon",
+        ] {
+            assert!(said.iter().any(|text| text.contains(wrong)), "{said:?}");
+        }
         assert!(
             said.iter().any(|text| text.contains("no sound called Hmu")),
             "{said:?}"

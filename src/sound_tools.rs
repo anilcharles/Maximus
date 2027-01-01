@@ -1,6 +1,6 @@
 //! What AI tools can do with sounds.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
+    cue_graph::arrange,
+    cues::{Cue, CueKind, CueNode},
     document::{Document, Object},
     editor::Editor,
     hearing::{At, OWN, Order},
@@ -29,6 +31,10 @@ pub struct ChangeSounds {
     /// sounds can share one.
     #[serde(default)]
     attenuations: Vec<Changed>,
+    /// Sound Cues to make or change. A cue is a sound of the assets that plays others by rules, such as one
+    /// of five steps, a little higher or lower each time. Objects and scripts play it like any other sound.
+    #[serde(default)]
+    cues: Vec<CueChange>,
     /// Sounds of the assets to change. What can be set: name, volume (0 to 4, 1 is as loud as the file),
     /// pitch (0.1 to 4, 2 is twice as fast), repeats, streams (read from the disk while it plays, for
     /// music and other long ones), plays_in_pause, group (the name of one of the Mixer: see change_mixer),
@@ -70,6 +76,27 @@ struct Changed {
     /// directional, and from 0 to 1: air (duller with the distance), walls (quieter behind something)
     /// and echo (how much goes to the echo of a volume).
     set: JsonObject,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CueChange {
+    /// Which one. A cue that isn't there is made.
+    name: String,
+    /// All nodes of its graph, in the place of those it had. Each is an object with id (a number of its own; 1
+    /// is for the output), kind, inputs (a list of {"from": the id of a node, "value": a number}), and
+    /// if you like label (what it is called) and at (two numbers, its place; without it for any node, all are
+    /// put in order). Kinds, with what else each has: output (volume, pitch); sound (sound: the name of a sound
+    /// or another cue); random (no_repeat; the value of an input is how often it comes, 0 to 1); in_order;
+    /// switch and blend (by: the id of a parameter. A switch plays the input that has the place of the
+    /// choice; a blend goes from input to input, where value is the number of each, or meters from the
+    /// camera without by); delay (from, to, in seconds); loop (times, 0 is without an end); series (one after
+    /// another); mix (all together; value is the volume); vary (volume in decibels, and pitch as a part, such as 0.08, both up and
+    /// down); fade (in, hold, out, in seconds; with hold 0 it ends by itself); cut (low, high, in hertz); attenuation
+    /// (attenuation: a name); doppler (amount); parameter (name, choices: words or an empty list for a number,
+    /// value: the number, or the place of a choice); comment (size: two numbers). What a script changes with
+    /// set is a parameter.
+    nodes: Vec<JsonObject>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -175,6 +202,104 @@ fn with_group(document: &Document, value: &Value) -> Result<Value, String> {
     }
 }
 
+/// Every kind of node as it is when it is new, by the name that files have for it.
+fn kinds() -> HashMap<String, CueKind> {
+    let comment = CueKind::Comment {
+        size: [240.0, 160.0],
+    };
+    let output = Cue::default().nodes.swap_remove(0).kind;
+    let all = CueKind::all().into_iter().chain([output, comment]);
+    all.map(|kind| {
+        (
+            shown(&kind)["kind"].as_str().unwrap_or("").to_string(),
+            kind,
+        )
+    })
+    .collect()
+}
+
+fn read_node(document: &Document, mut set: JsonObject) -> Result<CueNode, String> {
+    let kinds = kinds();
+    let kind = set.remove("kind");
+    let name = kind.as_ref().and_then(Value::as_str).unwrap_or("nothing");
+    let kind = kinds.get(name).ok_or_else(|| {
+        let mut names: Vec<_> = kinds.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        format!(
+            "The kind of a node is one of {}, not {name}.",
+            names.join(", ")
+        )
+    })?;
+    if let Some(value) = set.get_mut("attenuation") {
+        *value = with_id(document, value)?;
+    }
+    if let Some(value) = set.get_mut("sound") {
+        *value = match &*value {
+            Value::Null => Value::Null,
+            Value::String(name) => find_sound(document, name)?.into(),
+            _ => return Err("The sound of a node should be a name or null.".into()),
+        };
+    }
+    let usual = CueNode::new(0, kind.clone(), [0.0; 2]);
+    let own = shown(kind);
+    let mut names: Vec<_> = own
+        .as_object()
+        .into_iter()
+        .flat_map(|own| own.keys())
+        .collect();
+    names.retain(|name| *name != "kind");
+    let mut names: Vec<_> = names.into_iter().map(String::as_str).collect();
+    names.extend(["id", "at", "inputs", "by", "label"]);
+    with(&usual, set, &names).map_err(|error| format!("A node of the kind {name}: {error}"))
+}
+
+fn change_cue(editor: &mut Editor, change: CueChange) -> Result<(), String> {
+    let has_places = change.nodes.iter().all(|node| node.contains_key("at"));
+    let nodes = change.nodes.into_iter();
+    let nodes = nodes.map(|node| read_node(&editor.document, node));
+    let mut cue = Cue {
+        nodes: nodes.collect::<Result<_, _>>()?,
+    };
+    cue.check()?;
+    if !has_places {
+        arrange(&mut cue);
+    }
+    let id = match find_sound(&editor.document, &change.name) {
+        Ok(id) => id,
+        Err(_) => {
+            let made = editor.sound_act_quietly(SoundAct::NewCue(Vec::new()))?;
+            made.ok_or("It is gone.")?
+        }
+    };
+    let mut new = (**editor.document.sound(id).ok_or("It is gone.")?).clone();
+    if new.cue.is_none() {
+        return Err("This is a sound with a file, so it has no nodes.".into());
+    }
+    (new.name, new.cue) = (change.name, Some(cue));
+    editor.sound_act_quietly(SoundAct::Change(new.into()))?;
+    Ok(())
+}
+
+/// The nodes of a cue, with the names of what they use.
+fn shown_cue(document: &Document, cue: &Cue) -> Value {
+    let nodes = cue.nodes.iter().map(|node| {
+        let mut value = shown(node);
+        match node.kind {
+            CueKind::Sound { sound } => {
+                let sound = sound.and_then(|id| document.sound(id));
+                value["sound"] = sound.map(|sound| sound.name.clone()).into();
+            }
+            CueKind::Attenuation { attenuation } => {
+                let known = attenuation.and_then(|id| document.attenuation(id));
+                value["attenuation"] = known.map(|known| known.name.clone()).into();
+            }
+            _ => {}
+        }
+        value
+    });
+    nodes.collect()
+}
+
 fn change_object(editor: &mut Editor, change: ObjectChange) -> Result<(), String> {
     let place = find(editor, &change.object)?;
     let Some(mut set) = change.set else {
@@ -251,6 +376,10 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
         new.settings = with_settings(&new.settings, change.set)?;
         editor.sound_act_quietly(SoundAct::ChangeAttenuation(new.into()))?;
     }
+    for change in given.cues {
+        let name = change.name.clone();
+        change_cue(editor, change).map_err(|error| format!("{name}: {error}"))?;
+    }
     for mut change in given.sounds {
         let id = find_sound(&editor.document, &change.name)?;
         let known: SoundAsset = (**editor.document.sound(id).ok_or("It is gone.")?).clone();
@@ -271,7 +400,12 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
             "plays_in_pause",
             "attenuation",
         ];
-        let mut new = with(&known, change.set, &names)?;
+        let names = match known.cue.is_some() {
+            // The rest is in its nodes.
+            true => &["group", "priority", "plays_in_pause", "attenuation"][..],
+            false => &names[..],
+        };
+        let mut new = with(&known, change.set, names)?;
         is_within("volume", new.volume, VOLUME)?;
         is_within("pitch", new.pitch, PITCH)?;
         is_within("priority", new.priority, PRIORITY)?;
@@ -315,6 +449,12 @@ pub fn shown_sounds(document: &Document) -> Value {
         if let Some(value) = value.as_object_mut() {
             value.remove("id");
             value.remove("folder");
+        }
+        if let Some(cue) = &sound.cue {
+            value["cue"] = shown_cue(document, cue);
+            for name in ["volume", "pitch", "repeats", "streams"] {
+                value.as_object_mut().map(|value| value.remove(name));
+            }
         }
         value["played_by"] = document.players(sound.id).count().into();
         value
@@ -460,6 +600,55 @@ mod tests {
         });
         call(&mut editor, "change_sounds", gone).unwrap();
         assert!(editor.document.sounds.is_empty() && editor.document.attenuations.is_empty());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn cues_are_made_changed_and_described() {
+        let file = write_tone("cue_tool.wav", 0.1);
+        let mut editor = editor();
+        let cue = |nodes: Value| json!({ "cues": [{ "name": "Steps", "nodes": nodes }] });
+        let mut all = cue(json!([
+            { "id": 1, "kind": "output", "inputs": [{ "from": 2, "value": 1 }] },
+            { "id": 2, "kind": "switch", "by": 3, "inputs": [
+                { "from": 4, "value": 1 }, { "from": 5, "value": 1 },
+            ]},
+            { "id": 3, "kind": "parameter", "name": "Ground", "choices": ["Stone", "Grass"] },
+            { "id": 4, "kind": "sound", "sound": "Stone" },
+            { "id": 5, "kind": "vary", "pitch": 0.2, "inputs": [{ "from": 4, "value": 1 }] },
+        ]));
+        all["import"] = json!([{ "file": file, "name": "Stone" }]);
+        let answer = call(&mut editor, "change_sounds", all.clone()).unwrap();
+        let shown = &answer["sounds"][1];
+        assert_eq!(shown["name"], "Steps");
+        assert_eq!(shown["cue"][3]["sound"], "Stone");
+        // They are in order, from the left to the right.
+        let at = |place: usize| shown["cue"][place]["at"][0].as_f64().unwrap();
+        assert!(at(3) < at(4) && at(4) < at(1) && at(1) < at(0));
+        // What is shown can be given back.
+        let again = cue(shown["cue"].clone());
+        let before = editor.document.clone();
+        call(&mut editor, "change_sounds", again).unwrap();
+        assert!(editor.document == before);
+        let output = json!({ "id": 1, "kind": "output" });
+        for wrong in [
+            cue(json!([])),
+            cue(json!([output, { "id": 2, "kind": "bang" }])),
+            cue(json!([output, { "id": 2, "kind": "delay", "loud": 1 }])),
+            cue(json!([output, { "id": 2, "kind": "sound", "sound": "Steps" }])),
+            cue(json!([output, { "id": 2, "kind": "sound", "sound": "Wood" }])),
+            json!({ "cues": [{ "name": "Stone", "nodes": [output] }] }),
+            json!({ "sounds": [{ "name": "Steps", "set": { "volume": 0.5 } }] }),
+            json!({ "delete": ["Stone"] }),
+        ] {
+            assert!(
+                call(&mut editor, "change_sounds", wrong.clone()).is_err(),
+                "{wrong}"
+            );
+            assert!(editor.document == before, "{wrong}");
+        }
+        let gone = json!({ "delete": ["Steps", "Stone"] });
+        call(&mut editor, "change_sounds", gone).unwrap();
         std::fs::remove_file(file).unwrap();
     }
 

@@ -195,3 +195,9 @@ Do these by hand:
    While it plays, press F2 and Delete on a chosen group. Pause, and move a group into another: nothing is heard until it goes on.
    Open a project from before the Mixer: it has only the Master and sounds as before.
    Close and open the project. Make the panel taller until the strips show their effects.
+   Right click a sound in Assets and make a Sound Cue with it. Double click the cue: it opens in a tab. Add more sounds and a
+   Random from the list at the right. Press Play a few times: another one plays each time, and its nodes and wires light up.
+   Add a Switch and a Parameter with two choices by dragging wires into the empty space, and change the choice in the Preview
+   while Again and Again is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
+   some with C, and undo it all. Give the cue to an object, and change the parameter in a script with `set`. Try to delete a
+   sound that the cue plays: it says why not.

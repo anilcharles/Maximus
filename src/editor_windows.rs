@@ -218,6 +218,21 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Sound Cue",
+        &[
+            ("Enter", "Play it, or stop it"),
+            ("Right click", "Search for a node to add, or change one"),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("Drop a wire on a node", "Add an input to it"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag / click a value in a node", "Change it / type it"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            ("F", "Show what is selected, or everything"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),
