@@ -73,6 +73,8 @@ Do these by hand:
    with several, selected with Shift and a click or a box. Undo and redo it all. Save the scene:
    it keeps drawing behind the file window. Then open it again from the start screen, and quit with unsaved changes. Render choices should still
    be there after a restart.
+   Close Maximus and double click the project's file: Maximus opens with it. Change something and double click another
+   project: on a Mac, the open Maximus asks about the changes first, and elsewhere a second one opens. Open a project that ends in `.json` and save it: it keeps that ending.
    Double click the scene's tab and type another name, undo it, then add two scenes with + beside the tabs, change each,
    and go from one to the other: each is as you left it, also its camera and what can be undone. Open a material in one.
    With large models and images in one of them, going back to it takes well under a second. Export a model again
