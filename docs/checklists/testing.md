@@ -189,4 +189,6 @@ Do these by hand:
    changes at once and without a click, and the meters follow. Add a group inside another, rename it, drag it into another one and
    delete it. Let Music make way for Voices, and try each effect. Set At Once to 1: Heard Now says which sounds have no room. Walk
    away from a sound that repeats and come back: it goes on where it would be. Stop: the mix is still there, and Undo takes it back.
+   While it plays, press F2 and Delete on a chosen group. Pause, and move a group into another: nothing is heard until it goes on.
+   Open a project from before the Mixer: it has only the Master and sounds as before.
    Close and open the project. Make the panel taller until the strips show their effects.

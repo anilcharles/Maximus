@@ -20,8 +20,8 @@ use crate::{
     material_editor::Asset,
     material_ui::{asset_name, text_field},
     mixer::{
-        AT_ONCE, COMES_BACK, COMPRESSES, Effect, GOES_DOWN, Group, LIMITS, MASTER, MASTER_AT_ONCE,
-        Mixer, PART, QUIETER, STRENGTH, TONES, VOLUME, WhenFull,
+        AT_ONCE, COMES_BACK, COMPRESSES, Effect, GOES_DOWN, Group, LIMITS, MASTER, Mixer, PART,
+        QUIETER, STRENGTH, TONES, VOLUME, WhenFull,
     },
     widgets::*,
 };
@@ -1107,11 +1107,8 @@ impl Editor {
             };
             let bar = Bar {
                 name: "At Once",
-                usual: Some(if id == MASTER {
-                    MASTER_AT_ONCE as f32
-                } else {
-                    usual.at_once as f32
-                }),
+                // Older projects have another one for the Master than new ones.
+                usual: (id != MASTER).then_some(usual.at_once as f32),
                 unit: "",
                 hint,
                 words: &|value| count(value.round() as usize, "sound"),

@@ -864,7 +864,7 @@ fn new_code(module: &str) -> String {
         "// How to play it:
 // 1. Choose the object that this code belongs to, above.
 // 2. Press Play, above, or F5. Maximus compiles the code by itself.
-// 3. Esc stops the game and puts everything back.
+// 3. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1001,7 +1001,7 @@ impl Start {
                 "// How to play it:
 // 1. Choose the object that is this enemy, above. Game > Add Ready-Made Object > Add Enemy makes one.
 // 2. The scene needs someone to hunt: Game > Add Player.
-// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1034,7 +1034,7 @@ impl Enemy for {name} {{
             Self::Character => format!(
                 "// How to play it:
 // 1. Choose the object that is this character, above. Game > Add Ready-Made Object > Add Character makes one.
-// 2. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 2. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1066,7 +1066,7 @@ impl Character for {name} {{
                 "// How to play it:
 // 1. Choose the object to pick up, above. Game > Add Ready-Made Object > Add Pickup makes one.
 // 2. The scene needs someone to take it: Game > Add Player.
-// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1133,7 +1133,7 @@ impl Projectile for {name} {{
                 "// How to play it:
 // 1. Choose the object that is the door, above. Game > Add Ready-Made Object > Add Door makes one.
 // 2. The scene needs someone to open it for: Game > Add Player.
-// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1161,7 +1161,7 @@ impl Door for {name} {{
                 "// How to play it:
 // 1. Choose the box that is this place, above. Game > Add Ready-Made Object > Add Trigger makes one.
 // 2. The scene needs someone to go in: Game > Add Player.
-// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 
@@ -1201,7 +1201,7 @@ impl Trigger for {name} {{
             Self::Spawner => format!(
                 "// How to play it:
 // 1. Choose the object that shows the place, above. Game > Add Ready-Made Object > Add Spawner makes one.
-// 2. Press Play, above, or F5. Esc stops the game and puts everything back.
+// 2. Press Play, above, or F5. Esc stops the game and puts everything back but the mix.
 
 use maximus::*;
 

@@ -267,6 +267,7 @@ impl Editor {
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
         let playing = self.play != Play::Stopped;
+        let changeable = selected || self.group_in_play().is_some();
         let key = |key: &str| format!("{COMMAND}{key}");
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
         menu(ui, "File", |ui| {
@@ -304,9 +305,9 @@ impl Editor {
             self.item(ui, "Undo", &key("Z"), undo, Command::Undo);
             self.item(ui, "Redo", &shift_key("Z"), redo, Command::Redo);
             menu_line(ui);
-            self.item(ui, "Rename", "F2", selected, Command::Rename);
+            self.item(ui, "Rename", "F2", changeable, Command::Rename);
             self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
-            self.item(ui, "Delete", "Delete", selected, Command::Delete);
+            self.item(ui, "Delete", "Delete", changeable, Command::Delete);
             let some = editable && !self.document.objects.is_empty();
             let object = editable && !self.selected.is_empty() && self.is_scene_seen();
             self.item(ui, "Hide or Show", "H", object, Command::HideSelected);
