@@ -20,6 +20,7 @@ use crate::{
         axes_in_view,
     },
     editor_windows::short,
+    file_assets::{FileAct, FileKind},
     folder_ui::{Dragged, Line},
     folders::{FolderAct, Kind},
     icons::{self, Icon},
@@ -277,9 +278,7 @@ impl Editor {
             self.item(ui, "New Scene", &shift_key("N"), editable, command);
             self.scene_menu(ui, self.scenes.place());
             menu_line(ui);
-            self.item(ui, "Import 3D Model…", "", editable, Command::Import);
-            let command = Command::Material(Act::Import(None));
-            self.item(ui, "Import Image…", &shift_key("I"), editable, command);
+            self.file_import_items(ui, editable);
             menu_line(ui);
             self.item(ui, "Save", &key("S"), saves, Command::Save);
             self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
@@ -1912,7 +1911,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 8] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 9] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -1931,9 +1930,9 @@ impl Editor {
                 search(ui, &mut self.searches[1], room.clamp(70.0, 200.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(editable, |ui| {
-                    if ui.button("Import Image…").clicked() {
-                        self.act(Act::Import(None));
-                    }
+                    Popup::menu(&drop_button(ui, "Import")).show(|ui| {
+                        self.import_items(ui, editable);
+                    });
                     if ui.button("New Code File").clicked() {
                         self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
@@ -1967,14 +1966,15 @@ impl Editor {
                         document.reusables.len(),
                     ),
                 };
-                let sky = self.far_object(Shape::Sky);
-                let file =
-                    sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
-                let skies = usize::from(file.is_some() && self.example.is_none());
+                let files = |kind| match self.example {
+                    Some(_) => 0,
+                    None => document.files_of_kind(kind).count(),
+                };
+                let (models, skies) = (files(FileKind::Model), files(FileKind::Hdri));
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
-                let all = shapes + materials + images + scenes + skies + codes + reusables;
+                let all = shapes + models + materials + images + scenes + skies + codes + reusables;
                 let sizes = [
-                    all, shapes, materials, images, scenes, skies, codes, reusables,
+                    all, shapes, models, materials, images, scenes, skies, codes, reusables,
                 ];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
@@ -1990,7 +1990,7 @@ impl Editor {
                         self.folder = index;
                     }
                     // Dropped here, it leaves its folder.
-                    if matches!(index, 0 | 2 | 3 | CODE_FOLDER | REUSABLE_FOLDER) {
+                    if !matches!(index, 1 | EXAMPLE_FOLDER) {
                         self.drop_asset(&response, None, editable);
                     }
                     // The person's own folders come first, where a new one is seen at once.
@@ -2062,13 +2062,11 @@ impl Editor {
                         });
                     }
                     self.reusable_tiles(ui, &found);
+                    self.file_tiles(ui, &found);
                     self.material_tiles(ui, &found);
                     self.code_tiles(ui, &found);
-                    if matches!(self.folder, 0 | 5) {
-                        self.sky_tiles(ui, &found, editable);
-                    }
                     let name = scenes::title(V8.id);
-                    if matches!(self.folder, 0 | 4) && found(&name) {
+                    if matches!(self.folder, 0 | EXAMPLE_FOLDER) && found(&name) {
                         let response = tile(ui, &name, None, true);
                         let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
                         example_picture(ui, V8.id, picture);
@@ -2079,7 +2077,7 @@ impl Editor {
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
-                        if !matches!(self.folder, 0 | 4) || !found(&name) {
+                        if !matches!(self.folder, 0 | EXAMPLE_FOLDER) || !found(&name) {
                             continue;
                         }
                         let response = tile(ui, &name, None, true);
@@ -2128,12 +2126,24 @@ impl Editor {
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
         menu_line(ui);
+        self.import_items(ui, editable);
+    }
+
+    /// Everything that can be brought into the assets.
+    fn import_items(&mut self, ui: &mut Ui, editable: bool) {
+        self.file_import_items(ui, editable);
+        let command = Command::Code(CodeAct::Import);
+        self.item(ui, "Import Code File…", "", editable, command);
+    }
+
+    fn file_import_items(&mut self, ui: &mut Ui, editable: bool) {
+        let command = Command::File(FileAct::Import(FileKind::Model));
+        self.item(ui, "Import 3D Model…", "", editable, command);
         let keys = format!("{SHIFT}{COMMAND}I");
         let command = Command::Material(Act::Import(None));
         self.item(ui, "Import Image…", &keys, editable, command);
-        self.item(ui, "Import 3D Model…", "", editable, Command::Import);
-        let command = Command::Code(CodeAct::Import);
-        self.item(ui, "Import Code File…", "", editable, command);
+        let command = Command::File(FileAct::Import(FileKind::Hdri));
+        self.item(ui, "Import HDRI…", "", editable, command);
     }
 
     fn console(&mut self, ui: &mut Ui) {
@@ -2288,9 +2298,10 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 8] = [
+pub const ASSET_FOLDERS: [&str; 9] = [
     "All",
     "Shapes",
+    "Models",
     "Materials",
     "Images",
     "Examples",
@@ -2298,9 +2309,14 @@ pub const ASSET_FOLDERS: [&str; 8] = [
     "Code",
     "Reusable",
 ];
-/// Which of them has the code files.
-pub const CODE_FOLDER: usize = 6;
-pub const REUSABLE_FOLDER: usize = 7;
+/// Where they are in that list.
+pub const MODEL_FOLDER: usize = 2;
+pub const MATERIAL_FOLDER: usize = 3;
+pub const IMAGE_FOLDER: usize = 4;
+const EXAMPLE_FOLDER: usize = 5;
+pub const SKY_FOLDER: usize = 6;
+pub const CODE_FOLDER: usize = 7;
+pub const REUSABLE_FOLDER: usize = 8;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()

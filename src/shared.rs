@@ -96,6 +96,7 @@ impl Document {
         self.take_materials(from, &theirs, &mine);
         let old = std::mem::replace(&mut self.reusables, from.reusables.clone());
         self.follow_all(&old);
+        self.take_files(from);
         self.forget_sources();
         for object in &mut self.objects {
             object.scripts.retain(|given| is_known(given.script));
@@ -219,7 +220,9 @@ impl Document {
         let images = self.images.iter().map(|known| &known.folder);
         let scripts = self.scripts.iter().map(|known| &known.folder);
         let reusables = self.reusables.iter().map(|known| &known.folder);
-        let named = materials.chain(images).chain(scripts).chain(reusables);
+        let files = self.files.iter().map(|known| &known.folder);
+        let named = materials.chain(images).chain(scripts);
+        let named = named.chain(reusables).chain(files);
         let mut missing: Vec<String> = Vec::new();
         for name in named.flatten() {
             if !self.asset_folders.contains(name) && !missing.contains(name) {
@@ -530,7 +533,7 @@ mod tests {
     use glam::Vec3;
 
     use super::*;
-    use crate::document::Shape;
+    use crate::document::{Shape, VERSION};
 
     const RULES: &str = "use maximus::*;\ngame! { pub struct Rules {} }\nimpl Game for Rules {}";
 
@@ -659,7 +662,7 @@ mod tests {
         file.others[0].scripts.reverse();
         let text = serde_json::to_string(&file).unwrap();
         let version = |number: u32| format!("\"version\":{number},");
-        let text = text.replace(&version(WITH_SHARED), &version(WITH_SHARED - 1));
+        let text = text.replace(&version(VERSION), &version(WITH_SHARED - 1));
         let read = Document::parse(&text).unwrap();
         let names = |document: &Document| -> Vec<String> {
             document

@@ -14,6 +14,7 @@ use crate::{
     code_editor::{CODE_FILES, CodeAct},
     editor::{Command, Editor, Request, with_ending},
     editor_windows::short,
+    file_assets::FileKind,
     material_editor::{Act, IMAGE_FILES},
     pictures::{clean, full_path},
 };
@@ -28,7 +29,8 @@ const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 #[derive(Clone, PartialEq, Debug)]
 pub enum Purpose {
     Open,
-    Import,
+    /// Something for the assets.
+    Import(FileKind),
     /// Animations for the selected characters.
     Animations,
     /// An HDRI for the sky.
@@ -68,8 +70,8 @@ impl Editor {
     /// Shows the system's window to choose a file. `check_file_window` goes on when it closes.
     pub fn ask_for_file(&mut self, purpose: Purpose) {
         let (name, endings) = match purpose {
-            Purpose::Import | Purpose::Animations => MODELS,
-            Purpose::Hdri => SKIES,
+            Purpose::Import(FileKind::Model) | Purpose::Animations => MODELS,
+            Purpose::Import(FileKind::Hdri) | Purpose::Hdri => SKIES,
             Purpose::Copy(_) => PICTURES,
             Purpose::Image(_) => IMAGE_FILES,
             Purpose::Code => CODE_FILES,
@@ -86,7 +88,7 @@ impl Editor {
         let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
         match &purpose {
             Purpose::Open
-            | Purpose::Import
+            | Purpose::Import(_)
             | Purpose::Animations
             | Purpose::Hdri
             | Purpose::Image(_)
@@ -153,7 +155,7 @@ impl Editor {
         let path = path?;
         match purpose {
             Purpose::Open => self.run_now(Command::OpenFile(path)),
-            Purpose::Import => self.run_now(Command::ImportFile(path)),
+            Purpose::Import(_) => self.run_now(Command::ImportFile(path)),
             Purpose::Animations => self.run_now(Command::AddAnimations(path)),
             Purpose::Hdri => self.run_now(Command::SetHdri(path)),
             Purpose::Image(node) => self.run_now(Command::Material(Act::ImportChosen(path, node))),

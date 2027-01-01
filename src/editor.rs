@@ -22,6 +22,7 @@ use crate::{
     code_editor::{CodeAct, CodeTabs},
     demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
+    file_assets::FileAct,
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
     folder_ui::Renaming,
@@ -83,9 +84,9 @@ pub enum Command {
     Quit,
     Undo,
     Redo,
-    /// Asks for a file with a 3D model, and adds what is in it.
-    Import,
+    /// Puts a 3D model or an HDRI into the assets.
     ImportFile(PathBuf),
+    File(FileAct),
     /// Asks for a file with animations for the selected characters, and adds them.
     ChooseAnimations,
     AddAnimations(PathBuf),
@@ -912,6 +913,9 @@ impl Editor {
 
     /// The scene, if it is not the one that was asked for last.
     pub fn take_changed_scene(&mut self) -> Option<Scene> {
+        if self.changed {
+            self.load_used_models();
+        }
         std::mem::take(&mut self.changed).then(|| {
             self.sent = self.document.clone();
             self.sent_moves = self.moves();
@@ -1265,10 +1269,8 @@ impl Editor {
                     self.go_to(document);
                 }
             }
-            Command::Import => {
-                self.ask_for_file(Purpose::Import);
-            }
             Command::ImportFile(path) => self.import(&path),
+            Command::File(act) => self.file_act(act),
             Command::ChooseAnimations => self.ask_for_file(Purpose::Animations),
             Command::AddAnimations(path) => self.add_animation_file(&path),
             Command::PreviewCharacters => {
@@ -1339,6 +1341,7 @@ impl Editor {
             Command::Delete if self.materials.asset.is_some() => match self.materials.asset {
                 Some(Asset::Material(id)) => self.run_act(Act::Delete(id)),
                 Some(Asset::Image(id)) => self.run_act(Act::DeleteImage(id)),
+                Some(Asset::File(id)) => self.file_act(FileAct::Delete(id)),
                 Some(Asset::Code(id)) => self.run_code_act(CodeAct::Delete(id)),
                 Some(Asset::Reusable(id)) => self.run_reuse_act(ReuseAct::Delete(id)),
                 _ => {}
@@ -1650,46 +1653,35 @@ impl Editor {
         place
     }
 
-    fn import(&mut self, path: &Path) {
-        match self.read_model(path, None) {
-            Ok((objects, _)) => self.add(objects),
-            // Such a file is for the character that is selected.
-            Err(_)
-                if self.library.is_only_animations(path)
-                    && !self.selected_characters().is_empty() =>
-            {
-                self.add_animation_file(path);
-            }
-            Err(error) => self.fail(error),
-        }
-    }
-
-    /// The pieces of a model, as far from each other as in the file, and what the file has that is
-    /// not shown. The first goes to `place`, or next to what is in the middle of the view.
-    pub fn read_model(
+    /// The pieces of a model in the assets, as far from each other as in the file, and what the file has
+    /// that is not shown. The first goes to `place`, or all stand at a point of the window, or next to
+    /// what is in the middle of the view.
+    pub fn placed_model(
         &mut self,
-        path: &Path,
+        file: &Path,
         place: Option<Vec3>,
+        point: Option<Pos2>,
     ) -> Result<(Vec<Object>, Vec<&'static str>), String> {
-        let (mut objects, notes) = self.library.import(path)?;
+        let (mut objects, notes) = self.library.import(file)?;
         let first = objects.first().ok_or("There is nothing in this file.")?;
         let moved = match place {
             Some(place) => place - first.position,
             None => {
-                let moved = (self.free_place(first, None) - first.position).with_y(0.0);
-                let lowest =
-                    |object: &Object| object.position.y + self.library.corners(object)[0].y;
-                let lowest = objects.iter().map(lowest).fold(f32::INFINITY, f32::min);
+                let low = |object: &Object| self.library.corners(object)[0].y;
+                let free = self.free_place(first, point);
+                // What the model stands on, instead of its first piece.
+                let floor = match point {
+                    Some(_) => free.y - (-low(first) * first.scale.y).max(0.0),
+                    None => 0.0,
+                };
+                let lowest = objects.iter().map(|object| object.position.y + low(object));
+                let lowest = lowest.fold(f32::INFINITY, f32::min);
                 // Nothing starts below the floor.
-                moved + Vec3::Y * (-lowest).max(0.0)
+                (free - first.position).with_y(floor + (-lowest).max(0.0))
             }
         };
         for object in &mut objects {
             object.position += moved;
-        }
-        self.say(Level::Info, format!("Imported {}", path.display()));
-        for note in &notes {
-            self.say(Level::Warning, *note);
         }
         Ok((objects, notes))
     }
@@ -2953,6 +2945,8 @@ mod tests {
         assert!(!editor.show_start);
         run(&mut editor, Command::ImportFile("nothing.glb".into()));
         assert!(editor.alert.is_some());
+        let model = editor.document.files[0].id;
+        run(&mut editor, Command::File(FileAct::Place(model, None)));
         assert_eq!(editor.document.objects.len(), before + 1);
         let object = editor.selected_object().unwrap();
         let low = editor.library.corners(object)[0].y;

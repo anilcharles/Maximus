@@ -1,8 +1,7 @@
-//! Folders that sort the objects in the hierarchy, and the materials, images, code files and reusable
-//! objects in the assets.
+//! Folders that sort the objects in the hierarchy, and what is in the assets.
 //!
 //! They only sort: a folder has no place in the scene, and deleting one keeps what is in it. Each
-//! object, and each thing in the assets, says which folder it is in, by name.
+//! object and asset says which folder it is in, by name.
 
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ pub enum FolderAct {
     Delete(Kind, String),
     /// Objects by their place in the list. Without a folder, they leave theirs.
     MoveObjects(Vec<usize>, Option<String>),
-    /// Something in the assets.
+    /// Anything in the assets that isn't a shape.
     MoveAsset(Asset, Option<String>),
 }
 
@@ -101,8 +100,9 @@ impl Document {
                     }
                     Asset::Code(id) => self.script_mut(id)?.folder.clone_from(folder),
                     Asset::Reusable(id) => self.reusable_mut(id)?.folder.clone_from(folder),
-                    Asset::Shape(_) | Asset::Hdri => {
-                        let text = "Shapes and skies don't go into folders.";
+                    Asset::File(id) => self.file_mut(id)?.folder.clone_from(folder),
+                    Asset::Shape(_) => {
+                        let text = "Shapes don't go into folders.";
                         return Err(text.into());
                     }
                 }
@@ -118,7 +118,8 @@ impl Document {
             Asset::Image(id) => self.image(id)?.folder.as_deref(),
             Asset::Code(id) => self.script(id)?.folder.as_deref(),
             Asset::Reusable(id) => self.reusable(id)?.folder.as_deref(),
-            Asset::Shape(_) | Asset::Hdri => None,
+            Asset::File(id) => self.file(id)?.folder.as_deref(),
+            Asset::Shape(_) => None,
         }
     }
 
@@ -153,6 +154,11 @@ impl Document {
                 for known in &mut self.reusables {
                     if is_in(&known.folder) {
                         Arc::make_mut(known).folder = to.cloned();
+                    }
+                }
+                for file in &mut self.files {
+                    if is_in(&file.folder) {
+                        Arc::make_mut(file).folder = to.cloned();
                     }
                 }
                 for script in &mut self.scripts {

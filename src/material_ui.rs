@@ -11,8 +11,10 @@ use glam::UVec2;
 use crate::{
     document::Object,
     editor::{Command, Editor},
-    editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
+    editor_ui::{COMMAND, IMAGE_FOLDER, MATERIAL_FOLDER, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
+    file_assets::FileAct,
+    file_ui::icon_of,
     graph_ui::{TINTS, addition_row, color_parts, group_color, is_found, kind_row, paint_color},
     icons,
     material_editor::{Act, Asset, Edit},
@@ -1357,7 +1359,8 @@ impl Editor {
     pub fn asset_inspector(&mut self, ui: &mut Ui, asset: Asset) {
         let rename = std::mem::take(&mut self.rename);
         match asset {
-            Asset::Shape(_) | Asset::Hdri => {}
+            Asset::Shape(_) => {}
+            Asset::File(id) => self.file_inspector(ui, id, rename),
             Asset::Code(id) => self.code_inspector(ui, id, rename),
             Asset::Reusable(id) => self.reusable_inspector(ui, id, rename),
             Asset::Material(id) => {
@@ -1474,7 +1477,7 @@ impl Editor {
         }
         let editable = self.can_edit();
         let own = self.seen_asset_folder();
-        if matches!(self.folder, 0 | 2) || own.is_some() {
+        if matches!(self.folder, 0 | MATERIAL_FOLDER) || own.is_some() {
             let mut materials = self.document.materials.clone();
             materials.retain(|known| own.is_none() || known.folder == own);
             materials.sort_by_key(|material| material.name.to_lowercase());
@@ -1524,7 +1527,7 @@ impl Editor {
                 response.on_hover_text(format!("{}\n{hint}", material.name));
             }
         }
-        if matches!(self.folder, 0 | 3) || own.is_some() {
+        if matches!(self.folder, 0 | IMAGE_FOLDER) || own.is_some() {
             let mut images = self.document.images.clone();
             images.retain(|known| own.is_none() || known.folder == own);
             images.sort_by_key(|image| image.name.to_lowercase());
@@ -1550,7 +1553,7 @@ impl Editor {
         }
     }
 
-    fn asset_tile(
+    pub fn asset_tile(
         &mut self,
         ui: &mut Ui,
         name: &str,
@@ -1559,6 +1562,7 @@ impl Editor {
     ) -> Response {
         let icon = match (asset, picture) {
             (Asset::Image(_), None) => Some(icons::IMAGE),
+            (Asset::File(id), None) => (self.document.file(id)).map(|file| icon_of(file.kind)),
             _ => None,
         };
         let response = tile(ui, name, icon, true);
@@ -1596,12 +1600,17 @@ impl Editor {
         }
         if response.dragged()
             && let Some(point) = ui.ctx().pointer_latest_pos()
-            && let Some(picture) = picture
         {
             let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
             let painter = ui.ctx().layer_painter(layer);
             let square = Rect::from_center_size(point, Vec2::splat(44.0));
-            painter.image(picture, square, WHOLE, Color32::from_white_alpha(230));
+            match (picture, icon) {
+                (Some(picture), _) => {
+                    painter.image(picture, square, WHOLE, Color32::from_white_alpha(230));
+                }
+                (None, Some(icon)) => icon.paint(&painter, square.shrink(8.0), Color32::WHITE),
+                (None, None) => {}
+            }
         }
         response
     }
@@ -1646,10 +1655,9 @@ impl Editor {
                 self.commands.push(Command::Select(Some(index)));
             }
             (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, vec![index])),
-            (Asset::Hdri, _) => {
-                if let Some(file) = self.sky_file() {
-                    self.commands.push(Command::SetHdri(file));
-                }
+            (Asset::File(id), _) => {
+                let place = FileAct::Place(id, Some(point));
+                self.commands.push(Command::File(place));
             }
             // See `drop_code` and `drop_reusable`.
             (Asset::Code(_) | Asset::Reusable(_), _) | (_, None) => {}
@@ -1856,7 +1864,7 @@ pub fn asset_name(
     })
 }
 
-fn big_picture(ui: &mut Ui, picture: Option<TextureId>) {
+pub fn big_picture(ui: &mut Ui, picture: Option<TextureId>) {
     let size = vec2(ui.available_width(), 132.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let square = Rect::from_center_size(rect.center(), Vec2::splat(120.0));

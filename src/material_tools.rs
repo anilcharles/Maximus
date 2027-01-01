@@ -15,7 +15,8 @@ use crate::{
     },
     materials::Source,
     tools::{
-        Nothing, Outcome, all_or_nothing, find_all, folder, named, needs_editing, needs_list, shown,
+        Nothing, Outcome, all_or_nothing, find_all, find_file, folder, named, needs_editing,
+        needs_list, shown,
     },
 };
 
@@ -230,6 +231,9 @@ pub struct DeleteMaterials {
     /// The names of images that no material uses. Their files stay.
     #[serde(default)]
     images: Vec<String>,
+    /// The names of 3D models and HDRIs that no object uses. Their files stay.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -245,7 +249,8 @@ pub struct ImportImage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenameImage {
-    /// The name of the image.
+    /// The name of the image, the 3D model or the HDRI. An image comes first, so give the path of a model
+    /// that has the same name.
     image: String,
     /// What it should be called.
     name: String,
@@ -823,10 +828,11 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
         .materials
         .iter()
         .chain(&given.images)
+        .chain(&given.files)
         .cloned()
         .collect();
     if names.is_empty() {
-        return Err("Name at least one material or image.".into());
+        return Err("Name at least one material, image or file.".into());
     }
     all_or_nothing(editor, |editor| {
         for name in &given.materials {
@@ -836,6 +842,10 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
         for name in &given.images {
             let id = find_image(&editor.document, name)?;
             editor.act_quietly(Act::DeleteImage(id))?;
+        }
+        for name in &given.files {
+            let id = find_file(&editor.document, name)?;
+            editor.document.delete_file(id)?;
         }
         Ok(())
     })?;
@@ -873,11 +883,19 @@ pub fn import_image(editor: &mut Editor, given: ImportImage) -> Result<Outcome, 
 
 pub fn rename_image(editor: &mut Editor, given: RenameImage) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    let id = find_image(&editor.document, &given.image)?;
-    editor.act_quietly(Act::RenameImage(id, given.name))?;
-    let name = editor.document.image(id).map(|image| image.name.clone());
+    let name = match find_image(&editor.document, &given.image) {
+        Ok(id) => {
+            editor.act_quietly(Act::RenameImage(id, given.name))?;
+            editor.document.image(id).map(|image| image.name.clone())
+        }
+        Err(error) => {
+            let id = find_file(&editor.document, &given.image).map_err(|_| error)?;
+            editor.document.rename_file(id, &given.name)?;
+            editor.document.file(id).map(|file| file.name.clone())
+        }
+    };
     Ok(Outcome::Done(
-        format!("Renamed the image {}", given.image),
+        format!("Renamed {}", given.image),
         json!({ "name": name }),
     ))
 }

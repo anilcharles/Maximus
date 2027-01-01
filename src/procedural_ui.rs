@@ -199,6 +199,15 @@ impl Editor {
                         layer.things.extend(Thing::new(object));
                     }
                 }
+                let models = self.models_to_place();
+                if !models.is_empty() {
+                    menu_line(ui);
+                }
+                for object in models.iter().take(LISTED) {
+                    if menu_item(ui, &object.name, "From Assets", false, true) {
+                        layer.things.extend(Thing::new(object));
+                    }
+                }
             });
         });
     }
@@ -290,7 +299,7 @@ fn summary(generation: &Generation, made: &Made, document: &Document) -> String 
     }
 }
 
-fn shortened(name: &str) -> String {
+pub fn shortened(name: &str) -> String {
     match name.chars().count() {
         ..=20 => name.into(),
         _ => name.chars().take(19).chain(['…']).collect(),

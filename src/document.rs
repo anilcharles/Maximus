@@ -16,6 +16,7 @@ use crate::{
     characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
     displacement,
     environment::Environment,
+    file_assets::{FileAsset, FileKind, full_path},
     material_graph::Graph,
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
@@ -49,12 +50,14 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
 /// larger, and more inputs the Material node.
 const WITH_LARGE_NODES: u32 = 12;
+/// The first one whose models and HDRIs all have to be in the assets.
+const WITH_FILES: u32 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -451,7 +454,7 @@ impl Object {
     }
 
     /// The files of its model, or of those that it places.
-    fn models(&self) -> Vec<&PathBuf> {
+    pub fn models(&self) -> Vec<&PathBuf> {
         let placed = self.generation.iter().flat_map(Generation::objects);
         let placed = placed.filter_map(|object| object.model.as_ref());
         self.model.iter().chain(placed).collect()
@@ -469,7 +472,7 @@ impl Object {
     }
 
     /// The other files that its animations are from.
-    fn animation_files(&self) -> &[PathBuf] {
+    pub fn animation_files(&self) -> &[PathBuf] {
         self.animator.as_ref().map_or(&[], |own| &own.files)
     }
 
@@ -772,6 +775,9 @@ pub struct Document {
     pub materials: Vec<Arc<MaterialAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Arc<ImageAsset>>,
+    /// The 3D models and HDRIs. Objects can only use those that are here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Arc<FileAsset>>,
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
@@ -781,8 +787,7 @@ pub struct Document {
     /// Objects that every scene of the project can have, as often as needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reusables: Vec<Arc<Reusable>>,
-    /// The folders that sort the hierarchy, and those of the materials, images, code files
-    /// and reusable objects.
+    /// The folders that sort the hierarchy, and those of the assets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -821,6 +826,7 @@ impl Default for Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             scripts: Vec::new(),
             rules_off: Vec::new(),
             reusables: Vec::new(),
@@ -915,6 +921,7 @@ impl Document {
             clips: Vec::new(),
             materials: Vec::new(),
             images: Vec::new(),
+            files: Vec::new(),
             scripts: Vec::new(),
             rules_off: Vec::new(),
             reusables: Vec::new(),
@@ -957,6 +964,9 @@ impl Document {
         }
         for image in &mut self.images {
             change(&mut Arc::make_mut(image).file);
+        }
+        for asset in &mut self.files {
+            change(&mut Arc::make_mut(asset).file);
         }
         for other in &mut self.others {
             other.change_files(change);
@@ -1021,6 +1031,10 @@ impl Document {
         }
         self.objects.iter().try_for_each(Object::check)?;
         let had_small_nodes = self.version < WITH_LARGE_NODES;
+        if self.version < WITH_FILES {
+            self.register_files();
+        }
+        self.check_files()?;
         self.version = VERSION;
         self.engine = None;
         if let Some(View { from, to }) = self.view
@@ -1360,6 +1374,11 @@ pub struct Library {
     /// In the order of `SHAPES`.
     shapes: Vec<Look>,
     models: Vec<Loaded>,
+    /// The models in the assets, whether the scene uses them or not. Only those that it does are
+    /// among the meshes and images here, which the graphics card gets.
+    assets: HashMap<PathBuf, Arc<ReadModel>>,
+    /// Those that the scene can't use, such as with too much detail. That was said once.
+    refused: HashSet<PathBuf>,
     animations: Vec<LoadedAnimations>,
     /// The characters that were asked for. Finding out how far one reaches takes a moment.
     casts: Mutex<HashMap<CastKey, Option<Arc<Cast>>>>,
@@ -1422,6 +1441,8 @@ impl Library {
                 })
                 .collect(),
             models: Vec::new(),
+            assets: HashMap::new(),
+            refused: HashSet::new(),
             animations: Vec::new(),
             casts: Mutex::default(),
             own_meshes: meshes.len(),
@@ -1528,6 +1549,60 @@ impl Library {
             return Err(format!("{} has no animations", path.display()));
         }
         Ok(names)
+    }
+
+    /// Reads a model for the assets, unless it is known and still the same.
+    pub fn read_asset(&mut self, path: &Path) -> Result<Arc<ReadModel>, String> {
+        let read = self.files.model(path, self.cache.as_ref())?;
+        self.assets.insert(path.into(), read.clone());
+        self.refused.remove(path);
+        Ok(read)
+    }
+
+    /// A model of the assets, if it could be read.
+    pub fn asset(&self, path: &Path) -> Option<&Arc<ReadModel>> {
+        self.assets.get(path)
+    }
+
+    /// Whether the scene can use a model at once.
+    pub fn has_model(&self, path: &Path) -> bool {
+        self.models.iter().any(|model| model.path == path)
+    }
+
+    pub fn has_animations(&self, path: &Path) -> bool {
+        self.animations.iter().any(|known| known.path == path)
+    }
+
+    /// Whether a model of the assets could be read, and was not refused since.
+    pub fn can_load(&self, path: &Path) -> bool {
+        self.assets.contains_key(path) && !self.refused.contains(path)
+    }
+
+    /// Lets the scene use a model of the assets, or only its animations.
+    pub fn load_used(&mut self, path: &Path, only_animations: bool) -> Result<(), String> {
+        let loaded = match only_animations {
+            true => self.load_animations(path).map(|_| ()),
+            false => self.load(path).map(|_| ()),
+        };
+        if loaded.is_err() {
+            self.refused.insert(path.into());
+        }
+        loaded
+    }
+
+    /// Reads a model again where the scene uses it, if its file was changed. Returns true if it was.
+    pub fn reload(&mut self, path: &Path) -> Result<bool, String> {
+        let mut known = self.models.iter().filter(|model| model.path == path);
+        let is_old = known.any(|model| !model.read.is_current());
+        if is_old {
+            self.load(path)?;
+        }
+        let mut known = self.animations.iter().filter(|known| known.path == path);
+        let has_old = known.any(|known| !known.read.is_current());
+        if has_old {
+            self.load_animations(path)?;
+        }
+        Ok(is_old || has_old)
     }
 
     fn forget_casts(&mut self) {
@@ -1639,6 +1714,8 @@ impl Library {
     /// said before.
     pub fn load_with_steps(&mut self, document: &Document, steps: &[&Document]) -> Vec<String> {
         self.models.clear();
+        self.assets.clear();
+        self.refused.clear();
         self.animations.clear();
         self.forget_casts();
         self.images.clear();
@@ -1648,15 +1725,39 @@ impl Library {
         self.made.clear();
         let own = files_of(&[document]);
         let more = files_of(steps);
+        let documents = std::iter::once(&document).chain(steps);
+        let assets = documents.flat_map(|document| document.files_of_kind(FileKind::Model));
+        let mut seen = HashSet::new();
+        let assets = assets.map(|asset| asset.file.as_path());
+        let assets: Vec<_> = assets.filter(|path| seen.insert(*path)).collect();
         let all = Files {
-            models: [&own.models[..], &more.models].concat(),
+            models: [&own.models[..], &more.models, &assets].concat(),
             animations: [&own.animations[..], &more.animations].concat(),
             images: [&own.images[..], &more.images].concat(),
             skies: [&own.skies[..], &more.skies].concat(),
         };
         self.files.open_scene(all, self.cache.as_ref());
-        let errors = self.load_files(&own);
+        let mut errors = self.load_files(&own);
         self.load_files(&more);
+        for asset in document.files_of_kind(FileKind::Model) {
+            // What the scene uses was said to be missing already.
+            if let Err(error) = self.read_asset(&asset.file)
+                && !errors.contains(&error)
+            {
+                errors.push(error);
+            }
+        }
+        for path in assets {
+            let _ = self.read_asset(path);
+        }
+        // What went wrong with these is among the errors, or was said before.
+        let used = own.models.iter().chain(&more.models);
+        let refused = used.filter(|path| !self.has_model(path));
+        self.refused = refused.map(|path| path.to_path_buf()).collect();
+        let used = own.animations.iter().chain(&more.animations);
+        let refused = used.filter(|path| !self.has_animations(path));
+        let refused: Vec<_> = refused.map(|path| path.to_path_buf()).collect();
+        self.refused.extend(refused);
         errors
     }
 
@@ -1679,12 +1780,11 @@ impl Library {
 
     /// Whether a file that was imported has animations, but nothing to see.
     pub fn is_only_animations(&self, path: &Path) -> bool {
-        let Ok(path) = absolute(path) else {
+        let Ok(path) = full_path(path) else {
             return false;
         };
-        let mut known = self.models.iter();
-        let known = known.find(|model| model.path == path);
-        known.is_some_and(|model| model.pieces.is_empty() && !model.read.animations.is_empty())
+        let known = self.asset(&path);
+        known.is_some_and(|read| read.shown().next().is_none() && !read.animations.is_empty())
     }
 
     /// Lets go of what was kept for scenes that aren't open.
@@ -1696,30 +1796,13 @@ impl Library {
     /// Reads a model. Returns an object for each of its pieces, placed as in the file, and what
     /// the file has that is not shown.
     pub fn import(&mut self, path: &Path) -> Result<(Vec<Object>, Vec<&'static str>), String> {
-        let path = absolute(path).map_err(|error| error.to_string())?;
+        let path = full_path(path)?;
         let notes = self.load(&path)?;
         let known = self.models.iter().find(|model| model.path == path);
-        let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let pieces = known.iter().flat_map(|model| &model.pieces).enumerate();
-        let shown = pieces.filter(|(_, piece)| !piece.coarser);
-        let shown: Vec<_> = shown.collect();
-        if shown.is_empty() {
+        let mut objects = known.map_or_else(Vec::new, |known| known.read.objects(&path));
+        if objects.is_empty() {
             return Err(only_animations(&path));
         }
-        let objects = shown
-            .iter()
-            .map(|(piece, LoadedPiece { name, position, .. })| Object {
-                name: if name.trim().is_empty() {
-                    file_name.clone().into_owned()
-                } else {
-                    name.clone()
-                },
-                model: Some(path.clone()),
-                piece: *piece,
-                position: *position,
-                ..Object::new(Shape::Model)
-            });
-        let mut objects: Vec<_> = objects.collect();
         for object in &mut objects {
             object.animator = self.usual_animator(object);
         }
@@ -2403,6 +2486,7 @@ mod tests {
         assert_eq!(objects[0].position, Vec3::Y * 3.0);
         let mut document = Document::default();
         document.objects.extend(objects);
+        document.register_files();
         let path = folder.join("scene.json");
         document.save(&path).unwrap();
         // Named relative to the scene, and only read by versions that know models.
@@ -2705,6 +2789,8 @@ mod tests {
             clips: _,
             materials: _,
             images: _,
+            // For import_model and place_model.
+            files: _,
             // For change_folders.
             object_folders: _,
             asset_folders: _,

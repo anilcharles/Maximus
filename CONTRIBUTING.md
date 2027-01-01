@@ -61,6 +61,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/document.rs` | A scene as it is edited and saved |
 | `src/scene_tabs.rs` | The scenes of a project and their tabs |
 | `src/materials.rs` | Materials and images that objects share |
+| `src/file_assets.rs` | The 3D models and HDRIs in the assets, and the rule that a scene uses no others |
+| `src/file_ui.rs` | How they look in the assets and the inspector |
+| `src/model_picture.rs` | The pictures of models in the assets, drawn by the processor |
 | `src/folders.rs` | Folders that sort the hierarchy and the assets |
 | `src/folder_ui.rs` | How they look |
 | `src/material_graph.rs` | The nodes of a material, and turning them into shader code |

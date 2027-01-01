@@ -5,6 +5,7 @@
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use glam::{UVec2, Vec3};
 use rmcp::model::{JsonObject, Tool as Listed, ToolAnnotations};
@@ -20,6 +21,7 @@ use crate::{
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
+    file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
     game::Game,
     material_editor::Asset,
@@ -56,12 +58,13 @@ linear red, green and blue from 0 to 1, so the middle gray of a picture is about
 a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
 2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
 high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
-the real size of any object. Objects are called by their name. Models from glTF and FBX files come in with \
-import_model, and keep their own materials unless they get another.
+the real size of any object. Objects are called by their name. A scene only uses files that are in its assets. Models from glTF and FBX files, and HDRIs for the sky, \
+come in with import_model. Then place_model puts a model into the scene, as often as you like. Models \
+keep their own materials unless they get another.
 
 An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
 Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials, images, code files and reusable objects: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
+in with import_image. Folders sort objects and everything in the assets: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
 Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
 
 For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
@@ -77,7 +80,7 @@ for location, rotation and scale say. get_scene and get_objects always give the 
 playing, so take a picture to see where things fell.
 
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files, with change_characters. Scripts can play, blend and mix them.
+it plays, or add more from other files that were imported, with change_characters. Scripts can play, blend and mix them.
 
 Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -94,7 +97,7 @@ a trigger that calls next_scene. remember, recall and count keep numbers from sc
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
 the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
-A model that it should place has to be in the scene once first, and can be deleted afterwards.
+It can place objects of the scene, and the pieces of models that were only imported.
 
 An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
 with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
@@ -247,14 +250,24 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "import_model",
-        "Import a 3D model",
+        "Import a 3D model or an HDRI",
         Changes,
         ImportModel,
         import_model,
-        "Adds a 3D model from a glTF or FBX file, with its textures. A file with several things in it, such \
-         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see change_characters, which also \
-         takes files that only have animations. The scene only remembers where the file is, so \
-         it has to stay there."
+        "Puts a 3D model from a glTF or FBX file, with its textures, or an HDRI for the sky into the assets of \
+         the scene, where the person sees it. Nothing uses it yet: place_model puts a model into the scene, \
+         change_characters gives its animations to a character, and change_world shows an HDRI. The scene \
+         only remembers where the file is, so it has to stay there."
+    ),
+    tool!(
+        "place_model",
+        "Place a 3D model",
+        Changes,
+        PlaceModel,
+        place_model,
+        "Adds a 3D model that is in the assets to the scene. One with several things in it, such \
+         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see \
+         change_characters."
     ),
     tool!(
         "change_objects",
@@ -341,7 +354,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials, images, code files and reusable objects, into folders: adds, renames and deletes \
+        "Sorts the hierarchy, or the assets, into folders: adds, renames and deletes \
          folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
     ),
@@ -421,11 +434,11 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "delete_materials",
-        "Delete materials and images",
+        "Delete materials, images and models",
         Changes,
         DeleteMaterials,
         delete_materials,
-        "Deletes materials that no object, instance or other material uses, and images that no material uses. This \
+        "Deletes materials that no object, instance or other material uses, and images that no material uses, and models and HDRIs that no object uses. This \
          can be undone, and files stay where they are."
     ),
     tool!(
@@ -439,7 +452,7 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "rename_image",
-        "Rename an image",
+        "Rename an image, a model or an HDRI",
         Changes,
         RenameImage,
         rename_image,
@@ -621,7 +634,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
+        "Gives the folder that scenes are saved in, the scenes, 3D models, HDRIs and images there, the last scenes \
          that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
@@ -1095,6 +1108,7 @@ const NOT_FOR_CAMERAS: [&str; 20] = [
 
 /// The endings of files that can be imported.
 const MODELS: [&str; 3] = ["gltf", "glb", "fbx"];
+const SKIES: [&str; 2] = ["hdr", "exr"];
 
 const WORLD: &[Field] = &[
     field(
@@ -1123,7 +1137,7 @@ const WORLD: &[Field] = &[
     field(
         "hdri",
         Kind::Path,
-        "The .hdr or .exr panorama of the sky, or null. Naming one shows it.",
+        "The .hdr or .exr panorama of the sky, or null. Naming one shows it. It has to be imported first, with import_model.",
     ),
     field(
         "sky_turn",
@@ -1632,7 +1646,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images, code files and reusable objects.
+    /// Materials, images, models, HDRIs, code files and reusable objects.
     Assets,
 }
 
@@ -1655,7 +1669,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images, reusable objects and code files such as door.rs.
+    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects and code files such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -1663,9 +1677,18 @@ struct ChangeFolders {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A .gltf, .glb or .fbx file on this computer: its full path, or only its name if it is in the
-    /// folder that list_scenes gives.
+    /// A .gltf, .glb, .fbx, .hdr or .exr file on this computer: its full path, or only its name if it is
+    /// in the folder that list_scenes gives.
     file: PathBuf,
+    /// What it is called in the assets. Made from the name of the file if left out.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlaceModel {
+    /// The name that import_model gave it, as in the files of get_scene.
+    model: String,
     /// Where the first of its objects goes. The others stay as far from it as in the file. On the
     /// floor in the middle of the view if left out.
     position: Option<[f32; 3]>,
@@ -2214,6 +2237,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         });
         answer["clips"] = clips.collect();
         [answer["materials"], answer["images"]] = overview(&editor.document);
+        answer["files"] = files_of(&editor.document);
         answer["folders"] = folders_of(&editor.document);
         answer["reusable_objects"] = shown_reusables(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
@@ -2249,7 +2273,14 @@ fn folders_of(document: &Document) -> Value {
         let reusables = (document.reusables.iter())
             .filter(|known| known.folder.as_ref() == Some(folder))
             .map(|known| known.name.as_str());
-        let named = materials.chain(images).chain(reusables).map(String::from);
+        let files = (document.files.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let named = materials
+            .chain(images)
+            .chain(files)
+            .chain(reusables)
+            .map(String::from);
         let inside: Vec<_> = named.chain(code).take(PAGE).collect();
         (folder.clone(), json!(inside))
     });
@@ -2291,10 +2322,10 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                             let mut images = document.images.iter();
                             let image = images.find(|image| image.name == *name);
                             let image = image.map(|image| Asset::Image(image.id));
-                            image
-                                .or_else(|| code_asset(&document, name))
-                                .or_else(|| reusable_asset(&document, name))
-                                .ok_or(error)
+                            let file = || find_file(&document, name).ok().map(Asset::File);
+                            let code = || code_asset(&document, name);
+                            let reusable = || reusable_asset(&document, name);
+                            (image.or_else(file).or_else(code).or_else(reusable)).ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
                     }
@@ -2701,18 +2732,77 @@ fn ends_with(path: &Path, endings: &[&str]) -> bool {
     endings.iter().any(|known| end.eq_ignore_ascii_case(known))
 }
 
+/// The models and HDRIs of the scene, for get_scene.
+fn files_of(document: &Document) -> Value {
+    let files = document.files.iter().map(|known| {
+        json!({
+            "name": known.name,
+            "kind": known.kind,
+            "file": known.file,
+            "used_by": document.file_users(known.id).len(),
+        })
+    });
+    files.collect()
+}
+
+/// A model or an HDRI by its name, or by its path if an image has the same name.
+pub fn find_file(document: &Document, name: &str) -> Result<u32, String> {
+    let is_it = |known: &&Arc<FileAsset>| known.name == name || known.file == Path::new(name);
+    let known = document.files.iter().find(is_it);
+    let known = known.map(|known| known.id);
+    known.ok_or_else(|| format!("No model or HDRI is called {name:?}. import_model adds one."))
+}
+
+/// The file of something in the assets, which is named like there or by its path.
+pub fn asset_file(editor: &Editor, kind: FileKind, named: &Path) -> Result<PathBuf, String> {
+    let path = match named.is_absolute() {
+        true => named.into(),
+        false => folder(editor)?.join(named),
+    };
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let mut known = editor.document.files_of_kind(kind);
+    let known = known.find(|known| known.file == path || Path::new(&known.name) == named);
+    let known = known.map(|known| known.file.clone());
+    known.ok_or_else(|| {
+        format!(
+            "{} is not in the assets of the scene. Import it first, with import_model.",
+            named.display()
+        )
+    })
+}
+
 fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    if !ends_with(&given.file, &MODELS) {
-        return Err("Only .gltf, .glb and .fbx files can be imported.".into());
+    if !ends_with(&given.file, &MODELS) && !ends_with(&given.file, &SKIES) {
+        return Err("Only .gltf, .glb, .fbx, .hdr and .exr files can be imported.".into());
     }
     let path = if given.file.is_absolute() {
         given.file
     } else {
         folder(editor)?.join(given.file)
     };
+    let id = editor.import_file(&path)?;
+    if let Some(name) = given.name {
+        editor.document.rename_file(id, &name)?;
+    }
+    let file = editor.document.file(id).ok_or("It is gone.")?;
+    let mut answer = json!({ "added": file.name, "kind": file.kind });
+    if let Some(read) = editor.library.asset(&file.file) {
+        let pieces = editor.pieces_of(file);
+        answer["pieces"] = pieces.iter().map(|piece| piece.name.clone()).collect();
+        let animations = read.animations.iter();
+        answer["animations"] = animations.map(|known| known.name.clone()).collect();
+        answer["not_shown"] = json!(read.notes);
+    }
+    let what = format!("Added {} to the assets", file.name);
+    Ok(Outcome::Done(what, answer))
+}
+
+fn place_model(editor: &mut Editor, given: PlaceModel) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let file = asset_file(editor, FileKind::Model, Path::new(&given.model))?;
     let place = given.position.map(point).transpose()?;
-    let (objects, notes) = editor.read_model(&path, place)?;
+    let (objects, notes) = editor.placed_model(&file, place, None)?;
     let names = add(editor, objects);
     let objects = editor.document.objects.iter().rev().take(names.len());
     let characters = objects.filter_map(|object| {
@@ -2897,11 +2987,7 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     let mut set = given.set.unwrap_or_default();
     // A file next to the scene can be named without its folder.
     if let Some(file) = set.get("hdri").and_then(Value::as_str) {
-        let file = PathBuf::from(file);
-        let file = match file.is_absolute() {
-            true => file,
-            false => folder(editor)?.join(file),
-        };
+        let file = asset_file(editor, FileKind::Hdri, Path::new(file))?;
         editor.library.load_environment(&file)?;
         set.insert("hdri".into(), json!(file));
     }
@@ -3368,6 +3454,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         "folder": folder,
         "files": named(&["json"]),
         "models": named(&MODELS),
+        "skies": named(&SKIES),
         "images": named(&["png", "jpg", "jpeg"]),
         "recent": recent.collect::<Vec<_>>(),
         "unsaved_work": unsaved.collect::<Vec<_>>(),
@@ -3547,6 +3634,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::file_assets::FileAct;
     use crate::{
         code_editor::CodeAct,
         document::Body,
@@ -3592,7 +3680,10 @@ pub mod tests {
         Command::Undo => "undo",
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
-        Command::Import | Command::ImportFile(_) => "import_model",
+        Command::ImportFile(_) | Command::File(FileAct::Import(_)) => "import_model",
+        Command::File(FileAct::Place(..)) => "place_model",
+        Command::File(FileAct::Rename(..)) => "rename_image",
+        Command::File(FileAct::Delete(_)) => "delete_materials",
         Command::ChooseAnimations | Command::AddAnimations(_) => "change_characters",
         Command::PreviewCharacters => "change_characters",
         Command::ChooseHdri | Command::SetHdri(_) | Command::MatchSun => "change_world",
@@ -3709,7 +3800,7 @@ pub mod tests {
         let Object {
             name: _,
             shape: _,
-            // Only import_model says what these are.
+            // Only place_model says what these are.
             model: _,
             piece: _,
             // For the tools in mesh_tools.rs.
@@ -4137,8 +4228,13 @@ pub mod tests {
         let mut editor = editor();
         let before = editor.document.clone();
         editor.selected = vec![2];
-        let given = json!({ "file": path, "position": [4, 0, 1] });
-        let added = call(&mut editor, "import_model", given).unwrap();
+        let place = json!({ "model": "Square", "position": [4, 0, 1] });
+        assert!(call(&mut editor, "place_model", place.clone()).is_err());
+        let imported = call(&mut editor, "import_model", json!({ "file": path })).unwrap();
+        assert_eq!(imported["added"], "Square");
+        assert_eq!(imported["pieces"].as_array().unwrap().len(), 1);
+        assert_eq!(editor.document.objects, before.objects);
+        let added = call(&mut editor, "place_model", place).unwrap();
         let name = added["added"][0].as_str().unwrap().to_string();
         assert_eq!(editor.selected, [2]);
         let known = call(&mut editor, "get_objects", json!({ "objects": [name] })).unwrap();
@@ -4160,10 +4256,14 @@ pub mod tests {
         let open = json!({ "file": "scene.json" });
         let opened = call(&mut editor, "open_scene", open.clone()).unwrap();
         assert_eq!(opened["problems"], json!([]));
+        let scene = call(&mut editor, "get_scene", json!({})).unwrap();
+        assert_eq!(scene["files"][0]["used_by"], 1);
+        let gone = json!({ "files": ["Square"] });
+        assert!(call(&mut editor, "delete_materials", gone).is_err());
         call(
             &mut editor,
-            "import_model",
-            json!({ "file": "square.gltf" }),
+            "place_model",
+            json!({ "model": "square.gltf" }),
         )
         .unwrap();
         call(&mut editor, "undo", json!({})).unwrap();

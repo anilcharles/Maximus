@@ -69,7 +69,7 @@ fn layers_schema(_: &mut SchemaGenerator) -> Schema {
                         "properties": {
                             "object": {
                                 "type": "string",
-                                "description": "The name of an object in the scene. It is copied, \
+                                "description": "The name of an object in the scene, or of a piece of an imported model. It is copied, \
                                                 with its size, colors and material.",
                             },
                             "shape": {
@@ -173,6 +173,8 @@ pub fn change_generator(editor: &mut Editor, given: ChangeGenerator) -> Result<O
     object.generation = Some(new);
     object.check()?;
     let before = std::mem::replace(&mut editor.document.objects[place], object);
+    // Also models that are only in the assets so far.
+    editor.load_used_models();
     if given.turn_into_objects {
         let selected = editor.selected.clone();
         let count = editor.document.objects.len();
@@ -204,8 +206,15 @@ fn read_layer(editor: &Editor, old: &Generation, mut given: JsonObject) -> Resul
         let things = things.into_iter().map(|given| {
             let mut thing = match (given.object, given.shape, given.keep) {
                 (Some(name), None, None) => {
-                    Thing::new(&editor.document.objects[find(editor, &name)?])
-                        .ok_or_else(|| format!("{name:?} can't be placed"))
+                    let models = editor.models_to_place();
+                    let object = match find(editor, &name) {
+                        Ok(index) => &editor.document.objects[index],
+                        // One that was only imported.
+                        Err(error) => (models.iter())
+                            .find(|piece| piece.name == name)
+                            .ok_or(error)?,
+                    };
+                    Thing::new(object).ok_or_else(|| format!("{name:?} can't be placed"))
                 }
                 (None, Some(shape), None) => {
                     Thing::new(&Object::new(shape)).ok_or_else(|| "that can't be placed".into())
@@ -229,4 +238,30 @@ fn read_layer(editor: &Editor, old: &Generation, mut given: JsonObject) -> Resul
         value[name] = new;
     }
     serde_json::from_value(value).map_err(|error| wrong(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::tests::{call, editor};
+
+    #[test]
+    fn what_was_only_imported_can_be_placed_and_turned_into_objects() {
+        let path = crate::model::tests::write_square("tool-generator", [0, 1, 2, 0, 2, 3]);
+        let mut editor = editor();
+        editor.run_for_tool(crate::editor::Command::New);
+        call(&mut editor, "import_model", json!({ "file": path })).unwrap();
+        let forest = json!({ "objects": [{ "name": "Signs", "shape": "generator" }] });
+        call(&mut editor, "add_objects", forest).unwrap();
+        let things = json!([{ "object": "square" }]);
+        let change = json!({
+            "object": "Signs", "layers": [{ "name": "Trees", "things": things }],
+            "turn_into_objects": true
+        });
+        call(&mut editor, "change_generator", change).unwrap();
+        let mut objects = editor.document.objects.iter();
+        assert!(objects.any(|object| object.model.as_ref() == Some(&path)));
+        assert!(editor.library.has_model(&path));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
